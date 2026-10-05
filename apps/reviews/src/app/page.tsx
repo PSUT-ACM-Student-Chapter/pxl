@@ -1,8 +1,15 @@
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
-import { goToLecture } from "./actions";
+import { JoinForm } from "./JoinForm";
 
-export default function Home() {
+const ERRORS: Record<string, string> = {
+  expired: "That QR code has expired. Scan the one on screen now, or type the current code.",
+  limited: "Too many wrong codes from this network. Wait a few minutes.",
+};
+
+export default async function Home({ searchParams }: PageProps<"/">) {
+  const { e } = await searchParams;
+  const initialError = typeof e === "string" ? ERRORS[e] : undefined;
   return (
     <div className="grid items-center gap-10 md:grid-cols-[1fr_auto]">
       <div className="space-y-6">
@@ -16,25 +23,7 @@ export default function Home() {
         </p>
 
         <Window title="JOIN.EXE" className="max-w-md">
-          <form action={goToLecture} className="space-y-3">
-            <label htmlFor="code" className="label block">
-              Lecture code
-            </label>
-            <div className="flex gap-3">
-              <input
-                id="code"
-                name="code"
-                required
-                autoComplete="off"
-                autoCapitalize="characters"
-                maxLength={12}
-                placeholder="e.g. K7Q2MX"
-                className="field font-pixel text-sm uppercase tracking-widest"
-              />
-              <button className="btn shrink-0">GO ▶</button>
-            </div>
-            <p className="font-term text-lg text-ink/70">Your trainer shows the code (or a QR) at the end of the session.</p>
-          </form>
+          <JoinForm initialError={initialError} />
         </Window>
       </div>
 

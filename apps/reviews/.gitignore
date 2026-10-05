@@ -41,3 +41,8 @@ yarn-error.log*
 next-env.d.ts
 !.env.example
 .pglite
+
+# Agent skill docs installed by `vercel integration add`
+/.agents
+/.claude
+/skills-lock.json

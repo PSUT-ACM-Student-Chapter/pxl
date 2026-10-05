@@ -1,0 +1,52 @@
+import "server-only";
+import { lt, sql } from "drizzle-orm";
+import { headers } from "next/headers";
+import { db, rateLimits } from "@/db";
+import { hmac } from "./crypto";
+
+// Note: a whole classroom on university Wi-Fi usually shares ONE public IP,
+// so per-network limits must be generous enough for a full room.
+export const LIMITS = {
+  review: { limit: Number(process.env.RATE_LIMIT_REVIEWS ?? 120), windowSec: 10 * 60 },
+  join: { limit: Number(process.env.RATE_LIMIT_BAD_CODES ?? 40), windowSec: 10 * 60 },
+  login: { limit: Number(process.env.RATE_LIMIT_BAD_LOGINS ?? 10), windowSec: 15 * 60 },
+} as const;
+
+type Scope = keyof typeof LIMITS;
+
+async function network() {
+  const h = await headers();
+  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "local";
+}
+
+async function bucket(scope: Scope) {
+  const { windowSec } = LIMITS[scope];
+  const window = Math.floor(Date.now() / 1000 / windowSec);
+  return {
+    key: hmac(`rl:${scope}:${await network()}:${window}`),
+    expiresAt: new Date((window + 1) * windowSec * 1000),
+  };
+}
+
+/** True if this network has already used up its allowance for `scope`. */
+export async function isLimited(scope: Scope) {
+  const { key } = await bucket(scope);
+  const [row] = await db
+    .select({ count: rateLimits.count })
+    .from(rateLimits)
+    .where(sql`${rateLimits.bucket} = ${key}`);
+  return (row?.count ?? 0) >= LIMITS[scope].limit;
+}
+
+/** Count one attempt for `scope` and say whether the network is now over the limit. */
+export async function hit(scope: Scope) {
+  const { key, expiresAt } = await bucket(scope);
+  const [row] = await db
+    .insert(rateLimits)
+    .values({ bucket: key, count: 1, expiresAt })
+    .onConflictDoUpdate({ target: rateLimits.bucket, set: { count: sql`${rateLimits.count} + 1` } })
+    .returning({ count: rateLimits.count });
+  // Opportunistic cleanup of expired windows.
+  if (Math.random() < 0.05) await db.delete(rateLimits).where(lt(rateLimits.expiresAt, new Date()));
+  return row.count > LIMITS[scope].limit;
+}

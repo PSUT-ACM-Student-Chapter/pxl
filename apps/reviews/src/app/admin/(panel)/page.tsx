@@ -2,17 +2,30 @@ import Link from "next/link";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
 import { driveConfigured } from "@/lib/drive";
-import { fmt, trainerOverview } from "@/lib/stats";
+import { flaggedLectures, fmt, trainerOverview } from "@/lib/stats";
 import { createTrainer } from "../actions";
 import { SyncButton } from "./SyncButton";
 
 export default async function Dashboard() {
-  const rows = await trainerOverview();
+  const [rows, flagged] = await Promise.all([trainerOverview(), flaggedLectures()]);
   const totalReviews = rows.reduce((s, r) => s + r.reviews, 0);
   const totalLectures = rows.reduce((s, r) => s + r.lectures, 0);
 
   return (
     <div className="space-y-6">
+      {flagged.length > 0 && (
+        <div role="alert" className="border-[3px] border-ink bg-signal p-3 text-white shadow-pixel">
+          <p className="font-pixel text-[10px]">⚠ MORE REVIEWS THAN ATTENDEES:</p>
+          <ul className="mt-2 space-y-1 text-sm">
+            {flagged.map((l) => (
+              <li key={l.id}>
+                <Link href={`/admin/lectures/${l.id}`} className="underline">{l.title}</Link> ({l.trainer}) —{" "}
+                {l.reviews} reviews / {l.attendance} attendees
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-3">
         {[
           ["TRAINERS", rows.length],
@@ -74,15 +87,14 @@ export default async function Dashboard() {
           <form action={createTrainer} className="space-y-3">
             <label className="label block" htmlFor="name">Name</label>
             <input id="name" name="name" required className="field" />
-            <label className="label block" htmlFor="driveFolderId">Drive folder ID (optional)</label>
-            <input id="driveFolderId" name="driveFolderId" className="field" placeholder="auto-created on first sync" />
             <button className="btn">+ ADD TRAINER</button>
           </form>
         </Window>
         <Window title="DRIVE_SYNC.EXE">
           <p className="mb-4 text-sm">
-            Exports each lecture as a Google Sheet into its trainer&apos;s Drive folder, plus a per-trainer summary.
-            Runs daily automatically; trigger it now if you need fresh numbers.
+            Exports each lecture as a Google Sheet into its trainer&apos;s Drive folder, plus a per-trainer summary,
+            and shares each folder with the trainer&apos;s portal email. Runs daily automatically; trigger it now
+            for fresh numbers.
           </p>
           <SyncButton configured={driveConfigured()} />
         </Window>

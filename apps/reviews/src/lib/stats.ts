@@ -34,6 +34,18 @@ export async function trainerOverview() {
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
 }
 
+/** Lectures with more reviews than attendees, for the dashboard warning. */
+export async function flaggedLectures() {
+  return db
+    .select({ id: lectures.id, title: lectures.title, trainer: trainers.name, reviews: count(reviews.id), attendance: lectures.attendance })
+    .from(lectures)
+    .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
+    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .where(sql`${lectures.attendance} is not null`)
+    .groupBy(lectures.id, trainers.name)
+    .having(sql`count(${reviews.id}) > ${lectures.attendance}`);
+}
+
 export async function lectureStats(trainerId: string) {
   const rows = await db
     .select({
@@ -43,6 +55,8 @@ export async function lectureStats(trainerId: string) {
       heldOn: lectures.heldOn,
       code: lectures.code,
       isOpen: lectures.isOpen,
+      closesAt: lectures.closesAt,
+      attendance: lectures.attendance,
       driveSyncedAt: lectures.driveSyncedAt,
       reviews: count(reviews.id),
       tooEasy: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_easy')`.mapWith(Number),
@@ -65,6 +79,15 @@ export async function lectureComments(lectureId: string) {
     .where(and(eq(reviews.lectureId, lectureId), sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`))
     // Random order so comment position can't be matched to submission order.
     .orderBy(sql`random()`);
+}
+
+/** More reviews than people in the room means someone is stuffing the ballot. */
+export function overAttendance(l: { reviews: number; attendance: number | null }) {
+  return l.attendance != null && l.reviews > l.attendance;
+}
+
+export function responseRate(l: { reviews: number; attendance: number | null }) {
+  return l.attendance ? `${Math.round((l.reviews / l.attendance) * 100)}%` : "—";
 }
 
 export function fmt(n: number | null | undefined) {

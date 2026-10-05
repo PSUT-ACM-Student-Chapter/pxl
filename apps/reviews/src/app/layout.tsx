@@ -26,6 +26,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 PSUT ACM <span className="text-phosphor">{"// REVIEWS"}</span>
               </span>
             </Link>
+            <Link href="/trainer" className="ml-auto font-term text-lg text-sky hover:text-phosphor">
+              staff login ▶
+            </Link>
           </div>
         </header>
         <div className="checker" aria-hidden />

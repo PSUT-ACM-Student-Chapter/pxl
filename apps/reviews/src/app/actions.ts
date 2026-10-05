@@ -1,17 +1,25 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
-import { cookies } from "next/headers";
+import { eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
-import { hmac, randomId } from "@/lib/crypto";
+import { getOrCreateAnonId, hasReviewed, submissionKey } from "@/lib/anon";
+import { acceptingReviews } from "@/lib/criteria";
+import { grantPass, hasPass, lectureForLiveCode, normalizeCode } from "@/lib/live-code";
+import { hit, isLimited } from "@/lib/rate-limit";
 
-const ANON_COOKIE = "acm_anon";
+export type JoinState = { error?: string };
 
-export async function goToLecture(formData: FormData) {
-  const code = String(formData.get("code") ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  redirect(code ? `/r/${code}` : "/");
+export async function joinLecture(_prev: JoinState, formData: FormData): Promise<JoinState> {
+  if (await isLimited("join")) return { error: "Too many wrong codes from this network. Wait a few minutes." };
+  const lecture = await lectureForLiveCode(normalizeCode(formData.get("code")));
+  if (!lecture) {
+    await hit("join");
+    return { error: "That code isn't valid. Codes change every minute — type the one on screen now." };
+  }
+  await grantPass(lecture.id);
+  redirect(`/r/${lecture.code}`);
 }
 
 const rating = z.coerce.number().int().min(1).max(5);
@@ -26,16 +34,16 @@ const ReviewInput = z.object({
   code: z.string().min(4).max(12),
   clarity: rating,
   pace: rating,
-  problems: rating,
-  engagement: rating,
-  preparation: rating,
+  interactivity: rating,
   overall: rating,
   difficulty: z.enum(["too_easy", "just_right", "too_hard"]),
   liked: text,
   improve: text,
 });
 
-export type ReviewState = { error?: string };
+export type ReviewState = { error?: string; duplicate?: boolean; needsCode?: boolean };
+
+const DUPLICATE: ReviewState = { duplicate: true };
 
 export async function submitReview(_prev: ReviewState, formData: FormData): Promise<ReviewState> {
   const parsed = ReviewInput.safeParse(Object.fromEntries(formData));
@@ -44,30 +52,14 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
 
   const [lecture] = await db.select().from(lectures).where(eq(lectures.code, input.code.toUpperCase()));
   if (!lecture) return { error: "That lecture code doesn't exist." };
-  if (!lecture.isOpen) return { error: "Reviews for this lecture are closed." };
-
-  // A random, meaningless id that lives only in this browser. We store a keyed
-  // hash of it per lecture, so we can spot duplicates but never link reviews
-  // across lectures or back to a person.
-  const jar = await cookies();
-  let anon = jar.get(ANON_COOKIE)?.value;
-  if (!anon) {
-    anon = randomId();
-    jar.set(ANON_COOKIE, anon, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 365,
-      path: "/",
-    });
+  if (!acceptingReviews(lecture)) return { error: "Reviews for this lecture are closed." };
+  if (!(await hasPass(lecture.id))) {
+    return { error: "Your session expired. Enter the code currently on screen to continue.", needsCode: true };
   }
-  const submissionKey = hmac(`${anon}:${lecture.id}`);
+  if (await hit("review")) return { error: "Too many reviews from this network right now. Try again in a few minutes." };
 
-  const [dupe] = await db
-    .select({ id: reviews.id })
-    .from(reviews)
-    .where(and(eq(reviews.lectureId, lecture.id), eq(reviews.submissionKey, submissionKey)));
-  if (dupe) return { error: "You've already reviewed this lecture. Thanks!" };
+  const anonId = await getOrCreateAnonId();
+  if (await hasReviewed(lecture.id, anonId)) return DUPLICATE;
 
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
@@ -77,19 +69,17 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
       lectureId: lecture.id,
       clarity: input.clarity,
       pace: input.pace,
-      problems: input.problems,
-      engagement: input.engagement,
-      preparation: input.preparation,
+      interactivity: input.interactivity,
       overall: input.overall,
       difficulty: input.difficulty,
       liked: input.liked,
       improve: input.improve,
-      submissionKey,
+      submissionKey: submissionKey(anonId, lecture.id),
       createdOn: today,
     });
   } catch {
     // Unique index race: two tabs submitting at once.
-    return { error: "You've already reviewed this lecture. Thanks!" };
+    return DUPLICATE;
   }
 
   redirect("/thanks");

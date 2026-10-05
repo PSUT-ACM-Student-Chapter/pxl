@@ -1,7 +1,10 @@
 "use client";
 
-import { useActionState } from "react";
+import Link from "next/link";
+import { useActionState, useEffect, useRef } from "react";
 import { submitReview, type ReviewState } from "@/app/actions";
+import { AlreadyReviewedMessage } from "@/components/AlreadyReviewed";
+import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { CRITERIA, DIFFICULTY } from "@/lib/criteria";
 
@@ -29,6 +32,11 @@ function PixelRating({ name, label, hint }: { name: string; label: string; hint:
 
 export function ReviewForm({ code }: { code: string }) {
   const [state, action, pending] = useActionState<ReviewState, FormData>(submitReview, {});
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    if (state.duplicate) dialog.current?.showModal();
+  }, [state]);
 
   return (
     <form action={action} className="space-y-6">
@@ -71,12 +79,29 @@ export function ReviewForm({ code }: { code: string }) {
       {state.error && (
         <p role="alert" className="crt px-4 py-3 text-xl !text-amber">
           ! {state.error}
+          {state.needsCode && (
+            <Link href={`/r/${code}`} className="ml-2 underline">enter code ▶</Link>
+          )}
         </p>
       )}
 
       <button className="btn w-full text-sm" disabled={pending}>
         {pending ? "SENDING…" : "SUBMIT REVIEW ▶"}
       </button>
+
+      <dialog
+        ref={dialog}
+        aria-labelledby="dup-title"
+        className="m-auto w-[min(28rem,calc(100%-2rem))] bg-transparent p-0 backdrop:bg-navy/70"
+      >
+        <Window title="ALREADY_SENT.LOG" bodyClassName="flex flex-col items-center p-5 text-center">
+          <Pxl mood="wow" size={96} />
+          <div id="dup-title" className="mt-4">
+            <AlreadyReviewedMessage />
+          </div>
+          <Link href="/" className="btn mt-5">OK ▶</Link>
+        </Window>
+      </dialog>
     </form>
   );
 }

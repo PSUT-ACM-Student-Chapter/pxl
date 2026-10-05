@@ -2,9 +2,7 @@
 export const CRITERIA = [
   { key: "clarity", label: "Clarity", hint: "Were the ideas explained clearly?" },
   { key: "pace", label: "Pace", hint: "Was the speed right for the room?" },
-  { key: "problems", label: "Problem set", hint: "Were the problems well chosen?" },
-  { key: "engagement", label: "Engagement", hint: "Did the trainer interact & answer questions?" },
-  { key: "preparation", label: "Preparation", hint: "Did the session feel prepared?" },
+  { key: "interactivity", label: "Interactivity", hint: "Did the trainer interact with the room & answer questions?" },
   { key: "overall", label: "Overall", hint: "Your overall rating of this lecture." },
 ] as const;
 
@@ -21,3 +19,11 @@ export const LEVELS = ["beginner", "intermediate", "advanced"] as const;
 // Lectures with fewer reviews than this are not exported to Drive, so a trainer
 // cannot guess who wrote a review in a near-empty room.
 export const MIN_REVIEWS_FOR_EXPORT = Number(process.env.MIN_REVIEWS_FOR_EXPORT ?? 3);
+
+// How long a lecture accepts reviews after it is opened (admin can pick).
+export const REVIEW_WINDOWS_HOURS = [1, 2, 3, 6, 12, 24] as const;
+export const DEFAULT_REVIEW_WINDOW_HOURS = 3;
+
+export function acceptingReviews(lecture: { isOpen: boolean; closesAt: Date | null }, now = new Date()) {
+  return lecture.isOpen && (lecture.closesAt == null || lecture.closesAt > now);
+}

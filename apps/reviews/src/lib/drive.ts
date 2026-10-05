@@ -1,6 +1,6 @@
 import "server-only";
 import { Readable } from "node:stream";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, ne, or, isNull, sql } from "drizzle-orm";
 import { google } from "googleapis";
 import { db, lectures, reviews, trainers, type Lecture, type Trainer } from "@/db";
 import { CRITERIA, DIFFICULTY, MIN_REVIEWS_FOR_EXPORT } from "./criteria";
@@ -17,9 +17,10 @@ export function driveConfigured() {
   );
 }
 
-// We authenticate as the chapter's Google account (OAuth refresh token) rather
-// than a service account: service accounts have no storage quota of their own
-// and can't create files in a normal "My Drive" folder.
+// We authenticate as the chapter's Google account (OAuth refresh token from
+// `npm run drive:connect`) rather than a service account: service accounts have
+// no storage quota of their own. The token only has the `drive.file` scope, so
+// the app can see the files it created and nothing else in that Drive.
 function drive() {
   const auth = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET);
   auth.setCredentials({ refresh_token: process.env.GOOGLE_REFRESH_TOKEN });
@@ -27,6 +28,30 @@ function drive() {
 }
 
 type Drive = ReturnType<typeof drive>;
+
+/** Gives the trainer read access to their folder, once per email address. */
+async function shareTrainerFolders(d: Drive) {
+  const pending = await db
+    .select()
+    .from(trainers)
+    .where(
+      and(
+        isNotNull(trainers.driveFolderId),
+        isNotNull(trainers.email),
+        eq(trainers.active, true),
+        or(isNull(trainers.driveSharedEmail), ne(trainers.driveSharedEmail, trainers.email)),
+      ),
+    );
+  for (const t of pending) {
+    await d.permissions.create({
+      fileId: t.driveFolderId!,
+      requestBody: { type: "user", role: "reader", emailAddress: t.email! },
+      emailMessage: "Your anonymous lecture reviews from the PSUT ACM chapter will appear in this folder.",
+    });
+    await db.update(trainers).set({ driveSharedEmail: t.email }).where(eq(trainers.id, t.id));
+  }
+  return pending.length;
+}
 
 async function ensureTrainerFolder(d: Drive, trainer: Trainer) {
   if (trainer.driveFolderId) return trainer.driveFolderId;
@@ -163,7 +188,8 @@ export async function syncToDrive() {
   for (const { trainer, folderId } of touched.values()) {
     await syncTrainerSummary(d, trainer, folderId);
   }
+  const shared = await shareTrainerFolders(d);
 
-  return { synced, skipped, trainers: touched.size };
+  return { synced, skipped, trainers: touched.size, shared };
 }
 

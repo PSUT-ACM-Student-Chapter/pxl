@@ -21,8 +21,37 @@ pixel art in [`src/components/Pxl.tsx`](src/components/Pxl.tsx).
                                                        └─ 2026-10-05 — <Lecture>     (Google Sheet)
 ```
 
-**Rated per lecture (1–5):** clarity, pace, problem set, engagement, preparation, overall — plus perceived
+**Rated per lecture (1–5):** clarity, pace, interactivity, overall. Students also give perceived
 difficulty (too easy / just right / too hard) and two optional comments.
+
+### Who can see what
+
+| Role | Logs in at | Can |
+| --- | --- | --- |
+| **Student** | nothing (live code / QR) | Submit one anonymous review per lecture |
+| **Trainer** | `/trainer/login` (email + password) | See **only their own** stats, lectures and comments; create lectures, show the live code, set attendance, close/extend reviews. Can delete a lecture only if it has no reviews. |
+| **Admin** (committee) | `/admin/login` (shared `ADMIN_PASSWORD`) | Everything: all trainers, any lecture, trainer accounts, Drive sync |
+
+**Giving a trainer access:** Admin → trainer → *Access* panel → enter their email → **Create invite link**
+→ send them the link (valid 7 days, works once). They choose a password and land in their portal.
+The same button issues a new link if they forget their password. **Revoke access** (or unchecking
+*Active trainer*) logs them out everywhere immediately.
+
+Passwords are hashed with scrypt; only an HMAC of invite tokens is stored. Every server action
+re-checks that the caller is the admin or the trainer who owns the lecture.
+
+### Keeping reviews honest
+
+| Protection | How it works |
+| --- | --- |
+| **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 60 s. Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
+| **Auto-close** | Each lecture accepts reviews for a chosen window (1–24 h, default 3 h). Admins can close early, extend, or reopen. |
+| **Attendance check** | Admins enter the head count. The response rate is shown, and lectures with more reviews than attendees are flagged in red. |
+| **Rate limiting** | Caps per network on reviews, wrong codes and failed admin logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |
+| **One review per browser** | A signed anonymous cookie blocks repeat reviews; the page and a pop-up tell the student. |
+
+> Campus Wi-Fi usually puts a whole room behind one public IP, so the per-network review limit is
+> deliberately generous (120 / 10 min). Tune it with `RATE_LIMIT_REVIEWS`.
 
 ### Anonymity — what is and isn't stored
 
@@ -30,6 +59,7 @@ difficulty (too easy / just right / too hard) and two optional comments.
 | --- | --- |
 | Ratings, difficulty, optional comments | Names, emails, student IDs, logins |
 | The day the review was submitted (no time) | IP addresses, user agents, exact timestamps |
+| Short-lived hashed rate-limit counters (deleted after 10–15 min) | Which network a review came from |
 | `HMAC(secret, random-browser-id + lecture)` — only to block double-submits | Anything linking two reviews by the same student |
 
 - Comments and Drive rows are shown in **random order** so position can't be matched to who left first.
@@ -61,40 +91,47 @@ npm run db:migrate              # create tables
 npm run dev                     # terminal 2: http://localhost:3000
 ```
 
-Admin panel: `/admin` (password = `ADMIN_PASSWORD`). Create a trainer → create a lecture → show the QR.
+Admin panel: `/admin` (password = `ADMIN_PASSWORD`). Create a trainer → create a lecture → **▶ PRESENT**
+shows the live code and QR. To test from a phone on the same Wi-Fi, add your LAN IP to `allowedDevOrigins` in
+`next.config.ts` and open the admin page via that IP, so the QR points at your machine.
 
 Schema changes: edit `src/db/schema.ts`, then `npm run db:generate && npm run db:migrate`.
 
-## Deploying to Vercel
+## Deploying for free
 
-1. Import this repo in Vercel.
-2. Add a Neon database from the Marketplace (sets `DATABASE_URL`).
-3. Set `APP_SECRET` (`openssl rand -base64 32`), `ADMIN_PASSWORD`, `CRON_SECRET`, `NEXT_PUBLIC_APP_URL`.
-4. Run migrations once against production: `DATABASE_URL=... npm run db:migrate`.
-5. (Optional) add the Google Drive variables below.
+| Piece | Free service | Limits that matter here |
+| --- | --- | --- |
+| Hosting + cron | **Vercel Hobby** | Cron runs once a day (enough for Drive sync) |
+| Database | **Neon Free** (via Vercel Marketplace) | 0.5 GB storage, which is years of reviews |
+| Reports | **Google Drive API** | Free; no billing account needed |
+| Code | GitHub | — |
 
-## Google Drive setup
+1. Import this repo at vercel.com → *Add New → Project*.
+2. In the project: *Storage → Create → Neon* (free plan). This sets `DATABASE_URL`.
+3. *Settings → Environment Variables*: `APP_SECRET` (`openssl rand -base64 32`), `ADMIN_PASSWORD`,
+   `CRON_SECRET` (`openssl rand -hex 32`), and the four `GOOGLE_*` values from `.env.local` (see below).
+4. Create the tables once: `DATABASE_URL="<neon url>" npm run db:migrate`.
+5. Redeploy. Your site is `https://<project>.vercel.app`; set `NEXT_PUBLIC_APP_URL` to it.
 
-The app writes to Drive **as the chapter's Google account** using an OAuth refresh token.
-(A service account won't work with a regular "My Drive" folder — service accounts have no storage quota.)
+## Google Drive setup (one time, ~5 minutes)
 
-1. In [Google Cloud Console](https://console.cloud.google.com/) create a project and **enable the Google Drive API**.
-2. *OAuth consent screen* → External → add the chapter account as a test user (or publish the app).
-3. *Credentials* → **Create OAuth client ID** → *Web application* → authorised redirect URI:
-   `https://developers.google.com/oauthplayground`. Copy the client ID/secret.
-4. Open the [OAuth Playground](https://developers.google.com/oauthplayground), click ⚙️ →
-   *Use your own OAuth credentials* → paste them. Authorise scope `https://www.googleapis.com/auth/drive`,
-   signed in as the chapter account, then *Exchange authorization code for tokens* → copy the **refresh token**.
-5. In Drive, create a folder like `ACM Trainer Reviews`; copy its ID from the URL
-   (`drive.google.com/drive/folders/<THIS_PART>`).
-6. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GOOGLE_DRIVE_ROOT_FOLDER_ID`.
+Each trainer gets a folder inside **ACM Trainer Reviews** on the chapter's Drive, containing one Google
+Sheet per lecture plus a summary sheet. The folder is **shared automatically with the trainer's portal
+email**. Sheets refresh daily (Vercel Cron) or when an admin clicks **Sync to Drive**.
 
-Each trainer gets a sub-folder automatically on the first sync (or paste an existing folder ID on the
-trainer's settings page). Share each trainer's folder with that trainer so they can see their own reports.
-Sync runs daily via Vercel Cron (`/api/cron/drive-sync`) or on demand from the admin dashboard.
+1. Go to [console.cloud.google.com](https://console.cloud.google.com/), signed in as the **chapter** Google
+   account, and create a project (free, no billing).
+2. *APIs & Services → Library* → enable **Google Drive API**.
+3. *APIs & Services → OAuth consent screen* (Google Auth Platform): app name "PSUT ACM Reviews",
+   audience **External**, then **Publish app** (needed so the connection doesn't expire after 7 days; no
+   review is needed for the `drive.file` scope this app uses).
+4. *Credentials → Create credentials → OAuth client ID* → type **Desktop app** → copy the client ID and secret.
+5. In this folder, in your own terminal: `npm run drive:connect`, then paste the ID and secret when asked,
+   and approve in the browser **with the chapter account**.
+   The script creates the **ACM Trainer Reviews** folder and saves the `GOOGLE_*` settings to `.env.local`.
+6. Restart `npm run dev`, then click **Sync to Drive** in the admin dashboard.
 
-> If the OAuth app stays in "Testing" mode, Google expires refresh tokens after 7 days — publish the
-> consent screen (no verification needed for a single internal account) to keep it working.
+The app only has the `drive.file` permission: it can see the files it created and nothing else in that Drive.
 
 ## Project layout
 

@@ -16,9 +16,19 @@ export const difficultyEnum = pgEnum("difficulty", ["too_easy", "just_right", "t
 export const trainers = pgTable("trainers", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
+  // Login for the trainer portal. Set by an admin; the trainer picks a
+  // password through a one-time invite link.
+  email: text("email").unique(),
+  passwordHash: text("password_hash"),
+  inviteTokenHash: text("invite_token_hash"),
+  inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
+  // Bumped to log a trainer out everywhere (revoke / password change).
+  sessionVersion: integer("session_version").notNull().default(0),
   // Google Drive folder that holds this trainer's exported reports.
   // Created automatically on first sync if left empty.
   driveFolderId: text("drive_folder_id"),
+  // The email the folder is currently shared with (so we share once per email).
+  driveSharedEmail: text("drive_shared_email"),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -37,6 +47,10 @@ export const lectures = pgTable(
     // in the room get it, which keeps random visitors out of the stats.
     code: text("code").notNull(),
     isOpen: boolean("is_open").notNull().default(true),
+    // Reviews stop being accepted after this moment (null = no auto-close).
+    closesAt: timestamp("closes_at", { withTimezone: true }),
+    // Head count entered by the committee; used to flag ballot-stuffing.
+    attendance: integer("attendance"),
     driveFileId: text("drive_file_id"),
     driveSyncedAt: timestamp("drive_synced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -53,9 +67,7 @@ export const reviews = pgTable(
       .references(() => lectures.id, { onDelete: "cascade" }),
     clarity: integer("clarity").notNull(),
     pace: integer("pace").notNull(),
-    problems: integer("problems").notNull(),
-    engagement: integer("engagement").notNull(),
-    preparation: integer("preparation").notNull(),
+    interactivity: integer("interactivity").notNull(),
     overall: integer("overall").notNull(),
     difficulty: difficultyEnum("difficulty").notNull(),
     liked: text("liked"),
@@ -71,6 +83,14 @@ export const reviews = pgTable(
     index("reviews_lecture_idx").on(t.lectureId),
   ],
 );
+
+// Fixed-window counters for rate limiting. `bucket` is HMAC(scope + network +
+// window), so no IP address is ever stored, and rows expire with their window.
+export const rateLimits = pgTable("rate_limits", {
+  bucket: text("bucket").primaryKey(),
+  count: integer("count").notNull().default(0),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
 
 export type Trainer = typeof trainers.$inferSelect;
 export type Lecture = typeof lectures.$inferSelect;
