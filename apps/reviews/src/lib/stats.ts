@@ -72,11 +72,18 @@ export async function lectureStats(trainerId: string) {
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
 }
 
-export async function lectureComments(lectureId: string) {
+/** Admins see hidden comments (to unhide them); trainers never do. */
+export async function lectureComments(lectureId: string, { includeHidden }: { includeHidden: boolean }) {
   return db
-    .select({ liked: reviews.liked, improve: reviews.improve, overall: reviews.overall })
+    .select({ id: reviews.id, liked: reviews.liked, improve: reviews.improve, overall: reviews.overall, hidden: reviews.commentHidden })
     .from(reviews)
-    .where(and(eq(reviews.lectureId, lectureId), sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`))
+    .where(
+      and(
+        eq(reviews.lectureId, lectureId),
+        sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`,
+        includeHidden ? undefined : eq(reviews.commentHidden, false),
+      ),
+    )
     // Random order so comment position can't be matched to submission order.
     .orderBy(sql`random()`);
 }

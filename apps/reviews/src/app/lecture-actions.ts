@@ -17,17 +17,29 @@ import { currentLiveCode } from "@/lib/live-code";
 
 const hoursFromNow = (h: number) => new Date(Date.now() + h * 3600 * 1000);
 
+const DAY = 864e5;
+
 const LectureInput = z.object({
   trainerId: z.uuid(),
-  title: z.string().trim().min(2).max(120),
-  level: z.enum(LEVELS),
-  heldOn: z.iso.date(),
-  windowHours: z.coerce.number().int().refine((h) => (REVIEW_WINDOWS_HOURS as readonly number[]).includes(h)),
+  title: z
+    .string()
+    .transform((t) => t.trim().replace(/\s+/g, " "))
+    .pipe(z.string().min(2, "Give the lecture a title (2+ characters).").max(120, "Keep the title under 120 characters.")),
+  level: z.enum(LEVELS, "Pick a level."),
+  heldOn: z.iso
+    .date("Pick a valid date.")
+    // Catches typos like 2062 or 1926 in the date picker.
+    .refine((d) => Math.abs(new Date(`${d}T12:00:00Z`).getTime() - Date.now()) < 366 * DAY, "The date must be within a year of today."),
+  windowHours: z.coerce.number().int().refine((h) => (REVIEW_WINDOWS_HOURS as readonly number[]).includes(h), "Pick a review window."),
 });
 
-export async function createLecture(formData: FormData) {
+export type LectureFormState = { error?: string };
+
+export async function createLecture(_prev: LectureFormState, formData: FormData): Promise<LectureFormState> {
   const portal = parsePortal(formData.get("portal"));
-  const { windowHours, ...input } = LectureInput.parse(Object.fromEntries(formData));
+  const parsed = LectureInput.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const { windowHours, ...input } = parsed.data;
   await requireTrainerScope(portal, input.trainerId);
 
   // Retry on the (very unlikely) code collision.

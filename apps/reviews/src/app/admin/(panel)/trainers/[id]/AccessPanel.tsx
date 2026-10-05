@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
+import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Window } from "@/components/Window";
 import { createInvite, revokeAccess, type InviteState } from "../../../actions";
 
@@ -41,7 +42,12 @@ export function AccessPanel({
       {(hasPassword || invitePending) && (
         <form action={revokeAccess}>
           <input type="hidden" name="id" value={trainerId} />
-          <button className="btn btn-danger">✕ REVOKE ACCESS</button>
+          <ConfirmSubmit
+            label="✕ REVOKE ACCESS"
+            title="REVOKE.EXE"
+            message="They'll be logged out everywhere and their invite link stops working. Their lectures and reviews stay."
+            confirmLabel="REVOKE"
+          />
         </form>
       )}
     </Window>

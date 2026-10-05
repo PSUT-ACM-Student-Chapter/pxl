@@ -3,7 +3,7 @@ import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
 import { driveConfigured } from "@/lib/drive";
 import { flaggedLectures, fmt, trainerOverview } from "@/lib/stats";
-import { createTrainer } from "../actions";
+import { NewTrainerForm } from "./NewTrainerForm";
 import { SyncButton } from "./SyncButton";
 
 export default async function Dashboard() {
@@ -84,11 +84,7 @@ export default async function Dashboard() {
 
       <div className="grid gap-6 md:grid-cols-2">
         <Window title="NEW_TRAINER.EXE">
-          <form action={createTrainer} className="space-y-3">
-            <label className="label block" htmlFor="name">Name</label>
-            <input id="name" name="name" required className="field" />
-            <button className="btn">+ ADD TRAINER</button>
-          </form>
+          <NewTrainerForm />
         </Window>
         <Window title="DRIVE_SYNC.EXE">
           <p className="mb-4 text-sm">

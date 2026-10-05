@@ -68,9 +68,17 @@ async function ensureTrainerFolder(d: Drive, trainer: Trainer) {
   return id;
 }
 
+// A comment like `=HYPERLINK("http://evil", "click")` would run as a formula
+// in Google Sheets. Prefixing with ' makes Sheets show it as plain text.
+function cell(v: string | number | null) {
+  if (typeof v === "number") return String(v);
+  const s = String(v ?? "");
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+}
+
 function csv(rows: (string | number | null)[][]) {
   return rows
-    .map((r) => r.map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(","))
+    .map((r) => r.map((v) => `"${cell(v).replaceAll('"', '""')}"`).join(","))
     .join("\n");
 }
 
@@ -103,8 +111,8 @@ function lectureSheet(lecture: Lecture, rows: (typeof reviews.$inferSelect)[]) {
     ...shuffled.map((r) => [
       ...CRITERIA.map((c) => r[c.key]),
       difficulty[r.difficulty],
-      r.liked,
-      r.improve,
+      r.commentHidden ? "(hidden by admin)" : r.liked,
+      r.commentHidden ? "(hidden by admin)" : r.improve,
     ]),
     [],
     ["Average", ...CRITERIA.map((c) => (rows.reduce((s, r) => s + r[c.key], 0) / rows.length).toFixed(2))],

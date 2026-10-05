@@ -1,10 +1,10 @@
 import Link from "next/link";
 import type { Trainer } from "@/db";
-import { createLecture } from "@/app/lecture-actions";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
-import { acceptingReviews, CRITERIA, DEFAULT_REVIEW_WINDOW_HOURS, LEVEL_LABELS, LEVELS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
+import { acceptingReviews, CRITERIA, LEVEL_LABELS } from "@/lib/criteria";
+import { NewLectureForm } from "./NewLectureForm";
 import { fmt, lectureStats, overAttendance, responseRate } from "@/lib/stats";
 
 /** A trainer's stats, lecture history and "new lecture" form — shown to admins and to the trainer. */
@@ -94,33 +94,7 @@ export async function TrainerDashboard({
 
       <div className="grid gap-6 md:grid-cols-2">
         <Window title="NEW_LECTURE.EXE">
-          <form action={createLecture} className="space-y-3">
-            <input type="hidden" name="portal" value={portal} />
-            <input type="hidden" name="trainerId" value={trainer.id} />
-            <label className="label block" htmlFor="title">Title / topic</label>
-            <input id="title" name="title" required className="field" placeholder="e.g. Binary search on answer" />
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <label className="label block" htmlFor="level">Level</label>
-                <select id="level" name="level" className="field">
-                  {LEVELS.map((l) => (
-                    <option key={l} value={l}>{LEVEL_LABELS[l]}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-2">
-                <label className="label block" htmlFor="heldOn">Date</label>
-                <input id="heldOn" name="heldOn" type="date" defaultValue={today} required className="field" />
-              </div>
-            </div>
-            <label className="label block" htmlFor="windowHours">Accept reviews for</label>
-            <select id="windowHours" name="windowHours" defaultValue={DEFAULT_REVIEW_WINDOW_HOURS} className="field">
-              {REVIEW_WINDOWS_HOURS.map((h) => (
-                <option key={h} value={h}>{h} hour{h > 1 ? "s" : ""} from now</option>
-              ))}
-            </select>
-            <button className="btn">+ CREATE & GET CODE</button>
-          </form>
+          <NewLectureForm portal={portal} trainerId={trainer.id} today={today} />
         </Window>
         {children}
       </div>

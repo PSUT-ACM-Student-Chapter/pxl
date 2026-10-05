@@ -16,22 +16,29 @@ export function LiveCode({
   rotateSeconds: number;
 }) {
   const [live, setLive] = useState<Live | null>(null);
+  const [lost, setLost] = useState(false);
   const [flipsAt, setFlipsAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
     const load = async () => {
       try {
         const next = await getLiveCode(portal, lectureId);
         if (cancelled) return;
+        failures = 0;
         setLive(next);
         setFlipsAt(Date.now() + next.secondsLeft * 1000);
         // Refetch right after the code flips.
         timer = setTimeout(load, next.secondsLeft * 1000 + 300);
       } catch {
-        if (!cancelled) timer = setTimeout(load, 5000);
+        if (cancelled) return;
+        // Lecture deleted, access revoked, or offline: stop after a few tries
+        // instead of polling forever.
+        if (++failures >= 3) setLost(true);
+        else timer = setTimeout(load, 5000);
       }
     };
     load();
@@ -48,6 +55,14 @@ export function LiveCode({
   }, []);
 
   const left = Math.max(0, Math.ceil((flipsAt - now) / 1000));
+
+  if (lost) {
+    return (
+      <p className="crt px-4 py-3 text-xl">
+        ! can&apos;t load the code — this lecture may have been deleted or you were logged out. refresh the page.
+      </p>
+    );
+  }
 
   if (!live) return <p className="font-term text-2xl">&gt; generating code<span className="blink">_</span></p>;
 

@@ -43,6 +43,13 @@
       "when": 1791231552852,
       "tag": "0005_numbered_levels",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1791233515232,
+      "tag": "0006_comment_moderation",
+      "breakpoints": true
     }
   ]
 }

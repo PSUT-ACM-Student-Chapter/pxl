@@ -1,10 +1,10 @@
 "use server";
 
-import { eq, sql } from "drizzle-orm";
+import { and, count, eq, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { db, trainers } from "@/db";
+import { db, lectures, reviews, trainers } from "@/db";
 import { checkPassword, endSession, requireAdmin, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { hmac, randomId } from "@/lib/crypto";
@@ -31,19 +31,71 @@ export async function logout() {
   redirect("/admin/login");
 }
 
-export async function createTrainer(formData: FormData) {
-  await requireAdmin();
-  const name = z.string().trim().min(2).max(80).parse(formData.get("name"));
-  await db.insert(trainers).values({ name });
-  revalidatePath("/admin");
+export type FormState = { error?: string; ok?: string };
+
+/** "  sami   almajali " → "sami almajali" */
+const cleanName = (raw: FormDataEntryValue | null) => String(raw ?? "").trim().replace(/\s+/g, " ");
+
+function checkName(name: string) {
+  if (name.length < 2) return "Name must be at least 2 characters.";
+  if (name.length > 80) return "Name must be 80 characters or fewer.";
+  return null;
 }
 
-export async function updateTrainer(formData: FormData) {
+/** Case-insensitive: "Sami" and "sami " are the same trainer. */
+async function nameTaken(name: string, exceptId?: string) {
+  const [row] = await db
+    .select({ id: trainers.id })
+    .from(trainers)
+    .where(and(sql`lower(${trainers.name}) = lower(${name})`, exceptId ? ne(trainers.id, exceptId) : undefined));
+  return Boolean(row);
+}
+
+export async function createTrainer(_prev: FormState, formData: FormData): Promise<FormState> {
+  await requireAdmin();
+  const name = cleanName(formData.get("name"));
+  const invalid = checkName(name);
+  if (invalid) return { error: invalid };
+  if (await nameTaken(name)) return { error: `A trainer called "${name}" already exists.` };
+  await db.insert(trainers).values({ name });
+  revalidatePath("/admin");
+  return { ok: `Added ${name}.` };
+}
+
+export async function updateTrainer(_prev: FormState, formData: FormData): Promise<FormState> {
   await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
+  const name = cleanName(formData.get("name"));
+  const invalid = checkName(name);
+  if (invalid) return { error: invalid };
+  if (await nameTaken(name, id)) return { error: `Another trainer is already called "${name}".` };
   const active = formData.get("active") === "on";
-  await db.update(trainers).set({ active }).where(eq(trainers.id, id));
+  await db.update(trainers).set({ name, active }).where(eq(trainers.id, id));
   revalidatePath(`/admin/trainers/${id}`);
+  return { ok: "Saved." };
+}
+
+/**
+ * Only trainers with no lectures can be deleted (e.g. a duplicate created by
+ * mistake). Trainers with history should be deactivated instead, so their
+ * reviews are never lost by accident.
+ */
+export async function deleteTrainer(formData: FormData) {
+  await requireAdmin();
+  const id = z.uuid().parse(formData.get("id"));
+  const [{ n }] = await db.select({ n: count() }).from(lectures).where(eq(lectures.trainerId, id));
+  if (n > 0) throw new Error("This trainer has lectures. Deactivate them instead of deleting.");
+  await db.delete(trainers).where(eq(trainers.id, id));
+  redirect("/admin");
+}
+
+/** Hide an abusive or identifying comment from the trainer and the Drive export. */
+export async function setCommentHidden(formData: FormData) {
+  await requireAdmin();
+  const id = z.uuid().parse(formData.get("id"));
+  const hidden = formData.get("hidden") === "true";
+  const [row] = await db.update(reviews).set({ commentHidden: hidden }).where(eq(reviews.id, id)).returning({ lectureId: reviews.lectureId });
+  if (row) revalidatePath(`/admin/lectures/${row.lectureId}`);
 }
 
 export type InviteState = { link?: string; error?: string };

@@ -72,6 +72,9 @@ export const reviews = pgTable(
     difficulty: difficultyEnum("difficulty").notNull(),
     liked: text("liked"),
     improve: text("improve"),
+    // Set by an admin to hide an abusive or identifying comment from the
+    // trainer and the Drive export. The ratings still count.
+    commentHidden: boolean("comment_hidden").notNull().default(false),
     // HMAC(secret, anonymous-device-id + lecture-id). Lets us reject a second
     // review from the same browser without ever storing who the reviewer is.
     submissionKey: text("submission_key").notNull(),

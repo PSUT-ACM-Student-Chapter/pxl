@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { submitReview, type ReviewState } from "@/app/actions";
 import { AlreadyReviewedMessage } from "@/components/AlreadyReviewed";
 import { Pxl } from "@/components/Pxl";
@@ -10,15 +10,41 @@ import { CRITERIA, DIFFICULTY } from "@/lib/criteria";
 
 const LABELS = ["", "bad", "meh", "ok", "good", "great"];
 
-function PixelRating({ name, label, hint }: { name: string; label: string; hint: string }) {
+const REQUIRED = [...CRITERIA.map((c) => c.key), "difficulty"] as string[];
+
+// Native "required" bubbles can't anchor to visually-hidden radios, so a
+// skipped question used to make Submit silently do nothing. We validate
+// ourselves and point at exactly what's missing.
+function Question({
+  name,
+  missing,
+  children,
+}: {
+  name: string;
+  missing: boolean;
+  children: React.ReactNode;
+}) {
   return (
-    <fieldset className="space-y-2">
+    <fieldset
+      data-question={name}
+      aria-invalid={missing}
+      className={`space-y-2 ${missing ? "bg-signal/5 outline-3 outline-offset-4 outline-signal outline-solid" : ""}`}
+    >
+      {children}
+      {missing && <p className="font-pixel text-[9px] text-signal">↑ PICK ONE</p>}
+    </fieldset>
+  );
+}
+
+function PixelRating({ name, label, hint, missing }: { name: string; label: string; hint: string; missing: boolean }) {
+  return (
+    <Question name={name} missing={missing}>
       <legend className="label">{label}</legend>
       <p className="text-sm text-ink/70">{hint}</p>
       <div className="flex flex-wrap gap-2">
         {[1, 2, 3, 4, 5].map((n) => (
           <label key={n} className="cursor-pointer">
-            <input type="radio" name={name} value={n} required className="peer sr-only" />
+            <input type="radio" name={name} value={n} className="peer sr-only" />
             <span className="flex h-12 w-12 flex-col items-center justify-center border-[3px] border-ink bg-white font-pixel text-xs shadow-pixel-sm transition peer-checked:translate-x-[2px] peer-checked:translate-y-[2px] peer-checked:bg-acm peer-checked:text-white peer-checked:shadow-none peer-focus-visible:outline-3 peer-focus-visible:outline-amber hover:bg-sky">
               {n}
               <span className="font-term text-sm leading-none">{LABELS[n]}</span>
@@ -26,40 +52,62 @@ function PixelRating({ name, label, hint }: { name: string; label: string; hint:
           </label>
         ))}
       </div>
-    </fieldset>
+    </Question>
   );
 }
 
 export function ReviewForm({ code }: { code: string }) {
   const [state, action, pending] = useActionState<ReviewState, FormData>(submitReview, {});
   const dialog = useRef<HTMLDialogElement>(null);
+  const [missing, setMissing] = useState<string[]>([]);
+
+  function checkBeforeSubmit(e: React.FormEvent<HTMLFormElement>) {
+    const data = new FormData(e.currentTarget);
+    const gaps = REQUIRED.filter((name) => !data.get(name));
+    setMissing(gaps);
+    if (gaps.length) {
+      e.preventDefault();
+      e.currentTarget
+        .querySelector(`[data-question="${gaps[0]}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
 
   useEffect(() => {
     if (state.duplicate) dialog.current?.showModal();
   }, [state]);
 
   return (
-    <form action={action} className="space-y-6">
+    <form
+      action={action}
+      onSubmit={checkBeforeSubmit}
+      onChange={(e) => {
+        const name = (e.target as EventTarget & { name?: string }).name ?? "";
+        if (missing.includes(name)) setMissing(missing.filter((m) => m !== name));
+      }}
+      noValidate
+      className="space-y-6"
+    >
       <input type="hidden" name="code" value={code} />
 
       <Window title="RATE.EXE" bodyClassName="space-y-6 p-5">
         {CRITERIA.map((c) => (
-          <PixelRating key={c.key} name={c.key} label={c.label} hint={c.hint} />
+          <PixelRating key={c.key} name={c.key} label={c.label} hint={c.hint} missing={missing.includes(c.key)} />
         ))}
 
-        <fieldset className="space-y-2">
+        <Question name="difficulty" missing={missing.includes("difficulty")}>
           <legend className="label">Difficulty for you</legend>
           <div className="flex flex-wrap gap-2">
             {DIFFICULTY.map((d) => (
               <label key={d.key} className="cursor-pointer">
-                <input type="radio" name="difficulty" value={d.key} required className="peer sr-only" />
+                <input type="radio" name="difficulty" value={d.key} className="peer sr-only" />
                 <span className="block border-[3px] border-ink bg-white px-3 py-2 font-pixel text-[10px] shadow-pixel-sm peer-checked:bg-grape peer-checked:text-white peer-checked:shadow-none peer-focus-visible:outline-3 peer-focus-visible:outline-amber hover:bg-sky">
                   {d.label}
                 </span>
               </label>
             ))}
           </div>
-        </fieldset>
+        </Question>
       </Window>
 
       <Window title="NOTES.TXT" bodyClassName="paper-lines space-y-4 p-5">
@@ -75,6 +123,12 @@ export function ReviewForm({ code }: { code: string }) {
           Tip: don&apos;t write your name or anything that identifies you — comments are shared with the trainer.
         </p>
       </Window>
+
+      {missing.length > 0 && (
+        <p role="alert" className="crt px-4 py-3 text-xl !text-amber">
+          ! {missing.length} question{missing.length > 1 ? "s" : ""} still need an answer (marked in red above).
+        </p>
+      )}
 
       {state.error && (
         <p role="alert" className="crt px-4 py-3 text-xl !text-amber">

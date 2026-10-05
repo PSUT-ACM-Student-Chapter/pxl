@@ -2,7 +2,10 @@ import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, trainers, type Lecture } from "@/db";
 import { deleteLecture, setAttendance, setLectureOpen } from "@/app/lecture-actions";
+import { setCommentHidden } from "@/app/admin/actions";
+import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
+import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, DEFAULT_REVIEW_WINDOW_HOURS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
@@ -17,7 +20,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
   const base = portalBase(portal);
   const [trainer] = await db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId));
   const stats = (await lectureStats(lecture.trainerId)).find((l) => l.id === lecture.id)!;
-  const comments = await lectureComments(lecture.id);
+  const comments = await lectureComments(lecture.id, { includeHidden: portal === "admin" });
   const open = acceptingReviews(lecture);
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;
@@ -81,7 +84,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
                 <input type="hidden" name="portal" value={portal} />
                 <input type="hidden" name="id" value={lecture.id} />
                 <input type="hidden" name="isOpen" value="false" />
-                <button className="btn btn-ghost">■ CLOSE NOW</button>
+                <SubmitButton className="btn btn-ghost">■ CLOSE NOW</SubmitButton>
               </form>
             )}
             <form action={setLectureOpen} className="flex items-end gap-2">
@@ -93,7 +96,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
                   <option key={h} value={h}>{h}h</option>
                 ))}
               </select>
-              <button className="btn">{open ? "↻ EXTEND" : "▶ REOPEN"}</button>
+              <SubmitButton>{open ? "↻ EXTEND" : "▶ REOPEN"}</SubmitButton>
             </form>
           </div>
           {portal === "admin" && (
@@ -111,7 +114,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
               <label htmlFor="attendance" className="label block">Students in the room</label>
               <input id="attendance" name="attendance" type="number" min={0} max={2000} defaultValue={lecture.attendance ?? ""} className="field" />
             </div>
-            <button className="btn btn-ghost">SAVE</button>
+            <SubmitButton className="btn btn-ghost">SAVE</SubmitButton>
           </form>
           <p className="font-term text-xl">
             &gt; response rate: <span className={suspicious ? "text-signal" : ""}>{responseRate(stats)}</span>
@@ -121,11 +124,23 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
 
       <Window title="COMMENTS.TXT" bodyClassName="paper-lines space-y-3 p-5">
         {comments.length === 0 && <p className="font-term text-xl">&gt; no written comments yet.</p>}
-        {comments.map((c, i) => (
-          <div key={i} className="border-2 border-ink bg-white p-3 text-sm shadow-pixel-sm">
-            <div className="mb-1 font-pixel text-[9px] text-ink/60">OVERALL {c.overall}/5</div>
-            {c.liked && <p><span className="font-semibold text-acm-dark">+ </span>{c.liked}</p>}
-            {c.improve && <p><span className="font-semibold text-signal">△ </span>{c.improve}</p>}
+        {comments.map((c) => (
+          <div key={c.id} className={`border-2 border-ink p-3 text-sm shadow-pixel-sm ${c.hidden ? "bg-ink/10 text-ink/50" : "bg-white"}`}>
+            <div className="mb-1 flex items-center gap-2 font-pixel text-[9px] text-ink/60">
+              OVERALL {c.overall}/5
+              {c.hidden && <span className="text-signal">· HIDDEN FROM TRAINER</span>}
+              {portal === "admin" && (
+                <form action={setCommentHidden} className="ml-auto">
+                  <input type="hidden" name="id" value={c.id} />
+                  <input type="hidden" name="hidden" value={String(!c.hidden)} />
+                  <SubmitButton className="btn btn-ghost !px-2 !py-1 !text-[8px] !shadow-none" pendingText="…">
+                    {c.hidden ? "UNHIDE" : "HIDE"}
+                  </SubmitButton>
+                </form>
+              )}
+            </div>
+            {c.liked && <p className="break-words"><span className="font-semibold text-acm-dark">+ </span>{c.liked}</p>}
+            {c.improve && <p className="break-words"><span className="font-semibold text-signal">△ </span>{c.improve}</p>}
           </div>
         ))}
       </Window>
@@ -134,7 +149,21 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
         <form action={deleteLecture} className="text-right">
           <input type="hidden" name="portal" value={portal} />
           <input type="hidden" name="id" value={lecture.id} />
-          <button className="btn btn-danger">✕ DELETE LECTURE</button>
+          <ConfirmSubmit
+            label="✕ DELETE LECTURE"
+            title="DELETE_LECTURE.EXE"
+            message={
+              <>
+                Delete <strong>{lecture.title}</strong>
+                {stats.reviews > 0 ? (
+                  <> and its <strong className="text-signal">{stats.reviews} review(s)</strong>? This can&apos;t be undone.</>
+                ) : (
+                  <>? It has no reviews yet.</>
+                )}
+              </>
+            }
+            confirmLabel="DELETE FOREVER"
+          />
         </form>
       ) : (
         <p className="text-right font-term text-lg text-ink/60">&gt; lectures with reviews can only be deleted by the committee.</p>
