@@ -10,7 +10,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-export const levelEnum = pgEnum("level", ["beginner", "intermediate", "advanced"]);
+export const levelEnum = pgEnum("level", ["level_0", "level_1", "level_2"]);
 export const difficultyEnum = pgEnum("difficulty", ["too_easy", "just_right", "too_hard"]);
 
 export const trainers = pgTable("trainers", {
@@ -41,7 +41,7 @@ export const lectures = pgTable(
       .notNull()
       .references(() => trainers.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
-    level: levelEnum("level").notNull().default("beginner"),
+    level: levelEnum("level").notNull().default("level_0"),
     heldOn: timestamp("held_on", { withTimezone: true }).notNull().defaultNow(),
     // Short code shown at the end of the lecture (and as a QR). Only people
     // in the room get it, which keeps random visitors out of the stats.

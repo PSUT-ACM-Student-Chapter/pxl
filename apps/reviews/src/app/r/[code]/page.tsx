@@ -4,7 +4,7 @@ import { db, lectures, trainers } from "@/db";
 import { AlreadyReviewed } from "@/components/AlreadyReviewed";
 import { Pxl } from "@/components/Pxl";
 import { hasReviewed } from "@/lib/anon";
-import { acceptingReviews } from "@/lib/criteria";
+import { acceptingReviews, LEVEL_LABELS } from "@/lib/criteria";
 import { hasPass } from "@/lib/live-code";
 import { JoinForm } from "@/app/JoinForm";
 import { Window } from "@/components/Window";
@@ -57,7 +57,7 @@ export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
           <p className="font-term text-xl text-acm-dark">&gt; now reviewing</p>
           <h1 className="font-pixel text-sm leading-relaxed text-navy sm:text-base">{lecture.title}</h1>
           <p className="text-sm">
-            with <strong>{trainer}</strong> · <span className="uppercase">{lecture.level}</span> ·{" "}
+            with <strong>{trainer}</strong> · <span className="uppercase">{LEVEL_LABELS[lecture.level]}</span> ·{" "}
             {lecture.heldOn.toLocaleDateString("en-GB", { dateStyle: "medium" })}
           </p>
         </div>

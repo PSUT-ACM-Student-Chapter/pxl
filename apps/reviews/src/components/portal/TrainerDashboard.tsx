@@ -4,7 +4,7 @@ import { createLecture } from "@/app/lecture-actions";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
-import { acceptingReviews, CRITERIA, DEFAULT_REVIEW_WINDOW_HOURS, LEVELS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
+import { acceptingReviews, CRITERIA, DEFAULT_REVIEW_WINDOW_HOURS, LEVEL_LABELS, LEVELS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
 import { fmt, lectureStats, overAttendance, responseRate } from "@/lib/stats";
 
 /** A trainer's stats, lecture history and "new lecture" form — shown to admins and to the trainer. */
@@ -67,7 +67,7 @@ export async function TrainerDashboard({
                   <Link href={`${base}/lectures/${l.id}`} className="font-semibold text-acm-dark hover:underline">
                     {l.title}
                   </Link>
-                  <span className="ml-2 text-xs uppercase text-ink/60">{l.level}</span>
+                  <span className="ml-2 text-xs uppercase text-ink/60">{LEVEL_LABELS[l.level]}</span>
                 </td>
                 <td className="p-3 text-center">{l.reviews}</td>
                 <td className={`p-3 text-center ${overAttendance(l) ? "font-bold text-signal" : ""}`}>
@@ -104,7 +104,7 @@ export async function TrainerDashboard({
                 <label className="label block" htmlFor="level">Level</label>
                 <select id="level" name="level" className="field">
                   {LEVELS.map((l) => (
-                    <option key={l} value={l}>{l}</option>
+                    <option key={l} value={l}>{LEVEL_LABELS[l]}</option>
                   ))}
                 </select>
               </div>

@@ -14,7 +14,14 @@ export const DIFFICULTY = [
   { key: "too_hard", label: "Too hard" },
 ] as const;
 
-export const LEVELS = ["beginner", "intermediate", "advanced"] as const;
+export const LEVELS = ["level_0", "level_1", "level_2"] as const;
+export type Level = (typeof LEVELS)[number];
+
+export const LEVEL_LABELS: Record<Level, string> = {
+  level_0: "Level 0",
+  level_1: "Level 1",
+  level_2: "Level 2",
+};
 
 // Lectures with fewer reviews than this are not exported to Drive, so a trainer
 // cannot guess who wrote a review in a near-empty room.

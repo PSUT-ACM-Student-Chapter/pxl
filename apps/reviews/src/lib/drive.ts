@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { and, eq, isNotNull, ne, or, isNull, sql } from "drizzle-orm";
 import { google } from "googleapis";
 import { db, lectures, reviews, trainers, type Lecture, type Trainer } from "@/db";
-import { CRITERIA, DIFFICULTY, MIN_REVIEWS_FOR_EXPORT } from "./criteria";
+import { CRITERIA, DIFFICULTY, LEVEL_LABELS, MIN_REVIEWS_FOR_EXPORT } from "./criteria";
 
 const FOLDER = "application/vnd.google-apps.folder";
 const SHEET = "application/vnd.google-apps.spreadsheet";
@@ -97,7 +97,7 @@ function lectureSheet(lecture: Lecture, rows: (typeof reviews.$inferSelect)[]) {
   // Shuffle so row order doesn't reveal submission order.
   const shuffled = [...rows].sort(() => Math.random() - 0.5);
   return csv([
-    [`${lecture.title} (${lecture.level})`, lecture.heldOn.toISOString().slice(0, 10)],
+    [`${lecture.title} (${LEVEL_LABELS[lecture.level]})`, lecture.heldOn.toISOString().slice(0, 10)],
     [],
     [...CRITERIA.map((c) => c.label), "Difficulty", "What went well", "What to improve"],
     ...shuffled.map((r) => [
@@ -129,7 +129,7 @@ async function syncTrainerSummary(d: Drive, trainer: Trainer, folderId: string) 
     ...rows.map((r) => [
       r.heldOn.toISOString().slice(0, 10),
       r.title,
-      r.level,
+      LEVEL_LABELS[r.level],
       r.n,
       ...CRITERIA.map((c) => (r as Record<string, unknown>)[c.key] as string),
     ]),
