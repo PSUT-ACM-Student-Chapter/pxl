@@ -1,0 +1,72 @@
+import "server-only";
+import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import { db, lectures, reviews, trainers } from "@/db";
+import { CRITERIA, type CriterionKey } from "./criteria";
+
+export type Averages = Record<CriterionKey, number | null>;
+
+const avgColumns = Object.fromEntries(
+  CRITERIA.map((c) => [c.key, sql<string | null>`round(avg(${reviews[c.key]}), 2)`]),
+) as Record<CriterionKey, ReturnType<typeof sql<string | null>>>;
+
+function toAverages(row: Record<string, unknown>): Averages {
+  return Object.fromEntries(
+    CRITERIA.map((c) => [c.key, row[c.key] == null ? null : Number(row[c.key])]),
+  ) as Averages;
+}
+
+export async function trainerOverview() {
+  const rows = await db
+    .select({
+      id: trainers.id,
+      name: trainers.name,
+      active: trainers.active,
+      driveFolderId: trainers.driveFolderId,
+      lectures: sql<number>`count(distinct ${lectures.id})`.mapWith(Number),
+      reviews: count(reviews.id),
+      ...avgColumns,
+    })
+    .from(trainers)
+    .leftJoin(lectures, eq(lectures.trainerId, trainers.id))
+    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .groupBy(trainers.id)
+    .orderBy(asc(trainers.name));
+  return rows.map((r) => ({ ...r, averages: toAverages(r) }));
+}
+
+export async function lectureStats(trainerId: string) {
+  const rows = await db
+    .select({
+      id: lectures.id,
+      title: lectures.title,
+      level: lectures.level,
+      heldOn: lectures.heldOn,
+      code: lectures.code,
+      isOpen: lectures.isOpen,
+      driveSyncedAt: lectures.driveSyncedAt,
+      reviews: count(reviews.id),
+      tooEasy: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_easy')`.mapWith(Number),
+      justRight: sql<number>`count(*) filter (where ${reviews.difficulty} = 'just_right')`.mapWith(Number),
+      tooHard: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_hard')`.mapWith(Number),
+      ...avgColumns,
+    })
+    .from(lectures)
+    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .where(eq(lectures.trainerId, trainerId))
+    .groupBy(lectures.id)
+    .orderBy(desc(lectures.heldOn));
+  return rows.map((r) => ({ ...r, averages: toAverages(r) }));
+}
+
+export async function lectureComments(lectureId: string) {
+  return db
+    .select({ liked: reviews.liked, improve: reviews.improve, overall: reviews.overall })
+    .from(reviews)
+    .where(and(eq(reviews.lectureId, lectureId), sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`))
+    // Random order so comment position can't be matched to submission order.
+    .orderBy(sql`random()`);
+}
+
+export function fmt(n: number | null | undefined) {
+  return n == null ? "—" : n.toFixed(2);
+}
