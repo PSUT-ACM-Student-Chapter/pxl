@@ -21,12 +21,13 @@ export default async function Dashboard() {
       )}
       {flagged.length > 0 && (
         <div role="alert" className="border-[3px] border-ink bg-signal p-3 text-white shadow-pixel">
-          <p className="font-pixel text-[10px]">⚠ MORE REVIEWS THAN ATTENDEES:</p>
+          <p className="font-pixel text-[10px]">⚠ CHECK THESE ATTENDANCE COUNTS:</p>
           <ul className="mt-2 space-y-1 text-sm">
             {flagged.map((l) => (
               <li key={l.id}>
                 <Link href={`/admin/lectures/${l.id}`} className="underline">{l.title}</Link> ({l.trainer}) —{" "}
                 {l.reviews} reviews / {l.attendance} attendees
+                {l.blocked > 0 && <> · {l.blocked} turned away (lecture full)</>}
               </li>
             ))}
           </ul>

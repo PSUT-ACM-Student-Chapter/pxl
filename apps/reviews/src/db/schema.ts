@@ -50,6 +50,9 @@ export const lectures = pgTable(
     closesAt: timestamp("closes_at", { withTimezone: true }),
     // Head count entered by the committee; used to flag ballot-stuffing.
     attendance: integer("attendance"),
+    // Reviews turned away because the lecture already had as many reviews as
+    // attendees. A high number exposes an attendance count set too low.
+    blockedReviews: integer("blocked_reviews").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("lectures_code_idx").on(t.code), index("lectures_trainer_idx").on(t.trainerId)],

@@ -51,7 +51,7 @@ re-checks that the caller is the admin or the trainer who owns the lecture.
 | --- | --- |
 | **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 30 s (the previous code is still accepted, so each lasts up to ~1 minute). Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
 | **Auto-close** | Reviews close automatically **30 minutes** after a lecture is created, so create it at the end of the session. Trainers and admins can close early, or reopen for another 30 minutes. |
-| **Attendance check** | Admins enter the head count. The response rate is shown, and lectures with more reviews than attendees are flagged in red. |
+| **Review cap = attendance** | Once a lecture has as many reviews as the head count entered, further reviews are refused (checked atomically, so simultaneous submits can't overshoot). Attendance can't be set below the reviews already received. Every turned-away review is counted and shown to admins, so an attendance count set too low (to block reviews) stands out. No head count = no cap. |
 | **Rate limiting** | Caps per network on reviews, wrong codes and failed admin logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |
 | **One review per browser** | A signed anonymous cookie blocks repeat reviews; the page and a pop-up tell the student. |
 

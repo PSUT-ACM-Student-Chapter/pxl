@@ -1,6 +1,6 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { count, eq, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
@@ -69,24 +69,53 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
 
+  // Hard cap: never more reviews than students in the room. The lecture row is
+  // locked for the check, so two simultaneous submits can't both take the last
+  // seat. Turned-away reviews are counted so admins can spot a fake-low count.
+  let outcome: "ok" | "full";
   try {
-    await db.insert(reviews).values({
-      lectureId: lecture.id,
-      clarity: input.clarity,
-      pace: input.pace,
-      interactivity: input.interactivity,
-      overall: input.overall,
-      difficulty: input.difficulty,
-      liked: input.liked,
-      improve: input.improve,
-      commentStatus: held ? "held" : "visible",
-      commentFlag: held ? "filter" : null,
-      submissionKey: submissionKey(anonId, lecture.id),
-      createdOn: today,
+    outcome = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({ attendance: lectures.attendance })
+        .from(lectures)
+        .where(eq(lectures.id, lecture.id))
+        .for("update");
+      if (row?.attendance != null) {
+        const [{ n }] = await tx.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+        if (n >= row.attendance) {
+          await tx
+            .update(lectures)
+            .set({ blockedReviews: sql`${lectures.blockedReviews} + 1` })
+            .where(eq(lectures.id, lecture.id));
+          return "full";
+        }
+      }
+      await tx.insert(reviews).values({
+        lectureId: lecture.id,
+        clarity: input.clarity,
+        pace: input.pace,
+        interactivity: input.interactivity,
+        overall: input.overall,
+        difficulty: input.difficulty,
+        liked: input.liked,
+        improve: input.improve,
+        commentStatus: held ? "held" : "visible",
+        commentFlag: held ? "filter" : null,
+        submissionKey: submissionKey(anonId, lecture.id),
+        createdOn: today,
+      });
+      return "ok";
     });
   } catch {
     // Unique index race: two tabs submitting at once.
     return DUPLICATE;
+  }
+
+  if (outcome === "full") {
+    return {
+      error:
+        "This lecture already has as many reviews as there were students present, so no more can be added. If you attended and couldn't review, tell the committee.",
+    };
   }
 
   redirect("/thanks");

@@ -74,13 +74,24 @@ export async function setLectureOpen(formData: FormData) {
   revalidatePath(`${portalBase(portal)}/lectures/${lecture.id}`);
 }
 
-export async function setAttendance(formData: FormData) {
+export type AttendanceState = { error?: string };
+
+export async function setAttendance(_prev: AttendanceState, formData: FormData): Promise<AttendanceState> {
   const portal = parsePortal(formData.get("portal"));
   const lecture = await requireLectureScope(portal, String(formData.get("id")));
   const raw = String(formData.get("attendance") ?? "").trim();
-  const attendance = raw === "" ? null : z.coerce.number().int().min(0).max(2000).parse(raw);
+  const parsed = raw === "" ? null : z.coerce.number().int().min(1).max(2000).safeParse(raw);
+  if (parsed && !parsed.success) return { error: "Enter a number between 1 and 2000, or leave it empty." };
+  const attendance = parsed ? parsed.data : null;
+  // The count is also the review cap, so it can't be set below the reviews
+  // already received (that would only be useful for blocking honest reviews).
+  if (attendance != null) {
+    const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+    if (attendance < n) return { error: `This lecture already has ${n} reviews, so attendance can't be lower than ${n}.` };
+  }
   await db.update(lectures).set({ attendance }).where(eq(lectures.id, lecture.id));
   revalidatePath(`${portalBase(portal)}/lectures/${lecture.id}`);
+  return {};
 }
 
 export type LiveCode = { code: string; secondsLeft: number; url: string; qr: string };

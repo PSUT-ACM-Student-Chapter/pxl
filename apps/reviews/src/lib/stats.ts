@@ -33,16 +33,27 @@ export async function trainerOverview() {
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
 }
 
-/** Lectures with more reviews than attendees, for the dashboard warning. */
+/**
+ * Lectures with suspicious attendance, for the dashboard warning: more
+ * reviews than attendees (from before the cap existed), or reviews turned
+ * away by the cap (attendance possibly set too low).
+ */
 export async function flaggedLectures() {
   return db
-    .select({ id: lectures.id, title: lectures.title, trainer: trainers.name, reviews: count(reviews.id), attendance: lectures.attendance })
+    .select({
+      id: lectures.id,
+      title: lectures.title,
+      trainer: trainers.name,
+      reviews: count(reviews.id),
+      attendance: lectures.attendance,
+      blocked: lectures.blockedReviews,
+    })
     .from(lectures)
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
     .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
     .where(sql`${lectures.attendance} is not null`)
     .groupBy(lectures.id, trainers.name)
-    .having(sql`count(${reviews.id}) > ${lectures.attendance}`);
+    .having(sql`count(${reviews.id}) > ${lectures.attendance} or ${lectures.blockedReviews} > 0`);
 }
 
 export async function lectureStats(trainerId: string) {

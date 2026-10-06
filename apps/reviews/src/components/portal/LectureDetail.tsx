@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, trainers, type Lecture } from "@/db";
-import { deleteLecture, setAttendance, setLectureOpen } from "@/app/lecture-actions";
+import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -10,6 +10,7 @@ import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ROTATE_SECONDS } from "@/lib/live-code";
 import { fmt, heldCommentCount, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
+import { AttendanceForm } from "./AttendanceForm";
 import { CommentCard } from "./CommentCard";
 import { LiveCode } from "./LiveCode";
 
@@ -108,18 +109,19 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
         </Window>
 
         <Window title="ATTENDANCE.LOG" bodyClassName="space-y-3 p-5">
-          <form action={setAttendance} className="flex items-end gap-3">
-            <input type="hidden" name="portal" value={portal} />
-            <input type="hidden" name="id" value={lecture.id} />
-            <div className="flex-1 space-y-2">
-              <label htmlFor="attendance" className="label block">Students in the room</label>
-              <input id="attendance" name="attendance" type="number" min={0} max={2000} defaultValue={lecture.attendance ?? ""} className="field" />
-            </div>
-            <SubmitButton className="btn btn-ghost">SAVE</SubmitButton>
-          </form>
+          <AttendanceForm portal={portal} lectureId={lecture.id} attendance={lecture.attendance} reviews={stats.reviews} />
           <p className="font-term text-xl">
             &gt; response rate: <span className={suspicious ? "text-signal" : ""}>{responseRate(stats)}</span>
+            {lecture.attendance != null && stats.reviews >= lecture.attendance && (
+              <span className="ml-2 text-acm-dark">· FULL</span>
+            )}
           </p>
+          {lecture.blockedReviews > 0 && (
+            <p className="border-2 border-signal bg-signal/5 p-2 text-sm">
+              <strong className="text-signal">{lecture.blockedReviews} review(s) were turned away</strong> because the
+              lecture was full. If more students attended than {lecture.attendance}, the count was too low.
+            </p>
+          )}
         </Window>
       </div>
 

@@ -71,6 +71,13 @@
       "when": 1791311145461,
       "tag": "0009_drop_comment_hidden",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1791316178404,
+      "tag": "0010_review_cap",
+      "breakpoints": true
     }
   ]
 }
