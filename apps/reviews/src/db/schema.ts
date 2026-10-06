@@ -12,6 +12,10 @@ import {
 
 export const levelEnum = pgEnum("level", ["level_0", "level_1", "level_2"]);
 export const difficultyEnum = pgEnum("difficulty", ["too_easy", "just_right", "too_hard"]);
+// visible: trainer sees it · held: waiting for an admin (auto-flagged or
+// reported) · hidden: an admin decided to keep it from the trainer.
+export const commentStatusEnum = pgEnum("comment_status", ["visible", "held", "hidden"]);
+export const commentFlagEnum = pgEnum("comment_flag", ["filter", "report"]);
 
 export const trainers = pgTable("trainers", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -65,9 +69,9 @@ export const reviews = pgTable(
     difficulty: difficultyEnum("difficulty").notNull(),
     liked: text("liked"),
     improve: text("improve"),
-    // Set by an admin to hide an abusive or identifying comment from the
-    // trainer. The ratings still count.
-    commentHidden: boolean("comment_hidden").notNull().default(false),
+    commentStatus: commentStatusEnum("comment_status").notNull().default("visible"),
+    // Why it was held, so admins know whether the filter or the trainer raised it.
+    commentFlag: commentFlagEnum("comment_flag"),
     // HMAC(secret, anonymous-device-id + lecture-id). Lets us reject a second
     // review from the same browser without ever storing who the reviewer is.
     submissionKey: text("submission_key").notNull(),

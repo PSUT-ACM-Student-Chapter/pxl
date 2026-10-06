@@ -7,6 +7,7 @@ import { db, lectures, reviews } from "@/db";
 import { getOrCreateAnonId, hasReviewed, submissionKey } from "@/lib/anon";
 import { acceptingReviews } from "@/lib/criteria";
 import { grantPass, hasPass, lectureForLiveCode, normalizeCode } from "@/lib/live-code";
+import { isOffensive } from "@/lib/moderation";
 import { hit, isLimited } from "@/lib/rate-limit";
 
 export type JoinState = { error?: string };
@@ -61,6 +62,10 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
   const anonId = await getOrCreateAnonId();
   if (await hasReviewed(lecture.id, anonId)) return DUPLICATE;
 
+  // Offensive comments are held for an admin instead of reaching the trainer.
+  // The student isn't told, and their ratings still count.
+  const held = isOffensive(input.liked, input.improve);
+
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
 
@@ -74,6 +79,8 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
       difficulty: input.difficulty,
       liked: input.liked,
       improve: input.improve,
+      commentStatus: held ? "held" : "visible",
+      commentFlag: held ? "filter" : null,
       submissionKey: submissionKey(anonId, lecture.id),
       createdOn: today,
     });

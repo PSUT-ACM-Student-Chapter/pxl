@@ -70,20 +70,60 @@ export async function lectureStats(trainerId: string) {
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
 }
 
-/** Admins see hidden comments (to unhide them); trainers never do. */
+const hasComment = sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`;
+
+/** Admins see every comment with its status; trainers only see visible ones. */
 export async function lectureComments(lectureId: string, { includeHidden }: { includeHidden: boolean }) {
   return db
-    .select({ id: reviews.id, liked: reviews.liked, improve: reviews.improve, overall: reviews.overall, hidden: reviews.commentHidden })
+    .select({
+      id: reviews.id,
+      liked: reviews.liked,
+      improve: reviews.improve,
+      overall: reviews.overall,
+      status: reviews.commentStatus,
+      flag: reviews.commentFlag,
+    })
     .from(reviews)
     .where(
-      and(
-        eq(reviews.lectureId, lectureId),
-        sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`,
-        includeHidden ? undefined : eq(reviews.commentHidden, false),
-      ),
+      and(eq(reviews.lectureId, lectureId), hasComment, includeHidden ? undefined : eq(reviews.commentStatus, "visible")),
     )
     // Random order so comment position can't be matched to submission order.
     .orderBy(sql`random()`);
+}
+
+/** Comments waiting for a trainer-facing decision, for the trainer's notice. */
+export async function heldCommentCount(lectureId: string) {
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(reviews)
+    .where(and(eq(reviews.lectureId, lectureId), hasComment, eq(reviews.commentStatus, "held")));
+  return n;
+}
+
+/** The admin moderation inbox: every held comment, oldest lecture first. */
+export async function moderationQueue() {
+  return db
+    .select({
+      id: reviews.id,
+      liked: reviews.liked,
+      improve: reviews.improve,
+      overall: reviews.overall,
+      flag: reviews.commentFlag,
+      lectureId: lectures.id,
+      lecture: lectures.title,
+      heldOn: lectures.heldOn,
+      trainer: trainers.name,
+    })
+    .from(reviews)
+    .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
+    .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
+    .where(and(hasComment, eq(reviews.commentStatus, "held")))
+    .orderBy(lectures.heldOn, sql`random()`);
+}
+
+export async function moderationCount() {
+  const [{ n }] = await db.select({ n: count() }).from(reviews).where(and(hasComment, eq(reviews.commentStatus, "held")));
+  return n;
 }
 
 /** More reviews than people in the room means someone is stuffing the ballot. */

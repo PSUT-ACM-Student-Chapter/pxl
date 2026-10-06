@@ -88,13 +88,21 @@ export async function deleteTrainer(formData: FormData) {
   redirect("/admin");
 }
 
-/** Hide an abusive or identifying comment from the trainer (and from their CSV export). */
-export async function setCommentHidden(formData: FormData) {
+/**
+ * Admin decision on a comment: "visible" shows it to the trainer (approve /
+ * unhide), "hidden" keeps it from the trainer. Ratings always count.
+ */
+export async function moderateComment(formData: FormData) {
   await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const hidden = formData.get("hidden") === "true";
-  const [row] = await db.update(reviews).set({ commentHidden: hidden }).where(eq(reviews.id, id)).returning({ lectureId: reviews.lectureId });
+  const status = z.enum(["visible", "hidden"]).parse(formData.get("status"));
+  const [row] = await db
+    .update(reviews)
+    .set({ commentStatus: status })
+    .where(eq(reviews.id, id))
+    .returning({ lectureId: reviews.lectureId });
   if (row) revalidatePath(`/admin/lectures/${row.lectureId}`);
+  revalidatePath("/admin", "layout");
 }
 
 export type InviteState = { link?: string; error?: string };

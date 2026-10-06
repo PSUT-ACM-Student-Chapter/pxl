@@ -37,6 +37,14 @@ The same button issues a new link if they forget their password. **Revoke access
 Passwords are hashed with scrypt; only an HMAC of invite tokens is stored. Every server action
 re-checks that the caller is the admin or the trainer who owns the lecture.
 
+### Offensive comments
+
+| Layer | What happens |
+| --- | --- |
+| **Auto-filter** | Comments with offensive words (English, Arabic, Franco/Arabizi; handles `f.u.c.k`, `fuuuck`, diacritics, و/ال prefixes) are **held**: the trainer never sees them. The student isn't told and their ratings still count. Word lists live in `src/lib/moderation.ts`. |
+| **Report button** | Trainers can ⚑ report any comment; it disappears from their view immediately. |
+| **Admin inbox** | `/admin/moderation`, with a red badge and a dashboard alert when anything is waiting. **Approve** shows it to the trainer; **Keep hidden** hides it for good. |
+
 ### Keeping reviews honest
 
 | Protection | How it works |
@@ -119,7 +127,7 @@ Every view has a **⇩ CSV** download (opens in Excel or Google Sheets):
 | Any lecture page → *CSV* | That lecture's reviews |
 
 Rows contain only ratings, difficulty, comments and the lecture's details, shuffled within each lecture.
-Comments hidden by an admin show as "(hidden by admin)" in a trainer's export. Cells that start with
+Comments that are held or hidden show as "(under committee review)" / "(hidden by admin)" in a trainer's export. Cells that start with
 `=`, `+`, `-` or `@` are escaped so a comment can never run as a spreadsheet formula.
 
 ## Project layout

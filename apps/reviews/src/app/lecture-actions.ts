@@ -3,9 +3,9 @@
 // Lecture management shared by the admin panel and the trainer portal.
 // Every action re-checks access: Server Actions are reachable by direct POST.
 
-import { count, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import QRCode from "qrcode";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
@@ -104,4 +104,20 @@ export async function deleteLecture(formData: FormData) {
   }
   await db.delete(lectures).where(eq(lectures.id, lecture.id));
   redirect(portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer");
+}
+
+/**
+ * A trainer flags an offensive comment on their own lecture: it disappears
+ * from their view immediately and goes to the admin moderation inbox.
+ */
+export async function reportComment(formData: FormData) {
+  const id = z.uuid().parse(formData.get("id"));
+  const [review] = await db.select({ lectureId: reviews.lectureId }).from(reviews).where(eq(reviews.id, id));
+  if (!review) notFound();
+  const lecture = await requireLectureScope("trainer", review.lectureId);
+  await db
+    .update(reviews)
+    .set({ commentStatus: "held", commentFlag: "report" })
+    .where(and(eq(reviews.id, id), eq(reviews.commentStatus, "visible")));
+  revalidatePath(`/trainer/lectures/${lecture.id}`);
 }

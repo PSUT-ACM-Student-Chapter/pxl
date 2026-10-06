@@ -2,7 +2,6 @@ import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, trainers, type Lecture } from "@/db";
 import { deleteLecture, setAttendance, setLectureOpen } from "@/app/lecture-actions";
-import { setCommentHidden } from "@/app/admin/actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -10,7 +9,8 @@ import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ROTATE_SECONDS } from "@/lib/live-code";
-import { fmt, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
+import { fmt, heldCommentCount, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
+import { CommentCard } from "./CommentCard";
 import { LiveCode } from "./LiveCode";
 
 const when = (d: Date) => d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Amman" });
@@ -21,6 +21,8 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
   const [trainer] = await db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId));
   const stats = (await lectureStats(lecture.trainerId)).find((l) => l.id === lecture.id)!;
   const comments = await lectureComments(lecture.id, { includeHidden: portal === "admin" });
+  // Admins see held comments in the list itself; trainers just get a count.
+  const heldCount = portal === "trainer" ? await heldCommentCount(lecture.id) : 0;
   const open = acceptingReviews(lecture);
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;
@@ -122,25 +124,14 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
       </div>
 
       <Window title="COMMENTS.TXT" bodyClassName="paper-lines space-y-3 p-5">
-        {comments.length === 0 && <p className="font-term text-xl">&gt; no written comments yet.</p>}
+        {comments.length === 0 && heldCount === 0 && <p className="font-term text-xl">&gt; no written comments yet.</p>}
+        {heldCount > 0 && (
+          <p className="font-term text-lg text-ink/70">
+            &gt; {heldCount} comment(s) are with the committee for review and hidden for now.
+          </p>
+        )}
         {comments.map((c) => (
-          <div key={c.id} className={`border-2 border-ink p-3 text-sm shadow-pixel-sm ${c.hidden ? "bg-ink/10 text-ink/50" : "bg-white"}`}>
-            <div className="mb-1 flex items-center gap-2 font-pixel text-[9px] text-ink/60">
-              OVERALL {c.overall}/5
-              {c.hidden && <span className="text-signal">· HIDDEN FROM TRAINER</span>}
-              {portal === "admin" && (
-                <form action={setCommentHidden} className="ml-auto">
-                  <input type="hidden" name="id" value={c.id} />
-                  <input type="hidden" name="hidden" value={String(!c.hidden)} />
-                  <SubmitButton className="btn btn-ghost !px-2 !py-1 !text-[8px] !shadow-none" pendingText="…">
-                    {c.hidden ? "UNHIDE" : "HIDE"}
-                  </SubmitButton>
-                </form>
-              )}
-            </div>
-            {c.liked && <p className="break-words"><span className="font-semibold text-acm-dark">+ </span>{c.liked}</p>}
-            {c.improve && <p className="break-words"><span className="font-semibold text-signal">△ </span>{c.improve}</p>}
-          </div>
+          <CommentCard key={c.id} c={c} portal={portal} />
         ))}
       </Window>
 

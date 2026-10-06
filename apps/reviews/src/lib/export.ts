@@ -26,7 +26,7 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
       difficulty: reviews.difficulty,
       liked: reviews.liked,
       improve: reviews.improve,
-      hidden: reviews.commentHidden,
+      status: reviews.commentStatus,
     })
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
@@ -39,9 +39,10 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
     )
     .orderBy(desc(lectures.heldOn), lectures.id, sql`random()`);
 
-  const comment = (text: string | null, hidden: boolean) => {
-    if (!hidden) return text;
-    return opts.includeHidden ? `[hidden from trainer] ${text ?? ""}` : "(hidden by admin)";
+  const comment = (text: string | null, status: "visible" | "held" | "hidden") => {
+    if (status === "visible" || !text) return text;
+    if (opts.includeHidden) return `[${status === "held" ? "awaiting review" : "hidden from trainer"}] ${text}`;
+    return status === "held" ? "(under committee review)" : "(hidden by admin)";
   };
 
   return toCsv([
@@ -64,8 +65,8 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
       r.attendance,
       ...CRITERIA.map((c) => r[c.key]),
       DIFFICULTY_LABEL[r.difficulty],
-      comment(r.liked, r.hidden),
-      comment(r.improve, r.hidden),
+      comment(r.liked, r.status),
+      comment(r.improve, r.status),
     ]),
   ]);
 }

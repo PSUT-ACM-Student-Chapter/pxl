@@ -1,16 +1,24 @@
 import Link from "next/link";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
-import { flaggedLectures, fmt, trainerOverview } from "@/lib/stats";
+import { flaggedLectures, fmt, moderationCount, trainerOverview } from "@/lib/stats";
 import { NewTrainerForm } from "./NewTrainerForm";
 
 export default async function Dashboard() {
-  const [rows, flagged] = await Promise.all([trainerOverview(), flaggedLectures()]);
+  const [rows, flagged, pending] = await Promise.all([trainerOverview(), flaggedLectures(), moderationCount()]);
   const totalReviews = rows.reduce((s, r) => s + r.reviews, 0);
   const totalLectures = rows.reduce((s, r) => s + r.lectures, 0);
 
   return (
     <div className="space-y-6">
+      {pending > 0 && (
+        <Link
+          href="/admin/moderation"
+          className="block border-[3px] border-ink bg-signal p-3 font-pixel text-[10px] leading-relaxed text-white shadow-pixel hover:brightness-110"
+        >
+          ⚑ {pending} COMMENT{pending > 1 ? "S" : ""} NEED{pending > 1 ? "" : "S"} REVIEW — HIDDEN FROM TRAINERS UNTIL YOU DECIDE ▶
+        </Link>
+      )}
       {flagged.length > 0 && (
         <div role="alert" className="border-[3px] border-ink bg-signal p-3 text-white shadow-pixel">
           <p className="font-pixel text-[10px]">⚠ MORE REVIEWS THAN ATTENDEES:</p>

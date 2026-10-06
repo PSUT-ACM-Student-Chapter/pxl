@@ -34,6 +34,10 @@ export default function PrivacyPage() {
             after 10–15 minutes.
           </li>
           <li>Trainers see averages and comments, never who wrote them. Don&apos;t put your name in a comment.</li>
+          <li>
+            Comments with offensive language are held for the committee to review before a trainer can see them.
+            Ratings always count.
+          </li>
         </ul>
 
         <h2 className="label">Trainers &amp; committee</h2>
