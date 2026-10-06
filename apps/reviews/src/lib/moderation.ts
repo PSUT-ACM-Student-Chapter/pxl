@@ -19,7 +19,9 @@ import {
   AR_SWAPS,
   EN_ANIMAL_CUES,
   EN_ANIMALS,
+  EN_CONTEXT_NOUNS,
   SPELLED_ONLY,
+  THREAT_PATTERNS,
   AR_PHRASES,
   AR_STEMS,
   EN_EXACT,
@@ -47,7 +49,7 @@ const CONFUSABLES: Record<string, string> = {
 // Scholarly / chat transliteration of Arabic, applied before accents are
 // stripped: "ġabi" → "ghabi", "ḥmār" → "hmar", "ʿars" → "ars".
 const TRANSLIT: Record<string, string> = {
-  ġ: "gh", Ġ: "gh", ḥ: "h", Ḥ: "h", ḫ: "kh", ẖ: "kh", ṣ: "s", ṭ: "t", ḍ: "d", ẓ: "z", š: "sh", Š: "sh", ǧ: "j", ž: "zh",
+  ġ: "gh", Ġ: "gh", ḥ: "7", Ḥ: "7", ḫ: "kh", ẖ: "kh", ṣ: "s", ṭ: "t", ḍ: "d", ẓ: "z", š: "sh", Š: "sh", ǧ: "j", ž: "zh",
   ʿ: "", ʾ: "", "ʼ": "", "ʻ": "",
 };
 
@@ -170,11 +172,40 @@ const AR_SWAPPED = (() => {
   return out;
 })();
 
+const THREATS = THREAT_PATTERNS.map((p) => new RegExp(p, "u"));
+
+// Mixed-script words ("ghabي", "bطلعلك"): read Arabic letters as Franco and
+// Latin letters as Arabic, then check both readings.
+const AR_TO_FRANCO: Record<string, string> = {
+  ا: "a", ب: "b", ت: "t", ث: "th", ج: "j", ح: "7", خ: "5", د: "d", ذ: "th", ر: "r", ز: "z", س: "s", ش: "sh",
+  ص: "s", ض: "d", ط: "6", ظ: "z", ع: "3", غ: "gh", ف: "f", ق: "q", ك: "k", ل: "l", م: "m", ن: "n", ه: "h",
+  و: "o", ي: "i", ء: "2",
+};
+const FRANCO_TO_AR: [RegExp, string][] = [
+  [/sh|ch/g, "ش"], [/kh|5/g, "خ"], [/gh|8/g, "غ"], [/th/g, "ث"], [/7/g, "ح"], [/3/g, "ع"], [/2/g, "ء"],
+  [/6/g, "ط"], [/9|q/g, "ق"], [/b|p/g, "ب"], [/t/g, "ت"], [/j|g/g, "ج"], [/d/g, "د"], [/r/g, "ر"], [/z/g, "ز"],
+  [/s|c/g, "س"], [/f|v/g, "ف"], [/k/g, "ك"], [/l/g, "ل"], [/m/g, "م"], [/n/g, "ن"], [/h/g, "ه"], [/w/g, "و"],
+  [/y/g, "ي"],
+];
+function toFranco(text: string) {
+  return text.replace(/\p{Script=Arabic}/gu, (c) => AR_TO_FRANCO[c] ?? "");
+}
+const FRANCO_WORDS: Record<string, string> = {
+  allah: "الله", ya: "يا", enta: "انت", inta: "انت", enti: "انتي", ibn: "ابن", ebn: "ابن", la: "لا", el: "ال",
+  w: "و", ro7: "روح", roh: "روح",
+};
+function toArabic(text: string, vowels: boolean) {
+  let out = text.toLowerCase().replace(/[a-z0-9]+/g, (w) => FRANCO_WORDS[w] ?? w);
+  for (const [re, ar] of FRANCO_TO_AR) out = out.replace(re, ar);
+  return vowels ? out.replace(/aa|a/g, "ا").replace(/ee|ii|i|e/g, "ي").replace(/oo|uu|ou|o|u/g, "و") : out.replace(/[aeiou]/g, "");
+}
+
 const ANIMAL_INSULT = new RegExp(
-  `(?:^| )(?:${EN_ANIMAL_CUES.join("|")}) (?:${EN_ANIMALS.join("|")})s?(?: |$)|(?:^| )(?:${EN_ANIMALS.join("|")}) of a(?: |$)`,
+  `(?:^| )(?:${EN_ANIMAL_CUES.join("|")}) (?:${[...EN_ANIMALS, ...EN_CONTEXT_NOUNS].join("|")})s?(?: |$)` +
+    `|(?:^| )(?:${EN_ANIMALS.join("|")}) of a(?: |$)|^(?:${EN_CONTEXT_NOUNS.join("|")}) `,
   "u",
 );
-const ALL_EXACT = [...EN, ...AR, ...FR].filter((w) => w.length >= 4);
+const ALL_EXACT = [...EN, ...AR, ...FR, ...set(SPELLED_ONLY)].filter((w) => w.length >= 4);
 // "dduummbbaassss" squeezes to "dumbas": keep squeezed dictionary forms too,
 // but only long ones so "ass" → "as" can't match the word "as".
 const SQUEEZED = new Set([...EN, ...FR].map((w) => squeezes(w)[1]).filter((w) => w.length >= 5));
@@ -205,8 +236,9 @@ function wordHits(word: string, useEnglishDataset = true): boolean {
   if (!word || ALLOWED.has(word)) return false;
 
   if (isArabic(word)) {
-    const arabic = word.replace(/[2356789]/g, (d) => DIGIT_TO_ARABIC[d] ?? d).replace(/[^\p{Script=Arabic}]/gu, "");
-    for (const w of squeezes(arabic)) {
+    const toAr = (q: boolean) =>
+      word.replace(/[2356789]/g, (d) => (q && d === "2" ? "ق" : (DIGIT_TO_ARABIC[d] ?? d))).replace(/[^\p{Script=Arabic}]/gu, "");
+    for (const w of new Set([...squeezes(toAr(false)), ...squeezes(toAr(true))])) {
       const bare = w.replace(AR_PREFIX, "");
       for (const c of [w, bare, bare.replace(AR_SUFFIX, ""), w.replace(AR_SUFFIX, "")]) {
         if (AR.has(c) || AR_SWAPPED.has(c)) return true;
@@ -297,11 +329,55 @@ function joinedSpelledWords(text: string) {
 }
 
 /** True if any comment contains offensive language. */
-export function isOffensive(...comments: (string | null | undefined)[]) {
+export function isOffensive(...comments: (string | null | undefined)[]): boolean {
   for (const raw of comments) {
     if (!raw) continue;
-    const text = normalize(raw);
-    const spaced = text.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (check(raw)) return true;
+    // Invisible characters used as word separators: "يا​خول​يا" → "يا خول يا".
+    if (/[\p{Cf}]/u.test(raw) && check(raw.replace(/\p{Cf}+/gu, " "))) return true;
+    const n = normalize(raw);
+    // Franco digits inside Arabic text, for phrases/threats: "ا2طع لسانك" → "اقطع لسانك".
+    if (/\p{Script=Arabic}/u.test(n) && /[2356789]/.test(n)) {
+      for (const q of [false, true]) {
+        const t = n.replace(/[2356789]/g, (d) => (q && d === "2" ? "ق" : (DIGIT_TO_ARABIC[d] ?? d)));
+        if (phraseHit(t)) return true;
+      }
+    }
+    if (/\p{Script=Arabic}/u.test(n) && /[a-z]/.test(n)) {
+      // Words that mix both scripts ("ghabي", "bطلعلك") get a full check in
+      // each reading. Only those words are converted, so ordinary Franco
+      // words ("zaki", "nike") aren't turned into Arabic look-alikes.
+      const isMixed = (t: string) => /\p{Script=Arabic}/u.test(t) && /[a-z0-9]/.test(t);
+      const convert = (f: (t: string) => string) => n.split(/(\s+)/).map((t) => (isMixed(t) ? f(t) : t)).join("");
+      if (check(convert(toFranco)) || check(convert((t) => toArabic(t, false))) || check(convert((t) => toArabic(t, true)))) {
+        return true;
+      }
+      // Whole-sentence readings, for phrases and threats only ("allah la yوفقك").
+      for (const t of [toFranco(n), toArabic(n, false), toArabic(n, true), toArabic(n.replace(/2/g, "q"), false)]) {
+        if (phraseHit(t)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function spacedForm(text: string) {
+  return text.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** Phrase-level checks only: threats, harm-wishes, multi-word insults. */
+function phraseHit(text: string) {
+  const spaced = spacedForm(text);
+  const spacedMin = spaced.replace(/(.)\1+/gu, "$1");
+  if (ANIMAL_INSULT.test(spaced) || THREATS.some((re) => re.test(spaced) || re.test(spacedMin))) return true;
+  return PHRASES.some((p) => ` ${spaced} `.includes(` ${p} `) || ` ${spacedMin} `.includes(` ${p.replace(/(.)\1+/gu, "$1")} `));
+}
+
+function check(raw: string): boolean {
+  {
+    // Franco apostrophe conventions: 3' / '3 = غ, 6' = ظ, 9' = ض.
+    const text = normalize(raw).replace(/3'|'3/g, "gh").replace(/6'/g, "z").replace(/9'/g, "d");
+    const spaced = spacedForm(text);
 
     // English profanity (handles its own leet/confusables/embedding).
     const joined = joinedSpelledWords(text);
@@ -312,11 +388,7 @@ export function isOffensive(...comments: (string | null | undefined)[]) {
 
     // Phrases, both "kos omak" and "kosomak".
     const squashed = spaced.replace(/ /g, "");
-    if (ANIMAL_INSULT.test(spaced)) return true;
-    const spacedMin = spaced.replace(/(.)\1+/gu, "$1");
-    if (PHRASES.some((p) => ` ${spaced} `.includes(` ${p} `) || ` ${spacedMin} `.includes(` ${p.replace(/(.)\1+/gu, "$1")} `))) {
-      return true;
-    }
+    if (phraseHit(text)) return true;
     if (PHRASES_JOINED.some((p) => p.length >= 6 && squashed.includes(p))) return true;
 
     // Masked words: split on whitespace only, so "f*ck" stays one chunk.
