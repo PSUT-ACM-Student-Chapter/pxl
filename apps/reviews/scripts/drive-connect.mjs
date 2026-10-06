@@ -3,10 +3,11 @@
 //   npm run drive:connect
 //
 // Asks for the OAuth client ID/secret (from Google Cloud Console), opens the
-// Google consent screen, creates an "ACM Trainer Reviews" folder, and writes
-// GOOGLE_* variables into .env.local. Secrets are never printed.
+// Google consent screen, creates an "ACM Trainer Reviews" folder, writes the
+// GOOGLE_* variables into .env.local, and stores them in the linked Vercel
+// project's Production environment. Secrets are never printed.
 
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline/promises";
@@ -34,6 +35,25 @@ function saveEnv(values) {
     text = re.test(text) ? text.replace(re, line) : `${text.replace(/\n?$/, "\n")}${line}\n`;
   }
   writeFileSync(ENV_FILE, text, { mode: 0o600 });
+}
+
+// Pipes each value through stdin so it never appears in the process list or output.
+function saveToVercel(values) {
+  if (!existsSync(".vercel/project.json")) {
+    console.log("! No linked Vercel project here; skipped Vercel. Add the GOOGLE_* values in the dashboard.");
+    return false;
+  }
+  for (const [key, value] of Object.entries(values)) {
+    const r = spawnSync("npx", ["vercel", "env", "add", key, "production", "--sensitive", "--force", "--non-interactive"], {
+      input: value,
+      encoding: "utf8",
+    });
+    if (r.status !== 0) {
+      console.error(`✖ Couldn't save ${key} to Vercel. Add the GOOGLE_* values in the Vercel dashboard instead.`);
+      return false;
+    }
+  }
+  return true;
 }
 
 function waitForCode(server) {
@@ -104,16 +124,19 @@ try {
   }
 
   const about = await drive.about.get({ fields: "user(emailAddress)" });
-  saveEnv({
+  const values = {
     GOOGLE_CLIENT_ID: clientId,
     GOOGLE_CLIENT_SECRET: clientSecret,
     GOOGLE_REFRESH_TOKEN: tokens.refresh_token,
     GOOGLE_DRIVE_ROOT_FOLDER_ID: folderId,
-  });
+  };
+  saveEnv(values);
 
   console.log(`✔ Connected as ${about.data.user?.emailAddress}`);
   console.log(`✔ Reviews folder: https://drive.google.com/drive/folders/${folderId}`);
-  console.log(`✔ Saved GOOGLE_* settings to ${ENV_FILE} (restart \`npm run dev\` to pick them up).\n`);
+  console.log(`✔ Saved GOOGLE_* settings to ${ENV_FILE}`);
+  console.log("… Saving them to Vercel (Production)…");
+  if (saveToVercel(values)) console.log("✔ Saved to Vercel. Redeploy so the live site picks them up.\n");
 } catch (e) {
   console.error(`✖ ${e.message}`);
   process.exitCode = 1;
