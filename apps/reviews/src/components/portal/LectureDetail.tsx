@@ -8,7 +8,7 @@ import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
-import { acceptingReviews, CRITERIA, DEFAULT_REVIEW_WINDOW_HOURS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
+import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ROTATE_SECONDS } from "@/lib/live-code";
 import { fmt, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
 import { LiveCode } from "./LiveCode";
@@ -94,17 +94,14 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
                 <SubmitButton className="btn btn-ghost">■ CLOSE NOW</SubmitButton>
               </form>
             )}
-            <form action={setLectureOpen} className="flex items-end gap-2">
-              <input type="hidden" name="portal" value={portal} />
-              <input type="hidden" name="id" value={lecture.id} />
-              <input type="hidden" name="isOpen" value="true" />
-              <select name="windowHours" defaultValue={DEFAULT_REVIEW_WINDOW_HOURS} className="field !w-auto" aria-label="Review window">
-                {REVIEW_WINDOWS_HOURS.map((h) => (
-                  <option key={h} value={h}>{h}h</option>
-                ))}
-              </select>
-              <SubmitButton>{open ? "↻ EXTEND" : "▶ REOPEN"}</SubmitButton>
-            </form>
+            {!open && (
+              <form action={setLectureOpen}>
+                <input type="hidden" name="portal" value={portal} />
+                <input type="hidden" name="id" value={lecture.id} />
+                <input type="hidden" name="isOpen" value="true" />
+                <SubmitButton>▶ REOPEN FOR {REVIEW_WINDOW_MINUTES} MIN</SubmitButton>
+              </form>
+            )}
           </div>
         </Window>
 

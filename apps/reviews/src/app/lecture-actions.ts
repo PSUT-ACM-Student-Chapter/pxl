@@ -11,11 +11,11 @@ import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
 import { parsePortal, portalBase, requireLectureScope, requireTrainerScope, type Portal } from "@/lib/access";
 import { baseUrl } from "@/lib/base-url";
-import { DEFAULT_REVIEW_WINDOW_HOURS, LEVELS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
+import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { currentLiveCode } from "@/lib/live-code";
 
-const hoursFromNow = (h: number) => new Date(Date.now() + h * 3600 * 1000);
+const reviewDeadline = () => new Date(Date.now() + REVIEW_WINDOW_MINUTES * 60 * 1000);
 
 const DAY = 864e5;
 
@@ -30,7 +30,6 @@ const LectureInput = z.object({
     .date("Pick a valid date.")
     // Catches typos like 2062 or 1926 in the date picker.
     .refine((d) => Math.abs(new Date(`${d}T12:00:00Z`).getTime() - Date.now()) < 366 * DAY, "The date must be within a year of today."),
-  windowHours: z.coerce.number().int().refine((h) => (REVIEW_WINDOWS_HOURS as readonly number[]).includes(h), "Pick a review window."),
 });
 
 export type LectureFormState = { error?: string };
@@ -39,7 +38,7 @@ export async function createLecture(_prev: LectureFormState, formData: FormData)
   const portal = parsePortal(formData.get("portal"));
   const parsed = LectureInput.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  const { windowHours, ...input } = parsed.data;
+  const input = parsed.data;
   await requireTrainerScope(portal, input.trainerId);
 
   // Retry on the (very unlikely) code collision.
@@ -52,7 +51,7 @@ export async function createLecture(_prev: LectureFormState, formData: FormData)
           ...input,
           heldOn: new Date(`${input.heldOn}T12:00:00Z`),
           code: lectureCode(),
-          closesAt: hoursFromNow(windowHours),
+          closesAt: reviewDeadline(),
         })
         .returning({ id: lectures.id });
       id = row.id;
@@ -67,11 +66,10 @@ export async function setLectureOpen(formData: FormData) {
   const portal = parsePortal(formData.get("portal"));
   const lecture = await requireLectureScope(portal, String(formData.get("id")));
   const isOpen = formData.get("isOpen") === "true";
-  // Reopening starts a fresh review window.
-  const hours = z.coerce.number().int().min(1).max(72).catch(DEFAULT_REVIEW_WINDOW_HOURS).parse(formData.get("windowHours"));
+  // Reopening starts a fresh 30-minute window.
   await db
     .update(lectures)
-    .set(isOpen ? { isOpen, closesAt: hoursFromNow(hours) } : { isOpen })
+    .set(isOpen ? { isOpen, closesAt: reviewDeadline() } : { isOpen })
     .where(eq(lectures.id, lecture.id));
   revalidatePath(`${portalBase(portal)}/lectures/${lecture.id}`);
 }

@@ -26,7 +26,7 @@ difficulty (too easy / just right / too hard) and two optional comments.
 | Role | Logs in at | Can |
 | --- | --- | --- |
 | **Student** | nothing (live code / QR) | Submit one anonymous review per lecture |
-| **Trainer** | `/trainer/login` (email + password) | See **only their own** stats, lectures and comments; create lectures, show the live code, set attendance, close/extend reviews. Can delete a lecture only if it has no reviews. |
+| **Trainer** | `/trainer/login` (email + password) | See **only their own** stats, lectures and comments; create lectures, show the live code, set attendance, close/reopen reviews. Can delete a lecture only if it has no reviews. |
 | **Admin** (committee) | `/admin/login` (shared `ADMIN_PASSWORD`) | Everything: all trainers, any lecture, trainer accounts, comment moderation, exports |
 
 **Giving a trainer access:** Admin → trainer → *Access* panel → enter their email → **Create invite link**
@@ -42,7 +42,7 @@ re-checks that the caller is the admin or the trainer who owns the lecture.
 | Protection | How it works |
 | --- | --- |
 | **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 60 s. Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
-| **Auto-close** | Each lecture accepts reviews for a chosen window (1–24 h, default 3 h). Admins can close early, extend, or reopen. |
+| **Auto-close** | Reviews close automatically **30 minutes** after a lecture is created, so create it at the end of the session. Trainers and admins can close early, or reopen for another 30 minutes. |
 | **Attendance check** | Admins enter the head count. The response rate is shown, and lectures with more reviews than attendees are flagged in red. |
 | **Rate limiting** | Caps per network on reviews, wrong codes and failed admin logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |
 | **One review per browser** | A signed anonymous cookie blocks repeat reviews; the page and a pop-up tell the student. |

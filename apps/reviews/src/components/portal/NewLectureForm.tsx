@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { createLecture, type LectureFormState } from "@/app/lecture-actions";
 import { SubmitButton } from "@/components/SubmitButton";
 import type { Portal } from "@/lib/access";
-import { DEFAULT_REVIEW_WINDOW_HOURS, LEVEL_LABELS, LEVELS, REVIEW_WINDOWS_HOURS } from "@/lib/criteria";
+import { LEVEL_LABELS, LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 
 export function NewLectureForm({ portal, trainerId, today }: { portal: Portal; trainerId: string; today: string }) {
   const [state, action] = useActionState<LectureFormState, FormData>(createLecture, {});
@@ -30,12 +30,9 @@ export function NewLectureForm({ portal, trainerId, today }: { portal: Portal; t
           <input id="heldOn" name="heldOn" type="date" defaultValue={today} min={shift(-365)} max={shift(365)} required className="field" />
         </div>
       </div>
-      <label className="label block" htmlFor="windowHours">Accept reviews for</label>
-      <select id="windowHours" name="windowHours" defaultValue={DEFAULT_REVIEW_WINDOW_HOURS} className="field">
-        {REVIEW_WINDOWS_HOURS.map((h) => (
-          <option key={h} value={h}>{h} hour{h > 1 ? "s" : ""} from now</option>
-        ))}
-      </select>
+      <p className="font-term text-lg text-ink/70">
+        &gt; create it at the end of the lecture: reviews close automatically {REVIEW_WINDOW_MINUTES} minutes later.
+      </p>
       {state.error && <p role="alert" className="font-term text-lg text-signal">! {state.error}</p>}
       <SubmitButton pendingText="CREATING…">+ CREATE & GET CODE</SubmitButton>
     </form>

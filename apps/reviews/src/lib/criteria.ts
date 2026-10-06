@@ -24,9 +24,8 @@ export const LEVEL_LABELS: Record<Level, string> = {
 };
 
 
-// How long a lecture accepts reviews after it is opened (admin can pick).
-export const REVIEW_WINDOWS_HOURS = [1, 2, 3, 6, 12, 24] as const;
-export const DEFAULT_REVIEW_WINDOW_HOURS = 3;
+// Reviews close automatically this long after a lecture is created (or reopened).
+export const REVIEW_WINDOW_MINUTES = 30;
 
 export function acceptingReviews(lecture: { isOpen: boolean; closesAt: Date | null }, now = new Date()) {
   return lecture.isOpen && (lecture.closesAt == null || lecture.closesAt > now);

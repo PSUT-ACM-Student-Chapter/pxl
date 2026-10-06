@@ -54,7 +54,7 @@ export function LiveCode({
     return () => clearInterval(t);
   }, []);
 
-  const left = Math.max(0, Math.ceil((flipsAt - now) / 1000));
+  const left = Math.min(rotateSeconds, Math.max(0, Math.ceil((flipsAt - now) / 1000)));
 
   if (lost) {
     return (
