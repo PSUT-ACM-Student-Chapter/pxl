@@ -34,7 +34,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <div className="checker" aria-hidden />
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">{children}</main>
         <footer className="border-t-[3px] border-ink bg-ink py-4 text-center font-term text-lg text-phosphor">
-          &gt; reviews are anonymous. no names, no emails, no IPs stored.<span className="blink">_</span>
+          &gt; reviews are anonymous. no names, no emails, no IPs stored.<span className="blink">_</span>{" "}
+          <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
         </footer>
       </body>
     </html>
