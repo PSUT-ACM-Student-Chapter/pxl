@@ -49,7 +49,7 @@ re-checks that the caller is the admin or the trainer who owns the lecture.
 
 | Protection | How it works |
 | --- | --- |
-| **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 60 s. Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
+| **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 30 s (the previous code is still accepted, so each lasts up to ~1 minute). Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
 | **Auto-close** | Reviews close automatically **30 minutes** after a lecture is created, so create it at the end of the session. Trainers and admins can close early, or reopen for another 30 minutes. |
 | **Attendance check** | Admins enter the head count. The response rate is shown, and lectures with more reviews than attendees are flagged in red. |
 | **Rate limiting** | Caps per network on reviews, wrong codes and failed admin logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |

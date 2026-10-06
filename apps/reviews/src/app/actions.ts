@@ -17,7 +17,7 @@ export async function joinLecture(_prev: JoinState, formData: FormData): Promise
   const lecture = await lectureForLiveCode(normalizeCode(formData.get("code")));
   if (!lecture) {
     await hit("join");
-    return { error: "That code isn't valid. Codes change every minute — type the one on screen now." };
+    return { error: "That code isn't valid. Codes change every 30 seconds — type the one on screen now." };
   }
   await grantPass(lecture.id);
   redirect(`/r/${lecture.code}`);

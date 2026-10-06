@@ -6,7 +6,7 @@ import { hmac, safeEqual } from "./crypto";
 
 // The code on the projector changes every ROTATE_SECONDS. We also accept the
 // previous code so someone typing as it flips isn't rejected.
-export const ROTATE_SECONDS = Number(process.env.CODE_ROTATE_SECONDS ?? 60);
+export const ROTATE_SECONDS = Number(process.env.CODE_ROTATE_SECONDS ?? 30);
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const LENGTH = 6;
 

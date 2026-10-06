@@ -23,7 +23,7 @@ export function JoinForm({ initialError, label = "Code on screen" }: { initialEr
       </div>
       {state.error && <p role="alert" className="font-term text-lg text-signal">! {state.error}</p>}
       <p className="font-term text-lg text-ink/70">
-        The code on the projector changes every minute — scan the QR or type the current one.
+        The code on the projector changes every 30 seconds — scan the QR or type the current one.
       </p>
     </form>
   );
