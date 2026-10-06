@@ -25,7 +25,6 @@ export default async function AdminTrainerPage({ params }: PageProps<"/admin/tra
         <SettingsPanel
           trainer={trainer}
           lectureCount={lectureCount}
-          driveLink={trainer.driveFolderId ? `https://drive.google.com/drive/folders/${trainer.driveFolderId}` : null}
         />
       </div>
     </TrainerDashboard>

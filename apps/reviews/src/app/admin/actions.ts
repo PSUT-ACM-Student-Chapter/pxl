@@ -8,7 +8,6 @@ import { db, lectures, reviews, trainers } from "@/db";
 import { checkPassword, endSession, requireAdmin, startSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { hmac, randomId } from "@/lib/crypto";
-import { syncToDrive } from "@/lib/drive";
 import { hit, isLimited } from "@/lib/rate-limit";
 
 const INVITE_DAYS = 7;
@@ -89,7 +88,7 @@ export async function deleteTrainer(formData: FormData) {
   redirect("/admin");
 }
 
-/** Hide an abusive or identifying comment from the trainer and the Drive export. */
+/** Hide an abusive or identifying comment from the trainer (and from their CSV export). */
 export async function setCommentHidden(formData: FormData) {
   await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
@@ -129,21 +128,4 @@ export async function revokeAccess(formData: FormData) {
     .set({ passwordHash: null, inviteTokenHash: null, inviteExpiresAt: null, sessionVersion: sql`${trainers.sessionVersion} + 1` })
     .where(eq(trainers.id, id));
   revalidatePath(`/admin/trainers/${id}`);
-}
-
-export type SyncState = { message?: string; error?: string };
-
-export async function runDriveSync(): Promise<SyncState> {
-  await requireAdmin();
-  try {
-    const r = await syncToDrive();
-    revalidatePath("/admin", "layout");
-    return {
-      message:
-        `Synced ${r.synced} lecture(s) for ${r.trainers} trainer(s). ${r.skipped} skipped (too few reviews to stay anonymous).` +
-        (r.shared ? ` Shared ${r.shared} folder(s) with trainers.` : ""),
-    };
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : "Sync failed" };
-  }
 }

@@ -1,10 +1,8 @@
 import Link from "next/link";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
-import { driveConfigured } from "@/lib/drive";
 import { flaggedLectures, fmt, trainerOverview } from "@/lib/stats";
 import { NewTrainerForm } from "./NewTrainerForm";
-import { SyncButton } from "./SyncButton";
 
 export default async function Dashboard() {
   const [rows, flagged] = await Promise.all([trainerOverview(), flaggedLectures()]);
@@ -49,7 +47,7 @@ export default async function Dashboard() {
               <th className="p-3 text-left">Overall</th>
               <th className="p-3">Clarity</th>
               <th className="p-3">Pace</th>
-              <th className="p-3">Drive</th>
+              <th className="p-3">Interactivity</th>
             </tr>
           </thead>
           <tbody>
@@ -70,7 +68,7 @@ export default async function Dashboard() {
                 </td>
                 <td className="p-3 text-center">{fmt(t.averages.clarity)}</td>
                 <td className="p-3 text-center">{fmt(t.averages.pace)}</td>
-                <td className="p-3 text-center">{t.driveFolderId ? "✓" : "—"}</td>
+                <td className="p-3 text-center">{fmt(t.averages.interactivity)}</td>
               </tr>
             ))}
             {rows.length === 0 && (
@@ -86,13 +84,14 @@ export default async function Dashboard() {
         <Window title="NEW_TRAINER.EXE">
           <NewTrainerForm />
         </Window>
-        <Window title="DRIVE_SYNC.EXE">
+        <Window title="EXPORT.CSV">
           <p className="mb-4 text-sm">
-            Exports each lecture as a Google Sheet into its trainer&apos;s Drive folder, plus a per-trainer summary,
-            and shares each folder with the trainer&apos;s portal email. Runs daily automatically; trigger it now
-            for fresh numbers.
+            Download every review from every trainer as a spreadsheet (opens in Excel or Google Sheets). Each
+            trainer&apos;s page and each lecture page has its own download too.
           </p>
-          <SyncButton configured={driveConfigured()} />
+          <a href="/export?portal=admin" className="btn" download>
+            ⇩ DOWNLOAD ALL REVIEWS
+          </a>
         </Window>
       </div>
     </div>

@@ -43,7 +43,18 @@ export async function TrainerDashboard({
             </div>
           ))}
         </div>
-        <p className="mt-3 font-term text-lg">&gt; {total} review(s) across {rows.length} lecture(s)</p>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="font-term text-lg">&gt; {total} review(s) across {rows.length} lecture(s)</p>
+          {total > 0 && (
+            <a
+              href={`/export?portal=${portal}${portal === "admin" ? `&trainer=${trainer.id}` : ""}`}
+              className="btn btn-ghost !px-3 !py-2 !text-[10px]"
+              download
+            >
+              ⇩ DOWNLOAD CSV
+            </a>
+          )}
+        </div>
       </Window>
 
       <Window title="LECTURES.LOG" bodyClassName="overflow-x-auto">

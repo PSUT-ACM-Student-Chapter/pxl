@@ -40,8 +40,8 @@ export default function PrivacyPage() {
         <ul className="list-disc space-y-1 pl-5">
           <li>Trainer accounts store a name, email, and a securely hashed password.</li>
           <li>
-            Reports are exported to a Google Drive folder shared with each trainer. The app uses Google&apos;s{" "}
-            <code>drive.file</code> permission, so it can only access files it created.
+            Trainers and the committee can download their reviews as a spreadsheet. It contains the same
+            anonymous ratings and comments shown on the site, in shuffled order, with no student details.
           </li>
         </ul>
 

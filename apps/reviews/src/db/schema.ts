@@ -24,11 +24,6 @@ export const trainers = pgTable("trainers", {
   inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
   // Bumped to log a trainer out everywhere (revoke / password change).
   sessionVersion: integer("session_version").notNull().default(0),
-  // Google Drive folder that holds this trainer's exported reports.
-  // Created automatically on first sync if left empty.
-  driveFolderId: text("drive_folder_id"),
-  // The email the folder is currently shared with (so we share once per email).
-  driveSharedEmail: text("drive_shared_email"),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -51,8 +46,6 @@ export const lectures = pgTable(
     closesAt: timestamp("closes_at", { withTimezone: true }),
     // Head count entered by the committee; used to flag ballot-stuffing.
     attendance: integer("attendance"),
-    driveFileId: text("drive_file_id"),
-    driveSyncedAt: timestamp("drive_synced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("lectures_code_idx").on(t.code), index("lectures_trainer_idx").on(t.trainerId)],
@@ -73,7 +66,7 @@ export const reviews = pgTable(
     liked: text("liked"),
     improve: text("improve"),
     // Set by an admin to hide an abusive or identifying comment from the
-    // trainer and the Drive export. The ratings still count.
+    // trainer. The ratings still count.
     commentHidden: boolean("comment_hidden").notNull().default(false),
     // HMAC(secret, anonymous-device-id + lecture-id). Lets us reject a second
     // review from the same browser without ever storing who the reviewer is.

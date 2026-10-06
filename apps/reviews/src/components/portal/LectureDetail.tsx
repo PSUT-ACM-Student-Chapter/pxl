@@ -54,10 +54,17 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
         </Window>
 
         <Window title="RESULTS.DAT" bodyClassName="space-y-3 p-5">
-          <p className="font-term text-xl">
-            &gt; {stats.reviews} review(s) · difficulty: {stats.tooEasy} too easy / {stats.justRight} just right /{" "}
-            {stats.tooHard} too hard
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <p className="font-term text-xl">
+              &gt; {stats.reviews} review(s) · difficulty: {stats.tooEasy} too easy / {stats.justRight} just right /{" "}
+              {stats.tooHard} too hard
+            </p>
+            {stats.reviews > 0 && (
+              <a href={`/export?portal=${portal}&lecture=${lecture.id}`} className="btn btn-ghost !px-3 !py-2 !text-[10px]" download>
+                ⇩ CSV
+              </a>
+            )}
+          </div>
           {CRITERIA.map((c) => (
             <div key={c.key} className="flex items-center justify-between border-b-2 border-ink/10 pb-2">
               <span className="label">{c.label}</span>
@@ -99,11 +106,6 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
               <SubmitButton>{open ? "↻ EXTEND" : "▶ REOPEN"}</SubmitButton>
             </form>
           </div>
-          {portal === "admin" && (
-            <p className="text-xs text-ink/60">
-              Drive: {lecture.driveSyncedAt ? `synced ${when(lecture.driveSyncedAt)}` : "not synced yet"}
-            </p>
-          )}
         </Window>
 
         <Window title="ATTENDANCE.LOG" bodyClassName="space-y-3 p-5">

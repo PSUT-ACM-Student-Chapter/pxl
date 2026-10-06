@@ -10,12 +10,10 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
-    "db:local": "pglite-server --db=.pglite --port=5433 --max-connections=10",
-    "drive:connect": "node scripts/drive-connect.mjs"
+    "db:local": "pglite-server --db=.pglite --port=5433 --max-connections=10"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.3",
-    "googleapis": "^183.0.0",
     "next": "16.3.8",
     "postgres": "^3.4.9",
     "qrcode": "^1.5.4",

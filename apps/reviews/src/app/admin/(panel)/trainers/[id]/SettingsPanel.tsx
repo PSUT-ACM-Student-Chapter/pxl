@@ -9,11 +9,9 @@ import { deleteTrainer, updateTrainer, type FormState } from "../../../actions";
 export function SettingsPanel({
   trainer,
   lectureCount,
-  driveLink,
 }: {
-  trainer: { id: string; name: string; active: boolean; driveSharedEmail: string | null };
+  trainer: { id: string; name: string; active: boolean };
   lectureCount: number;
-  driveLink: string | null;
 }) {
   const [state, action] = useActionState<FormState, FormData>(updateTrainer, {});
 
@@ -32,15 +30,6 @@ export function SettingsPanel({
         <SubmitButton className="btn btn-ghost">SAVE</SubmitButton>
       </form>
 
-      <p className="text-sm">
-        Drive folder:{" "}
-        {driveLink ? (
-          <a href={driveLink} target="_blank" rel="noreferrer" className="text-acm-dark underline">open ↗</a>
-        ) : (
-          "created on the first sync"
-        )}
-        {trainer.driveSharedEmail && <> · shared with {trainer.driveSharedEmail}</>}
-      </p>
 
       <div className="border-t-2 border-ink/20 pt-3">
         {lectureCount === 0 ? (
