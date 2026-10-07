@@ -42,3 +42,8 @@ next-env.d.ts
 !.env.example
 .pglite
 
+
+# Agent docs that `vercel integration add neon` drops into the project
+/.agents
+/.claude
+/skills-lock.json

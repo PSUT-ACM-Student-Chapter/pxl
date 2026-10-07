@@ -1,14 +1,14 @@
 "use client";
 
-import { useActionState } from "react";
+import { useKeptForm } from "@/lib/use-kept-form";
 import { Window } from "@/components/Window";
-import { trainerLogin, type FormState } from "../actions";
+import { trainerLogin } from "../actions";
 
 export function TrainerLoginForm() {
-  const [state, action, pending] = useActionState<FormState, FormData>(trainerLogin, {});
+  const [state, submit, pending] = useKeptForm(trainerLogin, {});
   return (
     <Window title="TRAINER_LOGIN.EXE" className="w-full max-w-sm">
-      <form action={action} className="space-y-3">
+      <form onSubmit={submit} className="space-y-3">
         <label htmlFor="email" className="label block">Email</label>
         <input id="email" name="email" type="email" required autoComplete="username" className="field" />
         <label htmlFor="password" className="label block">Password</label>

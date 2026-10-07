@@ -36,7 +36,9 @@ export async function PresentView({ lecture, portal }: { lecture: Lecture; porta
             </p>
           </div>
         </div>
-        {acceptingReviews(lecture) ? (
+        {acceptingReviews(lecture) && lecture.attendance == null ? (
+          <p className="crt px-6 py-3 text-3xl">ENTER THE ATTENDANCE ON THE LECTURE PAGE FIRST</p>
+        ) : acceptingReviews(lecture) ? (
           <>
             <LiveCode portal={portal} lectureId={id} big rotateSeconds={ROTATE_SECONDS} />
             <p className="font-term text-2xl">

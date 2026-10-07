@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState } from "react";
-import { acceptInvite, type FormState } from "@/app/trainer/actions";
+import { useKeptForm } from "@/lib/use-kept-form";
+import { acceptInvite } from "@/app/trainer/actions";
 
 export function InviteForm({ token }: { token: string }) {
-  const [state, action, pending] = useActionState<FormState, FormData>(acceptInvite, {});
+  const [state, submit, pending] = useKeptForm(acceptInvite, {});
   return (
-    <form action={action} className="space-y-3">
+    <form onSubmit={submit} className="space-y-3">
       <input type="hidden" name="token" value={token} />
       <label htmlFor="password" className="label block">New password</label>
       <input id="password" name="password" type="password" required minLength={8} autoComplete="new-password" className="field" />

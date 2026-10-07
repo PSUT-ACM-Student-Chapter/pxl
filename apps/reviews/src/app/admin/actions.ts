@@ -1,34 +1,144 @@
 "use server";
 
-import { and, count, eq, ne, sql } from "drizzle-orm";
+import { and, count, eq, gt, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { db, lectures, reviews, trainers } from "@/db";
-import { checkPassword, endSession, requireAdmin, startSession } from "@/lib/auth";
+import { admins, db, lectures, reviews, trainers } from "@/db";
+import { asActor, audit } from "@/lib/audit";
+import { adminCount, checkBootstrapPassword, currentAdmin, endSession, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { hmac, randomId } from "@/lib/crypto";
+import { hashPassword, verifyPassword } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
 
 const INVITE_DAYS = 7;
+const Password = z.string().min(8, "Use at least 8 characters.").max(200);
+const Email = z.email("Enter a valid email.");
+
+// ---------------------------------------------------------------------------
+// Login, first-time setup, admin accounts
+// ---------------------------------------------------------------------------
 
 export type LoginState = { error?: string };
 
+// Compared against when the email is unknown, so timing doesn't reveal which
+// admin emails exist.
+const DUMMY_HASH = hashPassword("not-a-real-password");
+
 export async function login(_prev: LoginState, formData: FormData): Promise<LoginState> {
   if (await isLimited("login")) return { error: "Too many failed attempts. Try again in 15 minutes." };
-  const ok = await checkPassword(String(formData.get("password") ?? ""));
-  if (!ok) {
+  const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  const password = String(formData.get("password") ?? "");
+  const [admin] = await db.select().from(admins).where(eq(admins.email, email));
+  const ok = await verifyPassword(password, admin?.passwordHash ?? (await DUMMY_HASH));
+  if (!admin || !ok || !admin.active) {
     await hit("login");
-    return { error: "Wrong password." };
+    return { error: "Wrong email or password." };
   }
-  await startSession();
+  await startAdminSession(admin);
+  await audit(asActor("admin", admin), "admin.login");
+  redirect("/admin");
+}
+
+/**
+ * First-time setup: while no admin account exists, the shared ADMIN_PASSWORD
+ * creates the first one. After that it no longer works.
+ */
+export async function setupFirstAdmin(_prev: LoginState, formData: FormData): Promise<LoginState> {
+  if (await isLimited("login")) return { error: "Too many failed attempts. Try again in 15 minutes." };
+  if ((await adminCount()) > 0) return { error: "Setup is already done. Log in with your email." };
+  if (!(await checkBootstrapPassword(String(formData.get("setupPassword") ?? "")))) {
+    await hit("login");
+    return { error: "Wrong setup password." };
+  }
+  const name = String(formData.get("name") ?? "").trim().replace(/\s+/g, " ");
+  if (name.length < 2) return { error: "Enter your name." };
+  const email = Email.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
+  if (!email.success) return { error: email.error.issues[0].message };
+  const password = Password.safeParse(formData.get("password"));
+  if (!password.success) return { error: password.error.issues[0].message };
+
+  const [admin] = await db
+    .insert(admins)
+    .values({ name, email: email.data, passwordHash: await hashPassword(password.data) })
+    .returning();
+  await startAdminSession(admin);
+  await audit(asActor("admin", admin), "admin.setup");
   redirect("/admin");
 }
 
 export async function logout() {
+  const admin = await currentAdmin();
+  if (admin) await audit(asActor("admin", admin), "admin.logout");
   await endSession();
   redirect("/admin/login");
 }
+
+export type InviteState = { link?: string; error?: string };
+
+/** Invite another committee member (or reset an admin's password). */
+export async function inviteAdmin(_prev: InviteState, formData: FormData): Promise<InviteState> {
+  const me = await requireAdmin();
+  const name = String(formData.get("name") ?? "").trim().replace(/\s+/g, " ");
+  const email = Email.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
+  if (!email.success) return { error: email.error.issues[0].message };
+
+  const token = randomId();
+  const invite = { inviteTokenHash: hmac(`admin-invite:${token}`), inviteExpiresAt: new Date(Date.now() + INVITE_DAYS * 864e5) };
+  const [existing] = await db.select().from(admins).where(eq(admins.email, email.data));
+  if (existing) {
+    await db.update(admins).set({ ...invite, active: true }).where(eq(admins.id, existing.id));
+  } else {
+    if (name.length < 2) return { error: "Enter their name." };
+    await db.insert(admins).values({ name, email: email.data, ...invite });
+  }
+  await audit(asActor("admin", me), existing ? "admin.reset_link" : "admin.invite", {
+    type: "admin",
+    label: existing?.name ?? name,
+  });
+  revalidatePath("/admin/admins");
+  return { link: `${await baseUrl()}/admin/invite/${token}` };
+}
+
+export async function acceptAdminInvite(_prev: LoginState, formData: FormData): Promise<LoginState> {
+  const token = String(formData.get("token") ?? "");
+  const password = Password.safeParse(formData.get("password"));
+  if (!password.success) return { error: password.error.issues[0].message };
+  if (password.data !== formData.get("confirm")) return { error: "Passwords don't match." };
+  const [admin] = await db
+    .update(admins)
+    .set({
+      passwordHash: await hashPassword(password.data),
+      inviteTokenHash: null,
+      inviteExpiresAt: null,
+      sessionVersion: sql`${admins.sessionVersion} + 1`,
+    })
+    .where(and(eq(admins.inviteTokenHash, hmac(`admin-invite:${token}`)), gt(admins.inviteExpiresAt, new Date()), eq(admins.active, true)))
+    .returning();
+  if (!admin) return { error: "This invite link is invalid or has expired. Ask another admin for a new one." };
+  await startAdminSession(admin);
+  await audit(asActor("admin", admin), "admin.password_set");
+  redirect("/admin");
+}
+
+/** Remove an admin: logged out everywhere, can't log in. You can't remove yourself. */
+export async function removeAdmin(formData: FormData) {
+  const me = await requireAdmin();
+  const id = z.uuid().parse(formData.get("id"));
+  if (id === me.id) throw new Error("You can't remove yourself.");
+  const [removed] = await db
+    .update(admins)
+    .set({ active: false, passwordHash: null, inviteTokenHash: null, sessionVersion: sql`${admins.sessionVersion} + 1` })
+    .where(eq(admins.id, id))
+    .returning({ name: admins.name });
+  if (removed) await audit(asActor("admin", me), "admin.remove", { type: "admin", id, label: removed.name });
+  revalidatePath("/admin/admins");
+}
+
+// ---------------------------------------------------------------------------
+// Trainers
+// ---------------------------------------------------------------------------
 
 export type FormState = { error?: string; ok?: string };
 
@@ -51,25 +161,30 @@ async function nameTaken(name: string, exceptId?: string) {
 }
 
 export async function createTrainer(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const me = await requireAdmin();
   const name = cleanName(formData.get("name"));
   const invalid = checkName(name);
   if (invalid) return { error: invalid };
   if (await nameTaken(name)) return { error: `A trainer called "${name}" already exists.` };
-  await db.insert(trainers).values({ name });
+  const [t] = await db.insert(trainers).values({ name }).returning({ id: trainers.id });
+  await audit(asActor("admin", me), "trainer.create", { type: "trainer", id: t.id, label: name, trainerId: t.id });
   revalidatePath("/admin");
   return { ok: `Added ${name}.` };
 }
 
 export async function updateTrainer(_prev: FormState, formData: FormData): Promise<FormState> {
-  await requireAdmin();
+  const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
   const name = cleanName(formData.get("name"));
   const invalid = checkName(name);
   if (invalid) return { error: invalid };
   if (await nameTaken(name, id)) return { error: `Another trainer is already called "${name}".` };
   const active = formData.get("active") === "on";
+  const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
   await db.update(trainers).set({ name, active }).where(eq(trainers.id, id));
+  const target = { type: "trainer", id, label: name, trainerId: id };
+  if (before && before.name !== name) await audit(asActor("admin", me), "trainer.rename", target, { from: before.name, to: name });
+  if (before && before.active !== active) await audit(asActor("admin", me), active ? "trainer.activate" : "trainer.deactivate", target);
   revalidatePath(`/admin/trainers/${id}`);
   return { ok: "Saved." };
 }
@@ -80,40 +195,23 @@ export async function updateTrainer(_prev: FormState, formData: FormData): Promi
  * reviews are never lost by accident.
  */
 export async function deleteTrainer(formData: FormData) {
-  await requireAdmin();
+  const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
   const [{ n }] = await db.select({ n: count() }).from(lectures).where(eq(lectures.trainerId, id));
   if (n > 0) throw new Error("This trainer has lectures. Deactivate them instead of deleting.");
-  await db.delete(trainers).where(eq(trainers.id, id));
+  const [removed] = await db.delete(trainers).where(eq(trainers.id, id)).returning({ name: trainers.name });
+  if (removed) await audit(asActor("admin", me), "trainer.delete", { type: "trainer", id, label: removed.name, trainerId: id });
   redirect("/admin");
 }
 
-/**
- * Admin decision on a comment: "visible" shows it to the trainer (approve /
- * unhide), "hidden" keeps it from the trainer. Ratings always count.
- */
-export async function moderateComment(formData: FormData) {
-  await requireAdmin();
-  const id = z.uuid().parse(formData.get("id"));
-  const status = z.enum(["visible", "hidden"]).parse(formData.get("status"));
-  const [row] = await db
-    .update(reviews)
-    .set({ commentStatus: status })
-    .where(eq(reviews.id, id))
-    .returning({ lectureId: reviews.lectureId });
-  if (row) revalidatePath(`/admin/lectures/${row.lectureId}`);
-  revalidatePath("/admin", "layout");
-}
-
-export type InviteState = { link?: string; error?: string };
-
 /** Sets the trainer's login email and returns a one-time link to choose a password. */
 export async function createInvite(_prev: InviteState, formData: FormData): Promise<InviteState> {
-  await requireAdmin();
+  const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const email = z.email().safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
+  const email = Email.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
   if (!email.success) return { error: "Enter a valid email." };
 
+  const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
   const token = randomId();
   try {
     await db
@@ -123,17 +221,51 @@ export async function createInvite(_prev: InviteState, formData: FormData): Prom
   } catch {
     return { error: "That email is already used by another trainer." };
   }
+  await audit(
+    asActor("admin", me),
+    before?.passwordHash ? "trainer.reset_link" : "trainer.invite",
+    { type: "trainer", id, label: before?.name, trainerId: id },
+    { email: email.data },
+  );
   revalidatePath(`/admin/trainers/${id}`);
   return { link: `${await baseUrl()}/invite/${token}` };
 }
 
 /** Removes the trainer's password and logs them out everywhere. */
 export async function revokeAccess(formData: FormData) {
-  await requireAdmin();
+  const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  await db
+  const [t] = await db
     .update(trainers)
     .set({ passwordHash: null, inviteTokenHash: null, inviteExpiresAt: null, sessionVersion: sql`${trainers.sessionVersion} + 1` })
-    .where(eq(trainers.id, id));
+    .where(eq(trainers.id, id))
+    .returning({ name: trainers.name });
+  await audit(asActor("admin", me), "trainer.revoke", { type: "trainer", id, label: t?.name, trainerId: id });
   revalidatePath(`/admin/trainers/${id}`);
+}
+
+// ---------------------------------------------------------------------------
+// Comment moderation
+// ---------------------------------------------------------------------------
+
+/**
+ * Admin decision on a comment: "visible" shows it to the trainer (approve /
+ * unhide), "hidden" keeps it from the trainer. Ratings always count.
+ */
+export async function moderateComment(formData: FormData) {
+  const me = await requireAdmin();
+  const id = z.uuid().parse(formData.get("id"));
+  const status = z.enum(["visible", "hidden"]).parse(formData.get("status"));
+  const [before] = await db
+    .select({ status: reviews.commentStatus, lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
+    .from(reviews)
+    .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
+    .where(eq(reviews.id, id));
+  if (!before) return;
+  await db.update(reviews).set({ commentStatus: status }).where(eq(reviews.id, id));
+  const action = before.status === "held" ? (status === "visible" ? "comment.approve" : "comment.keep_hidden") : status === "visible" ? "comment.unhide" : "comment.hide";
+  // The comment text is deliberately not copied into the log.
+  await audit(asActor("admin", me), action, { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
+  revalidatePath(`/admin/lectures/${before.lectureId}`);
+  revalidatePath("/admin", "layout");
 }

@@ -1,41 +1,63 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { db, trainers } from "@/db";
+import { admins, db, trainers } from "@/db";
 import { hmac, safeEqual } from "./crypto";
+
+// ---------------------------------------------------------------------------
+// Admin sessions: `${adminId}.${sessionVersion}.${expires}.${sig}`, checked
+// against the database on every request (revoking an admin logs them out).
+// ---------------------------------------------------------------------------
 
 const COOKIE = "acm_admin";
 const MAX_AGE = 60 * 60 * 12;
 
-function sign(expires: number) {
-  return `${expires}.${hmac(`admin:${expires}`)}`;
+function signAdmin(id: string, version: number, expires: number) {
+  return `${id}.${version}.${expires}.${hmac(`admin:${id}:${version}:${expires}`)}`;
+}
+
+/** The logged-in admin, or null. */
+export async function currentAdmin() {
+  const value = (await cookies()).get(COOKIE)?.value;
+  if (!value) return null;
+  const [id, v, exp] = value.split(".");
+  const version = Number(v);
+  const expires = Number(exp);
+  if (!id || !Number.isInteger(version) || !Number.isFinite(expires) || expires < Date.now()) return null;
+  if (!safeEqual(value, signAdmin(id, version, expires))) return null;
+  const [admin] = await db.select().from(admins).where(eq(admins.id, id));
+  if (!admin || !admin.active || !admin.passwordHash || admin.sessionVersion !== version) return null;
+  return admin;
 }
 
 export async function isAdmin() {
-  const value = (await cookies()).get(COOKIE)?.value;
-  if (!value) return false;
-  const [exp] = value.split(".");
-  const expires = Number(exp);
-  if (!Number.isFinite(expires) || expires < Date.now()) return false;
-  return safeEqual(value, sign(expires));
+  return Boolean(await currentAdmin());
 }
 
 // Call at the top of every admin page AND every admin server action:
 // actions are reachable by direct POST, so the layout check alone is not enough.
 export async function requireAdmin() {
-  if (!(await isAdmin())) redirect("/admin/login");
+  const admin = await currentAdmin();
+  if (!admin) redirect("/admin/login");
+  return admin;
 }
 
-export async function checkPassword(password: string) {
+/** The shared ADMIN_PASSWORD only works while no admin account exists. */
+export async function checkBootstrapPassword(password: string) {
   const expected = process.env.ADMIN_PASSWORD;
-  if (!expected) throw new Error("ADMIN_PASSWORD is not set");
+  if (!expected) return false;
   return safeEqual(hmac(password), hmac(expected));
 }
 
-export async function startSession() {
+export async function adminCount() {
+  const [{ n }] = await db.select({ n: count() }).from(admins).where(eq(admins.active, true));
+  return n;
+}
+
+export async function startAdminSession(admin: { id: string; sessionVersion: number }) {
   const expires = Date.now() + MAX_AGE * 1000;
-  (await cookies()).set(COOKIE, sign(expires), {
+  (await cookies()).set(COOKIE, signAdmin(admin.id, admin.sessionVersion, expires), {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",

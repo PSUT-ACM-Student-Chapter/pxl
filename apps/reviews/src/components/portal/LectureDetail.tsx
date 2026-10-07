@@ -46,7 +46,12 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
 
       <div className="grid gap-6 md:grid-cols-[auto_1fr]">
         <Window title="LIVE_CODE" bodyClassName="flex flex-col items-center gap-3 p-5">
-          {open ? (
+          {open && lecture.attendance == null ? (
+            <p className="max-w-56 border-2 border-signal bg-signal/5 p-3 text-center text-sm">
+              <strong>Enter the attendance first</strong> (below). The code appears once you&apos;ve saved how many students
+              are in the room.
+            </p>
+          ) : open ? (
             <>
               <LiveCode portal={portal} lectureId={lecture.id} rotateSeconds={ROTATE_SECONDS} />
               <Link href={`${base}/lectures/${lecture.id}/present`} className="btn w-full">▶ PRESENT</Link>

@@ -4,9 +4,21 @@ import * as schema from "./schema";
 
 const globalForDb = globalThis as unknown as { sql?: ReturnType<typeof postgres> };
 
-function client() {
+// Preview deployments (every pushed branch) use their own database, so testing
+// a branch can never write into the live data. Never fall back to production.
+function databaseUrl() {
+  if (process.env.VERCEL_ENV === "preview") {
+    const url = process.env.PREVIEW_DATABASE_URL;
+    if (!url) throw new Error("PREVIEW_DATABASE_URL is not set — refusing to use the production database in a preview");
+    return url;
+  }
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
+  return url;
+}
+
+function client() {
+  const url = databaseUrl();
   // `prepare: false` keeps us compatible with transaction poolers (Neon, Supabase).
   // The local PGlite stand-in mixes up replies across connections, so dev uses 1.
   const max = Number(process.env.DATABASE_POOL_MAX ?? (process.env.NODE_ENV === "production" ? 5 : 1));

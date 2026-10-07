@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState } from "react";
-import { joinLecture, type JoinState } from "./actions";
+import { useKeptForm } from "@/lib/use-kept-form";
+import { joinLecture } from "./actions";
 
 export function JoinForm({ initialError, label = "Code on screen" }: { initialError?: string; label?: string }) {
-  const [state, action, pending] = useActionState<JoinState, FormData>(joinLecture, { error: initialError });
+  const [state, submit, pending] = useKeptForm(joinLecture, { error: initialError });
   return (
-    <form action={action} className="space-y-3">
+    <form onSubmit={submit} className="space-y-3">
       <label htmlFor="code" className="label block">{label}</label>
       <div className="flex gap-3">
         <input

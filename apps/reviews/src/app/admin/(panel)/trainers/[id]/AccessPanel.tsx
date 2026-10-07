@@ -1,9 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
+import { useKeptForm } from "@/lib/use-kept-form";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Window } from "@/components/Window";
-import { createInvite, revokeAccess, type InviteState } from "../../../actions";
+import { createInvite, revokeAccess } from "../../../actions";
 
 export function AccessPanel({
   trainerId,
@@ -16,7 +16,7 @@ export function AccessPanel({
   hasPassword: boolean;
   invitePending: boolean;
 }) {
-  const [state, action, pending] = useActionState<InviteState, FormData>(createInvite, {});
+  const [state, submit, pending] = useKeptForm(createInvite, {});
   const status = hasPassword ? "ACTIVE" : invitePending ? "INVITE SENT" : "NO ACCESS";
 
   return (
@@ -24,7 +24,7 @@ export function AccessPanel({
       <p className="font-term text-xl">
         &gt; portal login: <span className={hasPassword ? "text-acm-dark" : ""}>{status}</span>
       </p>
-      <form action={action} className="space-y-3">
+      <form onSubmit={submit} className="space-y-3">
         <input type="hidden" name="id" value={trainerId} />
         <label htmlFor="email" className="label block">Trainer email</label>
         <input id="email" name="email" type="email" required defaultValue={email ?? ""} className="field" />

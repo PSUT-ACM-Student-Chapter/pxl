@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useRef, useState } from "react";
-import { submitReview, type ReviewState } from "@/app/actions";
+import { useEffect, useRef, useState } from "react";
+import { submitReview } from "@/app/actions";
 import { AlreadyReviewedMessage } from "@/components/AlreadyReviewed";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { CRITERIA, DIFFICULTY } from "@/lib/criteria";
+import { useKeptForm } from "@/lib/use-kept-form";
 
 const LABELS = ["", "bad", "meh", "ok", "good", "great"];
 
@@ -57,7 +58,8 @@ function PixelRating({ name, label, hint, missing }: { name: string; label: stri
 }
 
 export function ReviewForm({ code }: { code: string }) {
-  const [state, action, pending] = useActionState<ReviewState, FormData>(submitReview, {});
+  // Keeps the student's answers if the server says "session expired" or "lecture full".
+  const [state, submit, pending] = useKeptForm(submitReview, {});
   const dialog = useRef<HTMLDialogElement>(null);
   const [missing, setMissing] = useState<string[]>([]);
 
@@ -70,7 +72,9 @@ export function ReviewForm({ code }: { code: string }) {
       e.currentTarget
         .querySelector(`[data-question="${gaps[0]}"]`)
         ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
     }
+    submit(e);
   }
 
   useEffect(() => {
@@ -79,7 +83,6 @@ export function ReviewForm({ code }: { code: string }) {
 
   return (
     <form
-      action={action}
       onSubmit={checkBeforeSubmit}
       onChange={(e) => {
         const name = (e.target as EventTarget & { name?: string }).name ?? "";

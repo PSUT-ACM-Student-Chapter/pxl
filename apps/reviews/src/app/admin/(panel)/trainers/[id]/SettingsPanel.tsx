@@ -1,10 +1,10 @@
 "use client";
 
-import { useActionState } from "react";
+import { useKeptForm } from "@/lib/use-kept-form";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
-import { deleteTrainer, updateTrainer, type FormState } from "../../../actions";
+import { deleteTrainer, updateTrainer } from "../../../actions";
 
 export function SettingsPanel({
   trainer,
@@ -13,11 +13,11 @@ export function SettingsPanel({
   trainer: { id: string; name: string; active: boolean };
   lectureCount: number;
 }) {
-  const [state, action] = useActionState<FormState, FormData>(updateTrainer, {});
+  const [state, submit, pending] = useKeptForm(updateTrainer, {});
 
   return (
     <Window title="SETTINGS.INI" bodyClassName="space-y-4 p-5">
-      <form action={action} className="space-y-3">
+      <form onSubmit={submit} className="space-y-3">
         <input type="hidden" name="id" value={trainer.id} />
         <label className="label block" htmlFor="trainerName">Name</label>
         <input id="trainerName" name="name" required minLength={2} maxLength={80} defaultValue={trainer.name} className="field" />
@@ -27,7 +27,7 @@ export function SettingsPanel({
         </label>
         {state.error && <p role="alert" className="font-term text-lg text-signal">! {state.error}</p>}
         {state.ok && <p className="font-term text-lg text-acm-dark">&gt; {state.ok}</p>}
-        <SubmitButton className="btn btn-ghost">SAVE</SubmitButton>
+        <SubmitButton pending={pending} className="btn btn-ghost">SAVE</SubmitButton>
       </form>
 
 

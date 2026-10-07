@@ -10,6 +10,7 @@ import QRCode from "qrcode";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
 import { parsePortal, portalBase, requireLectureScope, requireTrainerScope, type Portal } from "@/lib/access";
+import { audit } from "@/lib/audit";
 import { baseUrl } from "@/lib/base-url";
 import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
@@ -30,6 +31,12 @@ const LectureInput = z.object({
     .date("Pick a valid date.")
     // Catches typos like 2062 or 1926 in the date picker.
     .refine((d) => Math.abs(new Date(`${d}T12:00:00Z`).getTime() - Date.now()) < 366 * DAY, "The date must be within a year of today."),
+  // Required: it is also the review cap, so the live code isn't shown without it.
+  attendance: z.coerce
+    .number("Enter how many students are in the room.")
+    .int("Enter a whole number of students.")
+    .min(1, "Enter how many students are in the room.")
+    .max(2000, "That's more than 2000 students — check the number."),
 });
 
 export type LectureFormState = { error?: string };
@@ -39,7 +46,7 @@ export async function createLecture(_prev: LectureFormState, formData: FormData)
   const parsed = LectureInput.safeParse(Object.fromEntries(formData));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const input = parsed.data;
-  await requireTrainerScope(portal, input.trainerId);
+  const actor = await requireTrainerScope(portal, input.trainerId);
 
   // Retry on the (very unlikely) code collision.
   let id: string | undefined;
@@ -59,6 +66,10 @@ export async function createLecture(_prev: LectureFormState, formData: FormData)
       if (attempt >= 4 || !String(e).includes("lectures_code_idx")) throw e;
     }
   }
+  await audit(actor, "lecture.create", { type: "lecture", id, label: input.title, trainerId: input.trainerId }, {
+    attendance: input.attendance,
+    level: input.level,
+  });
   redirect(`${portalBase(portal)}/lectures/${id}`);
 }
 
@@ -71,6 +82,12 @@ export async function setLectureOpen(formData: FormData) {
     .update(lectures)
     .set(isOpen ? { isOpen, closesAt: reviewDeadline() } : { isOpen })
     .where(eq(lectures.id, lecture.id));
+  await audit(lecture.actor, isOpen ? "lecture.reopen" : "lecture.close", {
+    type: "lecture",
+    id: lecture.id,
+    label: lecture.title,
+    trainerId: lecture.trainerId,
+  });
   revalidatePath(`${portalBase(portal)}/lectures/${lecture.id}`);
 }
 
@@ -79,17 +96,20 @@ export type AttendanceState = { error?: string };
 export async function setAttendance(_prev: AttendanceState, formData: FormData): Promise<AttendanceState> {
   const portal = parsePortal(formData.get("portal"));
   const lecture = await requireLectureScope(portal, String(formData.get("id")));
-  const raw = String(formData.get("attendance") ?? "").trim();
-  const parsed = raw === "" ? null : z.coerce.number().int().min(1).max(2000).safeParse(raw);
-  if (parsed && !parsed.success) return { error: "Enter a number between 1 and 2000, or leave it empty." };
-  const attendance = parsed ? parsed.data : null;
+  const parsed = z.coerce.number().int().min(1).max(2000).safeParse(String(formData.get("attendance") ?? "").trim() || "x");
+  if (!parsed.success) return { error: "Enter how many students are in the room (1–2000)." };
+  const attendance = parsed.data;
   // The count is also the review cap, so it can't be set below the reviews
   // already received (that would only be useful for blocking honest reviews).
-  if (attendance != null) {
-    const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
-    if (attendance < n) return { error: `This lecture already has ${n} reviews, so attendance can't be lower than ${n}.` };
-  }
+  const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+  if (attendance < n) return { error: `This lecture already has ${n} reviews, so attendance can't be lower than ${n}.` };
   await db.update(lectures).set({ attendance }).where(eq(lectures.id, lecture.id));
+  if (attendance !== lecture.attendance) {
+    await audit(lecture.actor, "lecture.attendance", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
+      from: lecture.attendance,
+      to: attendance,
+    });
+  }
   revalidatePath(`${portalBase(portal)}/lectures/${lecture.id}`);
   return {};
 }
@@ -98,6 +118,7 @@ export type LiveCode = { code: string; secondsLeft: number; url: string; qr: str
 
 export async function getLiveCode(portal: Portal, lectureId: string): Promise<LiveCode> {
   const lecture = await requireLectureScope(parsePortal(portal), lectureId);
+  if (lecture.attendance == null) throw new Error("Enter the attendance before showing the code.");
   const { code, secondsLeft } = currentLiveCode(lecture.id);
   const url = `${await baseUrl()}/j/${code}`;
   const qr = await QRCode.toString(url, { type: "svg", margin: 1, color: { dark: "#13162b", light: "#f5f0e3" } });
@@ -113,7 +134,11 @@ export async function deleteLecture(formData: FormData) {
     const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
     if (n > 0) throw new Error("Lectures with reviews can only be deleted by an admin.");
   }
+  const [{ n: reviewCount }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
   await db.delete(lectures).where(eq(lectures.id, lecture.id));
+  await audit(lecture.actor, "lecture.delete", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
+    reviewsDeleted: reviewCount,
+  });
   redirect(portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer");
 }
 
@@ -130,5 +155,6 @@ export async function reportComment(formData: FormData) {
     .update(reviews)
     .set({ commentStatus: "held", commentFlag: "report" })
     .where(and(eq(reviews.id, id), eq(reviews.commentStatus, "visible")));
+  await audit(lecture.actor, "comment.report", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId });
   revalidatePath(`/trainer/lectures/${lecture.id}`);
 }

@@ -27,15 +27,25 @@ difficulty (too easy / just right / too hard) and two optional comments.
 | --- | --- | --- |
 | **Student** | nothing (live code / QR) | Submit one anonymous review per lecture |
 | **Trainer** | `/trainer/login` (email + password) | See **only their own** stats, lectures and comments; create lectures, show the live code, set attendance, close/reopen reviews. Can delete a lecture only if it has no reviews. |
-| **Admin** (committee) | `/admin/login` (shared `ADMIN_PASSWORD`) | Everything: all trainers, any lecture, trainer accounts, comment moderation, exports |
+| **Admin** (committee) | `/admin/login` (own email + password) | Everything: all trainers, any lecture, trainer and admin accounts, comment moderation, activity log, exports |
 
 **Giving a trainer access:** Admin → trainer → *Access* panel → enter their email → **Create invite link**
 → send them the link (valid 7 days, works once). They choose a password and land in their portal.
 The same button issues a new link if they forget their password. **Revoke access** (or unchecking
 *Active trainer*) logs them out everywhere immediately.
 
+**Admin accounts:** the very first time, `/admin/login` shows a one-time setup form: enter the shared
+`ADMIN_PASSWORD` plus your own name, email and password. After that, the shared password stops working
+and every committee member has their own login: *Admins* → **Create invite link** (also used for
+password resets), and **Remove** logs them out everywhere.
+
+**Activity log** (`/admin/log`, plus *Recent activity* on each trainer's page): every admin and trainer
+action, such as logins, lectures created/closed/reopened/deleted, attendance changes, comment
+moderation and reports, account changes, and CSV downloads, with who did it and when. It can be
+filtered by person and type. Student reviews are never logged and no IP addresses are stored.
+
 Passwords are hashed with scrypt; only an HMAC of invite tokens is stored. Every server action
-re-checks that the caller is the admin or the trainer who owns the lecture.
+re-checks that the caller is an admin or the trainer who owns the lecture.
 
 ### Offensive comments
 
@@ -51,7 +61,7 @@ re-checks that the caller is the admin or the trainer who owns the lecture.
 | --- | --- |
 | **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 30 s (the previous code is still accepted, so each lasts up to ~1 minute). Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
 | **Auto-close** | Reviews close automatically **30 minutes** after a lecture is created, so create it at the end of the session. Trainers and admins can close early, or reopen for another 30 minutes. |
-| **Review cap = attendance** | Once a lecture has as many reviews as the head count entered, further reviews are refused (checked atomically, so simultaneous submits can't overshoot). Attendance can't be set below the reviews already received. Every turned-away review is counted and shown to admins, so an attendance count set too low (to block reviews) stands out. No head count = no cap. |
+| **Review cap = attendance** | The head count is **required** when creating a lecture, and the live code/QR doesn't appear (or work) without it. Once a lecture has as many reviews as students, further reviews are refused (checked atomically, so simultaneous submits can't overshoot). Attendance can't be set below the reviews already received. Every turned-away review is counted and shown to admins, so a count set too low (to block reviews) stands out. |
 | **Rate limiting** | Caps per network on reviews, wrong codes and failed admin logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |
 | **One review per browser** | A signed anonymous cookie blocks repeat reviews; the page and a pop-up tell the student. |
 
@@ -114,6 +124,22 @@ Schema changes: edit `src/db/schema.ts`, then `npm run db:generate && npm run db
    and `NEXT_PUBLIC_APP_URL`.
 4. Create the tables once: `DATABASE_URL="<neon url>" npm run db:migrate`.
 5. Redeploy. Your site is `https://<project>.vercel.app`; set `NEXT_PUBLIC_APP_URL` to it.
+
+## Preview deployments and backups
+
+- **Previews use their own database.** Every pushed branch gets a preview URL; those deployments
+  connect to a separate free Neon database (`PREVIEW_DATABASE_URL`), never the live one. The code
+  refuses to start a preview without it. To log in as admin on a preview, add `ADMIN_PASSWORD` to the
+  Preview environment and do the one-time setup there.
+- **Database changes:** before pushing a change that adds tables or columns, run the migration on both
+  databases:
+  `vercel env run -e production -- sh -c 'DATABASE_URL="$DATABASE_URL_UNPOOLED" npx drizzle-kit migrate'`
+  and the same with `-e preview` and `$PREVIEW_DATABASE_URL_UNPOOLED`.
+- **Monthly backups:** `.github/workflows/backup.yml` dumps the live database on the 1st of each month
+  and keeps each dump for 90 days (GitHub → Actions → *Database backup* → a run → *Artifacts*). Use
+  **Run workflow** for an on-demand backup. Restore with
+  `pg_restore --clean --no-owner -d "<database url>" acm-reviews-YYYY-MM-DD.dump`.
+  The dump contains trainer emails and hashed passwords, so only repo collaborators should have access.
 
 ## Exporting reviews
 

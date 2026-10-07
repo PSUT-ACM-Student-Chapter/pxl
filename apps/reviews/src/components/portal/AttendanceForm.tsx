@@ -1,7 +1,7 @@
 "use client";
 
-import { useActionState } from "react";
-import { setAttendance, type AttendanceState } from "@/app/lecture-actions";
+import { useKeptForm } from "@/lib/use-kept-form";
+import { setAttendance } from "@/app/lecture-actions";
 import { SubmitButton } from "@/components/SubmitButton";
 import type { Portal } from "@/lib/access";
 
@@ -16,9 +16,9 @@ export function AttendanceForm({
   attendance: number | null;
   reviews: number;
 }) {
-  const [state, action] = useActionState<AttendanceState, FormData>(setAttendance, {});
+  const [state, submit, pending] = useKeptForm(setAttendance, {});
   return (
-    <form action={action} className="space-y-2">
+    <form onSubmit={submit} className="space-y-2">
       <input type="hidden" name="portal" value={portal} />
       <input type="hidden" name="id" value={lectureId} />
       <div className="flex items-end gap-3">
@@ -30,15 +30,16 @@ export function AttendanceForm({
             type="number"
             min={Math.max(1, reviews)}
             max={2000}
+            required
             defaultValue={attendance ?? ""}
             className="field"
           />
         </div>
-        <SubmitButton className="btn btn-ghost">SAVE</SubmitButton>
+        <SubmitButton pending={pending} className="btn btn-ghost">SAVE</SubmitButton>
       </div>
       {state.error && <p role="alert" className="font-term text-lg text-signal">! {state.error}</p>}
       <p className="font-term text-lg text-ink/70">
-        &gt; reviews stop once they reach this number. leave empty for no limit.
+        &gt; required. reviews stop once they reach this number.
       </p>
     </form>
   );

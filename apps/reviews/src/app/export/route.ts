@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, lectures, trainers } from "@/db";
-import { currentTrainer, isAdmin } from "@/lib/auth";
+import { asActor, audit, type Actor } from "@/lib/audit";
+import { currentAdmin, currentTrainer } from "@/lib/auth";
 import { csvResponse } from "@/lib/csv";
 import { reviewsCsv } from "@/lib/export";
 
@@ -18,13 +19,17 @@ export async function GET(request: Request) {
 
   let trainerId: string | undefined;
   let label = "all-trainers";
+  let actor: Actor;
 
   if (portal === "admin") {
-    if (!(await isAdmin())) return new Response("Unauthorized", { status: 401 });
+    const admin = await currentAdmin();
+    if (!admin) return new Response("Unauthorized", { status: 401 });
+    actor = asActor("admin", admin);
     trainerId = uuid(params.get("trainer")) ?? undefined;
   } else {
     const me = await currentTrainer();
     if (!me) return new Response("Unauthorized", { status: 401 });
+    actor = asActor("trainer", me);
     trainerId = me.id;
   }
 
@@ -44,6 +49,7 @@ export async function GET(request: Request) {
     label = l.title;
   }
 
+  await audit(actor, "export.csv", { type: lectureId ? "lecture" : trainerId ? "trainer" : "all", id: lectureId ?? trainerId, label, trainerId });
   const body = await reviewsCsv({ trainerId, lectureId: lectureId ?? undefined, includeHidden: portal === "admin" });
   return csvResponse(body, `acm-reviews-${label}-${today}.csv`);
 }

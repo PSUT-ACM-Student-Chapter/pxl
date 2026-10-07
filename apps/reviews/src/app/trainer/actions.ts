@@ -4,7 +4,8 @@ import { and, eq, gt, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db, trainers } from "@/db";
-import { endTrainerSession, startTrainerSession } from "@/lib/auth";
+import { asActor, audit } from "@/lib/audit";
+import { currentTrainer, endTrainerSession, startTrainerSession } from "@/lib/auth";
 import { hmac } from "@/lib/crypto";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
@@ -27,10 +28,13 @@ export async function trainerLogin(_prev: FormState, formData: FormData): Promis
     return { error: "Wrong email or password." };
   }
   await startTrainerSession(trainer);
+  await audit(asActor("trainer", trainer), "trainer.login");
   redirect("/trainer");
 }
 
 export async function trainerLogout() {
+  const me = await currentTrainer();
+  if (me) await audit(asActor("trainer", me), "trainer.logout");
   await endTrainerSession();
   redirect("/trainer/login");
 }
@@ -58,5 +62,6 @@ export async function acceptInvite(_prev: FormState, formData: FormData): Promis
   if (!trainer) return { error: "This invite link is invalid or has expired. Ask an admin for a new one." };
 
   await startTrainerSession(trainer);
+  await audit(asActor("trainer", trainer), "trainer.password_set");
   redirect("/trainer");
 }

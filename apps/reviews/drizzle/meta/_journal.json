@@ -78,6 +78,13 @@
       "when": 1791316178404,
       "tag": "0010_review_cap",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1791402179866,
+      "tag": "0011_admins_and_audit_log",
+      "breakpoints": true
     }
   ]
 }

@@ -2,6 +2,7 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -95,6 +96,46 @@ export const rateLimits = pgTable("rate_limits", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+// Committee members. Each has their own login; the shared ADMIN_PASSWORD is
+// only used once, to create the first admin.
+export const admins = pgTable("admins", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash"),
+  inviteTokenHash: text("invite_token_hash"),
+  inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
+  sessionVersion: integer("session_version").notNull().default(0),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const actorTypeEnum = pgEnum("actor_type", ["admin", "trainer"]);
+
+// Who did what, for the admin activity log. Student reviews are never logged
+// (anonymity), and no IP addresses are stored.
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    actorType: actorTypeEnum("actor_type").notNull(),
+    actorId: uuid("actor_id"),
+    // Snapshot, so the log still reads correctly after renames/deletions.
+    actorName: text("actor_name").notNull(),
+    action: text("action").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    targetLabel: text("target_label"),
+    // The trainer an entry concerns (as actor or target), for per-trainer views.
+    trainerId: uuid("trainer_id"),
+    details: jsonb("details").$type<Record<string, unknown>>(),
+  },
+  (t) => [index("audit_log_at_idx").on(t.at), index("audit_log_trainer_idx").on(t.trainerId)],
+);
+
+export type Admin = typeof admins.$inferSelect;
+export type AuditEntry = typeof auditLog.$inferSelect;
 export type Trainer = typeof trainers.$inferSelect;
 export type Lecture = typeof lectures.$inferSelect;
 export type Review = typeof reviews.$inferSelect;

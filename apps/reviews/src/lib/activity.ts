@@ -1,0 +1,77 @@
+import "server-only";
+import { and, count, desc, eq, like, or, type SQL } from "drizzle-orm";
+import { auditLog, db, type AuditEntry } from "@/db";
+
+export const CATEGORIES = {
+  lecture: "Lectures",
+  comment: "Comments & moderation",
+  trainer: "Trainer accounts",
+  admin: "Admin accounts",
+  export: "Downloads",
+} as const;
+export type Category = keyof typeof CATEGORIES;
+
+const n = (v: unknown) => (typeof v === "number" ? v : v == null ? "—" : String(v));
+
+/** Plain-language description of a log entry ("closed reviews for Segment Trees"). */
+export function describe(e: AuditEntry): string {
+  const t = e.targetLabel ? `“${e.targetLabel}”` : "";
+  const d = e.details ?? {};
+  switch (e.action) {
+    case "admin.setup": return "created the first admin account";
+    case "admin.login": case "trainer.login": return "logged in";
+    case "admin.logout": case "trainer.logout": return "logged out";
+    case "admin.password_set": case "trainer.password_set": return "set their password (account active)";
+    case "admin.invite": return `invited ${t} as an admin`;
+    case "admin.reset_link": return `sent a new password link to admin ${t}`;
+    case "admin.remove": return `removed admin ${t}`;
+    case "trainer.create": return `added trainer ${t}`;
+    case "trainer.rename": return `renamed trainer “${d.from}” → “${d.to}”`;
+    case "trainer.activate": return `re-activated trainer ${t}`;
+    case "trainer.deactivate": return `deactivated trainer ${t}`;
+    case "trainer.delete": return `deleted trainer ${t}`;
+    case "trainer.invite": return `sent an invite link to ${t}`;
+    case "trainer.reset_link": return `sent a new password link to ${t}`;
+    case "trainer.revoke": return `revoked ${t}'s portal access`;
+    case "lecture.create": return `created lecture ${t} (attendance ${n(d.attendance)})`;
+    case "lecture.close": return `closed reviews for ${t}`;
+    case "lecture.reopen": return `reopened reviews for ${t} (30 min)`;
+    case "lecture.attendance": return `changed attendance for ${t}: ${n(d.from)} → ${n(d.to)}`;
+    case "lecture.delete": return `deleted lecture ${t}${d.reviewsDeleted ? ` and its ${d.reviewsDeleted} review(s)` : ""}`;
+    case "comment.approve": return `approved a held comment on ${t}`;
+    case "comment.keep_hidden": return `kept a held comment hidden on ${t}`;
+    case "comment.hide": return `hid a comment on ${t}`;
+    case "comment.unhide": return `un-hid a comment on ${t}`;
+    case "comment.report": return `reported a comment on ${t}`;
+    case "export.csv": return `downloaded reviews as CSV (${e.targetLabel ?? "all"})`;
+    default: return `${e.action} ${t}`;
+  }
+}
+
+/** Actions where something important changed — highlighted in the log. */
+export const IMPORTANT = new Set(["lecture.delete", "trainer.delete", "trainer.revoke", "admin.remove", "lecture.attendance", "comment.keep_hidden", "comment.hide"]);
+
+export async function activity(opts: { trainerId?: string; actorId?: string; category?: Category; page?: number; pageSize?: number }) {
+  const pageSize = opts.pageSize ?? 50;
+  const page = Math.max(1, opts.page ?? 1);
+  const filters: (SQL | undefined)[] = [
+    opts.trainerId ? eq(auditLog.trainerId, opts.trainerId) : undefined,
+    opts.actorId ? eq(auditLog.actorId, opts.actorId) : undefined,
+    opts.category ? like(auditLog.action, `${opts.category}.%`) : undefined,
+  ];
+  const where = and(...filters);
+  const [rows, [{ total }]] = await Promise.all([
+    db.select().from(auditLog).where(where).orderBy(desc(auditLog.at)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ total: count() }).from(auditLog).where(where),
+  ]);
+  return { rows, total, page, pages: Math.max(1, Math.ceil(total / pageSize)) };
+}
+
+/** Everyone who appears in the log, for the "who" filter. */
+export async function logActors() {
+  return db
+    .selectDistinct({ id: auditLog.actorId, name: auditLog.actorName, type: auditLog.actorType })
+    .from(auditLog)
+    .where(or(eq(auditLog.actorType, "admin"), eq(auditLog.actorType, "trainer")))
+    .orderBy(auditLog.actorType, auditLog.actorName);
+}
