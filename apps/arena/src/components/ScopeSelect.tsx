@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-/** One dropdown for "whose scores": everyone, a league, or a batch. */
+/** One dropdown for "whose scores": everyone or one batch. */
 export function ScopeSelect({ value, options }: { value: string; options: { value: string; label: string; group?: string }[] }) {
   const router = useRouter();
   const pathname = usePathname();

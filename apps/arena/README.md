@@ -9,7 +9,7 @@ retro look and PXL mascot, **completely separate** code, database and login (see
 | Page | What it does |
 | --- | --- |
 | `/` | Weekly top 8, live CRT feed of solves, top duelists |
-| `/leaderboard` | Boards: **this week**, **this month**, **streaks**, **most improved** (season), **duels**, **CF rating** — each filterable by **league** (Bronze < 1200 ≤ Silver < 1600 ≤ Gold) and **batch** |
+| `/leaderboard` | Boards: **this week**, **this month**, **streaks**, **most improved** (season), **duels**, **CF rating** — filterable by **batch** |
 | `/u/<handle>` | Profile: stats, 26-week heatmap, rating graph, top tags, recent solves, your head-to-head record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
@@ -39,7 +39,7 @@ Each family is measured by one number with tier targets (e.g. UPSOLVER 1/10/50);
 members after every sync (everyone on the daily run), after duels and imports, and when a profile is opened, and
 stores each tier reached in `user_badges`. A member's first evaluation is stored quietly; later unlocks are
 announced in the home feed. Profiles show progress bars, rarity ("12% of PSUT") and up to 3 pinned badges.
-Weekly top 3 (overall and per league) are saved at the Sunday reset in `weekly_results` for the crown badges.
+Weekly top 3 are saved at the Sunday reset in `weekly_results` for the crown badges.
 Club badges (Marathon finalist, PCPC team…) are created and awarded by admins in `/admin`.
 
 ### Joining

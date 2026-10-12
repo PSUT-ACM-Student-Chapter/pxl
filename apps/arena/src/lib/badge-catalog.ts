@@ -119,7 +119,6 @@ export const FAMILIES: Family[] = [
   { id: "full-clear", name: "FULL CLEAR", icon: "■", category: "contests", tiers: [{ target: 1, desc: "Solve every problem of a Div. 3 or Div. 4 round during the round" }] },
   { id: "weekly-crown", name: "WEEKLY CROWN", icon: "♛", category: "contests", tiers: t3(1, 3, 10, (n) => `Finish #1 on the weekly board ${n === 1 ? "once" : `${n} times`}`) },
   { id: "podium", name: "PODIUM", icon: "▀", category: "contests", tiers: t3(1, 5, 15, (n) => `Finish top 3 on the weekly board ${n === 1 ? "once" : `${n} times`}`) },
-  { id: "league-crown", name: "LEAGUE CROWN", icon: "♕", category: "contests", tiers: t3(1, 3, 10, (n) => `Finish #1 in your league's weekly board ${n === 1 ? "once" : `${n} times`}`) },
 
   // Duels
   { id: "duelist", name: "DUELIST", icon: "⚔", category: "duels", tiers: [

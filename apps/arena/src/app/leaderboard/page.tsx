@@ -6,7 +6,6 @@ import { Pxl } from "@/components/Pxl";
 import { ScopeSelect } from "@/components/ScopeSelect";
 import { currentUser } from "@/lib/auth";
 import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
-import { LEAGUES, type LeagueId } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
 
 const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days" };
@@ -32,10 +31,9 @@ function countdown(to: Date) {
   return d ? `${d}d ${h}h` : `${h}h ${m}m`;
 }
 
-function parseScope(scope: unknown): { league?: LeagueId; batch?: number; value: string } {
+function parseScope(scope: unknown): { batch?: number; value: string } {
   if (typeof scope !== "string") return { value: "all" };
   const [kind, v] = scope.split(":");
-  if (kind === "league" && LEAGUES.some((l) => l.id === v)) return { league: v as LeagueId, value: scope };
   if (kind === "batch" && Number(v)) return { batch: Number(v), value: scope };
   return { value: "all" };
 }
@@ -45,7 +43,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
   const sp = await searchParams;
   const id = (BOARDS.find((b) => b.id === sp.board)?.id ?? "week") as BoardId;
   const scope = parseScope(sp.scope);
-  const filters = { league: scope.league, batch: scope.batch };
+  const filters = { batch: scope.batch };
   const showAll = sp.all === "1";
   const [user, rows, years, synced, moves] = await Promise.all([
     currentUser(),
@@ -76,7 +74,6 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
   const scopeOptions = [
     { value: "all", label: "All PSUT" },
-    ...LEAGUES.map((l) => ({ value: `league:${l.id}`, label: `${l.name} league`, group: "League" })),
     ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" })),
   ];
 
@@ -90,7 +87,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             {reset && <span className="text-signal"> resets in {countdown(reset)}.</span>}
           </p>
         </div>
-        <ScopeSelect value={scope.value} options={scopeOptions} />
+        {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
       </div>
 
       <div>
@@ -235,7 +232,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         <summary className="cursor-pointer">how scoring works</summary>
         <p className="mt-2">
           Points: a problem at your own rating is worth 10, doubling every 300 above it and halving every 300 below
-          (1–40). Leagues: Bronze &lt; 1200 ≤ Silver &lt; 1600 ≤ Gold (current Codeforces rating). ▲▼ = change since
+          (1–40). ▲▼ = change since
           midnight. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ board). {synced}
         </p>
       </details>

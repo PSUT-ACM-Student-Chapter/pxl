@@ -6,7 +6,6 @@ import {
   dayKey,
   decideDuel,
   elo,
-  leagueOf,
   longestStreak,
   monthStart,
   PENALTY_SEC,
@@ -28,14 +27,6 @@ test("solve points scale with difficulty relative to the member", () => {
   assert.equal(solvePoints(800, 3000), 1);
   // Problems without a rating.
   assert.equal(solvePoints(undefined, 1500), 5);
-});
-
-test("leagues", () => {
-  assert.equal(leagueOf(null).id, "bronze");
-  assert.equal(leagueOf(1199).id, "bronze");
-  assert.equal(leagueOf(1200).id, "silver");
-  assert.equal(leagueOf(1599).id, "silver");
-  assert.equal(leagueOf(1600).id, "gold");
 });
 
 test("Amman calendar: weeks start on Sunday midnight local time", () => {

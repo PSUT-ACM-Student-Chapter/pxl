@@ -18,23 +18,6 @@ export function solvePoints(problemRating: number | null | undefined, memberRati
   return Math.min(40, Math.max(1, Math.round(raw)));
 }
 
-// ---------------------------------------------------------------------------
-// Leagues by current Codeforces rating.
-// ---------------------------------------------------------------------------
-
-export const LEAGUES = [
-  { id: "bronze", name: "Bronze", min: -Infinity, max: 1199, color: "bg-amber" },
-  { id: "silver", name: "Silver", min: 1200, max: 1599, color: "bg-sky" },
-  { id: "gold", name: "Gold", min: 1600, max: Infinity, color: "bg-phosphor" },
-] as const;
-
-export type LeagueId = (typeof LEAGUES)[number]["id"];
-
-export function leagueOf(rating: number | null | undefined) {
-  const r = rating ?? 0;
-  return LEAGUES.find((l) => r >= l.min && r <= l.max)!;
-}
-
 // Codeforces rank colors, for handles.
 export function rankColor(rating: number | null | undefined) {
   const r = rating ?? 0;

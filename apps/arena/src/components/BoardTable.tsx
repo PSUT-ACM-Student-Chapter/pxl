@@ -1,7 +1,6 @@
 import { Avatar } from "./Avatar";
 import { formatValue, unitLabel } from "./format";
 import { Handle } from "./Handle";
-import { leagueOf } from "@/lib/scoring";
 import type { Row } from "@/lib/boards";
 
 const MEDALS = ["bg-amber", "bg-beige", "bg-beige-dark"];
@@ -53,7 +52,6 @@ export function BoardTable({
     <ol className="divide-y-2 divide-ink/15">
       {shown.map((r, i) => {
         const rank = startRank + i;
-        const league = leagueOf(r.rating);
         return (
           <li
             key={r.id}
@@ -72,9 +70,6 @@ export function BoardTable({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <Handle handle={r.handle} rating={r.rating} />
-                <span className={`border border-ink px-1 font-pixel text-[7px] ${league.color}`} title={`${league.name} league`}>
-                  {league.name.toUpperCase()}
-                </span>
                 {r.kind !== "student" && <span className="font-term text-base text-grape">[{r.kind}]</span>}
                 {r.sleepDays != null && <SleepChip days={r.sleepDays} />}
               </div>

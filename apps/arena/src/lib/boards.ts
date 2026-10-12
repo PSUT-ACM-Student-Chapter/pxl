@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
-import { ammanMidnight, currentStreak, dayKey, LEAGUES, type LeagueId, leagueOf, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
+import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
 
 export const BOARDS = [
   { id: "week", name: "This week", blurb: "Points for problems solved since Sunday. Harder for you = more points." },
@@ -192,7 +192,7 @@ async function ratingBoard(): Promise<Row[]> {
   return rows.map(({ max, rank, ...r }) => ({ ...r, value: r.rating ?? 0, detail: `${rank ?? "unrated"} · max ${max ?? "-"}` }));
 }
 
-export async function board(id: BoardId, filters: { league?: LeagueId; batch?: number } = {}) {
+export async function board(id: BoardId, filters: { batch?: number } = {}) {
   const rows =
     id === "week"
       ? await pointsSince(weekStart())
@@ -232,15 +232,15 @@ async function sleepDaysByUser(ids: string[]) {
   return out;
 }
 
-function matches(r: Row, filters: { league?: LeagueId; batch?: number }) {
-  return (!filters.league || leagueOf(r.rating).id === filters.league) && (!filters.batch || r.batch === filters.batch);
+function matches(r: Row, filters: { batch?: number }) {
+  return !filters.batch || r.batch === filters.batch;
 }
 
 /**
  * Ranks on the points boards as they stood at the start of today (Amman), so the
  * board can show ▲/▼ movement. Null when today is the first day of the period.
  */
-export async function ranksAtStartOfToday(id: BoardId, filters: { league?: LeagueId; batch?: number } = {}) {
+export async function ranksAtStartOfToday(id: BoardId, filters: { batch?: number } = {}) {
   if (id !== "week" && id !== "month") return null;
   const start = id === "week" ? weekStart() : monthStart();
   const today = ammanMidnight(dayKey(new Date()));
@@ -378,7 +378,6 @@ export async function profile(handle: string, viewerId?: string) {
     tags,
     history,
     recent: all.slice(0, 12),
-    league: LEAGUES.find((l) => l.id === leagueOf(member.cfRating).id)!,
   };
 }
 

@@ -269,12 +269,12 @@ export const clubBadges = pgTable("club_badges", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** Top 3 of each finished week, saved at the Sunday reset (overall and per league). */
+/** Top 3 of each finished week, saved at the Sunday reset. */
 export const weeklyResults = pgTable(
   "weekly_results",
   {
     weekStart: timestamp("week_start", { withTimezone: true }).notNull(),
-    scope: text("scope").notNull(), // "all" | "bronze" | "silver" | "gold"
+    scope: text("scope").notNull(), // "all" (kept as a column so other scopes can come back)
     rank: integer("rank").notNull(),
     userId: uuid("user_id")
       .notNull()

@@ -3,7 +3,7 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm
 import { clubBadges, contests, db, duelEvents, duels, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
 import { FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
 import { seasonStart } from "./boards";
-import { dayKey, leagueOf, longestStreak, weekStart } from "./scoring";
+import { dayKey, longestStreak, weekStart } from "./scoring";
 import { getKv, setKv } from "./sync";
 
 // Badge engine: measure each family for a member, store every tier reached.
@@ -146,7 +146,6 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   const weekly = ctx.weekly.filter((w) => w.userId === userId);
   v["weekly-crown"] = weekly.filter((w) => w.scope === "all" && w.rank === 1).length;
   v["podium"] = weekly.filter((w) => w.scope === "all" && w.rank <= 3).length;
-  v["league-crown"] = weekly.filter((w) => w.scope !== "all" && w.rank === 1).length;
 
   // Duels
   const played = await db
@@ -263,20 +262,13 @@ export async function finalizeLastWeek() {
   const start = new Date(end.getTime() - 7 * 86400_000);
   if ((await getKv("weekly:last")) === start.toISOString()) return [];
   const rows = await db
-    .select({ id: users.id, rating: users.cfRating, points: sql<number>`sum(${solves.points})::int` })
+    .select({ id: users.id, points: sql<number>`sum(${solves.points})::int` })
     .from(solves)
     .innerJoin(users, eq(users.id, solves.userId))
     .where(and(visible, gte(solves.solvedAt, start), lt(solves.solvedAt, end)))
     .groupBy(users.id)
     .orderBy(desc(sql`sum(${solves.points})`), sql`max(${solves.solvedAt})`);
-  const scopes: Record<string, typeof rows> = { all: rows };
-  for (const r of rows) {
-    const l = leagueOf(r.rating).id;
-    scopes[l] = [...(scopes[l] ?? []), r];
-  }
-  const values = Object.entries(scopes).flatMap(([scope, list]) =>
-    list.slice(0, 3).map((r, i) => ({ weekStart: start, scope, rank: i + 1, userId: r.id, points: r.points })),
-  );
+  const values = rows.slice(0, 3).map((r, i) => ({ weekStart: start, scope: "all", rank: i + 1, userId: r.id, points: r.points }));
   if (values.length) await db.insert(weeklyResults).values(values).onConflictDoNothing();
   await setKv("weekly:last", start.toISOString());
   return [...new Set(values.map((v) => v.userId))];

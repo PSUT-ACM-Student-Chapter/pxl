@@ -98,7 +98,6 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               {member.kind !== "student" && <span className="text-grape"> · {member.kind}</span>}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className={`border-2 border-ink px-1.5 py-0.5 font-pixel text-[8px] ${p.league.color}`}>{p.league.name.toUpperCase()} LEAGUE</span>
               {p.weekRank && (
                 <Link href="/leaderboard" className="border-2 border-ink bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
                   #{p.weekRank} THIS WEEK
