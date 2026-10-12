@@ -1,29 +1,58 @@
 import { and, eq, gte } from "drizzle-orm";
 import { db, minidivs } from "@/db";
+import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { type CalEvent, calendar } from "@/lib/ical";
 import { contestsState } from "@/lib/live";
 
 // Subscribable calendar (webcal://…/api/contests.ics) of upcoming Codeforces
-// rounds and scheduled PSUT Mini Divs, each with alarms 1 h and 10 min before.
-// ?id=<contestId> returns a single round instead (an "add to calendar" file).
+// rounds, AtCoder contests and PSUT Mini Divs, each with alarms 1 h and 10 min
+// before. Options:
+//   ?only=codeforces | atcoder   one site only
+//   ?id=<cf contest id>          a single Codeforces round ("add to calendar")
+//   ?atcoder=<contest id>        a single AtCoder contest
 export async function GET(request: Request) {
   const base = await baseUrl();
-  const id = Number(new URL(request.url).searchParams.get("id")) || null;
-  const state = await contestsState();
+  const params = new URL(request.url).searchParams;
+  const cfId = Number(params.get("id")) || null;
+  const acId = params.get("atcoder");
+  const only = params.get("only");
+  const single = Boolean(cfId || acId);
+  const wantCf = !acId && only !== "atcoder";
+  const wantAc = !cfId && only !== "codeforces";
   const now = Date.now();
-  const events: CalEvent[] = [...state.live, ...state.upcoming]
-    .filter((c) => c.start + c.durationSec * 1000 > now && (!id || c.id === id))
-    .map((c) => ({
-      uid: `cf-${c.id}@pxl-arena`,
-      title: c.name,
-      start: new Date(c.start),
-      durationSec: c.durationSec,
-      url: `https://codeforces.com/contests/${c.id}`,
-      description: `Register: https://codeforces.com/contestRegistration/${c.id}\nWatch PSUT live: ${base}/live`,
-    }));
+  const events: CalEvent[] = [];
 
-  if (!id) {
+  if (wantCf) {
+    const state = await contestsState();
+    for (const c of [...state.live, ...state.upcoming]) {
+      if (c.start + c.durationSec * 1000 <= now || (cfId && c.id !== cfId)) continue;
+      events.push({
+        uid: `cf-${c.id}@pxl-arena`,
+        title: c.name,
+        start: new Date(c.start),
+        durationSec: c.durationSec,
+        url: `https://codeforces.com/contests/${c.id}`,
+        description: `Register: https://codeforces.com/contestRegistration/${c.id}\nWatch PSUT live: ${base}/live`,
+      });
+    }
+  }
+
+  if (wantAc) {
+    for (const c of await atcoderUpcoming()) {
+      if (acId && c.id !== acId) continue;
+      events.push({
+        uid: `atcoder-${c.id}@pxl-arena`,
+        title: c.name,
+        start: new Date(c.start),
+        durationSec: c.durationSec,
+        url: `https://atcoder.jp/contests/${c.id}`,
+        description: `AtCoder · rated: ${c.rated || "-"}\nhttps://atcoder.jp/contests/${c.id}`,
+      });
+    }
+  }
+
+  if (!single && !only) {
     const divs = await db
       .select()
       .from(minidivs)
@@ -39,11 +68,12 @@ export async function GET(request: Request) {
     }
   }
 
-  const body = calendar("Codeforces rounds · PXL Arena", events);
-  return new Response(body, {
+  const name = only === "atcoder" ? "AtCoder contests · PXL Arena" : only === "codeforces" ? "Codeforces rounds · PXL Arena" : "Contests · PXL Arena";
+  const file = acId ? `atcoder-${acId}` : cfId ? `codeforces-${cfId}` : only ? `${only}-contests` : "contests";
+  return new Response(calendar(name, events.sort((a, b) => a.start.getTime() - b.start.getTime())), {
     headers: {
       "content-type": "text/calendar; charset=utf-8",
-      "content-disposition": `${id ? "attachment" : "inline"}; filename="${id ? `codeforces-${id}` : "codeforces-rounds"}.ics"`,
+      "content-disposition": `${single ? "attachment" : "inline"}; filename="${file.replace(/[^a-z0-9-]/gi, "")}.ics"`,
       "cache-control": "public, max-age=900",
     },
   });
