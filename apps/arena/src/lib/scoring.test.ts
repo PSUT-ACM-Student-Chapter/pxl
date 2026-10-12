@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  ammanMidnight,
+  currentStreak,
+  dayKey,
+  decideDuel,
+  elo,
+  leagueOf,
+  longestStreak,
+  monthStart,
+  PENALTY_SEC,
+  sideScore,
+  solvePoints,
+  weekStart,
+} from "./scoring";
+
+test("solve points scale with difficulty relative to the member", () => {
+  assert.equal(solvePoints(1100, 1100), 10);
+  assert.equal(solvePoints(1400, 1100), 20);
+  assert.equal(solvePoints(800, 1100), 5);
+  assert.equal(solvePoints(2200, 2200), 10);
+  // Unrated members count as 800.
+  assert.equal(solvePoints(800, null), 10);
+  assert.equal(solvePoints(800, 0), 10);
+  // Clamped.
+  assert.equal(solvePoints(3500, 800), 40);
+  assert.equal(solvePoints(800, 3000), 1);
+  // Problems without a rating.
+  assert.equal(solvePoints(undefined, 1500), 5);
+});
+
+test("leagues", () => {
+  assert.equal(leagueOf(null).id, "bronze");
+  assert.equal(leagueOf(1199).id, "bronze");
+  assert.equal(leagueOf(1200).id, "silver");
+  assert.equal(leagueOf(1599).id, "silver");
+  assert.equal(leagueOf(1600).id, "gold");
+});
+
+test("Amman calendar: weeks start on Sunday midnight local time", () => {
+  // Amman is UTC+3: 22:30 UTC on Saturday is already Sunday in Amman.
+  const satNightUtc = new Date("2026-10-10T22:30:00Z");
+  assert.equal(dayKey(satNightUtc), "2026-10-11");
+  assert.equal(weekStart(satNightUtc).toISOString(), "2026-10-10T21:00:00.000Z");
+  assert.equal(weekStart(new Date("2026-10-14T12:00:00Z")).toISOString(), "2026-10-10T21:00:00.000Z");
+  assert.equal(monthStart(new Date("2026-10-14T12:00:00Z")).toISOString(), "2026-09-30T21:00:00.000Z");
+  assert.equal(ammanMidnight("2026-01-01").toISOString(), "2025-12-31T21:00:00.000Z");
+});
+
+test("streaks", () => {
+  const now = new Date("2026-10-12T12:00:00Z");
+  assert.equal(currentStreak(["2026-10-12", "2026-10-11", "2026-10-10"], now), 3);
+  // Nothing today yet: yesterday's streak still stands.
+  assert.equal(currentStreak(["2026-10-11", "2026-10-10"], now), 2);
+  assert.equal(currentStreak(["2026-10-09"], now), 0);
+  assert.equal(longestStreak(["2026-01-01", "2026-01-02", "2026-01-04", "2026-01-05", "2026-01-06"]), 3);
+  assert.equal(longestStreak([]), 0);
+});
+
+const start = new Date("2026-10-12T10:00:00Z");
+const end = new Date("2026-10-12T11:00:00Z");
+const at = (min: number) => new Date(start.getTime() + min * 60000);
+
+test("CPC score: time plus 20 minutes per rejected attempt", () => {
+  assert.equal(sideScore({ solvedAt: at(15), wrong: 2 }, start), 15 * 60 + 2 * PENALTY_SEC);
+  assert.equal(sideScore({ solvedAt: null, wrong: 3 }, start), null);
+});
+
+test("duel: both solved, lower score wins even if it was later", () => {
+  // A: 10 min + 2 WA = 50. B: 30 min clean = 30.
+  const r = decideDuel({ solvedAt: at(10), wrong: 2 }, { solvedAt: at(30), wrong: 0 }, start, end, at(31));
+  assert.deepEqual(r, { decided: true, winner: "b" });
+});
+
+test("duel: not decided while the other side can still beat the solver", () => {
+  // A solved at 10 with 2 WA (=50). At minute 20 B could still finish under 50.
+  const r = decideDuel({ solvedAt: at(10), wrong: 2 }, { solvedAt: null, wrong: 0 }, start, end, at(20));
+  assert.deepEqual(r, { decided: false });
+});
+
+test("duel: decided early once the other side can't catch up", () => {
+  // A: 10 min clean. B has 1 WA, so at minute 11 B's best is 11 + 20 > 10.
+  const r = decideDuel({ solvedAt: at(10), wrong: 0 }, { solvedAt: null, wrong: 1 }, start, end, at(11));
+  assert.deepEqual(r, { decided: true, winner: "a" });
+});
+
+test("duel: time up with nobody solving is a draw; exact tie is a draw", () => {
+  assert.deepEqual(decideDuel({ solvedAt: null, wrong: 4 }, { solvedAt: null, wrong: 0 }, start, end, end), {
+    decided: true,
+    winner: "draw",
+  });
+  assert.deepEqual(decideDuel({ solvedAt: at(5), wrong: 0 }, { solvedAt: at(5), wrong: 0 }, start, end, at(6)), {
+    decided: true,
+    winner: "draw",
+  });
+});
+
+test("elo is zero-sum and favours upsets", () => {
+  const even = elo(1200, 1200, 1);
+  assert.equal(even.a, 16);
+  assert.equal(even.b, -16);
+  const upset = elo(1000, 1400, 1);
+  const expected = elo(1400, 1000, 1);
+  assert.ok(upset.a > expected.a);
+});

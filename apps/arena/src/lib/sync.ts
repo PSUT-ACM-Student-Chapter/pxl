@@ -1,0 +1,309 @@
+import "server-only";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { after } from "next/server";
+import { db, kv, problems, ratingChanges, solves, users } from "@/db";
+import * as cf from "./cf";
+import { solvePoints } from "./scoring";
+
+// How Codeforces data gets into the Arena (see README "Syncing"):
+//  - Light sync (≤ every 15 min, triggered by page views or the external
+//    scheduler): ONE user.info call for everyone, then submissions only for
+//    members who were online on Codeforces since we last looked.
+//  - Daily sync (Vercel cron): also refreshes the problemset.
+// Everything is incremental, so a typical run is 1–10 API calls.
+
+const LIGHT_EVERY_MS = 15 * 60 * 1000;
+const LOCK_MS = 4 * 60 * 1000;
+
+type Member = typeof users.$inferSelect & { cfHandle: string };
+
+async function getKv(key: string) {
+  const [row] = await db.select().from(kv).where(eq(kv.key, key));
+  return row?.value ?? null;
+}
+
+async function setKv(key: string, value: string) {
+  await db
+    .insert(kv)
+    .values({ key, value })
+    .onConflictDoUpdate({ target: kv.key, set: { value, updatedAt: new Date() } });
+}
+
+/** Take a short-lived named lock; false if someone else holds it. */
+async function tryLock(name: string) {
+  const until = String(Date.now() + LOCK_MS);
+  const rows = await db
+    .insert(kv)
+    .values({ key: `lock:${name}`, value: until })
+    .onConflictDoUpdate({
+      target: kv.key,
+      set: { value: until, updatedAt: new Date() },
+      setWhere: sql`${kv.value}::bigint < ${Date.now()}`,
+    })
+    .returning();
+  return rows.length > 0;
+}
+
+async function unlock(name: string) {
+  await db.update(kv).set({ value: "0" }).where(eq(kv.key, `lock:${name}`));
+}
+
+// ---------------------------------------------------------------------------
+// Per-member
+// ---------------------------------------------------------------------------
+
+/** Store first accepted submissions as solves. Returns how many were new. */
+async function recordSolves(member: Member, subs: cf.CfSubmission[]) {
+  const accepted = subs
+    .filter((s) => s.verdict === "OK" && s.problem.contestId)
+    .sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
+  const seen = new Set<string>();
+  const rows = [];
+  for (const s of accepted) {
+    const key = cf.problemKey(s.problem);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({
+      userId: member.id,
+      problemKey: key,
+      contestId: s.problem.contestId!,
+      problemIndex: s.problem.index,
+      problemName: s.problem.name.slice(0, 200),
+      problemRating: s.problem.rating ?? null,
+      tags: s.problem.tags ?? [],
+      submissionId: s.id,
+      solvedAt: new Date(s.creationTimeSeconds * 1000),
+      points: solvePoints(s.problem.rating, member.cfRating),
+    });
+  }
+  let added = 0;
+  for (let i = 0; i < rows.length; i += 500) {
+    const res = await db
+      .insert(solves)
+      .values(rows.slice(i, i + 500))
+      .onConflictDoNothing()
+      .returning({ k: solves.problemKey });
+    added += res.length;
+  }
+  return added;
+}
+
+async function syncRatingHistory(member: Member) {
+  const changes = await cf.userRating(member.cfHandle);
+  if (!changes.length) return;
+  const rows = changes.map((c) => ({
+    userId: member.id,
+    contestId: c.contestId,
+    contestName: c.contestName.slice(0, 200),
+    rank: c.rank,
+    oldRating: c.oldRating,
+    newRating: c.newRating,
+    at: new Date(c.ratingUpdateTimeSeconds * 1000),
+  }));
+  for (let i = 0; i < rows.length; i += 500) {
+    await db.insert(ratingChanges).values(rows.slice(i, i + 500)).onConflictDoNothing();
+  }
+}
+
+/** Fetch only submissions newer than the last one we processed. */
+async function syncNewSubmissions(member: Member) {
+  const PAGE = 100;
+  const fresh: cf.CfSubmission[] = [];
+  const last = member.cfLastSubmissionId ?? 0;
+  for (let from = 1; from <= 2000; from += PAGE) {
+    const page = await cf.userStatus(member.cfHandle, from, PAGE);
+    const newer = page.filter((s) => s.id > last);
+    fresh.push(...newer);
+    if (newer.length < page.length || page.length < PAGE) break;
+  }
+  await recordSolves(member, fresh);
+  // Submissions still being judged are revisited next time.
+  const judged = fresh.filter((s) => s.verdict && s.verdict !== "TESTING");
+  const newest = Math.max(last, ...judged.map((s) => s.id));
+  const pending = fresh.filter((s) => !s.verdict || s.verdict === "TESTING").map((s) => s.id);
+  const safe = pending.length ? Math.min(newest, Math.min(...pending) - 1) : newest;
+  await db.update(users).set({ cfLastSubmissionId: safe, cfSyncedAt: new Date() }).where(eq(users.id, member.id));
+}
+
+/** Full import right after a handle is verified. */
+export async function importMember(userId: string) {
+  const [u] = await db.select().from(users).where(eq(users.id, userId));
+  if (!u?.cfHandle) return;
+  const member = u as Member;
+  const [info] = await cf.userInfo([member.cfHandle]);
+  await applyInfo(member, info);
+  member.cfRating = info.rating ?? null;
+  const all = await cf.userStatus(member.cfHandle);
+  await recordSolves(member, all);
+  const judged = all.filter((s) => s.verdict && s.verdict !== "TESTING").map((s) => s.id);
+  await db
+    .update(users)
+    .set({ cfLastSubmissionId: judged.length ? Math.max(...judged) : 0, cfSyncedAt: new Date() })
+    .where(eq(users.id, member.id));
+  await syncRatingHistory(member);
+}
+
+async function applyInfo(member: Member, info: cf.CfUser) {
+  await db
+    .update(users)
+    .set({
+      cfHandle: info.handle, // picks up capitalisation changes
+      cfRating: info.rating ?? null,
+      cfMaxRating: info.maxRating ?? null,
+      cfRank: info.rank ?? null,
+      cfAvatar: info.titlePhoto ?? info.avatar ?? null,
+      cfLastOnline: new Date(info.lastOnlineTimeSeconds * 1000),
+    })
+    .where(eq(users.id, member.id));
+}
+
+// ---------------------------------------------------------------------------
+// Everyone
+// ---------------------------------------------------------------------------
+
+/** user.info for many handles; drops handles Codeforces no longer knows (renamed). */
+async function infoForAll(handles: string[]) {
+  const out: cf.CfUser[] = [];
+  for (let i = 0; i < handles.length; i += 300) {
+    let batch = handles.slice(i, i + 300);
+    for (let tries = 0; batch.length && tries < 10; tries++) {
+      try {
+        out.push(...(await cf.userInfo(batch)));
+        break;
+      } catch (e) {
+        const gone = cf.missingHandle(e);
+        if (!gone) throw e;
+        console.warn(`[sync] Codeforces handle not found (renamed?): ${gone}`);
+        batch = batch.filter((h) => h.toLowerCase() !== gone.toLowerCase());
+      }
+    }
+  }
+  return out;
+}
+
+export async function syncProblems() {
+  const { problems: list } = await cf.problemset();
+  const rows = list
+    .filter((p) => p.contestId && p.type === "PROGRAMMING")
+    .map((p) => ({
+      key: cf.problemKey(p),
+      contestId: p.contestId!,
+      index: p.index,
+      name: p.name.slice(0, 200),
+      rating: p.rating ?? null,
+      tags: p.tags ?? [],
+    }));
+  for (let i = 0; i < rows.length; i += 1000) {
+    await db
+      .insert(problems)
+      .values(rows.slice(i, i + 1000))
+      .onConflictDoUpdate({
+        target: problems.key,
+        set: { name: sql`excluded.name`, rating: sql`excluded.rating`, tags: sql`excluded.tags` },
+      });
+  }
+  // Problems from recent rounds get their rating a day or two after the contest:
+  // fill it in on recent solves and re-score them with the solver's current rating.
+  await db.execute(sql`
+    update solves s
+    set problem_rating = p.rating,
+        points = least(40, greatest(1, round(10 * power(2, (p.rating - greatest(coalesce(u.cf_rating, 0), 800)) / 300.0))))::int
+    from problems p, users u
+    where s.problem_key = p.key and u.id = s.user_id
+      and s.problem_rating is null and p.rating is not null
+      and s.solved_at > now() - interval '60 days'`);
+  await setKv("sync:problems", String(Date.now()));
+  return rows.length;
+}
+
+export type SyncReport = { skipped?: string; members?: number; refreshed?: number; problems?: number; errors?: string[] };
+
+export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promise<SyncReport> {
+  if (!(await tryLock("sync"))) return { skipped: "another sync is running" };
+  const started = Date.now();
+  const errors: string[] = [];
+  try {
+    const report: SyncReport = {};
+    if (daily || !(await getKv("sync:problems"))) {
+      report.problems = await syncProblems();
+    }
+
+    const members = (await db.select().from(users).where(isNotNull(users.cfHandle))) as Member[];
+    report.members = members.length;
+    const byHandle = new Map(members.map((m) => [m.cfHandle.toLowerCase(), m]));
+    const infos = await infoForAll(members.map((m) => m.cfHandle));
+
+    // Compare against the stored history (not users.cf_rating) so a member skipped
+    // by the time budget still gets their new contests on the next run.
+    const latest = await db
+      .selectDistinctOn([ratingChanges.userId], { userId: ratingChanges.userId, rating: ratingChanges.newRating })
+      .from(ratingChanges)
+      .orderBy(ratingChanges.userId, sql`${ratingChanges.at} desc`);
+    const storedRating = new Map(latest.map((r) => [r.userId, r.rating]));
+
+    const due: { member: Member; ratingChanged: boolean }[] = [];
+    for (const info of infos) {
+      const member = byHandle.get(info.handle.toLowerCase());
+      if (!member) continue;
+      const lastOnline = info.lastOnlineTimeSeconds * 1000;
+      const ratingChanged = (info.rating ?? null) !== (storedRating.get(member.id) ?? null);
+      const active = !member.cfSyncedAt || lastOnline > member.cfSyncedAt.getTime() - 60_000;
+      await applyInfo(member, info);
+      if (active || ratingChanged) due.push({ member: { ...member, cfHandle: info.handle }, ratingChanged });
+    }
+
+    // Most recently active first, so a tight time budget covers the busiest members.
+    due.sort((a, b) => (b.member.cfLastOnline?.getTime() ?? 0) - (a.member.cfLastOnline?.getTime() ?? 0));
+    let refreshed = 0;
+    for (const { member, ratingChanged } of due) {
+      if (Date.now() - started > budgetMs) break;
+      try {
+        // Never imported (e.g. the import after verification failed): one full fetch is far cheaper than paging.
+        if (!member.cfSyncedAt) {
+          await importMember(member.id);
+          refreshed++;
+          continue;
+        }
+        await syncNewSubmissions(member);
+        if (ratingChanged) await syncRatingHistory(member);
+        refreshed++;
+      } catch (e) {
+        errors.push(`${member.cfHandle}: ${(e as Error).message}`);
+      }
+    }
+    report.refreshed = refreshed;
+    if (errors.length) report.errors = errors;
+    await setKv("sync:last", String(Date.now()));
+    return report;
+  } finally {
+    await unlock("sync");
+  }
+}
+
+export async function lastSyncAt() {
+  const v = await getKv("sync:last");
+  return v ? new Date(Number(v)) : null;
+}
+
+/** Called from pages: if data is stale, refresh in the background after responding. */
+export async function syncIfStale() {
+  const last = await lastSyncAt();
+  if (last && Date.now() - last.getTime() < LIGHT_EVERY_MS) return;
+  after(async () => {
+    try {
+      await syncAll();
+    } catch (e) {
+      console.error("[sync] background sync failed", e);
+    }
+  });
+}
+
+/** Handles already linked to another account (case-insensitive). */
+export async function handleTaken(handle: string, exceptUserId: string) {
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.cfHandleLower, handle.toLowerCase()), sql`${users.id} <> ${exceptUserId}`));
+  return rows.length > 0;
+}
+

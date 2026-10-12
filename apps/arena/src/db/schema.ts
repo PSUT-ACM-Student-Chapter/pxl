@@ -1,0 +1,204 @@
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+// student: signed in with an @std.psut.edu.jo account. alumni / trainer: let in
+// through the admin allowlist with another email (e.g. a graduate's Gmail).
+export const memberKindEnum = pgEnum("member_kind", ["student", "alumni", "trainer"]);
+
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    email: text("email").notNull().unique(),
+    name: text("name").notNull(),
+    kind: memberKindEnum("kind").notNull().default("student"),
+    isAdmin: boolean("is_admin").notNull().default(false),
+    // Intake year, picked by the student (used for batch boards).
+    batch: integer("batch"),
+    // Hidden members don't appear on public boards or profiles.
+    hidden: boolean("hidden").notNull().default(false),
+    banned: boolean("banned").notNull().default(false),
+    // Bumped to log a user out everywhere.
+    sessionVersion: integer("session_version").notNull().default(0),
+
+    // Codeforces handle, set only after the compile-error check succeeds.
+    cfHandle: text("cf_handle"),
+    cfHandleLower: text("cf_handle_lower").unique(),
+    cfVerifiedAt: timestamp("cf_verified_at", { withTimezone: true }),
+    cfRating: integer("cf_rating"),
+    cfMaxRating: integer("cf_max_rating"),
+    cfRank: text("cf_rank"),
+    cfAvatar: text("cf_avatar"),
+    cfLastOnline: timestamp("cf_last_online", { withTimezone: true }),
+    // Newest Codeforces submission id already processed (incremental sync).
+    cfLastSubmissionId: bigint("cf_last_submission_id", { mode: "number" }),
+    cfSyncedAt: timestamp("cf_synced_at", { withTimezone: true }),
+
+    duelRating: integer("duel_rating").notNull().default(1200),
+    duelWins: integer("duel_wins").notNull().default(0),
+    duelLosses: integer("duel_losses").notNull().default(0),
+    duelDraws: integer("duel_draws").notNull().default(0),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("users_rating_idx").on(t.cfRating)],
+);
+
+/** Non-student emails an admin has let in (alumni, trainers, other admins). */
+export const allowlist = pgTable("allowlist", {
+  email: text("email").primaryKey(),
+  kind: memberKindEnum("kind").notNull().default("alumni"),
+  note: text("note"),
+  addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** An open "submit a compile error to this problem" handle check. One per user. */
+export const handleChecks = pgTable("handle_checks", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  handle: text("handle").notNull(),
+  contestId: integer("contest_id").notNull(),
+  problemIndex: text("problem_index").notNull(),
+  problemName: text("problem_name").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+/** Codeforces problemset, refreshed daily. Used to pick duel problems. */
+export const problems = pgTable(
+  "problems",
+  {
+    key: text("key").primaryKey(), // `${contestId}-${index}`
+    contestId: integer("contest_id").notNull(),
+    index: text("index").notNull(),
+    name: text("name").notNull(),
+    rating: integer("rating"),
+    tags: text("tags").array().notNull().default([]),
+  },
+  (t) => [index("problems_rating_idx").on(t.rating)],
+);
+
+/**
+ * One row per problem a member has solved (first accepted submission only).
+ * Points are fixed when the solve is first seen, from the member's rating then.
+ */
+export const solves = pgTable(
+  "solves",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    contestId: integer("contest_id").notNull(),
+    problemIndex: text("problem_index").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating"),
+    tags: text("tags").array().notNull().default([]),
+    submissionId: bigint("submission_id", { mode: "number" }).notNull(),
+    solvedAt: timestamp("solved_at", { withTimezone: true }).notNull(),
+    points: integer("points").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("solves_time_idx").on(t.solvedAt)],
+);
+
+export const ratingChanges = pgTable(
+  "rating_changes",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    contestId: integer("contest_id").notNull(),
+    contestName: text("contest_name").notNull(),
+    rank: integer("rank").notNull(),
+    oldRating: integer("old_rating").notNull(),
+    newRating: integer("new_rating").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.contestId] }), index("rating_changes_time_idx").on(t.at)],
+);
+
+// pending: waiting for the opponent · active: problem revealed (or about to be)
+// finished: decided · declined / cancelled / expired: never started.
+export const duelStatusEnum = pgEnum("duel_status", ["pending", "active", "finished", "declined", "cancelled", "expired"]);
+
+export const duels = pgTable(
+  "duels",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    challengerId: uuid("challenger_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    opponentId: uuid("opponent_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: duelStatusEnum("status").notNull().default("pending"),
+    targetRating: integer("target_rating").notNull(),
+    durationMin: integer("duration_min").notNull(),
+    rated: boolean("rated").notNull().default(true),
+
+    problemKey: text("problem_key"),
+    problemName: text("problem_name"),
+    problemRating: integer("problem_rating"),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    // Only one request at a time polls Codeforces for a duel.
+    polledAt: timestamp("polled_at", { withTimezone: true }),
+
+    // CPC scoring per side: time of the accepted submission + rejected tries before it.
+    challengerSolvedAt: timestamp("challenger_solved_at", { withTimezone: true }),
+    challengerWrong: integer("challenger_wrong").notNull().default(0),
+    opponentSolvedAt: timestamp("opponent_solved_at", { withTimezone: true }),
+    opponentWrong: integer("opponent_wrong").notNull().default(0),
+
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    // Who resigned, if anyone.
+    resignedBy: uuid("resigned_by").references(() => users.id, { onDelete: "set null" }),
+    challengerDelta: integer("challenger_delta"),
+    opponentDelta: integer("opponent_delta"),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("duels_challenger_idx").on(t.challengerId),
+    index("duels_opponent_idx").on(t.opponentId),
+    index("duels_status_idx").on(t.status),
+  ],
+);
+
+/** Every judged submission on the duel problem during a duel (the live feed). */
+export const duelEvents = pgTable(
+  "duel_events",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    duelId: uuid("duel_id")
+      .notNull()
+      .references(() => duels.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull().default(0),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("duel_events_duel_idx").on(t.duelId)],
+);
+
+/** Small key/value store: sync bookkeeping and admin settings. */
+export const kv = pgTable("kv", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+

@@ -1,0 +1,238 @@
+import "server-only";
+import { and, asc, desc, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { db, kv, ratingChanges, solves, users } from "@/db";
+import { lastSyncAt } from "./sync";
+import { currentStreak, dayKey, LEAGUES, type LeagueId, leagueOf, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
+
+export const BOARDS = [
+  { id: "week", name: "This week", blurb: "Points for problems solved since Sunday. Harder for you = more points." },
+  { id: "month", name: "This month", blurb: "Points for problems solved this month." },
+  { id: "streak", name: "Streaks", blurb: "Days in a row with at least one new solve." },
+  { id: "improved", name: "Most improved", blurb: "Codeforces rating gained this season." },
+  { id: "duel", name: "Duels", blurb: "Duel rating from 1v1 races (starts at 1200)." },
+  { id: "rating", name: "CF rating", blurb: "Plain Codeforces rating. The all-time hall of fame." },
+] as const;
+export type BoardId = (typeof BOARDS)[number]["id"];
+
+export type Row = {
+  id: string;
+  handle: string;
+  name: string;
+  rating: number | null;
+  avatar: string | null;
+  batch: number | null;
+  kind: string;
+  value: number;
+  detail?: string;
+};
+
+// Only verified, visible members appear anywhere public.
+const visible = and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false));
+
+const base = {
+  id: users.id,
+  handle: sql<string>`${users.cfHandle}`,
+  name: users.name,
+  rating: users.cfRating,
+  avatar: users.cfAvatar,
+  batch: users.batch,
+  kind: users.kind,
+};
+
+/** Season start: set by an admin, otherwise the start of the current PSUT semester. */
+export async function seasonStart() {
+  const [row] = await db.select().from(kv).where(eq(kv.key, "season:start"));
+  if (row) return new Date(row.value);
+  const now = new Date();
+  const [y, m] = dayKey(now).split("-").map(Number);
+  // Fall semester from Sep 1, spring from Feb 1, summer from Jun 15.
+  if (m >= 9) return new Date(`${y}-09-01T00:00:00+03:00`);
+  if (m === 1) return new Date(`${y - 1}-09-01T00:00:00+03:00`);
+  if (m >= 6 && !(m === 6 && Number(dayKey(now).slice(8)) < 15)) return new Date(`${y}-06-15T00:00:00+03:00`);
+  return new Date(`${y}-02-01T00:00:00+03:00`);
+}
+
+async function pointsSince(start: Date): Promise<Row[]> {
+  const rows = await db
+    .select({ ...base, value: sql<number>`sum(${solves.points})::int`, solved: sql<number>`count(*)::int` })
+    .from(solves)
+    .innerJoin(users, eq(users.id, solves.userId))
+    .where(and(visible, gte(solves.solvedAt, start)))
+    .groupBy(users.id)
+    .orderBy(desc(sql`sum(${solves.points})`), asc(sql`max(${solves.solvedAt})`));
+  return rows.map(({ solved, ...r }) => ({ ...r, detail: `${solved} solved` }));
+}
+
+async function solveDaysByUser(since: Date) {
+  const rows = await db
+    .select({
+      userId: solves.userId,
+      day: sql<string>`to_char(${solves.solvedAt} at time zone ${TIME_ZONE}, 'YYYY-MM-DD')`,
+    })
+    .from(solves)
+    .where(gte(solves.solvedAt, since))
+    .groupBy(solves.userId, sql`2`);
+  const map = new Map<string, string[]>();
+  for (const r of rows) map.set(r.userId, [...(map.get(r.userId) ?? []), r.day]);
+  return map;
+}
+
+async function streaks(): Promise<Row[]> {
+  const days = await solveDaysByUser(new Date(Date.now() - 400 * 86400_000));
+  const members = await db.select(base).from(users).where(visible);
+  return members
+    .map((m) => {
+      const d = days.get(m.id) ?? [];
+      return { ...m, value: currentStreak(d), detail: `best ${longestStreak(d)}` };
+    })
+    .filter((r) => r.value > 0)
+    .sort((a, b) => b.value - a.value);
+}
+
+async function improved(): Promise<Row[]> {
+  const start = await seasonStart();
+  const changes = await db
+    .select({ userId: ratingChanges.userId, oldRating: ratingChanges.oldRating, newRating: ratingChanges.newRating })
+    .from(ratingChanges)
+    .where(gte(ratingChanges.at, start))
+    .orderBy(asc(ratingChanges.at));
+  const span = new Map<string, { from: number; to: number; n: number }>();
+  for (const c of changes) {
+    const s = span.get(c.userId);
+    // A first-ever contest starts from 0 on Codeforces; use its result as the baseline instead.
+    span.set(c.userId, s ? { ...s, to: c.newRating, n: s.n + 1 } : { from: c.oldRating || c.newRating, to: c.newRating, n: 1 });
+  }
+  const members = await db.select(base).from(users).where(visible);
+  return members
+    .filter((m) => span.has(m.id))
+    .map((m) => {
+      const s = span.get(m.id)!;
+      return { ...m, value: s.to - s.from, detail: `${s.n} contest${s.n === 1 ? "" : "s"} · ${s.from}→${s.to}` };
+    })
+    .sort((a, b) => b.value - a.value);
+}
+
+async function duelBoard(): Promise<Row[]> {
+  const rows = await db
+    .select({ ...base, value: users.duelRating, w: users.duelWins, l: users.duelLosses, d: users.duelDraws })
+    .from(users)
+    .where(and(visible, sql`${users.duelWins} + ${users.duelLosses} + ${users.duelDraws} > 0`))
+    .orderBy(desc(users.duelRating));
+  return rows.map(({ w, l, d, ...r }) => ({ ...r, detail: `${w}W ${l}L${d ? ` ${d}D` : ""}` }));
+}
+
+async function ratingBoard(): Promise<Row[]> {
+  const rows = await db
+    .select({ ...base, max: users.cfMaxRating, rank: users.cfRank })
+    .from(users)
+    .where(and(visible, isNotNull(users.cfRating)))
+    .orderBy(desc(users.cfRating));
+  return rows.map(({ max, rank, ...r }) => ({ ...r, value: r.rating ?? 0, detail: `${rank ?? "unrated"} · max ${max ?? "-"}` }));
+}
+
+export async function board(id: BoardId, filters: { league?: LeagueId; batch?: number } = {}) {
+  const rows =
+    id === "week"
+      ? await pointsSince(weekStart())
+      : id === "month"
+        ? await pointsSince(monthStart())
+        : id === "streak"
+          ? await streaks()
+          : id === "improved"
+            ? await improved()
+            : id === "duel"
+              ? await duelBoard()
+              : await ratingBoard();
+  return rows.filter(
+    (r) => (!filters.league || leagueOf(r.rating).id === filters.league) && (!filters.batch || r.batch === filters.batch),
+  );
+}
+
+export async function batches() {
+  const rows = await db
+    .selectDistinct({ batch: users.batch })
+    .from(users)
+    .where(and(visible, isNotNull(users.batch)))
+    .orderBy(desc(users.batch));
+  return rows.map((r) => r.batch!);
+}
+
+/** Latest solves for the CRT ticker. */
+export async function recentSolves(limit = 12) {
+  return db
+    .select({
+      handle: sql<string>`${users.cfHandle}`,
+      rating: users.cfRating,
+      problemKey: solves.problemKey,
+      problemName: solves.problemName,
+      problemRating: solves.problemRating,
+      points: solves.points,
+      solvedAt: solves.solvedAt,
+    })
+    .from(solves)
+    .innerJoin(users, eq(users.id, solves.userId))
+    .where(and(visible, gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
+    .orderBy(desc(solves.solvedAt))
+    .limit(limit);
+}
+
+export async function memberCount() {
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visible);
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+export async function profile(handle: string, viewerId?: string) {
+  const [member] = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.banned, false)));
+  if (!member || !member.cfHandle) return null;
+  if (member.hidden && member.id !== viewerId) return null;
+
+  const all = await db
+    .select()
+    .from(solves)
+    .where(eq(solves.userId, member.id))
+    .orderBy(desc(solves.solvedAt));
+  const days = all.map((s) => dayKey(s.solvedAt));
+  const perDay = new Map<string, number>();
+  for (const d of days) perDay.set(d, (perDay.get(d) ?? 0) + 1);
+
+  const tagCount = new Map<string, number>();
+  for (const s of all) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
+  const tags = [...tagCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+
+  const history = await db
+    .select()
+    .from(ratingChanges)
+    .where(eq(ratingChanges.userId, member.id))
+    .orderBy(asc(ratingChanges.at));
+
+  const week = weekStart();
+  const month = monthStart();
+  return {
+    member,
+    totalSolved: all.length,
+    weekPoints: all.filter((s) => s.solvedAt >= week).reduce((n, s) => n + s.points, 0),
+    monthPoints: all.filter((s) => s.solvedAt >= month).reduce((n, s) => n + s.points, 0),
+    streak: currentStreak(days),
+    bestStreak: longestStreak(days),
+    hardest: all.reduce<(typeof all)[number] | null>((h, s) => ((s.problemRating ?? 0) > (h?.problemRating ?? 0) ? s : h), null),
+    perDay,
+    tags,
+    history,
+    recent: all.slice(0, 12),
+    league: LEAGUES.find((l) => l.id === leagueOf(member.cfRating).id)!,
+  };
+}
+
+export async function lastSyncedLabel() {
+  const last = await lastSyncAt();
+  if (!last) return "Not synced with Codeforces yet.";
+  const m = Math.round((Date.now() - last.getTime()) / 60000);
+  return `Synced with Codeforces ${m < 1 ? "just now" : `${m} min ago`}.`;
+}

@@ -1,0 +1,22 @@
+# Free scheduler: Vercel's Hobby plan only runs cron jobs once a day, so GitHub
+# Actions pings the sync endpoint every 30 minutes instead (GitHub may delay it a bit).
+# Needs two repository secrets: ARENA_URL (e.g. https://pxl-arena.vercel.app) and CRON_SECRET.
+name: Codeforces sync
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping the sync endpoint
+        env:
+          ARENA_URL: ${{ secrets.ARENA_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --max-time 90 -sS -H "Authorization: Bearer $CRON_SECRET" "$ARENA_URL/api/cron/sync"

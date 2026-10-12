@@ -1,0 +1,92 @@
+import "server-only";
+import { createHash, randomBytes } from "node:crypto";
+import { cookies } from "next/headers";
+import { hmac, safeEqual } from "./crypto";
+import { STUDENT_DOMAIN } from "./auth";
+
+// "Sign in with Google" (OAuth 2.0 authorization code + PKCE), hand-rolled to
+// avoid an auth framework. PSUT student email runs on Google Workspace.
+
+const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const COOKIE = "arena_oauth";
+const TTL_SEC = 10 * 60;
+
+export function googleConfigured() {
+  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+function redirectUri(base: string) {
+  return `${base}/auth/google/callback`;
+}
+
+export async function startGoogleLogin(base: string) {
+  const state = randomBytes(16).toString("base64url");
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const expires = Date.now() + TTL_SEC * 1000;
+  (await cookies()).set(COOKIE, `${state}.${verifier}.${expires}.${hmac(`oauth:${state}:${verifier}:${expires}`)}`, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: TTL_SEC,
+    path: "/auth",
+  });
+
+  const url = new URL(AUTH_URL);
+  url.search = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID!,
+    redirect_uri: redirectUri(base),
+    response_type: "code",
+    scope: "openid email profile",
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    // Pre-selects the university account in Google's account picker.
+    hd: STUDENT_DOMAIN,
+    prompt: "select_account",
+  }).toString();
+  return url;
+}
+
+/** Exchange the callback's code for the signed-in Google identity, or null. */
+export async function finishGoogleLogin(base: string, params: URLSearchParams) {
+  const jar = await cookies();
+  const raw = jar.get(COOKIE)?.value;
+  jar.delete({ name: COOKIE, path: "/auth" });
+  if (!raw) return null;
+  const [state, verifier, exp] = raw.split(".");
+  const expires = Number(exp);
+  if (!state || !verifier || !(expires > Date.now())) return null;
+  if (!safeEqual(raw, `${state}.${verifier}.${expires}.${hmac(`oauth:${state}:${verifier}:${expires}`)}`)) return null;
+  const code = params.get("code");
+  if (!code || !safeEqual(params.get("state") ?? "", state)) return null;
+
+  const res = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code,
+      client_id: process.env.GOOGLE_CLIENT_ID!,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET!,
+      redirect_uri: redirectUri(base),
+      grant_type: "authorization_code",
+      code_verifier: verifier,
+    }),
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  const { id_token } = (await res.json()) as { id_token?: string };
+  if (!id_token) return null;
+
+  // The ID token came straight from Google's token endpoint over TLS, so its
+  // claims can be read without re-checking the signature (per Google's docs).
+  const claims = JSON.parse(Buffer.from(id_token.split(".")[1], "base64url").toString()) as {
+    aud?: string;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  };
+  if (claims.aud !== process.env.GOOGLE_CLIENT_ID || !claims.email || claims.email_verified !== true) return null;
+  return { email: claims.email, name: claims.name ?? "" };
+}

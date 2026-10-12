@@ -1,0 +1,257 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { Avatar } from "@/components/Avatar";
+import { Pxl } from "@/components/Pxl";
+import { SubmitButton } from "@/components/SubmitButton";
+import { Window } from "@/components/Window";
+import type { DuelView } from "@/lib/duels";
+
+type Action = (form: FormData) => Promise<void>;
+type SideKey = "a" | "b";
+
+const VERDICTS: Record<string, string> = {
+  OK: "ACCEPTED",
+  WRONG_ANSWER: "WA",
+  TIME_LIMIT_EXCEEDED: "TLE",
+  MEMORY_LIMIT_EXCEEDED: "MLE",
+  RUNTIME_ERROR: "RE",
+  COMPILATION_ERROR: "CE (free)",
+  IDLENESS_LIMIT_EXCEEDED: "ILE",
+  TESTING: "judging…",
+};
+
+function clock(sec: number) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${h ? `${h}:` : ""}${String(m).padStart(h ? 2 : 1, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function problemHref(key: string) {
+  const [c, i] = key.split("-");
+  return `https://codeforces.com/problemset/problem/${c}/${i}`;
+}
+
+export function LiveDuel({
+  initial,
+  me,
+  actions,
+}: {
+  initial: DuelView;
+  me: SideKey | null;
+  actions: { accept: Action; decline: Action; cancel: Action; resign: Action };
+}) {
+  const [view, setView] = useState(initial);
+  // Server clock minus ours, so countdowns agree with the server.
+  const [skew, setSkew] = useState(() => initial.serverNow - Date.now());
+  const [now, setNow] = useState(() => Date.now() + skew);
+  const live = view.status === "active" || view.status === "pending";
+
+  // A server action (accept, resign…) re-renders the page with fresh data: adopt it.
+  const [seen, setSeen] = useState(initial);
+  if (seen !== initial) {
+    setSeen(initial);
+    setView(initial);
+  }
+
+  useEffect(() => {
+    if (!live) return;
+    const tick = setInterval(() => setNow(Date.now() + skew), 500);
+    return () => clearInterval(tick);
+  }, [live, skew]);
+
+  // Reveal the problem the moment the countdown ends instead of on the next poll.
+  const startsAt = view.startsAt;
+  const waitingForProblem = view.status === "active" && !view.problem && startsAt != null;
+  useEffect(() => {
+    if (!waitingForProblem) return;
+    const t = setTimeout(
+      async () => {
+        const res = await fetch(`/api/duels/${view.id}`, { cache: "no-store" }).catch(() => null);
+        if (res?.ok) setView((await res.json()) as DuelView);
+      },
+      Math.max(0, startsAt - (Date.now() + skew)) + 300,
+    );
+    return () => clearTimeout(t);
+  }, [waitingForProblem, startsAt, skew, view.id]);
+
+  useEffect(() => {
+    if (!live) return;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/duels/${view.id}`, { cache: "no-store" });
+        if (res.ok && !stopped) {
+          const next = (await res.json()) as DuelView;
+          setSkew(next.serverNow - Date.now());
+          setView(next);
+        }
+      } catch {
+        // offline for a moment; try again next tick
+      }
+    };
+    const t = setInterval(poll, view.status === "pending" ? 4000 : 5000);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+    };
+  }, [live, view.id, view.status]);
+
+  const started = view.startsAt != null && now >= view.startsAt;
+  const elapsed = view.startsAt ? (now - view.startsAt) / 1000 : 0;
+  const remaining = view.endsAt ? (view.endsAt - now) / 1000 : 0;
+  const { a, b } = view.sides;
+  const mood = view.status === "finished" ? (me && view.winner === me ? "happy" : view.winner ? "wow" : "idle") : started ? "think" : "idle";
+
+  const hidden = (name: string, value: string) => <input type="hidden" name={name} value={value} />;
+
+  return (
+    <div className="space-y-6">
+      <div className="crt flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-2xl">
+        <span>
+          {view.status === "pending" && "> waiting for the opponent to accept…"}
+          {view.status === "active" && !started && view.startsAt && `> FIGHT IN ${Math.ceil((view.startsAt - now) / 1000)}…`}
+          {view.status === "active" && started && remaining > 0 && `> ${clock(remaining)} left`}
+          {view.status === "active" && started && remaining <= 0 && "> time! waiting for the judge…"}
+          {view.status === "finished" &&
+            (view.winner
+              ? `> ${view.sides[view.winner].handle} WINS${view.resigned ? " (resignation)" : ""}`
+              : "> DRAW")}
+          {(view.status === "declined" || view.status === "cancelled" || view.status === "expired") && `> challenge ${view.status}`}
+          <span className="blink">_</span>
+        </span>
+        <span className="text-lg opacity-80">
+          {view.targetRating} · {view.durationMin} min · {view.rated ? "rated" : "unrated"}
+        </span>
+      </div>
+
+      <div className="grid items-center gap-4 md:grid-cols-[1fr_auto_1fr]">
+        <PlayerCard side={a} label="P1" won={view.status === "finished" && view.winner === "a"} you={me === "a"} />
+        <div className="flex flex-col items-center gap-2">
+          <Pxl mood={mood} size={90} />
+          <span className="font-pixel text-sm text-signal">VS</span>
+        </div>
+        <PlayerCard side={b} label="P2" won={view.status === "finished" && view.winner === "b"} you={me === "b"} />
+      </div>
+
+      {view.status === "pending" && (
+        <div className="flex flex-wrap justify-center gap-3">
+          {me === "b" && (
+            <>
+              <form action={actions.accept}>
+                {hidden("id", view.id)}
+                <SubmitButton pendingText="PICKING A PROBLEM…">⚔ ACCEPT</SubmitButton>
+              </form>
+              <form action={actions.decline}>
+                {hidden("id", view.id)}
+                <button className="btn btn-ghost">DECLINE</button>
+              </form>
+            </>
+          )}
+          {me === "a" && (
+            <form action={actions.cancel}>
+              {hidden("id", view.id)}
+              <button className="btn btn-ghost">CANCEL CHALLENGE</button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {view.problem && (
+        <Window title="PROBLEM.TXT">
+          <div className="flex flex-wrap items-center gap-4">
+            <a href={problemHref(view.problem.key)} target="_blank" rel="noreferrer" className="btn">
+              ▶ OPEN {view.problem.key.replace("-", "")} · {view.problem.name}
+            </a>
+            <span className="font-term text-xl">rating {view.problem.rating}</span>
+          </div>
+          <p className="mt-3 text-xs text-ink/70">
+            Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few
+            seconds.
+          </p>
+        </Window>
+      )}
+
+      {(view.status === "active" || view.status === "finished") && (
+        <Window title="JUDGE_FEED.LOG" bodyClassName="p-0">
+          <div className="crt px-4 py-3 text-lg">
+            {view.events.length === 0 ? (
+              <p>&gt; no submissions yet{started ? ` · ${clock(elapsed)} elapsed` : ""}</p>
+            ) : (
+              <ul>
+                {view.events.map((e) => (
+                  <li key={e.id}>
+                    &gt; [{clock(e.sec)}] {view.sides[e.side].handle}:{" "}
+                    <span className={e.verdict === "OK" ? "text-phosphor" : e.verdict === "TESTING" || e.verdict === "COMPILATION_ERROR" ? "text-sky" : "text-amber"}>
+                      {VERDICTS[e.verdict] ?? e.verdict}
+                      {e.verdict !== "OK" && e.verdict !== "TESTING" && e.verdict !== "COMPILATION_ERROR" ? ` on test ${e.passedTests + 1} (+20)` : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Window>
+      )}
+
+      <div className="flex flex-wrap justify-center gap-3">
+        {view.status === "active" && me && (
+          <form
+            action={actions.resign}
+            onSubmit={(ev) => {
+              if (!confirm(started ? "Resign this duel? It counts as a loss." : "Back out before it starts? (no rating change)")) ev.preventDefault();
+            }}
+          >
+            {hidden("id", view.id)}
+            <button className="btn btn-danger">{started ? "⚑ RESIGN" : "✕ BACK OUT"}</button>
+          </form>
+        )}
+        {view.status !== "active" && view.status !== "pending" && (
+          <Link href={`/duels?vs=${encodeURIComponent((me === "a" ? b : a).handle ?? "")}`} className="btn">↻ REMATCH</Link>
+        )}
+        <Link href="/duels" className="btn btn-ghost">◀ LOBBY</Link>
+      </div>
+    </div>
+  );
+}
+
+function PlayerCard({ side, label, won, you }: { side: DuelView["sides"]["a"]; label: string; won: boolean; you: boolean }) {
+  return (
+    <div className={`window ${won ? "outline-4 outline-offset-2 outline-amber" : ""}`}>
+      <div className="window-bar">
+        <span>{label}{you ? " · YOU" : ""}</span>
+        {won && <span className="text-amber">★ WINNER</span>}
+        <span className="dots" aria-hidden><i /><i /></span>
+      </div>
+      <div className="flex items-center gap-3 p-4">
+        <Avatar src={side.avatar} size={48} />
+        <div className="min-w-0 flex-1">
+          <Link href={`/u/${side.handle}`} className="font-pixel text-xs hover:underline">{side.handle}</Link>
+          <div className="text-xs text-ink/70">
+            CF {side.rating ?? "unrated"} · duel {side.duelRating}
+            {side.delta != null && side.delta !== 0 && (
+              <strong className={side.delta > 0 ? "text-acm-dark" : "text-signal"}> ({side.delta > 0 ? "+" : ""}{side.delta})</strong>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-3 border-t-[3px] border-ink text-center">
+        <div className="border-r-2 border-ink/20 p-2">
+          <div className="label text-ink/60">Solved</div>
+          <div className="font-term text-2xl">{side.solvedSec != null ? clock(side.solvedSec) : "—"}</div>
+        </div>
+        <div className="border-r-2 border-ink/20 p-2">
+          <div className="label text-ink/60">Wrong</div>
+          <div className="font-term text-2xl">{side.wrong}</div>
+        </div>
+        <div className="p-2">
+          <div className="label text-ink/60">Score</div>
+          <div className="font-term text-2xl">{side.score != null ? clock(side.score) : "—"}</div>
+        </div>
+      </div>
+    </div>
+  );
+}

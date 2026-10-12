@@ -1,0 +1,78 @@
+import type { Metadata } from "next";
+import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
+import Link from "next/link";
+import { and, eq, sql } from "drizzle-orm";
+import { db, duels } from "@/db";
+import { currentUser } from "@/lib/auth";
+import { PENDING_MINUTES } from "@/lib/duels";
+import "./globals.css";
+
+const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
+const vt323 = VT323({ weight: "400", subsets: ["latin"], variable: "--font-vt323" });
+const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], variable: "--font-plex-mono" });
+
+export const metadata: Metadata = {
+  title: "PXL Arena · ACM PSUT",
+  description: "Codeforces leaderboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
+};
+
+async function incomingChallenges(userId: string) {
+  const [{ n }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(duels)
+    .where(
+      and(
+        eq(duels.opponentId, userId),
+        eq(duels.status, "pending"),
+        sql`${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})`,
+      ),
+    );
+  return n;
+}
+
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const user = await currentUser();
+  const incoming = user ? await incomingChallenges(user.id) : 0;
+  return (
+    <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}>
+      <body className="flex min-h-full flex-col font-sans antialiased">
+        <header className="border-b-[3px] border-ink bg-navy text-paper">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
+            <Link href="/" className="flex items-center gap-3">
+              <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-ink bg-acm">
+                <span className="-rotate-45 font-pixel text-[7px] text-white">acm</span>
+              </span>
+              <span className="font-pixel text-[10px] leading-relaxed sm:text-xs">
+                PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
+              </span>
+            </Link>
+            <nav className="ml-auto flex items-center gap-4 font-term text-xl">
+              <Link href="/leaderboard" className="hover:text-phosphor">boards</Link>
+              <Link href="/duels" className="relative hover:text-phosphor">
+                duels
+                {incoming > 0 && (
+                  <span className="absolute -top-2 -right-4 grid h-5 min-w-5 place-items-center border-2 border-ink bg-signal px-1 font-pixel text-[8px] text-white">
+                    {incoming}
+                  </span>
+                )}
+              </Link>
+              {user ? (
+                <Link href={user.cfHandle ? `/u/${user.cfHandle}` : "/me"} className="text-sky hover:text-phosphor">
+                  {user.cfHandle ?? "link handle"} ▶
+                </Link>
+              ) : (
+                <Link href="/login" className="text-sky hover:text-phosphor">login ▶</Link>
+              )}
+            </nav>
+          </div>
+        </header>
+        <div className="checker" aria-hidden />
+        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">{children}</main>
+        <footer className="border-t-[3px] border-ink bg-ink px-4 py-4 text-center font-term text-lg text-phosphor">
+          &gt; arena knows your handle. reviews doesn&apos;t know you exist. they don&apos;t talk.
+          <span className="blink">_</span> <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
+        </footer>
+      </body>
+    </html>
+  );
+}

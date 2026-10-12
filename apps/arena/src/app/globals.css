@@ -1,0 +1,198 @@
+@import "tailwindcss";
+
+/*
+ * Palette pulled from @psutacm posts: ACM logo blue, navy event posters,
+ * pale sky/halftone backgrounds, cream "notebook paper", and PXL himself —
+ * a beige retro computer with a phosphor-green CRT face.
+ */
+@theme {
+  --color-acm: #0085ca;
+  --color-acm-dark: #005f91;
+  --color-navy: #0b1f4b;
+  --color-ink: #13162b;
+  --color-sky: #cfe8f7;
+  --color-paper: #f5f0e3;
+  --color-beige: #d9c9a0;
+  --color-beige-dark: #a8956a;
+  --color-crt: #0f2a1a;
+  --color-phosphor: #3ddc5f;
+  --color-grape: #5b4b9a;
+  --color-signal: #d7263d;
+  --color-amber: #f2b134;
+
+  --font-pixel: var(--font-press-start), ui-monospace, monospace;
+  --font-term: var(--font-vt323), ui-monospace, monospace;
+  --font-sans: var(--font-plex-mono), ui-monospace, monospace;
+
+  --shadow-pixel: 4px 4px 0 0 var(--color-ink);
+  --shadow-pixel-sm: 2px 2px 0 0 var(--color-ink);
+}
+
+body {
+  background-color: var(--color-sky);
+  /* Halftone dots like the chapter's "ACM Trainings" posts. */
+  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 22%, transparent) 1.2px, transparent 1.3px);
+  background-size: 14px 14px;
+  color: var(--color-ink);
+}
+
+/* Chunky retro-OS window. */
+.window {
+  background: var(--color-paper);
+  border: 3px solid var(--color-ink);
+  box-shadow: var(--shadow-pixel);
+}
+.window-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: var(--color-navy);
+  color: var(--color-paper);
+  border-bottom: 3px solid var(--color-ink);
+  padding: 0.4rem 0.6rem;
+  font-family: var(--font-pixel);
+  font-size: 0.6rem;
+  letter-spacing: 0.05em;
+}
+.window-bar .dots {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+.window-bar .dots i {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-paper);
+}
+
+/* Lined notebook paper (committee-applications post). */
+.paper-lines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0 27px,
+    color-mix(in srgb, var(--color-acm) 25%, transparent) 27px 28px
+  );
+}
+
+/* CRT screen with scanlines. */
+.crt {
+  background: var(--color-crt);
+  color: var(--color-phosphor);
+  font-family: var(--font-term);
+  text-shadow: 0 0 6px color-mix(in srgb, var(--color-phosphor) 60%, transparent);
+  position: relative;
+  border: 3px solid var(--color-ink);
+}
+.crt::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.25) 0 1px, transparent 1px 3px);
+}
+
+/* Red/blue checker strip (Game Night post). */
+.checker {
+  height: 14px;
+  background-image: conic-gradient(var(--color-acm) 25%, var(--color-paper) 0 50%, var(--color-acm) 0 75%, var(--color-paper) 0);
+  background-size: 14px 14px;
+  border-block: 3px solid var(--color-ink);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-family: var(--font-pixel);
+  font-size: 0.7rem;
+  padding: 0.8rem 1.1rem;
+  border: 3px solid var(--color-ink);
+  box-shadow: var(--shadow-pixel);
+  background: var(--color-acm);
+  color: white;
+  cursor: pointer;
+  transition: transform 60ms, box-shadow 60ms;
+}
+.btn:hover {
+  background: var(--color-acm-dark);
+}
+.btn:active {
+  transform: translate(4px, 4px);
+  box-shadow: none;
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.btn-ghost {
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+.btn-ghost:hover {
+  background: var(--color-beige);
+}
+.btn-danger {
+  background: var(--color-signal);
+}
+
+.field {
+  width: 100%;
+  background: white;
+  border: 3px solid var(--color-ink);
+  padding: 0.6rem 0.75rem;
+  font-family: var(--font-sans);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.08);
+}
+.field:focus {
+  outline: 3px solid var(--color-amber);
+  outline-offset: 2px;
+}
+
+.label {
+  font-family: var(--font-pixel);
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.blink {
+  animation: blink 1s steps(1) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.pxl-eyes {
+  animation: pxl-blink 4s steps(1) infinite;
+  transform-origin: center;
+}
+@keyframes pxl-blink {
+  0%,
+  92%,
+  100% {
+    opacity: 1;
+  }
+  94%,
+  98% {
+    opacity: 0;
+  }
+}
+.pxl-bob {
+  animation: bob 1.2s steps(2) infinite;
+}
+@keyframes bob {
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blink,
+  .pxl-eyes,
+  .pxl-bob {
+    animation: none;
+  }
+}

@@ -1,0 +1,86 @@
+# PXL Arena — PSUT ACM Codeforces Leaderboard & Duels
+
+Leaderboards and 1v1 duels for **PSUT** students, built on the public Codeforces API, by the
+**PSUT ACM Student Chapter**. Sister app of [PXL Reviews](https://acm-anonymous-reviews.vercel.app/) — same
+retro look and PXL mascot, **completely separate** code, database and login (see *Privacy rules*).
+
+## What's in it
+
+| Page | What it does |
+| --- | --- |
+| `/` | Weekly top 8, live CRT feed of solves, top duelists |
+| `/leaderboard` | Boards: **this week**, **this month**, **streaks**, **most improved** (season), **duels**, **CF rating** — each filterable by **league** (Bronze < 1200 ≤ Silver < 1600 ≤ Gold) and **batch** |
+| `/u/<handle>` | Profile: stats, 26-week heatmap, rating graph, top tags, recent solves, your head-to-head record |
+| `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
+| `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
+| `/me` | Link and verify your Codeforces handle, batch year, hide yourself, log out |
+| `/admin` | Sync now, season start, allowlist (alumni/trainers), members (ban/hide/admin/unlink) |
+
+### Points
+A problem at **your own rating is worth 10**; every 300 above it doubles, every 300 below halves (1–40).
+Unrated members count as 800. Brand-new problems (not rated yet) score 5 until Codeforces rates them, then
+the daily sync re-scores them. Only your **first** accepted submission per problem counts.
+
+### Duels (CPC rules)
+1. Challenger picks opponent, problem rating (800–3500) and time (30/45/60/90 min). Challenges expire in 15 min.
+2. On accept, the site picks a random problem at that rating that **neither player has ever submitted to**
+   (no interactive problems), after checking **no official Codeforces round is running** (slow judge queue).
+3. 20-second countdown, then the problem appears. Submissions count only between start and end.
+4. Score = time to accepted + **20 min per rejected attempt** before it. Compile errors are free. Lowest wins;
+   ties → draw; nobody solves → draw. Decided early once the other player can't catch up.
+5. Submissions still being judged when time ends are waited for (up to 10 min).
+6. Duel rating: Elo (K=32), starts at 1200. At most **3 rated duels per pair per week** (anti-farming).
+
+All timing comes from **Codeforces' submission timestamps**, never the browser.
+
+### Joining
+- **Sign in with Google**, restricted to `@std.psut.edu.jo`. Graduates/trainers: an admin adds their email to the allowlist.
+- **Handle verification:** submit a compile error to a problem we pick within 10 minutes. One handle per account.
+- Admins: emails in `ADMIN_EMAILS` become admins on sign-in; admins can promote others in `/admin`.
+
+## Privacy rules (do not break these)
+
+- **The Arena never connects to the PXL Reviews database, and Reviews never uses Arena logins.** Separate repos,
+  Vercel projects, Neon projects, domains.
+- The session cookie is **host-only** (no `Domain`), so it is never sent to another subdomain.
+- The Arena does **not** track attendance or anything tied to the lecture code.
+- No IP addresses are stored.
+
+## Syncing with Codeforces (free-tier friendly)
+
+| Trigger | What runs |
+| --- | --- |
+| Page view, data older than 15 min | Background light sync (after the response) |
+| GitHub Actions, every 30 min (`.github/workflows/sync.yml`) | `GET /api/cron/sync` (light) |
+| Vercel Cron, daily 01:00 UTC (`vercel.json`) | `GET /api/cron/sync?daily=1` (+ problemset refresh) |
+| Viewing a duel | Polls both players' latest submissions, at most every 6 s per duel |
+
+A light sync makes **one** `user.info` call for everyone, then fetches new submissions only for members who were
+online on Codeforces since the last sync, within a 40 s budget. Calls are spaced 2.1 s apart (Codeforces' limit).
+
+## Local development
+
+```bash
+npm install
+cp .env.example .env.local        # set APP_SECRET (openssl rand -base64 32); DEV_LOGIN=1 enables a fake login
+npm run db:local                  # local Postgres (PGlite) on :5434, in another terminal
+npx drizzle-kit migrate
+npm run dev
+npm test                          # scoring rules
+```
+
+## Deploying (Vercel Hobby + Neon free)
+
+1. **Vercel:** import this repo as a **new** project (not the Reviews project). Region `fra1` is set in `vercel.json`.
+2. **Neon:** add a **new** Neon database from the Vercel Marketplace (Storage → Neon) — not the Reviews one. It sets
+   `DATABASE_URL`. Run migrations once: `DATABASE_URL=... npx drizzle-kit migrate`.
+   Optional: a second Neon branch for previews → `PREVIEW_DATABASE_URL`.
+3. **Google OAuth:** Google Cloud Console → APIs & Services → Credentials → *OAuth client ID* (Web). Authorized
+   redirect URI: `https://<your-domain>/auth/google/callback`. OAuth consent screen: *External*, app name
+   "PXL Arena", scopes `openid email profile`.
+4. **Environment variables (Production):** `APP_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+   `ADMIN_EMAILS`, `CRON_SECRET`, `NEXT_PUBLIC_APP_URL`. Never set `DEV_LOGIN` in production (it's ignored anyway).
+5. **GitHub secrets** for the scheduler: `ARENA_URL`, `CRON_SECRET`; for monthly backups: `BACKUP_DATABASE_URL`.
+6. Sign in with an `ADMIN_EMAILS` account → `/admin` → **Sync now** (loads the problemset).
+
+Neon free tier note: keep the compute at the minimum size (0.25 CU) so the 100 CU-hours/month last.
