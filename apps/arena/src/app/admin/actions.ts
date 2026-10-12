@@ -1,10 +1,11 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { allowlist, db, kv, ratingChanges, solves, users } from "@/db";
+import { allowlist, clubBadges, db, kv, ratingChanges, solves, userBadges, users } from "@/db";
 import { requireAdmin } from "@/lib/auth";
+import { clearAutoBadges } from "@/lib/badges";
 import { syncAll } from "@/lib/sync";
 
 export type AdminState = { error?: string; ok?: string } | undefined;
@@ -49,6 +50,7 @@ export async function updateMember(form: FormData) {
       await tx.delete(solves).where(eq(solves.userId, id));
       await tx.delete(ratingChanges).where(eq(ratingChanges.userId, id));
     });
+    await clearAutoBadges(id);
   } else {
     const patch = {
       ban: { banned: true },
@@ -90,4 +92,69 @@ export async function syncNow(): Promise<AdminState> {
   } catch (e) {
     return { error: `Sync failed: ${(e as Error).message}` };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Club badges (Marathon finalist, PCPC team…)
+// ---------------------------------------------------------------------------
+
+const clubSchema = z.object({
+  name: z.string().trim().min(2, "Give it a name.").max(40),
+  icon: z.string().trim().min(1, "Pick an icon (one or two characters).").max(2),
+  description: z.string().trim().min(3, "Say what it's for.").max(140),
+});
+
+export async function createClubBadge(_prev: AdminState, form: FormData): Promise<AdminState> {
+  await requireAdmin();
+  const parsed = clubSchema.safeParse({ name: form.get("name"), icon: form.get("icon"), description: form.get("description") });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  const slug = parsed.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+  if (!slug) return { error: "Use some letters or numbers in the name." };
+  await db
+    .insert(clubBadges)
+    .values({ slug, ...parsed.data, name: parsed.data.name.toUpperCase() })
+    .onConflictDoUpdate({ target: clubBadges.slug, set: { icon: parsed.data.icon, description: parsed.data.description } });
+  revalidatePath("/admin");
+  return { ok: `Badge "${parsed.data.name.toUpperCase()}" is ready to award.` };
+}
+
+export async function awardClubBadge(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const slug = z.string().min(1).parse(form.get("slug"));
+  const handles = String(form.get("handles") ?? "")
+    .split(/[\s,;]+/)
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  if (!handles.length) return { error: "Enter at least one handle." };
+  const found = await db
+    .select({ id: users.id, handle: users.cfHandle, lower: users.cfHandleLower })
+    .from(users)
+    .where(inArray(users.cfHandleLower, handles));
+  const missing = handles.filter((h) => !found.some((f) => f.lower === h));
+  if (found.length) {
+    await db
+      .insert(userBadges)
+      .values(found.map((f) => ({ userId: f.id, badgeId: `club:${slug}`, awardedBy: admin.id })))
+      .onConflictDoNothing();
+  }
+  revalidatePath("/admin");
+  return found.length
+    ? { ok: `Awarded to ${found.map((f) => f.handle).join(", ")}.${missing.length ? ` Not found: ${missing.join(", ")}.` : ""}` }
+    : { error: `No Arena members with those handles: ${missing.join(", ")}.` };
+}
+
+export async function revokeClubBadge(form: FormData) {
+  await requireAdmin();
+  const slug = z.string().min(1).parse(form.get("slug"));
+  const userId = z.string().uuid().parse(form.get("userId"));
+  await db.delete(userBadges).where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, `club:${slug}`)));
+  revalidatePath("/admin");
+}
+
+export async function deleteClubBadge(form: FormData) {
+  await requireAdmin();
+  const slug = z.string().min(1).parse(form.get("slug"));
+  await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
+  await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
+  revalidatePath("/admin");
 }

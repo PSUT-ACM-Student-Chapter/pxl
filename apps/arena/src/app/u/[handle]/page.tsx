@@ -3,14 +3,17 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
+import { type BadgeData, Badges, Showcase } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { Heatmap } from "@/components/Heatmap";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { rankColor } from "@/lib/scoring";
+import { toggleShowcase } from "./actions";
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
@@ -21,8 +24,6 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
     </div>
   );
 }
-
-type Badge = { name: string; icon: string; desc: string; earned: boolean };
 
 export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) {
   const { handle } = await params;
@@ -54,19 +55,20 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     };
   }
 
-  const badges: Badge[] = [
-    { name: "FIRST AC", icon: "✔", desc: "Solve a problem", earned: p.totalSolved >= 1 },
-    { name: "CENTURY", icon: "C", desc: "100 solves", earned: p.totalSolved >= 100 },
-    { name: "500 CLUB", icon: "D", desc: "500 solves", earned: p.totalSolved >= 500 },
-    { name: "1K CLUB", icon: "M", desc: "1000 solves", earned: p.totalSolved >= 1000 },
-    { name: "ON FIRE", icon: "▲", desc: "7-day solve streak", earned: p.bestStreak >= 7 },
-    { name: "GIANT SLAYER", icon: "⚡", desc: "Solve a problem ~600 above your rating", earned: p.giantSlayer },
-    { name: "CONTENDER", icon: "♜", desc: "10 rated contests", earned: p.contests >= 10 },
-    { name: "DUELIST", icon: "⚔", desc: "Win a duel", earned: member.duelWins >= 1 },
-    { name: "GLADIATOR", icon: "♛", desc: "Win 10 duels", earned: member.duelWins >= 10 },
-    { name: "MASTERMIND", icon: "★", desc: "Reach 2100 rating", earned: (member.cfMaxRating ?? 0) >= 2100 },
-  ];
-  const earned = badges.filter((b) => b.earned).length;
+  // Badges: re-measure on view (idempotent) so progress is always current.
+  const measured = (await evaluateBadges([member.id])).get(member.id);
+  const [earnedRows, rar, clubs] = await Promise.all([earnedBadges(member.id), rarity(), clubCatalog()]);
+  const earnedSet = new Set(earnedRows.map((b) => b.badgeId));
+  const badgeData: BadgeData = {
+    values: measured?.values ?? {},
+    details: measured?.details ?? {},
+    earned: earnedSet,
+    holders: rar.holders,
+    members: rar.members,
+    clubs,
+    showcase: member.showcase.filter((b) => earnedSet.has(b)),
+  };
+  const earned = earnedSet.size;
   const maxTag = p.tags[0]?.[1] ?? 1;
   const history = p.history.map((h) => ({
     at: h.at.toISOString(),
@@ -104,6 +106,14 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               )}
               {p.streak > 0 && <span className="border-2 border-ink bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">{p.streak}-DAY STREAK</span>}
             </div>
+            {badgeData.showcase.length > 0 && (
+              <div className="pt-2">
+                <Showcase d={badgeData} />
+              </div>
+            )}
+            {isMe && badgeData.showcase.length === 0 && earned > 0 && (
+              <p className="pt-1 text-xs text-ink/60">Tip: pin up to 3 badges with ☆ in your badge cabinet below.</p>
+            )}
             {member.hidden && <p className="text-sm text-signal">Hidden: only you can see this page.</p>}
           </div>
           <div className="flex flex-wrap gap-2 sm:flex-col">
@@ -126,7 +136,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         {h2h ? (
           <Stat label="You vs them" value={`${h2h.w}–${h2h.l}`} sub={h2h.d ? `${h2h.d} draws` : h2h.w + h2h.l ? "head to head" : "no duels yet"} />
         ) : (
-          <Stat label="Badges" value={`${earned}/${badges.length}`} sub="see below" />
+          <Stat label="Badges" value={earned} sub="see the cabinet below" />
         )}
         <Stat
           label="Hardest solve"
@@ -175,25 +185,8 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         </Window>
       </div>
 
-      <Window title={`BADGES · ${earned}/${badges.length}`}>
-        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          {badges.map((b) => (
-            <li
-              key={b.name}
-              className={`flex flex-col items-center gap-1 border-[3px] px-2 py-3 text-center ${b.earned ? "border-ink bg-white shadow-[3px_3px_0_0_var(--color-ink)]" : "border-dashed border-ink/40 opacity-60"}`}
-              title={b.desc}
-            >
-              <span className={`grid h-10 w-10 place-items-center border-2 border-ink font-pixel text-sm ${b.earned ? "bg-amber" : "bg-beige/50 text-ink/50"}`} aria-hidden>
-                {b.earned ? b.icon : "?"}
-              </span>
-              <span className="font-pixel text-[8px] leading-relaxed">{b.name}</span>
-              <span className="text-xs text-ink/70">
-                <span className="sr-only">{b.earned ? "Earned: " : "Locked: "}</span>
-                {b.desc}
-              </span>
-            </li>
-          ))}
-        </ul>
+      <Window title={`BADGE_CABINET · ${earned} EARNED`}>
+        <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">

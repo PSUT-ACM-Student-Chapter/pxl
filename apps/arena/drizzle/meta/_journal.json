@@ -15,6 +15,13 @@
       "when": 1791819975754,
       "tag": "0001_live_events",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791822603601,
+      "tag": "0002_badges",
+      "breakpoints": true
     }
   ]
 }

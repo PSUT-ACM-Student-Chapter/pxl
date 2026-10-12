@@ -1,0 +1,339 @@
+import "server-only";
+import { and, desc, eq, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { clubBadges, contests, db, duelEvents, duels, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
+import { FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
+import { seasonStart } from "./boards";
+import { dayKey, leagueOf, longestStreak, weekStart } from "./scoring";
+import { getKv, setKv } from "./sync";
+
+// Badge engine: measure each family for a member, store every tier reached.
+// Runs after syncs (changed members; everyone daily), after duels and imports,
+// and when a profile is opened.
+
+const visible = and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false));
+// Codeforces boosts a new account's first 6 rated rounds; ignore them for delta-based badges.
+const BOOSTED_ROUNDS = 6;
+
+type Values = Record<string, number>;
+type Details = Record<string, string>;
+
+/** Data shared by everyone's evaluation, loaded once per run. */
+async function sharedContext() {
+  const rc = await db.select().from(ratingChanges);
+  const ids = [...new Set(rc.map((r) => r.contestId))];
+  const windows = ids.length ? await db.select().from(contests).where(inArray(contests.id, ids)) : [];
+  const window = new Map(windows.map((c) => [c.id, c]));
+
+  // PSUT participants per contest, and the best PSUT rank.
+  const byContest = new Map<number, { userId: string; rank: number }[]>();
+  for (const r of rc) byContest.set(r.contestId, [...(byContest.get(r.contestId) ?? []), { userId: r.userId, rank: r.rank }]);
+
+  // Accepted submissions made *during* a round the member was rated in.
+  const inRound = await db.execute<{ user_id: string; contest_id: number; problem_key: string; problem_index: string; solved_at: string; starts_at: string }>(sql`
+    select s.user_id, s.contest_id, s.problem_key, s.problem_index, s.solved_at, c.starts_at
+    from ${solves} s
+    join ${ratingChanges} r on r.user_id = s.user_id and r.contest_id = s.contest_id
+    join ${contests} c on c.id = s.contest_id
+    where s.solved_at >= c.starts_at and s.solved_at <= c.starts_at + make_interval(secs => c.duration_sec)`);
+  const roundSolves = [...inRound].map((r) => ({
+    userId: r.user_id,
+    contestId: Number(r.contest_id),
+    key: r.problem_key,
+    index: r.problem_index,
+    at: new Date(r.solved_at).getTime(),
+    start: new Date(r.starts_at).getTime(),
+  }));
+
+  // First PSUT solve of each problem, in rounds with 3+ PSUT players.
+  const firstSolver = new Map<string, string>();
+  for (const s of [...roundSolves].sort((a, b) => a.at - b.at)) {
+    if ((byContest.get(s.contestId)?.length ?? 0) < 3) continue;
+    if (!firstSolver.has(s.key)) firstSolver.set(s.key, s.userId);
+  }
+
+  // Problem counts for Div. 3/4 rounds (FULL CLEAR).
+  const divIds = windows.filter((c) => /Div\. ?[34]/.test(c.name)).map((c) => c.id);
+  const counts = divIds.length
+    ? await db.execute<{ contest_id: number; n: number }>(sql`select contest_id, count(*)::int as n from problems where contest_id in ${divIds} group by contest_id`)
+    : [];
+  const problemCount = new Map([...counts].map((r) => [Number(r.contest_id), Number(r.n)]));
+
+  const weekly = await db.select().from(weeklyResults);
+  return { rc, window, byContest, roundSolves, firstSolver, problemCount, weekly, season: await seasonStart() };
+}
+
+type Ctx = Awaited<ReturnType<typeof sharedContext>>;
+
+async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; details: Details } | null> {
+  const [u] = await db.select().from(users).where(eq(users.id, userId));
+  if (!u?.cfHandle) return null;
+  const v: Values = {};
+  const d: Details = {};
+
+  const mine = await db.select().from(solves).where(eq(solves.userId, userId));
+  const times = mine.map((s) => s.solvedAt.getTime()).sort((a, b) => a - b);
+  const days = mine.map((s) => dayKey(s.solvedAt));
+  const rc = ctx.rc.filter((r) => r.userId === userId).sort((a, b) => a.at.getTime() - b.at.getTime());
+  const deltas = rc.map((r) => r.newRating - r.oldRating);
+
+  // Growth
+  v["level-up"] = Math.max(u.cfMaxRating ?? 0, ...rc.map((r) => r.newRating));
+  let best = 0;
+  let highs = 0;
+  rc.forEach((r, i) => {
+    if (i >= BOOSTED_ROUNDS && r.newRating > best) highs++;
+    best = Math.max(best, r.newRating);
+  });
+  v["high-score"] = highs;
+  const maxPts = Math.max(0, ...mine.filter((s) => s.problemRating).map((s) => s.points));
+  v["stretch"] = maxPts >= 40 ? 600 : maxPts >= 25 ? 400 : maxPts >= 16 ? 200 : 0;
+  v["comeback"] = deltas.some((dl, i) => i >= BOOSTED_ROUNDS && dl >= 100 && deltas[i - 1] < 0) ? 1 : 0;
+  v["rise-and-shine"] = times.some((t, i) => i > 0 && t - times[i - 1] >= 30 * 86400_000 && times.filter((x) => x >= t && x <= t + 7 * 86400_000).length >= 5) ? 1 : 0;
+  v["solver"] = mine.length;
+
+  // Habits
+  const myRounds = new Set(rc.map((r) => r.contestId));
+  v["upsolver"] = mine.filter((s) => {
+    const c = myRounds.has(s.contestId) ? ctx.window.get(s.contestId) : undefined;
+    return c && s.solvedAt.getTime() > c.startsAt.getTime() + c.durationSec * 1000;
+  }).length;
+  v["streak"] = longestStreak(days);
+  const fridays = new Set<string>();
+  for (const key of new Set(days)) {
+    const wd = new Date(`${key}T00:00:00Z`).getUTCDay();
+    if (wd === 5 || wd === 6) {
+      const fri = new Date(`${key}T00:00:00Z`);
+      fri.setUTCDate(fri.getUTCDate() - (wd - 5));
+      fridays.add(fri.toISOString().slice(0, 10));
+    }
+  }
+  let run = 0;
+  let bestRun = 0;
+  let prev = "";
+  for (const f of [...fridays].sort()) {
+    const expected = prev ? new Date(new Date(`${prev}T00:00:00Z`).getTime() + 7 * 86400_000).toISOString().slice(0, 10) : "";
+    run = prev && f === expected ? run + 1 : 1;
+    bestRun = Math.max(bestRun, run);
+    prev = f;
+  }
+  v["weekend-warrior"] = bestRun;
+  const tagCount = new Map<string, number>();
+  for (const s of mine) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
+  v["well-rounded"] = [...tagCount.values()].filter((n) => n >= 5).length;
+
+  // Topics
+  for (const [family, tags] of Object.entries(TOPIC_TAGS)) {
+    v[family] = mine.filter((s) => s.tags.some((t) => tags.includes(t))).length;
+  }
+
+  // Contests
+  v["debut"] = rc.length;
+  v["regular"] = rc.filter((r) => r.at >= ctx.season).length;
+  v["veteran"] = rc.length;
+  const bestRank = Math.min(Infinity, ...rc.map((r) => r.rank));
+  v["top-rank"] = bestRank <= 100 ? 2 : bestRank <= 1000 ? 1 : 0;
+  v["plus-100"] = Math.max(0, ...deltas.filter((_, i) => i >= BOOSTED_ROUNDS));
+  v["psut-best"] = rc.filter((r) => {
+    const field = ctx.byContest.get(r.contestId) ?? [];
+    return field.length >= 3 && r.rank === Math.min(...field.map((f) => f.rank));
+  }).length;
+  v["first-psut-solve"] = [...ctx.firstSolver.values()].filter((id) => id === userId).length;
+  const myRoundSolves = ctx.roundSolves.filter((s) => s.userId === userId);
+  v["speed-demon"] = myRoundSolves.some((s) => (s.index === "A" || s.index === "A1") && s.at - s.start <= 5 * 60_000) ? 1 : 0;
+  const perRound = new Map<number, number>();
+  for (const s of myRoundSolves) perRound.set(s.contestId, (perRound.get(s.contestId) ?? 0) + 1);
+  v["full-clear"] = [...perRound].some(([c, n]) => ctx.problemCount.get(c) === n) ? 1 : 0;
+  const weekly = ctx.weekly.filter((w) => w.userId === userId);
+  v["weekly-crown"] = weekly.filter((w) => w.scope === "all" && w.rank === 1).length;
+  v["podium"] = weekly.filter((w) => w.scope === "all" && w.rank <= 3).length;
+  v["league-crown"] = weekly.filter((w) => w.scope !== "all" && w.rank === 1).length;
+
+  // Duels
+  const played = await db
+    .select()
+    .from(duels)
+    .where(and(eq(duels.status, "finished"), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))));
+  const oppIds = [...new Set(played.map((x) => (x.challengerId === userId ? x.opponentId : x.challengerId)))];
+  const opps = oppIds.length
+    ? await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(inArray(users.id, oppIds))
+    : [];
+  const oppOf = (x: (typeof played)[number]) => opps.find((o) => o.id === (x.challengerId === userId ? x.opponentId : x.challengerId));
+  const wins = played.filter((x) => x.winnerId === userId);
+  const side = (x: (typeof played)[number], me: boolean) => {
+    const isA = (x.challengerId === userId) === me;
+    return isA ? { at: x.challengerSolvedAt, wrong: x.challengerWrong } : { at: x.opponentSolvedAt, wrong: x.opponentWrong };
+  };
+  const score = (s: { at: Date | null; wrong: number }, start: Date | null) =>
+    s.at && start ? (s.at.getTime() - start.getTime()) / 1000 + s.wrong * 1200 : null;
+  v["duelist"] = u.duelWins;
+  v["clean-kill"] = wins.some((x) => !x.resignedBy && side(x, true).wrong === 0 && side(x, true).at) ? 1 : 0;
+  v["photo-finish"] = wins.some((x) => {
+    const a = score(side(x, true), x.startsAt);
+    const b = score(side(x, false), x.startsAt);
+    return a != null && b != null && Math.abs(a - b) < 60;
+  })
+    ? 1
+    : 0;
+  v["upset"] = wins.some((x) => (oppOf(x)?.rating ?? 0) - (u.cfRating ?? 0) >= 300) ? 1 : 0;
+  v["sparring-partner"] = oppIds.length;
+  const vs = new Map<string, number>();
+  for (const x of played) {
+    const o = oppOf(x)?.handle ?? "?";
+    vs.set(o, (vs.get(o) ?? 0) + 1);
+  }
+  const rival = [...vs].sort((a, b) => b[1] - a[1])[0];
+  v["rivalry"] = rival?.[1] ?? 0;
+  if (rival && rival[1] >= 5) d["rivalry"] = `vs ${rival[0]}`;
+  const wake = await db.execute<{ n: number }>(sql`
+    select count(*)::int as n from ${duels} d
+    where d.challenger_id = ${userId} and d.status = 'finished'
+      and coalesce((select max(s.solved_at) from ${solves} s where s.user_id = d.opponent_id and s.solved_at < d.starts_at), '-infinity'::timestamptz)
+          < d.starts_at - interval '7 days'`);
+  v["wake-up-call"] = Number([...wake][0]?.n ?? 0);
+
+  // Club & secret
+  v["founding-member"] = u.createdAt < FOUNDING_CUTOFF ? 1 : 0;
+  v["lucky-7"] = mine.length;
+  const events = played.length
+    ? await db.select().from(duelEvents).where(and(eq(duelEvents.userId, userId), inArray(duelEvents.duelId, played.map((x) => x.id))))
+    : [];
+  v["off-by-one"] = played.some((x) => {
+    const ev = events.filter((e) => e.duelId === x.id).sort((a, b) => a.at.getTime() - b.at.getTime());
+    const firstFail = ev.findIndex((e) => e.verdict === "WRONG_ANSWER" && e.passedTests === 0);
+    return firstFail >= 0 && ev.slice(firstFail + 1).some((e) => e.verdict === "OK");
+  })
+    ? 1
+    : 0;
+  v["palindrome"] = mine.some((s) => s.contestId >= 100 && String(s.contestId) === [...String(s.contestId)].reverse().join("")) ? 1 : 0;
+  const letters = new Map<number, Set<string>>();
+  for (const s of mine) letters.set(s.contestId, (letters.get(s.contestId) ?? new Set()).add(s.problemIndex[0]));
+  v["full-house"] = [...letters.values()].some((set) => "ABCDEF".split("").every((l) => set.has(l))) ? 1 : 0;
+
+  return { values: v, details: d };
+}
+
+/** Earned tier indexes per family for a set of values. */
+function earnedIds(values: Values) {
+  const out: string[] = [];
+  for (const f of FAMILIES) {
+    const value = values[f.id] ?? 0;
+    f.tiers.forEach((t, i) => {
+      if (value >= t.target) out.push(`${f.id}:${i}`);
+    });
+  }
+  return out;
+}
+
+/** Measure members and store new unlocks. Returns each member's values. */
+export async function evaluateBadges(userIds: string[]) {
+  if (!userIds.length) return new Map<string, { values: Values; details: Details }>();
+  const ctx = await sharedContext();
+  const result = new Map<string, { values: Values; details: Details }>();
+  for (const id of userIds) {
+    const m = await measure(id, ctx);
+    if (!m) continue;
+    result.set(id, m);
+    const [u] = await db.select({ checked: users.badgesCheckedAt }).from(users).where(eq(users.id, id));
+    // First evaluation: record quietly so the feed isn't flooded with old achievements.
+    const announce = Boolean(u?.checked);
+    const ids = earnedIds(m.values);
+    if (ids.length) {
+      await db
+        .insert(userBadges)
+        .values(ids.map((badgeId) => ({ userId: id, badgeId, announced: announce, detail: m.details[badgeId.split(":")[0]] ?? null })))
+        .onConflictDoNothing();
+    }
+    await db.update(users).set({ badgesCheckedAt: new Date() }).where(eq(users.id, id));
+  }
+  return result;
+}
+
+/** Remove automatic badges (e.g. when a member's handle changes). Club badges stay. */
+export async function clearAutoBadges(userId: string) {
+  await db.delete(userBadges).where(and(eq(userBadges.userId, userId), sql`${userBadges.badgeId} not like 'club:%'`));
+  await db.update(users).set({ badgesCheckedAt: null, showcase: [] }).where(eq(users.id, userId));
+}
+
+// ---------------------------------------------------------------------------
+// Weekly results (saved at the Sunday reset) for crowns and podiums
+// ---------------------------------------------------------------------------
+
+export async function finalizeLastWeek() {
+  const end = weekStart();
+  const start = new Date(end.getTime() - 7 * 86400_000);
+  if ((await getKv("weekly:last")) === start.toISOString()) return [];
+  const rows = await db
+    .select({ id: users.id, rating: users.cfRating, points: sql<number>`sum(${solves.points})::int` })
+    .from(solves)
+    .innerJoin(users, eq(users.id, solves.userId))
+    .where(and(visible, gte(solves.solvedAt, start), lt(solves.solvedAt, end)))
+    .groupBy(users.id)
+    .orderBy(desc(sql`sum(${solves.points})`), sql`max(${solves.solvedAt})`);
+  const scopes: Record<string, typeof rows> = { all: rows };
+  for (const r of rows) {
+    const l = leagueOf(r.rating).id;
+    scopes[l] = [...(scopes[l] ?? []), r];
+  }
+  const values = Object.entries(scopes).flatMap(([scope, list]) =>
+    list.slice(0, 3).map((r, i) => ({ weekStart: start, scope, rank: i + 1, userId: r.id, points: r.points })),
+  );
+  if (values.length) await db.insert(weeklyResults).values(values).onConflictDoNothing();
+  await setKv("weekly:last", start.toISOString());
+  return [...new Set(values.map((v) => v.userId))];
+}
+
+/** Called after every sync: save last week's winners, then evaluate who changed. */
+export async function afterSync(refreshed: string[], everyone: boolean) {
+  const winners = await finalizeLastWeek();
+  const ids = everyone
+    ? (await db.select({ id: users.id }).from(users).where(isNotNull(users.cfHandle))).map((r) => r.id)
+    : [...new Set([...refreshed, ...winners])];
+  await evaluateBadges(ids);
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/** Share of visible members holding each badge id. */
+export async function rarity() {
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visible);
+  const rows = await db
+    .select({ badgeId: userBadges.badgeId, holders: sql<number>`count(*)::int` })
+    .from(userBadges)
+    .innerJoin(users, eq(users.id, userBadges.userId))
+    .where(visible)
+    .groupBy(userBadges.badgeId);
+  return { members: n, holders: new Map(rows.map((r) => [r.badgeId, r.holders])) };
+}
+
+export async function clubCatalog() {
+  return db.select().from(clubBadges).orderBy(clubBadges.createdAt);
+}
+
+/** Display name for a stored badge id. */
+export function badgeLabel(badgeId: string, clubs: { slug: string; name: string }[]) {
+  if (badgeId.startsWith("club:")) return clubs.find((c) => `club:${c.slug}` === badgeId)?.name ?? "CLUB BADGE";
+  const [fid, tier] = badgeId.split(":");
+  const f = FAMILY_BY_ID.get(fid);
+  if (!f) return badgeId;
+  const t = tierName(f, Number(tier));
+  return t ? `${f.name} ${t}` : f.name;
+}
+
+/** Recent announced unlocks for the home feed. */
+export async function recentUnlocks(limit = 8) {
+  const rows = await db
+    .select({ handle: users.cfHandle, badgeId: userBadges.badgeId, at: userBadges.earnedAt })
+    .from(userBadges)
+    .innerJoin(users, eq(users.id, userBadges.userId))
+    .where(and(visible, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
+    .orderBy(desc(userBadges.earnedAt))
+    .limit(limit);
+  const clubs = await clubCatalog();
+  return rows.map((r) => ({ handle: r.handle!, label: badgeLabel(r.badgeId, clubs), at: r.at }));
+}
+
+export async function earnedBadges(userId: string) {
+  return db.select().from(userBadges).where(eq(userBadges.userId, userId));
+}

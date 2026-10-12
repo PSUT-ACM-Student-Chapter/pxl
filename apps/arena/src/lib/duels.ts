@@ -2,6 +2,7 @@ import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duelEvents, duels, problems, users } from "@/db";
 import * as cf from "./cf";
+import { evaluateBadges } from "./badges";
 import { decideDuel, elo, isFreeVerdict } from "./scoring";
 import { syncProblems } from "./sync";
 
@@ -280,6 +281,7 @@ export async function pollDuel(duelId: string) {
   if (outcome.decided) {
     const winnerId = outcome.winner === "a" ? duel.challengerId : outcome.winner === "b" ? duel.opponentId : null;
     await finish(duelId, winnerId, null);
+    await duelBadges(duelId);
   }
 }
 
@@ -314,6 +316,13 @@ async function finish(duelId: string, winnerId: string | null, resignedBy: strin
   });
 }
 
+/** New duel badges for both players (never blocks the duel itself). */
+async function duelBadges(duelId: string) {
+  const [d] = await db.select({ a: duels.challengerId, b: duels.opponentId }).from(duels).where(eq(duels.id, duelId));
+  if (!d) return;
+  await evaluateBadges([d.a, d.b]).catch((e) => console.error("[duels] badges failed", e));
+}
+
 export async function resign(duelId: string, userId: string) {
   const [duel] = await db.select().from(duels).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
   if (!duel || (duel.challengerId !== userId && duel.opponentId !== userId)) return;
@@ -323,6 +332,7 @@ export async function resign(duelId: string, userId: string) {
     return;
   }
   await finish(duelId, userId === duel.challengerId ? duel.opponentId : duel.challengerId, userId);
+  await duelBadges(duelId);
 }
 
 /** Poll every active duel whose page nobody is watching (called by the sync job). */

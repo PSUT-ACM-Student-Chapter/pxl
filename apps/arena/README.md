@@ -33,6 +33,15 @@ the daily sync re-scores them. Only your **first** accepted submission per probl
 
 All timing comes from **Codeforces' submission timestamps**, never the browser.
 
+### Badges
+45 badge families in `src/lib/badge-catalog.ts` (growth, habits, topic mastery, contests, duels, club, secret).
+Each family is measured by one number with tier targets (e.g. UPSOLVER 1/10/50); `src/lib/badges.ts` measures
+members after every sync (everyone on the daily run), after duels and imports, and when a profile is opened, and
+stores each tier reached in `user_badges`. A member's first evaluation is stored quietly; later unlocks are
+announced in the home feed. Profiles show progress bars, rarity ("12% of PSUT") and up to 3 pinned badges.
+Weekly top 3 (overall and per league) are saved at the Sunday reset in `weekly_results` for the crown badges.
+Club badges (Marathon finalist, PCPC team…) are created and awarded by admins in `/admin`.
+
 ### Joining
 - **Sign in with Google**, restricted to `@std.psut.edu.jo`. Graduates/trainers: an admin adds their email to the allowlist.
 - **Handle verification:** submit a compile error to a problem we pick within 10 minutes. One handle per account.

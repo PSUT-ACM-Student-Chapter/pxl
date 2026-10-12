@@ -6,6 +6,7 @@ import { after } from "next/server";
 import { z } from "zod";
 import { db, handleChecks, users } from "@/db";
 import { requireUser } from "@/lib/auth";
+import { evaluateBadges } from "@/lib/badges";
 import { importMember } from "@/lib/sync";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
 
@@ -26,6 +27,7 @@ export async function confirmCheck(): Promise<FormState> {
   after(async () => {
     try {
       await importMember(user.id);
+      await evaluateBadges([user.id]);
     } catch (e) {
       console.error("[me] import failed", e);
     }

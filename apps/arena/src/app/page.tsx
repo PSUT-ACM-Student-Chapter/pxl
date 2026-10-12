@@ -4,6 +4,7 @@ import { Pxl } from "@/components/Pxl";
 import { Ticker } from "@/components/Ticker";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { recentUnlocks } from "@/lib/badges";
 import { board, memberCount, recentSolves, wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { cachedLiveContests } from "@/lib/live";
@@ -11,13 +12,14 @@ import { syncIfStale } from "@/lib/sync";
 
 export default async function Home() {
   await syncIfStale();
-  const [user, week, duelists, ticker, members, live] = await Promise.all([
+  const [user, week, duelists, ticker, members, live, unlocks] = await Promise.all([
     currentUser(),
     board("week"),
     board("duel"),
     recentSolves(10),
     memberCount(),
     cachedLiveContests(),
+    recentUnlocks(6),
   ]);
   const quest = user?.cfHandle ? await wakeUpQuest(user.id, user.cfRating) : null;
 
@@ -98,7 +100,7 @@ export default async function Home() {
         </Window>
         <div className="space-y-6">
           <Window title="LIVE_FEED.LOG" bodyClassName="p-0">
-            <Ticker items={ticker} />
+            <Ticker items={ticker} unlocks={unlocks} />
           </Window>
           <Window title="DUELISTS.TOP">
             <BoardTable rows={duelists} unit="" highlight={user?.id} limit={5} />

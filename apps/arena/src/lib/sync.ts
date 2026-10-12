@@ -1,7 +1,7 @@
 import "server-only";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { db, kv, problems, ratingChanges, solves, users } from "@/db";
+import { contests, db, kv, problems, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { solvePoints } from "./scoring";
 
@@ -212,6 +212,20 @@ export async function syncProblems() {
     where s.problem_key = p.key and u.id = s.user_id
       and s.problem_rating is null and p.rating is not null
       and s.solved_at > now() - interval '60 days'`);
+  // Contest start times and lengths (for upsolving and in-round badges).
+  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds);
+  const contestRows = finished.map((c) => ({
+    id: c.id,
+    name: c.name.slice(0, 200),
+    startsAt: new Date(c.startTimeSeconds! * 1000),
+    durationSec: c.durationSeconds,
+  }));
+  for (let i = 0; i < contestRows.length; i += 1000) {
+    await db
+      .insert(contests)
+      .values(contestRows.slice(i, i + 1000))
+      .onConflictDoUpdate({ target: contests.id, set: { name: sql`excluded.name`, startsAt: sql`excluded.starts_at`, durationSec: sql`excluded.duration_sec` } });
+  }
   await setKv("sync:problems", String(Date.now()));
   return rows.length;
 }
@@ -224,7 +238,8 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
   const errors: string[] = [];
   try {
     const report: SyncReport = {};
-    if (daily || !(await getKv("sync:problems"))) {
+    const [{ n: knownContests }] = await db.select({ n: sql<number>`count(*)::int` }).from(contests);
+    if (daily || !(await getKv("sync:problems")) || !knownContests) {
       report.problems = await syncProblems();
     }
 
@@ -255,6 +270,7 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
     // Most recently active first, so a tight time budget covers the busiest members.
     due.sort((a, b) => (b.member.cfLastOnline?.getTime() ?? 0) - (a.member.cfLastOnline?.getTime() ?? 0));
     let refreshed = 0;
+    const touched: string[] = [];
     for (const { member, ratingChanged } of due) {
       if (Date.now() - started > budgetMs) break;
       try {
@@ -262,16 +278,25 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
         if (!member.cfSyncedAt) {
           await importMember(member.id);
           refreshed++;
+          touched.push(member.id);
           continue;
         }
         await syncNewSubmissions(member);
         if (ratingChanged) await syncRatingHistory(member);
         refreshed++;
+        touched.push(member.id);
       } catch (e) {
         errors.push(`${member.cfHandle}: ${(e as Error).message}`);
       }
     }
     report.refreshed = refreshed;
+    // Badges (imported lazily: the badge engine itself reads from this module).
+    try {
+      const { afterSync } = await import("./badges");
+      await afterSync(touched, daily);
+    } catch (e) {
+      errors.push(`badges: ${(e as Error).message}`);
+    }
     if (errors.length) report.errors = errors;
     await setKv("sync:last", String(Date.now()));
     return report;

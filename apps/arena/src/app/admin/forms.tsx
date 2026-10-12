@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { addToAllowlist, setSeasonStart, syncNow, type AdminState } from "./actions";
+import { addToAllowlist, awardClubBadge, createClubBadge, setSeasonStart, syncNow, type AdminState } from "./actions";
 
 function Result({ state }: { state: AdminState }) {
   if (state?.error) return <Flash>{state.error}</Flash>;
@@ -48,6 +48,39 @@ export function SyncForm() {
   return (
     <form action={action} className="space-y-3">
       <SubmitButton pendingText="SYNCING (UP TO A MINUTE)…">↻ SYNC WITH CODEFORCES NOW</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function ClubBadgeForm() {
+  const [state, action] = useActionState<AdminState, FormData>(createClubBadge, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_5rem]">
+        <input name="name" required maxLength={40} placeholder="MARATHON 2K27 FINALIST" className="field" />
+        <input name="icon" required maxLength={2} placeholder="M" className="field text-center" aria-label="Icon (1–2 characters)" />
+      </div>
+      <input name="description" required maxLength={140} placeholder="Reached the final of PSUT ACM Marathon 2027" className="field" />
+      <SubmitButton>+ CREATE BADGE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function AwardForm({ badges }: { badges: { slug: string; name: string }[] }) {
+  const [state, action] = useActionState<AdminState, FormData>(awardClubBadge, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+        <select name="slug" className="field" aria-label="Badge">
+          {badges.map((b) => (
+            <option key={b.slug} value={b.slug}>{b.name}</option>
+          ))}
+        </select>
+        <input name="handles" required placeholder="handles, separated by spaces or commas" className="field" aria-label="Codeforces handles" />
+      </div>
+      <SubmitButton>★ AWARD</SubmitButton>
       <Result state={state} />
     </form>
   );

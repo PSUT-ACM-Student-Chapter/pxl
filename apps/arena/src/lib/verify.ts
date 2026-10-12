@@ -2,6 +2,7 @@ import "server-only";
 import { eq, sql } from "drizzle-orm";
 import { db, handleChecks, problems, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
+import { clearAutoBadges } from "./badges";
 import { handleTaken, syncProblems } from "./sync";
 
 // Proving you own a Codeforces handle: we pick a problem, you submit anything
@@ -104,5 +105,6 @@ export async function confirmHandleCheck(userId: string): Promise<CheckResult> {
     await tx.delete(solves).where(eq(solves.userId, userId));
     await tx.delete(ratingChanges).where(eq(ratingChanges.userId, userId));
   });
+  await clearAutoBadges(userId);
   return { ok: true };
 }

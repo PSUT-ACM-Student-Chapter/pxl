@@ -44,6 +44,11 @@ export const users = pgTable(
     cfLastSubmissionId: bigint("cf_last_submission_id", { mode: "number" }),
     cfSyncedAt: timestamp("cf_synced_at", { withTimezone: true }),
 
+    // Up to 3 badge ids the member pinned to the top of their profile.
+    showcase: text("showcase").array().notNull().default([]),
+    // When badges were last evaluated (null = never: first unlocks are recorded quietly).
+    badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
+
     duelRating: integer("duel_rating").notNull().default(1200),
     duelWins: integer("duel_wins").notNull().default(0),
     duelLosses: integer("duel_losses").notNull().default(0),
@@ -225,4 +230,56 @@ export const liveEvents = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull(),
   },
   (t) => [index("live_events_contest_idx").on(t.contestId, t.at)],
+);
+
+/** Official Codeforces rounds (from contest.list), for contest-window badges. */
+export const contests = pgTable("contests", {
+  id: integer("id").primaryKey(),
+  name: text("name").notNull(),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  durationSec: integer("duration_sec").notNull(),
+});
+
+/**
+ * Earned badges. `badgeId` is `${family}:${tier}` for automatic badges and
+ * `club:${slug}` for badges an admin awarded. `announced` = shown in the feed
+ * (false for unlocks found on a member's first evaluation).
+ */
+export const userBadges = pgTable(
+  "user_badges",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    badgeId: text("badge_id").notNull(),
+    detail: text("detail"),
+    announced: boolean("announced").notNull().default(true),
+    awardedBy: uuid("awarded_by").references(() => users.id, { onDelete: "set null" }),
+    earnedAt: timestamp("earned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.badgeId] }), index("user_badges_time_idx").on(t.earnedAt)],
+);
+
+/** Badges the committee hands out (Marathon finalist, PCPC team…). */
+export const clubBadges = pgTable("club_badges", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  icon: text("icon").notNull(),
+  description: text("description").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Top 3 of each finished week, saved at the Sunday reset (overall and per league). */
+export const weeklyResults = pgTable(
+  "weekly_results",
+  {
+    weekStart: timestamp("week_start", { withTimezone: true }).notNull(),
+    scope: text("scope").notNull(), // "all" | "bronze" | "silver" | "gold"
+    rank: integer("rank").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    points: integer("points").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.weekStart, t.scope, t.rank] })],
 );
