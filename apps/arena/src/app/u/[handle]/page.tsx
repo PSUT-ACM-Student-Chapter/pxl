@@ -145,8 +145,8 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         <Stat label="Rating" value={member.cfRating ?? "—"} sub={`max ${member.cfMaxRating ?? "—"} · ${p.contests} contests`} />
         <Stat
           label="Solved"
-          value={p.totalSolved - p.gymSolved}
-          sub={`${p.gymSolved ? `+${p.gymSolved} gym · ` : ""}synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt) : "never"}`}
+          value={p.totalSolved}
+          sub={`public submissions · synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt) : "never"}`}
         />
         <Stat label="GP this week" value={`${p.gp.week} GP`} sub={`${p.gp.month} this month · ${p.gp.all} all-time`} />
         <Stat label="Streak" value={`${p.streak} day${p.streak === 1 ? "" : "s"}`} sub={`best ${p.bestStreak}`} />
