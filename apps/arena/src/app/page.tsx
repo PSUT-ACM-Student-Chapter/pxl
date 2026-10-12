@@ -83,8 +83,8 @@ export default async function Home() {
           <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
         </div>
         <div className="flex flex-col items-center gap-3">
-          <div className="crt px-4 py-2 text-xl">
-            <span>PXL: ready player 1?</span>
+          <div className="crt max-w-64 px-4 py-2 text-xl break-all">
+            <span>PXL: {user?.cfHandle ? `ready, ${user.cfHandle}?` : "ready player 1?"}</span>
             <span className="blink">_</span>
           </div>
           <Pxl size={180} mood="happy" />
