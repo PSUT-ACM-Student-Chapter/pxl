@@ -91,7 +91,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
             );
           })}
         </svg>
-        <p className="mt-1 flex items-center gap-4 text-xs text-ink/60">
+        <p className="mt-1 flex items-center gap-4 text-xs text-ink/75">
           <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one quest</span>
           <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rotate-45 bg-navy" /> average</span>
         </p>

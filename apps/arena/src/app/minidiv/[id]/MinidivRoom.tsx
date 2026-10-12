@@ -118,11 +118,11 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
                 <a href={problemHref(p.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-semibold hover:underline">
                   {p.name} ↗
                 </a>
-                {view.status === "finished" && <span className="font-term text-lg text-ink/60">{p.rating}</span>}
+                {view.status === "finished" && <span className="font-term text-lg text-ink/75">{p.rating}</span>}
               </li>
             ))}
           </ul>
-          {view.status === "running" && <p className="mt-2 text-xs text-ink/60">Submit on Codeforces as usual. Ratings are hidden until the end.</p>}
+          {view.status === "running" && <p className="mt-2 text-xs text-ink/75">Submit on Codeforces as usual. Ratings are hidden until the end.</p>}
         </Window>
       )}
 

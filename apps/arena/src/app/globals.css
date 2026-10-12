@@ -25,10 +25,17 @@
   --font-sans: var(--font-plex-mono), ui-monospace, monospace;
 
   --shadow-pixel: 4px 4px 0 0 var(--color-ink);
+
+  /* Slightly larger small text: the mono font reads small. */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.5;
   --shadow-pixel-sm: 2px 2px 0 0 var(--color-ink);
 }
 
 body {
+  line-height: 1.6;
   background-color: var(--color-sky);
   /* Halftone dots like the chapter's "ACM Trainings" posts. */
   background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 22%, transparent) 1.2px, transparent 1.3px);
@@ -49,10 +56,10 @@ body {
   background: var(--color-navy);
   color: var(--color-paper);
   border-bottom: 3px solid var(--color-ink);
-  padding: 0.4rem 0.6rem;
+  padding: 0.55rem 0.8rem;
   font-family: var(--font-pixel);
-  font-size: 0.6rem;
-  letter-spacing: 0.05em;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
 }
 .window-bar .dots {
   margin-left: auto;
@@ -151,7 +158,8 @@ body {
 
 .label {
   font-family: var(--font-pixel);
-  font-size: 0.6rem;
+  font-size: 0.68rem;
+  line-height: 1.6;
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }

@@ -26,12 +26,12 @@ export default async function MinidivPage() {
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[2fr_3fr] [&>*]:min-w-0">
+      <div className="space-y-6">
         <Window title="HOST.EXE">
           {me.cfHandle ? (
             <>
               <CreateForm counts={COUNTS} durations={DURATIONS} />
-              <p className="mt-4 text-xs text-ink/60">
+              <p className="mt-4 max-w-3xl text-sm leading-relaxed text-ink/75">
                 Up to {MAX_PLAYERS} players join in the lobby. At the start, PXL picks problems within ±300 of the players&apos;
                 average rating (plus your difficulty choice) that no player has solved, ordered A (easiest) to the hardest.
                 Scoring: problems solved, then penalty (minutes to accepted + 20 per wrong try). Needs 2+ players to start.
@@ -51,10 +51,10 @@ export default async function MinidivPage() {
             <ul className="divide-y-2 divide-ink/10">
               {rows.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center gap-3 py-2">
-                  <span className={`w-20 shrink-0 border-2 border-ink text-center font-pixel text-[7px] ${STATUS[r.status]}`}>{r.status.toUpperCase()}</span>
+                  <span className={`w-20 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${STATUS[r.status]}`}>{r.status.toUpperCase()}</span>
                   <div className="min-w-0 flex-1">
                     <Link href={`/minidiv/${r.id}`} className="font-semibold hover:underline">{r.title}</Link>
-                    <div className="text-xs text-ink/60">
+                    <div className="text-xs text-ink/75">
                       by {r.host} · {r.players} player{r.players === 1 ? "" : "s"} · {r.problemCount} problems · {r.durationMin} min
                       {r.startsAt ? ` · ${whenFmt.format(r.startsAt)}` : ""}
                       {r.winner ? ` · 🏆 ${r.winner}` : ""}

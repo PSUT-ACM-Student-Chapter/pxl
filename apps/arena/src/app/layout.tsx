@@ -3,6 +3,7 @@ import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
+import { Avatar } from "@/components/Avatar";
 import { currentUser } from "@/lib/auth";
 import { PENDING_MINUTES } from "@/lib/duels";
 import { cachedLiveContests } from "@/lib/live";
@@ -14,7 +15,7 @@ const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], var
 
 export const metadata: Metadata = {
   title: "PXL Arena · ACM PSUT",
-  description: "Codeforces leaderboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
+  description: "Codeforces scoreboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
 };
 
 // The anonymous lecture-review app, same chapter, deliberately separate (see README "Privacy rules").
@@ -44,7 +45,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
             <Link href="/" className="flex items-center gap-3">
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-ink bg-acm">
-                <span className="-rotate-45 font-pixel text-[7px] text-white">acm</span>
+                <span className="-rotate-45 font-pixel text-[8px] text-white">acm</span>
               </span>
               <span className="font-pixel text-[10px] leading-relaxed sm:text-xs">
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
@@ -60,7 +61,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   "live"
                 )}
               </Link>
-              <Link href="/leaderboard" className="hover:text-phosphor">boards</Link>
+              <Link href="/leaderboard" className="hover:text-phosphor">scoreboards</Link>
               <Link href="/gitgud" className="text-amber hover:text-phosphor">git gud</Link>
               <Link href="/minidiv" className="hover:text-phosphor">mini div</Link>
               <Link href="/contests" className="hover:text-phosphor">contests</Link>
@@ -77,8 +78,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 )}
               </Link>
               {user ? (
-                <Link href={user.cfHandle ? `/u/${user.cfHandle}` : "/me"} className="text-sky hover:text-phosphor">
-                  {user.cfHandle ?? "link handle"} ▶
+                <Link
+                  href={user.cfHandle ? `/u/${user.cfHandle}` : "/me"}
+                  className="flex items-center gap-2 text-sky hover:text-phosphor"
+                  aria-label={user.cfHandle ? `Your profile (${user.cfHandle})` : "Link your Codeforces handle"}
+                >
+                  {user.cfHandle && <Avatar seed={user.cfHandle} size={26} />}
+                  <span>{user.cfHandle ?? "link handle"} ▶</span>
                 </Link>
               ) : (
                 <Link href="/login" className="text-sky hover:text-phosphor">login ▶</Link>

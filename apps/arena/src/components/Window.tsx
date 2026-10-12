@@ -2,7 +2,7 @@ export function Window({
   title,
   children,
   className = "",
-  bodyClassName = "p-5",
+  bodyClassName = "p-5 sm:p-6",
 }: {
   title: string;
   children: React.ReactNode;

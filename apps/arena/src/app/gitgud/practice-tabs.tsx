@@ -160,7 +160,7 @@ function ProblemTable({ rows }: { rows: { key: string; name: string; rating: num
             <a href={problemUrl(r.key)} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
               {r.key.replace("-", "")} · {r.name}
             </a>
-            <span className="block truncate text-xs text-ink/60">{r.note}</span>
+            <span className="block truncate text-xs text-ink/75">{r.note}</span>
           </span>
           {r.rating != null && <QuestThis problemKey={r.key} compact />}
         </li>

@@ -61,9 +61,9 @@ export default async function AdminPage() {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="font-pixel text-[9px]">{c.name}</div>
-                  <div className="text-xs text-ink/60">{c.description}</div>
+                  <div className="text-xs text-ink/75">{c.description}</div>
                   <div className="mt-1 flex flex-wrap gap-2">
-                    {holders.length === 0 && <span className="text-xs text-ink/50">nobody yet</span>}
+                    {holders.length === 0 && <span className="text-xs text-ink/70">nobody yet</span>}
                     {holders.map((h) => (
                       <form key={h.userId} action={revokeClubBadge} className="inline-flex items-center gap-1 border border-ink/30 bg-white px-1.5 text-xs">
                         <input type="hidden" name="slug" value={c.slug} />
@@ -125,8 +125,8 @@ export default async function AdminPage() {
           <tbody className="divide-y-2 divide-ink/10">
             {members.map((m) => (
               <tr key={m.id}>
-                <td className="p-2">{m.cfHandle ? <Handle handle={m.cfHandle} rating={m.cfRating} /> : <span className="text-ink/50">—</span>}</td>
-                <td className="p-2">{m.name}<div className="text-xs text-ink/60">{m.email}</div></td>
+                <td className="p-2">{m.cfHandle ? <Handle handle={m.cfHandle} rating={m.cfRating} /> : <span className="text-ink/70">—</span>}</td>
+                <td className="p-2">{m.name}<div className="text-xs text-ink/75">{m.email}</div></td>
                 <td className="p-2">{m.kind}{m.isAdmin ? " · admin" : ""}</td>
                 <td className="p-2">{m.banned ? "banned" : m.hidden ? "hidden" : "visible"}</td>
                 <td className="space-x-2 p-2">

@@ -69,7 +69,7 @@ export function Heatmap({ perDay }: { perDay: Map<string, number> }) {
         {/* Weekday labels (Mon / Wed / Fri). Absolutely positioned so they follow
             the cells' height instead of stretching the row on small screens. */}
         <div className="relative w-7 shrink-0" aria-hidden>
-          <div className="absolute inset-0 grid grid-rows-[1rem_repeat(7,minmax(0,1fr))] gap-[3px] font-term text-sm leading-none text-ink/60">
+          <div className="absolute inset-0 grid grid-rows-[1rem_repeat(7,minmax(0,1fr))] gap-[3px] font-term text-sm leading-none text-ink/75">
             <span />
             {DAYS.map((d, i) => (
               <span key={d} className="flex items-center">{i % 2 === 1 ? d : ""}</span>
@@ -83,7 +83,7 @@ export function Heatmap({ perDay }: { perDay: Map<string, number> }) {
             const newMonth = w === 0 || first.slice(5, 7) !== columns[w - 1][0].key.slice(5, 7);
             return (
               <div key={first} className={`min-w-0 flex-1 flex-col gap-[3px] ${w < WEEKS - MOBILE_WEEKS ? "hidden sm:flex" : "flex"}`}>
-                <span className="h-4 overflow-visible whitespace-nowrap font-term text-sm leading-none text-ink/60">
+                <span className="h-4 overflow-visible whitespace-nowrap font-term text-sm leading-none text-ink/75">
                   {newMonth && w < WEEKS - 1 ? monthFmt.format(new Date(`${first}T00:00:00Z`)) : ""}
                 </span>
                 {col.map((c) => (

@@ -233,7 +233,7 @@ export function RatingChart({ history }: { history: Point[] }) {
               </span>
             </div>
             <div className="mt-1 line-clamp-2 text-xs">{sel.contestName}</div>
-            <div className="text-xs text-ink/60">
+            <div className="text-xs text-ink/75">
               rank #{sel.rank} · {dateFmt.format(sel.t)}
             </div>
           </div>

@@ -9,7 +9,7 @@ const MEDALS = ["bg-amber", "bg-beige", "bg-beige-dark"];
 export function SleepChip({ days }: { days: number }) {
   return (
     <span
-      className="border border-grape bg-grape px-1 font-pixel text-[7px] text-white"
+      className="border border-grape bg-grape px-1 font-pixel text-[8px] text-white"
       title={`No solves in ${days} days: on the ZZZ board`}
     >
       Z<span className="sr-only">zz, asleep</span> {days}D
@@ -18,7 +18,7 @@ export function SleepChip({ days }: { days: number }) {
 }
 
 function Move({ now, before }: { now: number; before: number | undefined }) {
-  if (before === undefined) return <span className="font-pixel text-[7px] text-acm-dark" title="New on the board today">NEW</span>;
+  if (before === undefined) return <span className="font-pixel text-[8px] text-acm-dark" title="New on the board today">NEW</span>;
   const d = before - now;
   if (d === 0) return <span className="text-ink/30" title="Same as this morning">–</span>;
   return d > 0 ? (
@@ -81,7 +81,7 @@ export function BoardTable({
             </div>
             <span className="shrink-0 text-right font-pixel text-xs text-navy sm:text-sm">
               {formatValue(r.value, unit)}
-              <span className="ml-1 font-term text-base text-ink/60">{unitLabel(unit)}</span>
+              <span className="ml-1 font-term text-base text-ink/75">{unitLabel(unit)}</span>
             </span>
           </li>
         );

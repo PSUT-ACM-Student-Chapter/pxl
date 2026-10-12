@@ -97,7 +97,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
       <div>
         {/* Window tabs */}
-        <nav className="flex flex-wrap gap-1" aria-label="Boards">
+        <nav className="flex flex-wrap gap-1" aria-label="Scoreboards">
           {MAIN.map((b) => {
             const active = b.id === id;
             return (
@@ -153,7 +153,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
               </>
             ) : !user.cfHandle ? (
               <>
-                &gt; <Link href="/me" className="text-phosphor underline">link your handle</Link> to get on the board
+                &gt; <Link href="/me" className="text-phosphor underline">link your handle</Link> to get on the scoreboard
               </>
             ) : me ? (
               <span className="flex flex-wrap items-baseline gap-x-3">
@@ -187,7 +187,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
                     ? "no duels yet. challenge someone!"
                     : id === "rating"
                       ? "play a rated Codeforces contest to appear here."
-                      : "not on this board yet."}
+                      : "not on this scoreboard yet."}
               </>
             )}
           </div>
@@ -202,8 +202,8 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         )}
       </div>
 
-      <nav aria-label="More boards">
-        <h2 className="mb-2 font-pixel text-[10px] text-navy">MORE BOARDS</h2>
+      <nav aria-label="More scoreboards">
+        <h2 className="mb-2 font-pixel text-[10px] text-navy">MORE SCOREBOARDS</h2>
         <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {EXTRA.map((b) => {
             const active = b.id === id;
@@ -233,13 +233,13 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </ul>
       </nav>
 
-      <details className="text-xs text-ink/60">
+      <details className="text-xs text-ink/75">
         <summary className="cursor-pointer">how scoring works</summary>
         <p className="mt-2">
           GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5,
           then × speed (×1.5 within an hour, ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in
           the month&apos;s last 7 days. ▲▼ = change since
-          midnight. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ board). {synced}
+          midnight. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ scoreboard). {synced}
         </p>
       </details>
     </div>

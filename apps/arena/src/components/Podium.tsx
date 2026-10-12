@@ -24,10 +24,10 @@ export function Podium({ rows, unit, highlight }: { rows: Row[]; unit: string; h
         if (!r) {
           return (
             <div key={`empty-${i}`} role="listitem" className="flex flex-col items-center text-center opacity-50">
-              <span className="font-pixel text-[10px] text-ink/60">???</span>
-              <span className="font-term text-base text-ink/60">up for grabs</span>
+              <span className="font-pixel text-[10px] text-ink/75">???</span>
+              <span className="font-term text-base text-ink/75">up for grabs</span>
               <div className={`mt-2 grid w-full place-items-center border-[3px] border-dashed border-ink ${step.height}`}>
-                <span className="font-pixel text-lg text-ink/60">{step.place}</span>
+                <span className="font-pixel text-lg text-ink/75">{step.place}</span>
               </div>
             </div>
           );
@@ -48,7 +48,7 @@ export function Podium({ rows, unit, highlight }: { rows: Row[]; unit: string; h
             {r.sleepDays != null && <SleepChip days={r.sleepDays} />}
             <span className="font-pixel text-[11px] text-navy">
               {formatValue(r.value, unit)}
-              <span className="ml-1 font-term text-base text-ink/60">{unitLabel(unit)}</span>
+              <span className="ml-1 font-term text-base text-ink/75">{unitLabel(unit)}</span>
             </span>
             <div className={`mt-2 grid w-full place-items-center border-[3px] border-ink ${step.height} ${step.color} shadow-[4px_4px_0_0_var(--color-ink)]`}>
               <span className="font-pixel text-lg text-ink">{step.place}</span>

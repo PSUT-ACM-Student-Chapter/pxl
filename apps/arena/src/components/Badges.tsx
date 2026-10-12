@@ -92,13 +92,13 @@ function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData
           <span className="block h-2 border border-ink bg-white" role="progressbar" aria-valuemin={0} aria-valuemax={next.target} aria-valuenow={Math.min(value, next.target)} aria-label={`${f.name} progress`}>
             <span className="block h-full bg-acm" style={{ width: `${pct}%` }} />
           </span>
-          <span className="font-term text-sm text-ink/60" style={{ fontVariantNumeric: "tabular-nums" }}>
+          <span className="font-term text-sm text-ink/75" style={{ fontVariantNumeric: "tabular-nums" }}>
             {Math.min(value, next.target)}/{next.target}
           </span>
         </span>
       )}
-      {!next && <span className="mt-auto font-pixel text-[7px] text-acm-dark">MAXED</span>}
-      {rare && <span className="text-[10px] text-ink/50">{rare}</span>}
+      {!next && <span className="mt-auto font-pixel text-[8px] text-acm-dark">MAXED</span>}
+      {rare && <span className="text-[10px] text-ink/70">{rare}</span>}
     </li>
   );
 }
@@ -144,12 +144,12 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 [&::-webkit-details-marker]:hidden">
               <span className="font-term text-lg text-acm-dark group-open:rotate-90" aria-hidden>▶</span>
               <span className="font-pixel text-[10px] text-navy">{c.name.toUpperCase()}</span>
-              <span className="font-term text-lg text-ink/60">
+              <span className="font-term text-lg text-ink/75">
                 {earnedHere}/{total} · {c.blurb}
               </span>
               <span className="flex flex-wrap gap-1 group-open:hidden" aria-hidden>
                 {earnedIcons.slice(0, 14).map((e) => (
-                  <span key={e.key} className={`grid h-5 w-5 place-items-center border border-ink font-pixel text-[7px] ${e.cls}`}>{e.icon}</span>
+                  <span key={e.key} className={`grid h-5 w-5 place-items-center border border-ink font-pixel text-[8px] ${e.cls}`}>{e.icon}</span>
                 ))}
               </span>
             </summary>
@@ -164,7 +164,7 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
                       <span className="grid h-11 w-11 place-items-center border-2 border-ink bg-grape font-pixel text-sm text-white" aria-hidden>{cb.icon}</span>
                       <span className="font-pixel text-[8px] leading-relaxed">{cb.name}</span>
                       <span className="text-xs text-ink/70">{cb.description}</span>
-                      {rare && <span className="text-[10px] text-ink/50">{rare}</span>}
+                      {rare && <span className="text-[10px] text-ink/70">{rare}</span>}
                     </li>
                   );
                 })}

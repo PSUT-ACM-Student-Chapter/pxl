@@ -65,7 +65,7 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
               <li key={t.tier} className={`flex flex-col gap-2 border-[3px] border-ink bg-white p-3 ${t.mine ? "shadow-[4px_4px_0_0_var(--color-acm)]" : "shadow-[4px_4px_0_0_var(--color-ink)]"}`}>
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-pixel text-[9px] text-navy">{TIER_NAMES[t.tier] ?? t.tier}</span>
-                  <span className="font-term text-lg text-ink/60">{t.rating}</span>
+                  <span className="font-term text-lg text-ink/75">{t.rating}</span>
                 </div>
                 <a href={problemHref(t.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
                   {t.problemKey.replace("-", "")} · {t.problemName} ↗
@@ -73,21 +73,21 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
                 <p className="font-term text-lg">
                   {first ? (
                     <>
-                      <span className="bg-signal px-1 font-pixel text-[7px] text-white">FIRST BLOOD</span>{" "}
+                      <span className="bg-signal px-1 font-pixel text-[8px] text-white">FIRST BLOOD</span>{" "}
                       <Link href={`/u/${first.handle}`} className="font-semibold hover:underline" style={{ color: rankColor(first.rating) }}>
                         {first.handle}
                       </Link>{" "}
-                      <span className="text-ink/60">{hms(first.seconds)}</span>
+                      <span className="text-ink/75">{hms(first.seconds)}</span>
                     </>
                   ) : (
-                    <span className="text-ink/60">no PSUT solver yet. take first blood!</span>
+                    <span className="text-ink/75">no PSUT solver yet. take first blood!</span>
                   )}
                 </p>
                 {(full ? t.solvers.slice(1) : t.solvers.slice(1, 3)).length > 0 && (
                   <ol start={2} className="list-decimal pl-6 font-term text-lg text-ink/80">
                     {(full ? t.solvers.slice(1) : t.solvers.slice(1, 3)).map((s) => (
                       <li key={s.handle}>
-                        <Link href={`/u/${s.handle}`} className="hover:underline">{s.handle}</Link> <span className="text-ink/50">{hms(s.seconds)}</span>
+                        <Link href={`/u/${s.handle}`} className="hover:underline">{s.handle}</Link> <span className="text-ink/70">{hms(s.seconds)}</span>
                       </li>
                     ))}
                   </ol>

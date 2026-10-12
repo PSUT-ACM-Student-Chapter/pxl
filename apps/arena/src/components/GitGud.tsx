@@ -78,7 +78,7 @@ export function GitGud({
         </span>
       )}
       <Link href="/leaderboard" className="border-2 border-ink bg-navy px-2 py-1 text-paper hover:bg-acm-dark">
-        GITGUDDERS ▶
+        GITGUDDER SCOREBOARD ▶
       </Link>
     </div>
   );
@@ -126,7 +126,7 @@ export function GitGud({
           {result?.ok && result.message && <Flash kind="ok">{result.message} Roll another one?</Flash>}
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
-        <p className="text-xs text-ink/60">
+        <p className="text-xs text-ink/75">
           Your problem becomes a quest: solve it on Codeforces, then press ✔. GP = points × 1.5, ×1.5 if solved within an
           hour (×1.25 within a day), ×1.25 with no reroll, × your combo (up to ×2), and ×2 in the last 7 days of each
           month. You can only abandon after thinking for 2 hours. Quests expire after 7 days.

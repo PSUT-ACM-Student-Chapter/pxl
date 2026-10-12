@@ -24,7 +24,7 @@ export default function PrivacyPage() {
       </Window>
       <Window title="YOUR_CONTROLS.TXT">
         <ul className="list-disc space-y-2 pl-5">
-          <li>Hide yourself from public boards and profiles any time in your settings.</li>
+          <li>Hide yourself from public scoreboards and profiles any time in your settings.</li>
           <li>Ask the committee to delete your account and everything linked to it.</li>
         </ul>
       </Window>

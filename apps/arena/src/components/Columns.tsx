@@ -27,7 +27,7 @@ export function Columns({ data, height = 130, ariaLabel }: { data: Column[]; hei
           );
         })}
       </div>
-      <div className="flex gap-[2px] font-term text-sm text-ink/60" aria-hidden>
+      <div className="flex gap-[2px] font-term text-sm text-ink/75" aria-hidden>
         {data.map((d) => (
           <span key={d.key} className="min-w-0 flex-1 truncate text-center">{d.tick === false ? "" : d.label}</span>
         ))}

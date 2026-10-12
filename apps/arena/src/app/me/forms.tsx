@@ -37,12 +37,12 @@ export function SettingsForm({ batch, hidden }: { batch: number | null; hidden: 
       <div>
         <label className="label block" htmlFor="batch">Batch (intake year)</label>
         <input id="batch" name="batch" inputMode="numeric" defaultValue={batch ?? ""} className="field mt-1 max-w-40" placeholder="2024" />
-        <p className="mt-1 text-xs text-ink/70">Puts you on your batch&apos;s board. Optional.</p>
+        <p className="mt-1 text-xs text-ink/70">Puts you on your batch&apos;s scoreboard. Optional.</p>
       </div>
       <label className="flex items-start gap-3">
         <input type="checkbox" name="hidden" defaultChecked={hidden} className="mt-1 h-5 w-5 accent-acm" />
         <span>
-          <strong>Hide me from public boards and profiles.</strong>
+          <strong>Hide me from public scoreboards and profiles.</strong>
           <span className="block text-xs text-ink/70">You still see your own stats and can still duel.</span>
         </span>
       </label>

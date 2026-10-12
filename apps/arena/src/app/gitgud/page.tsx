@@ -5,7 +5,11 @@ import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
 import { Training } from "@/components/Training";
 import { Window } from "@/components/Window";
+import { eq } from "drizzle-orm";
+import { db, users } from "@/db";
+import { QuestThis } from "@/components/QuestThis";
 import { requireUser } from "@/lib/auth";
+import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { dailyView } from "@/lib/daily";
@@ -84,8 +88,40 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
 }
 
 async function QuestTab({ userId, combo, defaultRating }: { userId: string; combo: number; defaultRating: number }) {
-  const [active, gp, recent, now] = await Promise.all([activeQuest(userId), weekGp(userId), recentQuests(userId, 8), serverNow()]);
+  const [active, gp, recent, now, me] = await Promise.all([
+    activeQuest(userId),
+    weekGp(userId),
+    recentQuests(userId, 8),
+    serverNow(),
+    db.select({ rating: users.cfRating }).from(users).where(eq(users.id, userId)),
+  ]);
+  const wake = active ? null : await wakeUpQuest(userId, me[0]?.rating ?? null);
   return (
+    <div className="space-y-6">
+      {wake && (
+        <Window title="WAKE_UP.EXE">
+          <div className="flex flex-wrap items-center gap-4">
+            <Pxl mood="sleep" size={56} animate={false} />
+            <div className="min-w-0 flex-1">
+              <p className="font-term text-xl">
+                &gt; zzz… oh! {wake.days == null ? "you haven't solved anything yet." : `${wake.days} days since your last solve.`} PXL missed you.
+              </p>
+              {wake.problem && (
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <span>
+                    Warm-up:{" "}
+                    <a href={problemUrl(wake.problem.key)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                      {wake.problem.key.replace("-", "")} · {wake.problem.name}
+                    </a>{" "}
+                    ({wake.problem.rating})
+                  </span>
+                  <QuestThis problemKey={wake.problem.key} compact />
+                </div>
+              )}
+            </div>
+          </div>
+        </Window>
+      )}
     <div className="grid gap-6 lg:grid-cols-[3fr_2fr] [&>*]:min-w-0">
       <Window title="GIT_GUD.EXE">
         <GitGud
@@ -114,7 +150,7 @@ async function QuestTab({ userId, combo, defaultRating }: { userId: string; comb
           <ul className="divide-y-2 divide-ink/10">
             {recent.map((q) => (
               <li key={q.id} className="flex items-center gap-2 py-1.5 text-sm">
-                <span className={`w-16 shrink-0 border-2 border-ink text-center font-pixel text-[7px] ${STATUS[q.status] ?? ""}`}>{q.status.toUpperCase()}</span>
+                <span className={`w-16 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${STATUS[q.status] ?? ""}`}>{q.status.toUpperCase()}</span>
                 <a href={problemUrl(q.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
                   {q.problemKey.replace("-", "")} · {q.problemName}
                 </a>
@@ -124,8 +160,9 @@ async function QuestTab({ userId, combo, defaultRating }: { userId: string; comb
             ))}
           </ul>
         )}
-        <Link href="/leaderboard" className="mt-3 inline-block font-term text-lg text-acm-dark underline">gitgudder boards ▶</Link>
+        <Link href="/leaderboard" className="mt-3 inline-block font-term text-lg text-acm-dark underline">gitgudder scoreboards ▶</Link>
       </Window>
+    </div>
     </div>
   );
 }
@@ -188,7 +225,7 @@ async function TrainingTab({ userId, defaultRating, mode }: { userId: string; de
                 <Link href={`/u/${t.handle}`} className="min-w-0 flex-1 truncate font-semibold hover:underline" style={{ color: rankColor(t.rating) }}>
                   {t.handle}
                 </Link>
-                <span className="font-term text-lg text-ink/60">peak {t.peak || "-"}</span>
+                <span className="font-term text-lg text-ink/75">peak {t.peak || "-"}</span>
                 <span className="w-10 text-right font-pixel text-xs text-navy">{t.score}</span>
               </li>
             ))}

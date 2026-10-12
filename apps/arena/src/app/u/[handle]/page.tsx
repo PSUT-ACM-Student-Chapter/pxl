@@ -19,9 +19,9 @@ import { toggleShowcase } from "./actions";
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
     <div className="border-[3px] border-ink bg-white px-3 py-2 shadow-[3px_3px_0_0_var(--color-ink)]">
-      <div className="label text-ink/60">{label}</div>
+      <div className="label text-ink/75">{label}</div>
       <div className="mt-1 font-pixel text-base text-navy">{value}</div>
-      {sub && <div className="mt-0.5 truncate text-xs text-ink/60">{sub}</div>}
+      {sub && <div className="mt-0.5 truncate text-xs text-ink/75">{sub}</div>}
     </div>
   );
 }
@@ -116,7 +116,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               </div>
             )}
             {isMe && badgeData.showcase.length === 0 && earned > 0 && (
-              <p className="pt-1 text-xs text-ink/60">Tip: pin up to 3 badges with ☆ in your badge cabinet below.</p>
+              <p className="pt-1 text-xs text-ink/75">Tip: pin up to 3 badges with ☆ in your badge cabinet below.</p>
             )}
             {member.hidden && <p className="text-sm text-signal">Hidden: only you can see this page.</p>}
           </div>
@@ -196,14 +196,13 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             <ul className="divide-y-2 divide-ink/10">
               {p.recent.slice(0, 8).map((s) => (
                 <li key={s.problemKey} className="flex items-center gap-3 py-1.5 text-sm">
-                  <span className="w-14 shrink-0 font-term text-lg text-ink/60">
+                  <span className="w-14 shrink-0 font-term text-lg text-ink/75">
                     {s.solvedAt.toLocaleDateString("en-GB", { timeZone: "Asia/Amman", day: "2-digit", month: "short" })}
                   </span>
                   <a href={problemUrl(s.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
                     {s.problemKey.replace("-", "")} · {s.problemName}
                   </a>
                   <span className="shrink-0 font-term text-lg">{s.problemRating ?? "?"}</span>
-                  <span className="w-10 shrink-0 text-right font-pixel text-[10px] text-acm-dark">+{s.points}</span>
                 </li>
               ))}
             </ul>

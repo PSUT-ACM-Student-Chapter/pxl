@@ -40,14 +40,14 @@ export function DifficultyChart({ buckets, unrated }: { buckets: Map<number, num
           );
         })}
       </div>
-      <div className="flex gap-[2px] font-term text-sm text-ink/60" aria-hidden>
+      <div className="flex gap-[2px] font-term text-sm text-ink/75" aria-hidden>
         {ratings.map((r) => (
           <span key={r} className="min-w-0 flex-1 text-center">
             {r % 400 === 0 ? r : ""}
           </span>
         ))}
       </div>
-      {unrated > 0 && <p className="text-xs text-ink/60">+ {unrated} solved problems without a rating yet (not shown).</p>}
+      {unrated > 0 && <p className="text-xs text-ink/75">+ {unrated} solved problems without a rating yet (not shown).</p>}
     </div>
   );
 }

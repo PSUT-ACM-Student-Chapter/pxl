@@ -138,7 +138,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
                   <a href={cf.problemUrl(s.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
                     {s.key.replace("-", "")} · {s.name}
                   </a>
-                  <span className="shrink-0 font-term text-lg text-ink/60">{ago(s.at)}</span>
+                  <span className="shrink-0 font-term text-lg text-ink/75">{ago(s.at)}</span>
                 </li>
               ))}
             </ul>

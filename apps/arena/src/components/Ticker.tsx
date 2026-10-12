@@ -49,7 +49,7 @@ function SolveLine({ s }: { s: Item }) {
       <a href={problemUrl(s.problemKey)} target="_blank" rel="noreferrer" className="hover:underline">
         {s.problemKey.replace("-", "")}
       </a>{" "}
-      {s.problemRating ? `[${s.problemRating}]` : ""} <span className="text-amber">+{s.points}</span>{" "}
+      {s.problemRating ? `[${s.problemRating}]` : ""}{" "}
       <span className="opacity-60">{ago(s.solvedAt)}</span>
     </li>
   );

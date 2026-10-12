@@ -26,11 +26,11 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
   const [state, action] = useActionState<MinidivState, FormData>(create, undefined);
   return (
     <form action={action} className="space-y-4">
-      <div>
+      <div className="max-w-xl">
         <label className="label block" htmlFor="title">Name</label>
         <input id="title" name="title" required maxLength={60} placeholder="Thursday night Mini Div" className="field mt-1" />
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <div>
           <label className="label block" htmlFor="problemCount">Problems</label>
           <select id="problemCount" name="problemCount" defaultValue={5} className="field mt-1">
@@ -49,7 +49,7 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
             {STARTS.map((s) => <option key={s.v} value={s.v}>{s.label}</option>)}
           </select>
         </div>
-        <div className="col-span-2">
+        <div>
           <label className="label block" htmlFor="ratingOffset">Difficulty (vs players&apos; average rating)</label>
           <select id="ratingOffset" name="ratingOffset" defaultValue={100} className="field mt-1">
             {OFFSETS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}

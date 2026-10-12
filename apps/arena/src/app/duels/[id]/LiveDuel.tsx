@@ -241,15 +241,15 @@ function PlayerCard({ side, label, won, you }: { side: DuelView["sides"]["a"]; l
       </div>
       <div className="grid grid-cols-3 border-t-[3px] border-ink text-center">
         <div className="border-r-2 border-ink/20 p-2">
-          <div className="label text-ink/60">Solved</div>
+          <div className="label text-ink/75">Solved</div>
           <div className="font-term text-2xl">{side.solvedSec != null ? clock(side.solvedSec) : "—"}</div>
         </div>
         <div className="border-r-2 border-ink/20 p-2">
-          <div className="label text-ink/60">Wrong</div>
+          <div className="label text-ink/75">Wrong</div>
           <div className="font-term text-2xl">{side.wrong}</div>
         </div>
         <div className="p-2">
-          <div className="label text-ink/60">Score</div>
+          <div className="label text-ink/75">Score</div>
           <div className="font-term text-2xl">{side.score != null ? clock(side.score) : "—"}</div>
         </div>
       </div>
