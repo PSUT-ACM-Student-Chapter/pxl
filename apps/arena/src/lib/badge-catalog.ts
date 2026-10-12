@@ -4,7 +4,7 @@
 // streak, max rating…) with ascending tier targets. Earning tier i stores the
 // badge id `${family}:${i}`. Progress bars, tiers and rarity all follow from that.
 
-export type Category = "growth" | "habits" | "topics" | "contests" | "duels" | "club" | "secret";
+export type Category = "growth" | "habits" | "topics" | "contests" | "gitgud" | "duels" | "club" | "secret";
 
 export type Tier = { target: number; label?: string; desc: string };
 
@@ -23,6 +23,7 @@ export const CATEGORIES: { id: Category; name: string; blurb: string }[] = [
   { id: "habits", name: "Habits", blurb: "The routines that make you better." },
   { id: "topics", name: "Topic mastery", blurb: "ICPC needs breadth. Find your weak spots." },
   { id: "contests", name: "Contests", blurb: "Show up and compete." },
+  { id: "gitgud", name: "Git gud", blurb: "Quests and the Daily Gud." },
   { id: "duels", name: "Duels", blurb: "Fight your friends." },
   { id: "club", name: "Club", blurb: "Awarded by the PSUT ACM committee." },
   { id: "secret", name: "Secret", blurb: "Find them yourself." },
@@ -119,6 +120,14 @@ export const FAMILIES: Family[] = [
   { id: "full-clear", name: "FULL CLEAR", icon: "■", category: "contests", tiers: [{ target: 1, desc: "Solve every problem of a Div. 3 or Div. 4 round during the round" }] },
   { id: "weekly-crown", name: "WEEKLY CROWN", icon: "♛", category: "contests", tiers: t3(1, 3, 10, (n) => `Finish #1 on the weekly board ${n === 1 ? "once" : `${n} times`}`) },
   { id: "podium", name: "PODIUM", icon: "▀", category: "contests", tiers: t3(1, 5, 15, (n) => `Finish top 3 on the weekly board ${n === 1 ? "once" : `${n} times`}`) },
+
+  // GIT GUD
+  { id: "git-gud", name: "GIT GUD", icon: "G", category: "gitgud", tiers: t3(10, 50, 200, (n) => `Complete ${n} GIT GUD quests`) },
+  { id: "no-reroll-run", name: "NO REROLL RUN", icon: "⇥", category: "gitgud", tiers: [{ target: 10, desc: "Complete 10 quests in a row without rerolling" }] },
+  { id: "speedrunner", name: "SPEEDRUNNER", icon: "⏱", category: "gitgud", tiers: [{ target: 1, desc: "Finish a quest above your rating within 15 minutes of rolling it" }] },
+  { id: "max-combo", name: "MAX COMBO", icon: "×", category: "gitgud", tiers: [{ target: 3, desc: "Reach the ×2 combo (3 quests in a row, then a 4th)" }] },
+  { id: "daily-devotee", name: "DAILY DEVOTEE", icon: "☀", category: "gitgud", tiers: t3(7, 30, 100, (n) => `Solve a Daily Gud ${n} days in a row`) },
+  { id: "first-blood", name: "FIRST BLOOD", icon: "♦", category: "gitgud", tiers: t3(1, 5, 20, (n) => `Be the first PSUT solver of a Daily Gud tier ${n === 1 ? "once" : `${n} times`}`) },
 
   // Duels
   { id: "duelist", name: "DUELIST", icon: "⚔", category: "duels", tiers: [

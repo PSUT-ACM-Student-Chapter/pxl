@@ -12,7 +12,8 @@ import { currentUser } from "@/lib/auth";
 import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
-import { rankColor } from "@/lib/scoring";
+import { comboMultiplier, rankColor } from "@/lib/scoring";
+import { weekGp } from "@/lib/quests";
 import { toggleShowcase } from "./actions";
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
@@ -69,6 +70,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     showcase: member.showcase.filter((b) => earnedSet.has(b)),
   };
   const earned = earnedSet.size;
+  const gg = await weekGp(member.id);
   const maxTag = p.tags[0]?.[1] ?? 1;
   const history = p.history.map((h) => ({
     at: h.at.toISOString(),
@@ -138,17 +140,9 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
           <Stat label="Badges" value={earned} sub="see the cabinet below" />
         )}
         <Stat
-          label="Hardest solve"
-          value={
-            p.hardest ? (
-              <a href={problemUrl(p.hardest.problemKey)} target="_blank" rel="noreferrer" className="hover:underline">
-                {p.hardest.problemRating}
-              </a>
-            ) : (
-              "—"
-            )
-          }
-          sub={p.hardest ? `${p.hardest.problemKey.replace("-", "")} · ${p.hardest.problemName}` : undefined}
+          label="Git gud"
+          value={`${gg.gp} GP`}
+          sub={`${gg.n} quest${gg.n === 1 ? "" : "s"} this week · combo ×${comboMultiplier(member.questCombo)}`}
         />
         <Stat label="Member since" value={member.createdAt.getFullYear()} sub={member.createdAt.toLocaleDateString("en-GB", { month: "long", timeZone: "Asia/Amman" })} />
       </div>

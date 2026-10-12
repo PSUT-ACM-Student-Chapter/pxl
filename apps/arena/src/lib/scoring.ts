@@ -170,3 +170,58 @@ export function formatPenaltyTime(seconds: number) {
   const s = seconds % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
 }
+
+// ---------------------------------------------------------------------------
+// GIT GUD quests: Gud Points (GP)
+// ---------------------------------------------------------------------------
+
+export const QUEST_EXPIRY_DAYS = 7;
+const COMBO_STEPS = [1, 1.2, 1.5, 2];
+
+/** Multiplier for a quest given how many were completed in a row before it. */
+export function comboMultiplier(combo: number) {
+  return COMBO_STEPS[Math.min(Math.max(0, combo), COMBO_STEPS.length - 1)];
+}
+
+export type GpBreakdown = { base: number; speed: number; noReroll: number; rerollPenalty: number; combo: number; total: number };
+
+/**
+ * GP for a finished quest: normal solve points × 1.5, then × speed bonus
+ * (1.5 within an hour of rolling, 1.25 within a day), × 1.25 if never rerolled,
+ * × (1 − 0.1 per reroll after the first free one, floor 0.5), × combo.
+ */
+export function questGp(opts: { problemRating: number; ratingAtRoll: number | null; elapsedSec: number; rerolls: number; comboBefore: number }): GpBreakdown {
+  const base = solvePoints(opts.problemRating, opts.ratingAtRoll) * 1.5;
+  const speed = opts.elapsedSec <= 3600 ? 1.5 : opts.elapsedSec <= 86400 ? 1.25 : 1;
+  const noReroll = opts.rerolls === 0 ? 1.25 : 1;
+  const rerollPenalty = Math.max(0.5, 1 - 0.1 * Math.max(0, opts.rerolls - 1));
+  const combo = comboMultiplier(opts.comboBefore);
+  return { base, speed, noReroll, rerollPenalty, combo, total: Math.max(1, Math.round(base * speed * noReroll * rerollPenalty * combo)) };
+}
+
+// ---------------------------------------------------------------------------
+// Daily Gud: releases at 08:00 Amman (not midnight, so nobody races at 3 AM)
+// ---------------------------------------------------------------------------
+
+export const DAILY_TIERS = [800, 1200, 1600, 2000] as const;
+export const DAILY_RELEASE_HOUR = 8;
+export const DAILY_EPOCH = "2026-10-12";
+
+/** The Daily Gud running at `now`: its day key and [start, end) window. */
+export function dailyWindow(now = new Date()) {
+  const today = dayKey(now);
+  const todayRelease = new Date(ammanMidnight(today).getTime() + DAILY_RELEASE_HOUR * 3600_000);
+  const day = now >= todayRelease ? today : addDays(today, -1);
+  const start = new Date(ammanMidnight(day).getTime() + DAILY_RELEASE_HOUR * 3600_000);
+  return { day, start, end: new Date(start.getTime() + 86400_000) };
+}
+
+/** "PXL DAILY #12": days since the first Daily Gud, counting from 1. */
+export function dailyNumber(day: string) {
+  return Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${DAILY_EPOCH}T00:00:00Z`)) / 86400_000) + 1;
+}
+
+/** Longest run of consecutive day keys. */
+export function longestDayRun(days: Iterable<string>) {
+  return longestStreak(days);
+}

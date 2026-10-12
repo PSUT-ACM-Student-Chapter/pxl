@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
 import Link from "next/link";
 import { after } from "next/server";
-import { db, users } from "@/db";
+import { db, problems, users } from "@/db";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
@@ -13,7 +13,7 @@ import { ChallengeForm } from "./ChallengeForm";
 
 export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const me = await requireUser();
-  const { vs } = await searchParams;
+  const { vs, problem } = await searchParams;
   if (!me.cfHandle) {
     return (
       <div className="flex flex-col items-center gap-6 text-center">
@@ -37,6 +37,10 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
       .where(and(isNotNull(users.cfHandle), ne(users.id, me.id), eq(users.banned, false)))
       .orderBy(asc(users.cfHandleLower)),
   ]);
+  const fixedProblem =
+    typeof problem === "string"
+      ? ((await db.select().from(problems).where(eq(problems.key, problem)))[0] ?? null)
+      : null;
   const byId = new Map(members.map((m) => [m.id, m]));
   byId.set(me.id, { id: me.id, handle: me.cfHandle, name: me.name, rating: me.cfRating });
   const other = (d: (typeof mine)[number]) => byId.get(d.challengerId === me.id ? d.opponentId : d.challengerId);
@@ -99,6 +103,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
             defaultOpponent={typeof vs === "string" ? vs : undefined}
             defaultRating={defaultRating}
             durations={DURATIONS}
+            fixedProblem={fixedProblem?.rating ? { key: fixedProblem.key, name: fixedProblem.name, rating: fixedProblem.rating } : null}
           />
           <p className="mt-4 text-xs text-ink/70">
             The problem is picked at random from Codeforces at that rating, one neither of you has ever tried. Challenges

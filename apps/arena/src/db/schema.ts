@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -8,6 +9,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -48,6 +50,9 @@ export const users = pgTable(
     showcase: text("showcase").array().notNull().default([]),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
     badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
+
+    // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
+    questCombo: integer("quest_combo").notNull().default(0),
 
     duelRating: integer("duel_rating").notNull().default(1200),
     duelWins: integer("duel_wins").notNull().default(0),
@@ -282,4 +287,71 @@ export const weeklyResults = pgTable(
     points: integer("points").notNull(),
   },
   (t) => [primaryKey({ columns: [t.weekStart, t.scope, t.rank] })],
+);
+
+// active: being worked on · solved: accepted after rolling (GP paid) · abandoned /
+// expired: gave up or 7 days passed (combo reset) · void: it turned out to be
+// solved before the roll (no GP, combo untouched).
+export const questStatusEnum = pgEnum("quest_status", ["active", "solved", "abandoned", "expired", "void"]);
+
+/** GIT GUD quests: a random unsolved problem a member committed to. */
+export const quests = pgTable(
+  "quests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: questStatusEnum("status").notNull().default("active"),
+    chosenRating: integer("chosen_rating").notNull(),
+    chosenTag: text("chosen_tag"),
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating").notNull(),
+    tags: text("tags").array().notNull().default([]),
+    // The member's Codeforces rating when they rolled (for points and SPEEDRUNNER).
+    ratingAtRoll: integer("rating_at_roll"),
+    // When the current problem was shown; the speed bonus counts from here.
+    rolledAt: timestamp("rolled_at", { withTimezone: true }).notNull().defaultNow(),
+    rerolls: integer("rerolls").notNull().default(0),
+    // Combo before this quest (sets its multiplier).
+    comboBefore: integer("combo_before").notNull().default(0),
+    solvedAt: timestamp("solved_at", { withTimezone: true }),
+    submissionId: bigint("submission_id", { mode: "number" }),
+    gp: integer("gp"),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("quests_one_active_idx").on(t.userId).where(sql`${t.status} = 'active'`),
+    index("quests_user_idx").on(t.userId, t.endedAt),
+  ],
+);
+
+/** Daily Gud: one problem per tier, the same for all of PSUT, released 08:00 Amman. */
+export const dailyProblems = pgTable(
+  "daily_problems",
+  {
+    day: text("day").notNull(), // "YYYY-MM-DD" of the release
+    tier: integer("tier").notNull(), // 800 · 1200 · 1600 · 2000
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.tier] })],
+);
+
+export const dailySolves = pgTable(
+  "daily_solves",
+  {
+    day: text("day").notNull(),
+    tier: integer("tier").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    solvedAt: timestamp("solved_at", { withTimezone: true }).notNull(),
+    // Seconds after the release.
+    seconds: integer("seconds").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.tier, t.userId] }), index("daily_solves_user_idx").on(t.userId)],
 );

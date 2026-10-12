@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BoardTable } from "@/components/BoardTable";
+import { DailyGud } from "@/components/DailyGud";
 import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
 import { Ticker } from "@/components/Ticker";
@@ -8,7 +9,9 @@ import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { board, memberCount, recentSolves, wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
+import { dailyView } from "@/lib/daily";
 import { cachedLiveContests } from "@/lib/live";
+import { activeQuest, weekGp } from "@/lib/quests";
 import { syncIfStale } from "@/lib/sync";
 
 export default async function Home() {
@@ -23,6 +26,11 @@ export default async function Home() {
     recentUnlocks(6),
   ]);
   const quest = user?.cfHandle ? await wakeUpQuest(user.id, user.cfRating) : null;
+  const [active, gpWeek, daily] = await Promise.all([
+    user?.cfHandle ? activeQuest(user.id) : null,
+    user?.cfHandle ? weekGp(user.id) : { gp: 0, n: 0 },
+    dailyView(user?.id),
+  ]);
 
   return (
     <div className="space-y-10">
@@ -97,11 +105,32 @@ export default async function Home() {
       {user?.cfHandle && (
         <Window title="GIT_GUD.EXE">
           <p className="mb-3 font-term text-xl text-acm-dark">
-            &gt; pick a rating, press the button, get a random problem you&apos;ve never solved. no excuses.
+            &gt; roll a problem you&apos;ve never solved. solve it fast, don&apos;t reroll, keep the combo alive.
           </p>
-          <GitGud defaultRating={Math.min(3500, Math.max(800, Math.round(((user.cfRating || 800) + 100) / 100) * 100))} />
+          <GitGud
+            quest={
+              active && {
+                problemKey: active.problemKey,
+                problemName: active.problemName,
+                problemRating: active.problemRating,
+                tags: active.tags,
+                rolledAt: active.rolledAt.getTime(),
+                rerolls: active.rerolls,
+                comboBefore: active.comboBefore,
+                ratingAtRoll: active.ratingAtRoll,
+              }
+            }
+            combo={user.questCombo}
+            weekGp={gpWeek}
+            defaultRating={Math.min(3500, Math.max(800, Math.round(((user.cfRating || 800) + 100) / 100) * 100))}
+            serverNow={daily.serverNow}
+          />
         </Window>
       )}
+
+      <Window title={`DAILY_GUD #${daily.number}`}>
+        <DailyGud view={daily} signedIn={Boolean(user?.cfHandle)} serverNow={daily.serverNow} />
+      </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="HIGH_SCORES · THIS WEEK">

@@ -1,0 +1,194 @@
+import "server-only";
+import { and, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
+import { db, problems, quests, solves, users } from "@/db";
+import * as cf from "./cf";
+import { QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
+
+// GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
+// Gud Points (GP). One active quest at a time; finishing quests in a row builds
+// a combo; abandoning or letting one expire breaks it.
+
+export type Quest = typeof quests.$inferSelect;
+type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+
+/** Random problem at `rating` (optionally with `tag`) the member has never solved. */
+export async function pickProblem(userId: string, rating: number, tag: string | null, skip: string[] = []) {
+  const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
+  const [problem] = await db
+    .select()
+    .from(problems)
+    .where(
+      and(
+        eq(problems.rating, rating),
+        notInArray(problems.key, solved),
+        skip.length ? notInArray(problems.key, skip) : undefined,
+        tag ? sql`${tag} = any(${problems.tags})` : undefined,
+        // Interactive / joke problems make poor practice picks.
+        sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`,
+      ),
+    )
+    .orderBy(sql`random()`)
+    .limit(1);
+  return problem ?? null;
+}
+
+/** The member's active quest, expiring it first if it's older than 7 days. */
+export async function activeQuest(userId: string) {
+  const [q] = await db.select().from(quests).where(and(eq(quests.userId, userId), eq(quests.status, "active")));
+  if (!q) return null;
+  if (Date.now() - q.rolledAt.getTime() > QUEST_EXPIRY_DAYS * 86400_000) {
+    await endQuest(q, "expired");
+    return null;
+  }
+  return q;
+}
+
+async function endQuest(q: Quest, status: "abandoned" | "expired" | "void") {
+  await db.transaction(async (tx) => {
+    const ended = await tx
+      .update(quests)
+      .set({ status, endedAt: new Date() })
+      .where(and(eq(quests.id, q.id), eq(quests.status, "active")))
+      .returning();
+    // Giving up breaks the combo; a void quest (already solved before) doesn't.
+    if (ended.length && status !== "void") await tx.update(users).set({ questCombo: 0 }).where(eq(users.id, q.userId));
+  });
+}
+
+export async function rollQuest(user: { id: string; cfRating: number | null; questCombo: number }, rating: number, tag: string | null): Promise<Result> {
+  if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current quest first." };
+  const problem = await pickProblem(user.id, rating, tag);
+  if (!problem) return { ok: false, error: tag ? `No unsolved ${rating} "${tag}" problems left. Try another rating or topic!` : `You've solved every ${rating} problem. Legend.` };
+  try {
+    await db.insert(quests).values({
+      userId: user.id,
+      chosenRating: rating,
+      chosenTag: tag,
+      problemKey: problem.key,
+      problemName: problem.name,
+      problemRating: problem.rating ?? rating,
+      tags: problem.tags,
+      ratingAtRoll: user.cfRating,
+      comboBefore: user.questCombo,
+    });
+  } catch {
+    return { ok: false, error: "You already have an active quest." };
+  }
+  return { ok: true };
+}
+
+export async function rerollQuest(userId: string): Promise<Result> {
+  const q = await activeQuest(userId);
+  if (!q) return { ok: false, error: "No active quest to reroll." };
+  const problem = await pickProblem(userId, q.chosenRating, q.chosenTag, [q.problemKey]);
+  if (!problem) return { ok: false, error: "No other unsolved problem with that rating and topic." };
+  await db
+    .update(quests)
+    .set({
+      problemKey: problem.key,
+      problemName: problem.name,
+      problemRating: problem.rating ?? q.chosenRating,
+      tags: problem.tags,
+      rolledAt: new Date(),
+      rerolls: q.rerolls + 1,
+    })
+    .where(and(eq(quests.id, q.id), eq(quests.status, "active")));
+  return { ok: true };
+}
+
+export async function abandonQuest(userId: string) {
+  const q = await activeQuest(userId);
+  if (q) await endQuest(q, "abandoned");
+}
+
+/** Pay out a quest whose problem was accepted at `solvedAt`. Returns the GP, or null if not paid. */
+async function completeQuest(q: Quest, solvedAt: Date, submissionId: number | null) {
+  // Accepted before the roll: the member had already solved it (we just hadn't synced yet).
+  if (solvedAt.getTime() < q.rolledAt.getTime() - 60_000) {
+    await endQuest(q, "void");
+    return null;
+  }
+  const gp = questGp({
+    problemRating: q.problemRating,
+    ratingAtRoll: q.ratingAtRoll,
+    elapsedSec: Math.max(0, (solvedAt.getTime() - q.rolledAt.getTime()) / 1000),
+    rerolls: q.rerolls,
+    comboBefore: q.comboBefore,
+  }).total;
+  return db.transaction(async (tx) => {
+    const done = await tx
+      .update(quests)
+      .set({ status: "solved", solvedAt, submissionId, gp, endedAt: new Date() })
+      .where(and(eq(quests.id, q.id), eq(quests.status, "active")))
+      .returning();
+    if (!done.length) return null;
+    await tx.update(users).set({ questCombo: sql`${users.questCombo} + 1` }).where(eq(users.id, q.userId));
+    return gp;
+  });
+}
+
+export type CheckResult = { ok: true; gp: number } | { ok: false; error: string; void?: boolean };
+
+/** "I SOLVED IT": look at the member's latest Codeforces submissions right now. */
+export async function checkQuest(user: { id: string; cfHandle: string }): Promise<CheckResult> {
+  const q = await activeQuest(user.id);
+  if (!q) return { ok: false, error: "No active quest." };
+  let subs: cf.CfSubmission[];
+  try {
+    subs = await cf.userStatus(user.cfHandle, 1, 30);
+  } catch {
+    return { ok: false, error: "Codeforces didn't answer. Try again in a minute." };
+  }
+  const onProblem = subs.filter((s) => cf.problemKey(s.problem) === q.problemKey);
+  const ac = onProblem.filter((s) => s.verdict === "OK").sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds)[0];
+  if (!ac) {
+    if (onProblem.some((s) => !s.verdict || s.verdict === "TESTING")) return { ok: false, error: "Still being judged. Check again in a few seconds." };
+    return { ok: false, error: onProblem.length ? "No accepted submission yet. Keep going!" : "No submission on this problem yet." };
+  }
+  const gp = await completeQuest(q, new Date(ac.creationTimeSeconds * 1000), ac.id);
+  if (gp == null) return { ok: false, void: true, error: "You'd already solved this before rolling it, so no GP. Your combo is safe; roll a new one!" };
+  return { ok: true, gp };
+}
+
+/** Called after syncs: finish active quests whose problem now shows up in `solves`. */
+export async function completeQuestsFromSolves(userIds: string[]) {
+  if (!userIds.length) return;
+  const active = await db
+    .select()
+    .from(quests)
+    .where(and(eq(quests.status, "active"), inArray(quests.userId, userIds)));
+  for (const q of active) {
+    const [s] = await db
+      .select()
+      .from(solves)
+      .where(and(eq(solves.userId, q.userId), eq(solves.problemKey, q.problemKey)));
+    if (s) await completeQuest(q, s.solvedAt, s.submissionId);
+    else if (Date.now() - q.rolledAt.getTime() > QUEST_EXPIRY_DAYS * 86400_000) await endQuest(q, "expired");
+  }
+}
+
+/** Expire abandoned-by-neglect quests for everyone (daily). */
+export async function expireOldQuests() {
+  const old = await db
+    .select()
+    .from(quests)
+    .where(and(eq(quests.status, "active"), lt(quests.rolledAt, new Date(Date.now() - QUEST_EXPIRY_DAYS * 86400_000))));
+  for (const q of old) await endQuest(q, "expired");
+}
+
+export async function recentQuests(userId: string, limit = 5) {
+  return db
+    .select()
+    .from(quests)
+    .where(and(eq(quests.userId, userId), sql`${quests.status} <> 'active'`))
+    .orderBy(desc(quests.endedAt))
+    .limit(limit);
+}
+
+export async function weekGp(userId: string) {
+  const [r] = await db
+    .select({ gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int`, n: sql<number>`count(*)::int` })
+    .from(quests)
+    .where(and(eq(quests.userId, userId), eq(quests.status, "solved"), gte(quests.solvedAt, weekStart())));
+  return r;
+}

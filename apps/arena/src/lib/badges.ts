@@ -1,8 +1,10 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
-import { clubBadges, contests, db, duelEvents, duels, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
+import { clubBadges, contests, db, duelEvents, duels, quests, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
 import { FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
 import { seasonStart } from "./boards";
+import { completeDailyFromSolves, dailyStats } from "./daily";
+import { completeQuestsFromSolves, expireOldQuests } from "./quests";
 import { dayKey, longestStreak, weekStart } from "./scoring";
 import { getKv, setKv } from "./sync";
 
@@ -190,6 +192,30 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
           < d.starts_at - interval '7 days'`);
   v["wake-up-call"] = Number([...wake][0]?.n ?? 0);
 
+  // GIT GUD
+  const myQuests = (await db.select().from(quests).where(eq(quests.userId, userId))).sort(
+    (a, b) => (a.endedAt?.getTime() ?? Infinity) - (b.endedAt?.getTime() ?? Infinity),
+  );
+  const done = myQuests.filter((q) => q.status === "solved");
+  v["git-gud"] = done.length;
+  let clean = 0;
+  let bestClean = 0;
+  for (const q of myQuests) {
+    if (q.status === "active" || q.status === "void") continue;
+    clean = q.status === "solved" && q.rerolls === 0 ? clean + 1 : 0;
+    bestClean = Math.max(bestClean, clean);
+  }
+  v["no-reroll-run"] = bestClean;
+  v["speedrunner"] = done.some(
+    (q) => q.solvedAt && q.problemRating > (q.ratingAtRoll ?? 0) && q.solvedAt.getTime() - q.rolledAt.getTime() <= 15 * 60_000,
+  )
+    ? 1
+    : 0;
+  v["max-combo"] = Math.max(0, ...done.map((q) => q.comboBefore));
+  const daily = await dailyStats(userId);
+  v["daily-devotee"] = longestStreak(daily.days);
+  v["first-blood"] = daily.firstBloods;
+
   // Club & secret
   v["founding-member"] = u.createdAt < FOUNDING_CUTOFF ? 1 : 0;
   v["lucky-7"] = mine.length;
@@ -276,11 +302,13 @@ export async function finalizeLastWeek() {
 
 /** Called after every sync: save last week's winners, then evaluate who changed. */
 export async function afterSync(refreshed: string[], everyone: boolean) {
+  const all = everyone ? (await db.select({ id: users.id }).from(users).where(isNotNull(users.cfHandle))).map((r) => r.id) : null;
+  // New solves may finish GIT GUD quests and Daily Gud runs before badges are measured.
+  await completeQuestsFromSolves(all ?? refreshed);
+  await completeDailyFromSolves(all ?? refreshed);
+  if (everyone) await expireOldQuests();
   const winners = await finalizeLastWeek();
-  const ids = everyone
-    ? (await db.select({ id: users.id }).from(users).where(isNotNull(users.cfHandle))).map((r) => r.id)
-    : [...new Set([...refreshed, ...winners])];
-  await evaluateBadges(ids);
+  await evaluateBadges(all ?? [...new Set([...refreshed, ...winners])]);
 }
 
 // ---------------------------------------------------------------------------

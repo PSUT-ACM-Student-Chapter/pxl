@@ -8,13 +8,14 @@ import { currentUser } from "@/lib/auth";
 import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
 import { syncIfStale } from "@/lib/sync";
 
-const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days" };
+const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days", gitgud: "GP" };
 // The four main boards get tabs; the fun ones are links underneath.
 const MAIN: { id: BoardId; label: string }[] = [
   { id: "week", label: "WEEKLY" },
   { id: "month", label: "MONTHLY" },
   { id: "rating", label: "RATING" },
   { id: "duel", label: "DUELS" },
+  { id: "gitgud", label: "GIT GUD" },
 ];
 const EXTRA: { id: BoardId; label: string; icon: string; hint: string; color: string }[] = [
   { id: "streak", label: "STREAKS", icon: "▶", hint: "days in a row", color: "bg-signal text-white" },
@@ -180,6 +181,8 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
                   ? "not on this board yet: solve one problem to enter."
                   : id === "duel"
                     ? "no duels yet. challenge someone!"
+                    : id === "gitgud"
+                      ? "finish a GIT GUD quest this week to enter."
                     : id === "rating"
                       ? "play a rated Codeforces contest to appear here."
                       : "not on this board yet."}

@@ -40,8 +40,15 @@ async function activeDuelOf(userId: string) {
 
 export async function createChallenge(
   challengerId: string,
-  input: { opponentHandle: string; targetRating: number; durationMin: number; rated: boolean },
+  input: { opponentHandle: string; targetRating: number; durationMin: number; rated: boolean; problemKey?: string },
 ): Promise<Result<{ id: string; note?: string }>> {
+  // "Duel a friend on this": a fixed problem the challenger has already seen, so never rated.
+  let fixed: typeof problems.$inferSelect | undefined;
+  if (input.problemKey) {
+    [fixed] = await db.select().from(problems).where(eq(problems.key, input.problemKey));
+    if (!fixed?.rating) return { ok: false, error: "That problem isn't available for duels." };
+    input = { ...input, targetRating: fixed.rating, rated: false };
+  }
   const [opponent] = await db
     .select()
     .from(users)
@@ -89,6 +96,9 @@ export async function createChallenge(
       targetRating: input.targetRating,
       durationMin: input.durationMin,
       rated,
+      problemKey: fixed?.key,
+      problemName: fixed?.name,
+      problemRating: fixed?.rating,
     })
     .returning({ id: duels.id });
   return { ok: true, id: duel.id, note };
@@ -159,7 +169,12 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
     )
     .orderBy(sql`random()`)
     .limit(200);
-  const problem = candidates.find((p) => !tried.has(p.key));
+  let problem = candidates.find((p) => !tried.has(p.key));
+  if (duel.problemKey) {
+    // Fixed problem from a GIT GUD quest: only if neither player has submitted to it yet.
+    if (tried.has(duel.problemKey)) return { ok: false, error: "One of you has already submitted to this problem, so it can't be a fair duel. Ask for a new challenge." };
+    problem = { key: duel.problemKey, name: duel.problemName ?? duel.problemKey, rating: duel.problemRating, contestId: 0, index: "", tags: [] };
+  }
   if (!problem) return { ok: false, error: "No fresh problem at that rating for both of you. Try another rating." };
 
   const startsAt = new Date(Date.now() + COUNTDOWN_SEC * 1000);

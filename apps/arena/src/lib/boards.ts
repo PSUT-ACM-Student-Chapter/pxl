@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
-import { db, duels, kv, problems, ratingChanges, solves, users } from "@/db";
+import { db, duels, kv, problems, quests, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
 import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
 
@@ -11,6 +11,7 @@ export const BOARDS = [
   { id: "improved", name: "Most improved", blurb: "Codeforces rating gained this season." },
   { id: "duel", name: "Duels", blurb: "Duel rating from 1v1 races (starts at 1200)." },
   { id: "rating", name: "CF rating", blurb: "Plain Codeforces rating. The all-time hall of fame." },
+  { id: "gitgud", name: "GIT GUD", blurb: "Gud Points from GIT GUD quests this week. Speed, no rerolls and combos multiply them." },
   { id: "zzz", name: "ZZZ", blurb: "Members who haven't solved anything in 7+ days. Wake them up: challenge them to a duel!" },
 ] as const;
 export type BoardId = (typeof BOARDS)[number]["id"];
@@ -183,6 +184,22 @@ export async function wakeUpQuest(userId: string, rating: number | null) {
   return { days, problem: problem ?? null };
 }
 
+async function gitGudBoard(): Promise<Row[]> {
+  const rows = await db
+    .select({
+      ...base,
+      value: sql<number>`sum(${quests.gp})::int`,
+      n: sql<number>`count(*)::int`,
+      combo: users.questCombo,
+    })
+    .from(quests)
+    .innerJoin(users, eq(users.id, quests.userId))
+    .where(and(visible, eq(quests.status, "solved"), gte(quests.solvedAt, weekStart())))
+    .groupBy(users.id)
+    .orderBy(desc(sql`sum(${quests.gp})`), asc(sql`max(${quests.solvedAt})`));
+  return rows.map(({ n, combo, ...r }) => ({ ...r, detail: `${n} quest${n === 1 ? "" : "s"}${combo ? ` · combo ${combo}` : ""}` }));
+}
+
 async function ratingBoard(): Promise<Row[]> {
   const rows = await db
     .select({ ...base, max: users.cfMaxRating, rank: users.cfRank })
@@ -206,7 +223,9 @@ export async function board(id: BoardId, filters: { batch?: number } = {}) {
               ? await duelBoard()
               : id === "zzz"
                 ? await sleeping()
-                : await ratingBoard();
+                : id === "gitgud"
+                  ? await gitGudBoard()
+                  : await ratingBoard();
   // The ZZZ board is all sleepers already; no need to tag each row there.
   const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
   return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
@@ -251,7 +270,7 @@ export async function ranksAtStartOfToday(id: BoardId, filters: { batch?: number
 
 /** When the weekly/monthly board starts over. */
 export function resetsAt(id: BoardId) {
-  if (id === "week") return new Date(weekStart().getTime() + 7 * 86400_000);
+  if (id === "week" || id === "gitgud") return new Date(weekStart().getTime() + 7 * 86400_000);
   if (id === "month") {
     const [y, m] = dayKey(new Date()).split("-").map(Number);
     const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;

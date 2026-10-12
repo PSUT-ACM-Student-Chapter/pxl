@@ -95,3 +95,37 @@ test("elo is zero-sum and favours upsets", () => {
   const expected = elo(1400, 1000, 1);
   assert.ok(upset.a > expected.a);
 });
+
+import { comboMultiplier, dailyNumber, dailyWindow, questGp } from "./scoring";
+
+test("combo multiplier steps and caps", () => {
+  assert.deepEqual([0, 1, 2, 3, 9].map(comboMultiplier), [1, 1.2, 1.5, 2, 2]);
+});
+
+test("quest GP: fast, no reroll, with combo", () => {
+  // At your own rating: 10 points × 1.5 = 15; within an hour ×1.5; no reroll ×1.25; combo 2 → ×1.5.
+  const gp = questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 1800, rerolls: 0, comboBefore: 2 });
+  assert.equal(gp.total, Math.round(15 * 1.5 * 1.25 * 1.5));
+});
+
+test("quest GP: slow and rerolled a lot", () => {
+  // 3 rerolls: no bonus, penalty 1 − 0.2 = 0.8; after a day no speed bonus.
+  const gp = questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 3 * 86400, rerolls: 3, comboBefore: 0 });
+  assert.equal(gp.total, Math.round(15 * 0.8));
+  // Penalty floors at 0.5.
+  assert.equal(questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 3 * 86400, rerolls: 20, comboBefore: 0 }).rerollPenalty, 0.5);
+  // First reroll is free.
+  assert.equal(questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 7200, rerolls: 1, comboBefore: 0 }).rerollPenalty, 1);
+});
+
+test("daily window releases at 08:00 Amman", () => {
+  // 07:30 Amman (04:30 UTC) on the 14th still belongs to the 13th's daily.
+  assert.equal(dailyWindow(new Date("2026-10-14T04:30:00Z")).day, "2026-10-13");
+  // 08:00 Amman (05:00 UTC) starts the 14th's.
+  const w = dailyWindow(new Date("2026-10-14T05:00:00Z"));
+  assert.equal(w.day, "2026-10-14");
+  assert.equal(w.start.toISOString(), "2026-10-14T05:00:00.000Z");
+  assert.equal(w.end.toISOString(), "2026-10-15T05:00:00.000Z");
+  assert.equal(dailyNumber("2026-10-12"), 1);
+  assert.equal(dailyNumber("2026-10-23"), 12);
+});

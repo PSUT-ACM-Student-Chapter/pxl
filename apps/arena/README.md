@@ -33,6 +33,19 @@ the daily sync re-scores them. Only your **first** accepted submission per probl
 
 All timing comes from **Codeforces' submission timestamps**, never the browser.
 
+### GIT GUD quests
+Home page → pick a rating (and optionally a topic) → **GIT GUD** rolls a random problem you've never solved and
+makes it your active quest (one at a time, expires after 7 days). Solve it on Codeforces, then press **✔ I SOLVED IT**
+(or wait for the sync). Gud Points: solve points × 1.5, × 1.5 if accepted within an hour of rolling (× 1.25 within a
+day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo (×1 → 1.2 → 1.5 → 2 for
+quests finished in a row; abandoning or expiring resets it). An accepted submission from *before* the roll voids the
+quest (no GP, combo kept). Quest problems can be turned into an unrated duel. Weekly GP has its own board.
+
+### Daily Gud
+Every day at **08:00 Amman** (not midnight, so nobody races at 3 AM) four problems drop — 800, 1200, 1600, 2000 —
+the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time
+after the drop; the first PSUT solver per tier takes FIRST BLOOD. `/daily` has full results and the last 7 rounds.
+
 ### Badges
 45 badge families in `src/lib/badge-catalog.ts` (growth, habits, topic mastery, contests, duels, club, secret).
 Each family is measured by one number with tier targets (e.g. UPSOLVER 1/10/50); `src/lib/badges.ts` measures
