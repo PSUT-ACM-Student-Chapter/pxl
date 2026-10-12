@@ -18,7 +18,7 @@ export default async function Home() {
   await syncIfStale();
   const [user, week, duelists, ticker, members, live, unlocks] = await Promise.all([
     currentUser(),
-    board("week"),
+    board("gg-week"),
     board("duel"),
     recentSolves(10),
     memberCount(),
@@ -133,8 +133,8 @@ export default async function Home() {
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-        <Window title="HIGH_SCORES · THIS WEEK">
-          <BoardTable rows={week} unit="pts" highlight={user?.id} limit={8} />
+        <Window title="GITGUDDERS · THIS WEEK">
+          <BoardTable rows={week} unit="GP" highlight={user?.id} limit={8} />
           <Link href="/leaderboard" className="mt-4 inline-block font-term text-xl text-acm-dark hover:underline">all boards ▶</Link>
         </Window>
         <div className="space-y-6">

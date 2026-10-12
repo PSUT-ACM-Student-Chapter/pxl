@@ -1,0 +1,54 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { z } from "zod";
+import { requireMember } from "@/lib/auth";
+import { GIT_GUD_TAGS } from "@/lib/gitgud";
+import { cancelMinidiv, COUNTS, createMinidiv, DURATIONS, joinMinidiv, leaveMinidiv } from "@/lib/minidiv";
+
+export type MinidivState = { error?: string } | undefined;
+
+const createSchema = z.object({
+  title: z.string().trim().min(3, "Give it a name (3+ characters).").max(60),
+  problemCount: z.coerce.number().refine((n) => (COUNTS as readonly number[]).includes(n)),
+  durationMin: z.coerce.number().refine((n) => (DURATIONS as readonly number[]).includes(n)),
+  ratingOffset: z.coerce.number().int().min(-300).max(500).multipleOf(100),
+  tag: z.union([z.literal(""), z.enum(GIT_GUD_TAGS)]),
+  startIn: z.coerce.number().int().min(5).max(7 * 24 * 60),
+});
+
+export async function create(_prev: MinidivState, form: FormData): Promise<MinidivState> {
+  const me = await requireMember();
+  const parsed = createSchema.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const { startIn, tag, ...rest } = parsed.data;
+  const res = await createMinidiv(me.id, { ...rest, tag: tag || null, startsAt: new Date(Date.now() + startIn * 60_000) });
+  if (!res.ok) return { error: res.error };
+  revalidatePath("/minidiv");
+  redirect(`/minidiv/${res.id}`);
+}
+
+const id = z.string().uuid();
+
+export async function join(form: FormData) {
+  const me = await requireMember();
+  const mid = id.parse(form.get("id"));
+  const res = await joinMinidiv(mid, me.id);
+  if (!res.ok) redirect(`/minidiv/${mid}?e=${encodeURIComponent(res.error)}`);
+  revalidatePath(`/minidiv/${mid}`);
+}
+
+export async function leave(form: FormData) {
+  const me = await requireMember();
+  const mid = id.parse(form.get("id"));
+  await leaveMinidiv(mid, me.id);
+  revalidatePath(`/minidiv/${mid}`);
+}
+
+export async function cancel(form: FormData) {
+  const me = await requireMember();
+  const mid = id.parse(form.get("id"));
+  await cancelMinidiv(mid, me.id);
+  revalidatePath(`/minidiv/${mid}`);
+}

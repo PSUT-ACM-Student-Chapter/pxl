@@ -189,6 +189,10 @@ body {
   }
 }
 
+.blink-slow {
+  animation: blink 1.6s steps(1) infinite;
+}
+
 /* New line in the live terminal. */
 .live-flash {
   animation: live-flash 2.4s ease-out;
@@ -219,6 +223,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .blink-slow,
   .live-flash,
   .zzz,
   .blink,

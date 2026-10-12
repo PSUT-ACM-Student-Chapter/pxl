@@ -1,11 +1,11 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
-import { clubBadges, contests, db, duelEvents, duels, quests, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
+import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
 import { FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
-import { seasonStart } from "./boards";
+import { gitGudBoard, seasonStart } from "./boards";
 import { completeDailyFromSolves, dailyStats } from "./daily";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
-import { dayKey, longestStreak, weekStart } from "./scoring";
+import { dayKey, isDoubleWeek, longestStreak, monthStart, weekStart } from "./scoring";
 import { getKv, setKv } from "./sync";
 
 // Badge engine: measure each family for a member, store every tier reached.
@@ -146,8 +146,9 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   for (const s of myRoundSolves) perRound.set(s.contestId, (perRound.get(s.contestId) ?? 0) + 1);
   v["full-clear"] = [...perRound].some(([c, n]) => ctx.problemCount.get(c) === n) ? 1 : 0;
   const weekly = ctx.weekly.filter((w) => w.userId === userId);
-  v["weekly-crown"] = weekly.filter((w) => w.scope === "all" && w.rank === 1).length;
-  v["podium"] = weekly.filter((w) => w.scope === "all" && w.rank <= 3).length;
+  v["weekly-crown"] = weekly.filter((w) => w.scope === "gg-week" && w.rank === 1).length;
+  v["podium"] = weekly.filter((w) => w.scope === "gg-week" && w.rank <= 3).length;
+  v["monthly-crown"] = weekly.filter((w) => w.scope === "gg-month" && w.rank === 1).length;
 
   // Duels
   const played = await db
@@ -212,9 +213,20 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
     ? 1
     : 0;
   v["max-combo"] = Math.max(0, ...done.map((q) => q.comboBefore));
+  v["gp-hoarder"] = done.reduce((n, q) => n + (q.gp ?? 0), 0);
+  v["double-trouble"] = done.filter((q) => q.solvedAt && isDoubleWeek(q.solvedAt)).length;
   const daily = await dailyStats(userId);
   v["daily-devotee"] = longestStreak(daily.days);
   v["first-blood"] = daily.firstBloods;
+
+  // Mini Divs
+  const mds = await db
+    .select({ winnerId: minidivs.winnerId, players: minidivs.playerCount })
+    .from(minidivPlayers)
+    .innerJoin(minidivs, eq(minidivs.id, minidivPlayers.minidivId))
+    .where(and(eq(minidivPlayers.userId, userId), eq(minidivs.status, "finished")));
+  v["minidiv-champ"] = mds.filter((m) => m.winnerId === userId && (m.players ?? 0) >= 3).length;
+  v["minidiv-regular"] = mds.length;
 
   // Club & secret
   v["founding-member"] = u.createdAt < FOUNDING_CUTOFF ? 1 : 0;
@@ -283,21 +295,25 @@ export async function clearAutoBadges(userId: string) {
 // Weekly results (saved at the Sunday reset) for crowns and podiums
 // ---------------------------------------------------------------------------
 
-export async function finalizeLastWeek() {
-  const end = weekStart();
-  const start = new Date(end.getTime() - 7 * 86400_000);
-  if ((await getKv("weekly:last")) === start.toISOString()) return [];
-  const rows = await db
-    .select({ id: users.id, points: sql<number>`sum(${solves.points})::int` })
-    .from(solves)
-    .innerJoin(users, eq(users.id, solves.userId))
-    .where(and(visible, gte(solves.solvedAt, start), lt(solves.solvedAt, end)))
-    .groupBy(users.id)
-    .orderBy(desc(sql`sum(${solves.points})`), sql`max(${solves.solvedAt})`);
-  const values = rows.slice(0, 3).map((r, i) => ({ weekStart: start, scope: "all", rank: i + 1, userId: r.id, points: r.points }));
-  if (values.length) await db.insert(weeklyResults).values(values).onConflictDoNothing();
-  await setKv("weekly:last", start.toISOString());
-  return [...new Set(values.map((v) => v.userId))];
+/** Save the top 3 gitgudders of the week and month that just ended (once each). */
+export async function finalizeLastPeriods() {
+  const winners: string[] = [];
+  const thisWeek = weekStart();
+  const thisMonth = monthStart();
+  const periods = [
+    { scope: "gg-week", start: new Date(thisWeek.getTime() - 7 * 86400_000), end: thisWeek },
+    { scope: "gg-month", start: monthStart(new Date(thisMonth.getTime() - 1)), end: thisMonth },
+  ];
+  for (const p of periods) {
+    const key = `${p.scope}:last`;
+    if ((await getKv(key)) === p.start.toISOString()) continue;
+    const rows = (await gitGudBoard(p.start, p.end)).slice(0, 3);
+    const values = rows.map((r, i) => ({ weekStart: p.start, scope: p.scope, rank: i + 1, userId: r.id, points: r.value }));
+    if (values.length) await db.insert(weeklyResults).values(values).onConflictDoNothing();
+    await setKv(key, p.start.toISOString());
+    winners.push(...values.map((v) => v.userId));
+  }
+  return [...new Set(winners)];
 }
 
 /** Called after every sync: save last week's winners, then evaluate who changed. */
@@ -307,7 +323,7 @@ export async function afterSync(refreshed: string[], everyone: boolean) {
   await completeQuestsFromSolves(all ?? refreshed);
   await completeDailyFromSolves(all ?? refreshed);
   if (everyone) await expireOldQuests();
-  const winners = await finalizeLastWeek();
+  const winners = await finalizeLastPeriods();
   await evaluateBadges(all ?? [...new Set([...refreshed, ...winners])]);
 }
 

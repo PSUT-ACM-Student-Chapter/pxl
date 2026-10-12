@@ -47,7 +47,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
-            <nav className="ml-auto flex items-center gap-4 font-term text-xl">
+            <nav className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 font-term text-xl">
               <Link href="/live" className={live.length ? "text-signal hover:text-phosphor" : "hover:text-phosphor"}>
                 {live.length ? (
                   <>
@@ -58,6 +58,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 )}
               </Link>
               <Link href="/leaderboard" className="hover:text-phosphor">boards</Link>
+              <Link href="/practice" className="hover:text-phosphor">practice</Link>
+              <Link href="/minidiv" className="hover:text-phosphor">mini div</Link>
+              <Link href="/contests" className="hover:text-phosphor">contests</Link>
               <Link href="/duels" className="relative hover:text-phosphor">
                 duels
                 {incoming > 0 && (

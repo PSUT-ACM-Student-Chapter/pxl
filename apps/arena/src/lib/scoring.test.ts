@@ -129,3 +129,16 @@ test("daily window releases at 08:00 Amman", () => {
   assert.equal(dailyNumber("2026-10-12"), 1);
   assert.equal(dailyNumber("2026-10-23"), 12);
 });
+
+import { isDoubleWeek, nextMonthStart } from "./scoring";
+
+test("double GP week = last 7 days of the month (Amman)", () => {
+  assert.equal(nextMonthStart(new Date("2026-10-12T12:00:00Z")).toISOString(), "2026-10-31T21:00:00.000Z");
+  assert.equal(isDoubleWeek(new Date("2026-10-24T12:00:00Z")), false);
+  assert.equal(isDoubleWeek(new Date("2026-10-25T12:00:00Z")), true);
+  assert.equal(isDoubleWeek(new Date("2026-10-31T20:59:00Z")), true);
+  assert.equal(isDoubleWeek(new Date("2026-10-31T21:00:00Z")), false); // already November in Amman
+  const normal = questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 7200, rerolls: 1, comboBefore: 0 });
+  const doubled = questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 7200, rerolls: 1, comboBefore: 0, doubleWeek: true });
+  assert.equal(doubled.total, normal.total * 2);
+});

@@ -274,12 +274,12 @@ export const clubBadges = pgTable("club_badges", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** Top 3 of each finished week, saved at the Sunday reset. */
+/** Top 3 gitgudders of each finished week / month (`weekStart` = the period start). */
 export const weeklyResults = pgTable(
   "weekly_results",
   {
     weekStart: timestamp("week_start", { withTimezone: true }).notNull(),
-    scope: text("scope").notNull(), // "all" (kept as a column so other scopes can come back)
+    scope: text("scope").notNull(), // "gg-week" | "gg-month": GIT GUD GP top 3 for that period
     rank: integer("rank").notNull(),
     userId: uuid("user_id")
       .notNull()
@@ -354,4 +354,80 @@ export const dailySolves = pgTable(
     seconds: integer("seconds").notNull(),
   },
   (t) => [primaryKey({ columns: [t.day, t.tier, t.userId] }), index("daily_solves_user_idx").on(t.userId)],
+);
+
+// ---------------------------------------------------------------------------
+// Mini Div: a timed mashup contest between members (TLE's ;mashup, upgraded)
+// ---------------------------------------------------------------------------
+
+export const minidivStatusEnum = pgEnum("minidiv_status", ["lobby", "running", "finished", "cancelled"]);
+
+export const minidivs = pgTable("minidivs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  hostId: uuid("host_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  status: minidivStatusEnum("status").notNull().default("lobby"),
+  problemCount: integer("problem_count").notNull(),
+  durationMin: integer("duration_min").notNull(),
+  // Problems are picked around the players' average rating + this offset.
+  ratingOffset: integer("rating_offset").notNull().default(100),
+  tag: text("tag"),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  endsAt: timestamp("ends_at", { withTimezone: true }),
+  polledAt: timestamp("polled_at", { withTimezone: true }),
+  // Set when it finishes; ties go to the earlier last accepted submission.
+  winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+  playerCount: integer("player_count"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const minidivPlayers = pgTable(
+  "minidiv_players",
+  {
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // Round-robin polling bookmark.
+    polledAt: timestamp("polled_at", { withTimezone: true }),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.minidivId, t.userId] })],
+);
+
+export const minidivProblems = pgTable(
+  "minidiv_problems",
+  {
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    letter: text("letter").notNull(), // A, B, C…
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.minidivId, t.letter] })],
+);
+
+/** Every judged submission on a Mini Div problem during the round. */
+export const minidivEvents = pgTable(
+  "minidiv_events",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    letter: text("letter").notNull(),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull().default(0),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("minidiv_events_idx").on(t.minidivId)],
 );

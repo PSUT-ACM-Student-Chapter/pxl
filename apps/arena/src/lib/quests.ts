@@ -2,7 +2,7 @@ import "server-only";
 import { and, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
-import { QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
+import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -55,9 +55,24 @@ async function endQuest(q: Quest, status: "abandoned" | "expired" | "void") {
   });
 }
 
-export async function rollQuest(user: { id: string; cfRating: number | null; questCombo: number }, rating: number, tag: string | null): Promise<Result> {
+export async function rollQuest(
+  user: { id: string; cfRating: number | null; questCombo: number },
+  rating: number,
+  tag: string | null,
+  /** A specific problem (from Gimme / Upsolve) instead of a random one. */
+  fixedKey?: string,
+): Promise<Result> {
   if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current quest first." };
-  const problem = await pickProblem(user.id, rating, tag);
+  let problem: typeof problems.$inferSelect | null;
+  if (fixedKey) {
+    [problem] = await db.select().from(problems).where(eq(problems.key, fixedKey));
+    if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a quest." };
+    const [already] = await db.select().from(solves).where(and(eq(solves.userId, user.id), eq(solves.problemKey, fixedKey)));
+    if (already) return { ok: false, error: "You've already solved that one." };
+    rating = problem.rating;
+  } else {
+    problem = await pickProblem(user.id, rating, tag);
+  }
   if (!problem) return { ok: false, error: tag ? `No unsolved ${rating} "${tag}" problems left. Try another rating or topic!` : `You've solved every ${rating} problem. Legend.` };
   try {
     await db.insert(quests).values({
@@ -96,9 +111,18 @@ export async function rerollQuest(userId: string): Promise<Result> {
   return { ok: true };
 }
 
-export async function abandonQuest(userId: string) {
+/** Give up (TLE's ;nogud): only after thinking for 2 hours. Breaks the combo. */
+export async function abandonQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
-  if (q) await endQuest(q, "abandoned");
+  if (!q) return { ok: false, error: "No active quest." };
+  const wait = ABANDON_COOLDOWN_SEC - (Date.now() - q.rolledAt.getTime()) / 1000;
+  if (wait > 0) {
+    const h = Math.floor(wait / 3600);
+    const m = Math.ceil((wait % 3600) / 60);
+    return { ok: false, error: `Think more. You can abandon in ${h ? `${h}h ` : ""}${m}m (or reroll now).` };
+  }
+  await endQuest(q, "abandoned");
+  return { ok: true };
 }
 
 /** Pay out a quest whose problem was accepted at `solvedAt`. Returns the GP, or null if not paid. */
@@ -114,6 +138,7 @@ async function completeQuest(q: Quest, solvedAt: Date, submissionId: number | nu
     elapsedSec: Math.max(0, (solvedAt.getTime() - q.rolledAt.getTime()) / 1000),
     rerolls: q.rerolls,
     comboBefore: q.comboBefore,
+    doubleWeek: isDoubleWeek(solvedAt),
   }).total;
   return db.transaction(async (tx) => {
     const done = await tx

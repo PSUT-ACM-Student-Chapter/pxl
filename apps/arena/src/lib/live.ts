@@ -38,7 +38,7 @@ export async function contestsState(): Promise<ContestsState> {
       .filter((c) => c.phase === "BEFORE" && c.startTimeSeconds && c.startTimeSeconds * 1000 - now < 14 * 86400_000)
       .map(toInfo)
       .sort((a, b) => a.start - b.start)
-      .slice(0, 4);
+      .slice(0, 12);
     // The most recent finished round(s) — Div. 1 and Div. 2 often share a start time.
     const finished = list.filter((c) => c.phase === "FINISHED" && c.startTimeSeconds).map(toInfo);
     const lastStart = Math.max(0, ...finished.map((c) => c.start));

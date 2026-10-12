@@ -36,6 +36,13 @@
       "when": 1791835667510,
       "tag": "0004_quests_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1791836911735,
+      "tag": "0005_minidiv",
+      "breakpoints": true
     }
   ]
 }

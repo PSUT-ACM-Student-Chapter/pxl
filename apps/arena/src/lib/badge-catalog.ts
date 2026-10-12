@@ -118,16 +118,22 @@ export const FAMILIES: Family[] = [
   { id: "first-psut-solve", name: "FIRST PSUT SOLVE", icon: "!", category: "contests", tiers: t3(1, 10, 30, (n) => `Be the first PSUT member to solve a problem during a round, ${n} time${n === 1 ? "" : "s"}`) },
   { id: "speed-demon", name: "SPEED DEMON", icon: "»", category: "contests", tiers: [{ target: 1, desc: "Get problem A accepted within 5 minutes of a round starting" }] },
   { id: "full-clear", name: "FULL CLEAR", icon: "■", category: "contests", tiers: [{ target: 1, desc: "Solve every problem of a Div. 3 or Div. 4 round during the round" }] },
-  { id: "weekly-crown", name: "WEEKLY CROWN", icon: "♛", category: "contests", tiers: t3(1, 3, 10, (n) => `Finish #1 on the weekly board ${n === 1 ? "once" : `${n} times`}`) },
-  { id: "podium", name: "PODIUM", icon: "▀", category: "contests", tiers: t3(1, 5, 15, (n) => `Finish top 3 on the weekly board ${n === 1 ? "once" : `${n} times`}`) },
 
   // GIT GUD
   { id: "git-gud", name: "GIT GUD", icon: "G", category: "gitgud", tiers: t3(10, 50, 200, (n) => `Complete ${n} GIT GUD quests`) },
   { id: "no-reroll-run", name: "NO REROLL RUN", icon: "⇥", category: "gitgud", tiers: [{ target: 10, desc: "Complete 10 quests in a row without rerolling" }] },
   { id: "speedrunner", name: "SPEEDRUNNER", icon: "⏱", category: "gitgud", tiers: [{ target: 1, desc: "Finish a quest above your rating within 15 minutes of rolling it" }] },
   { id: "max-combo", name: "MAX COMBO", icon: "×", category: "gitgud", tiers: [{ target: 3, desc: "Reach the ×2 combo (3 quests in a row, then a 4th)" }] },
+  { id: "weekly-crown", name: "WEEKLY GITGUDDER", icon: "♛", category: "gitgud", tiers: t3(1, 3, 10, (n) => `Finish #1 among weekly gitgudders ${n === 1 ? "once" : `${n} times`}`) },
+  { id: "podium", name: "GG PODIUM", icon: "▀", category: "gitgud", tiers: t3(1, 5, 15, (n) => `Finish top 3 among weekly gitgudders ${n === 1 ? "once" : `${n} times`}`) },
+  { id: "monthly-crown", name: "MONTHLY GITGUDDER", icon: "♚", category: "gitgud", tiers: t3(1, 3, 6, (n) => `Finish #1 among monthly gitgudders ${n === 1 ? "once" : `${n} times`}`) },
+  { id: "gp-hoarder", name: "GP HOARDER", icon: "◈", category: "gitgud", tiers: t3(100, 1000, 5000, (n) => `Earn ${n.toLocaleString("en")} GIT GUD points in total`) },
+  { id: "double-trouble", name: "DOUBLE TROUBLE", icon: "²", category: "gitgud", tiers: t3(1, 5, 20, (n) => `Finish ${n} quest${n === 1 ? "" : "s"} during a double GP week`) },
   { id: "daily-devotee", name: "DAILY DEVOTEE", icon: "☀", category: "gitgud", tiers: t3(7, 30, 100, (n) => `Solve a Daily Gud ${n} days in a row`) },
   { id: "first-blood", name: "FIRST BLOOD", icon: "♦", category: "gitgud", tiers: t3(1, 5, 20, (n) => `Be the first PSUT solver of a Daily Gud tier ${n === 1 ? "once" : `${n} times`}`) },
+
+  { id: "minidiv-champ", name: "MINI DIV CHAMPION", icon: "♜", category: "contests", tiers: t3(1, 5, 15, (n) => `Win ${n === 1 ? "a Mini Div" : `${n} Mini Divs`} with 3+ players`) },
+  { id: "minidiv-regular", name: "MINI DIV REGULAR", icon: "▦", category: "contests", tiers: t3(3, 10, 30, (n) => `Play ${n} Mini Divs`) },
 
   // Duels
   { id: "duelist", name: "DUELIST", icon: "⚔", category: "duels", tiers: [

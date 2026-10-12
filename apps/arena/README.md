@@ -41,6 +41,16 @@ day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free o
 quests finished in a row; abandoning or expiring resets it). An accepted submission from *before* the roll voids the
 quest (no GP, combo kept). Quest problems can be turned into an unrated duel. Weekly GP has its own board.
 
+### From the PSUT TLE bot
+| Page | TLE command | What it does here |
+| --- | --- | --- |
+| `/leaderboard` (Weekly / Monthly / All-time GG) | `;gitgudders`, `;mgg`, `;wgg` | GIT GUD points boards; top 3 of each finished week and month are saved (`weekly_results`, scopes `gg-week` / `gg-month`) for crown badges. Points are doubled in the month's last 7 days, and a quest can only be abandoned 2 h after rolling (`;nogud`). |
+| `/practice` | `;gimme`, `;upsolve`, `;retry` | Recommendation with rating range, ± tags and division (biased towards newer problems); unsolved problems from your rated contests; attempted-never-accepted problems. Any of them can become your quest. |
+| `/minidiv` | `;mashup` | A real timed mini round: host schedules it, up to 12 members join, problems (±300 of average rating + offset, unsolved by all players) are revealed at the start, live ICPC standings. |
+| `/contests` + `/api/contests.ics` | `;remind` | Upcoming rounds and Mini Divs, plus a subscribable calendar with alarms 1 h and 10 min before each. |
+| `/stalk` | `;stalk` | Filterable solved list for members (database) or any Codeforces handle (live). |
+| Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
+
 ### Daily Gud
 Every day at **08:00 Amman** (not midnight, so nobody races at 3 AM) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time

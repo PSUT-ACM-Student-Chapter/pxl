@@ -8,14 +8,14 @@ import { currentUser } from "@/lib/auth";
 import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
 import { syncIfStale } from "@/lib/sync";
 
-const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days", gitgud: "GP" };
-// The four main boards get tabs; the fun ones are links underneath.
+const UNITS: Record<BoardId, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days" };
+// The gitgudder boards and the classics get tabs; the fun ones are buttons underneath.
 const MAIN: { id: BoardId; label: string }[] = [
-  { id: "week", label: "WEEKLY" },
-  { id: "month", label: "MONTHLY" },
+  { id: "gg-week", label: "WEEKLY GG" },
+  { id: "gg-month", label: "MONTHLY GG" },
+  { id: "gg-all", label: "ALL-TIME GG" },
   { id: "rating", label: "RATING" },
   { id: "duel", label: "DUELS" },
-  { id: "gitgud", label: "GIT GUD" },
 ];
 const EXTRA: { id: BoardId; label: string; icon: string; hint: string; color: string }[] = [
   { id: "streak", label: "STREAKS", icon: "▶", hint: "days in a row", color: "bg-signal text-white" },
@@ -42,7 +42,7 @@ function parseScope(scope: unknown): { batch?: number; value: string } {
 export default async function LeaderboardPage({ searchParams }: PageProps<"/leaderboard">) {
   await syncIfStale();
   const sp = await searchParams;
-  const id = (BOARDS.find((b) => b.id === sp.board)?.id ?? "week") as BoardId;
+  const id = (BOARDS.find((b) => b.id === sp.board)?.id ?? "gg-week") as BoardId;
   const scope = parseScope(sp.scope);
   const filters = { batch: scope.batch };
   const showAll = sp.all === "1";
@@ -177,12 +177,10 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             ) : (
               <>
                 &gt;{" "}
-                {id === "week" || id === "month"
-                  ? "not on this board yet: solve one problem to enter."
+                {id === "gg-week" || id === "gg-month" || id === "gg-all"
+                  ? "finish a GIT GUD quest to enter. roll one on the home page!"
                   : id === "duel"
                     ? "no duels yet. challenge someone!"
-                    : id === "gitgud"
-                      ? "finish a GIT GUD quest this week to enter."
                     : id === "rating"
                       ? "play a rated Codeforces contest to appear here."
                       : "not on this board yet."}
@@ -234,8 +232,9 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       <details className="text-xs text-ink/60">
         <summary className="cursor-pointer">how scoring works</summary>
         <p className="mt-2">
-          Points: a problem at your own rating is worth 10, doubling every 300 above it and halving every 300 below
-          (1–40). ▲▼ = change since
+          GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5,
+          then × speed (×1.5 within an hour, ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in
+          the month&apos;s last 7 days. ▲▼ = change since
           midnight. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ board). {synced}
         </p>
       </details>

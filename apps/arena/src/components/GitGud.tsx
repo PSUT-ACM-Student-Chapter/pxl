@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { abandon, type ActionResult, reroll, roll, solvedIt } from "@/app/quest-actions";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
-import { comboMultiplier, questGp } from "@/lib/scoring";
+import { ABANDON_COOLDOWN_SEC, comboMultiplier, isDoubleWeek, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
 
 const RATINGS = Array.from({ length: 28 }, (_, i) => 800 + i * 100);
@@ -53,10 +53,10 @@ export function GitGud({
   const [now, setNow] = useState(() => Date.now() + skew);
 
   useEffect(() => {
-    if (!quest) return;
     const t = setInterval(() => setNow(Date.now() + skew), 1000);
     return () => clearInterval(t);
-  }, [quest, skew]);
+  }, [skew]);
+  const doubleWeek = isDoubleWeek(new Date(now));
 
   const run = (action: () => Promise<ActionResult>) =>
     start(async () => {
@@ -72,8 +72,13 @@ export function GitGud({
       <span className="border-2 border-ink bg-white px-2 py-1">
         THIS WEEK: {weekGp.gp} GP · {weekGp.n} QUEST{weekGp.n === 1 ? "" : "S"}
       </span>
-      <Link href="/leaderboard?board=gitgud" className="border-2 border-ink bg-navy px-2 py-1 text-paper hover:bg-acm-dark">
-        GIT GUD BOARD ▶
+      {doubleWeek && (
+        <span className="blink-slow border-2 border-ink bg-signal px-2 py-1 text-white" title="Last 7 days of the month: every quest pays double">
+          DOUBLE GP WEEK ×2
+        </span>
+      )}
+      <Link href="/leaderboard" className="border-2 border-ink bg-navy px-2 py-1 text-paper hover:bg-acm-dark">
+        GITGUDDERS ▶
       </Link>
     </div>
   );
@@ -123,15 +128,17 @@ export function GitGud({
         </div>
         <p className="text-xs text-ink/60">
           Your problem becomes a quest: solve it on Codeforces, then press ✔. GP = points × 1.5, ×1.5 if solved within an
-          hour (×1.25 within a day), ×1.25 with no reroll, × your combo (up to ×2). Quests expire after 7 days.
+          hour (×1.25 within a day), ×1.25 with no reroll, × your combo (up to ×2), and ×2 in the last 7 days of each
+          month. You can only abandon after thinking for 2 hours. Quests expire after 7 days.
         </p>
       </div>
     );
   }
 
   const elapsed = Math.max(0, (now - quest.rolledAt) / 1000);
-  const gp = questGp({ problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: elapsed, rerolls: quest.rerolls, comboBefore: quest.comboBefore });
-  const nextReroll = questGp({ problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: 0, rerolls: quest.rerolls + 1, comboBefore: quest.comboBefore });
+  const gp = questGp({ problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: elapsed, rerolls: quest.rerolls, comboBefore: quest.comboBefore, doubleWeek });
+  const nextReroll = questGp({ problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: 0, rerolls: quest.rerolls + 1, comboBefore: quest.comboBefore, doubleWeek });
+  const abandonIn = ABANDON_COOLDOWN_SEC - elapsed;
   const speedLeft = elapsed <= 3600 ? 3600 - elapsed : elapsed <= 86400 ? 86400 - elapsed : 0;
 
   return (
@@ -155,7 +162,8 @@ export function GitGud({
             {gp.speed > 1 && ` · speed ×${gp.speed}`}
             {gp.noReroll > 1 && " · no reroll ×1.25"}
             {gp.rerollPenalty < 1 && ` · rerolls ×${gp.rerollPenalty.toFixed(1)}`}
-            {gp.combo > 1 && ` · combo ×${gp.combo}`})
+            {gp.combo > 1 && ` · combo ×${gp.combo}`}
+            {gp.double > 1 && " · double week ×2"})
           </span>
         </p>
         {speedLeft > 0 && (
@@ -192,13 +200,14 @@ export function GitGud({
         </Link>
         <button
           type="button"
-          disabled={pending}
-          className="btn btn-ghost text-signal"
+          disabled={pending || abandonIn > 0}
+          className="btn btn-ghost text-signal disabled:cursor-not-allowed"
+          title={abandonIn > 0 ? "Think more! You can give up 2 hours after rolling (reroll is allowed now)." : undefined}
           onClick={() => {
             if (confirm(combo ? `Abandon this quest? Your ${combo}-quest combo resets to ×1.` : "Abandon this quest?")) run(abandon);
           }}
         >
-          ✕ ABANDON
+          ✕ ABANDON{abandonIn > 0 ? ` (in ${hms(abandonIn)})` : ""}
         </button>
       </div>
       <div aria-live="polite">{result && !result.ok && <Flash>{result.error}</Flash>}</div>

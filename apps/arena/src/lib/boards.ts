@@ -5,13 +5,13 @@ import { lastSyncAt } from "./sync";
 import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
 
 export const BOARDS = [
-  { id: "week", name: "This week", blurb: "Points for problems solved since Sunday. Harder for you = more points." },
-  { id: "month", name: "This month", blurb: "Points for problems solved this month." },
+  { id: "gg-week", name: "Weekly gitgudders", blurb: "GIT GUD points this week. Speed, no rerolls and combos multiply them." },
+  { id: "gg-month", name: "Monthly gitgudders", blurb: "GIT GUD points this month. The last 7 days of the month pay double." },
+  { id: "gg-all", name: "All-time gitgudders", blurb: "Every GIT GUD point ever earned. The grind never lies." },
   { id: "streak", name: "Streaks", blurb: "Days in a row with at least one new solve." },
   { id: "improved", name: "Most improved", blurb: "Codeforces rating gained this season." },
   { id: "duel", name: "Duels", blurb: "Duel rating from 1v1 races (starts at 1200)." },
   { id: "rating", name: "CF rating", blurb: "Plain Codeforces rating. The all-time hall of fame." },
-  { id: "gitgud", name: "GIT GUD", blurb: "Gud Points from GIT GUD quests this week. Speed, no rerolls and combos multiply them." },
   { id: "zzz", name: "ZZZ", blurb: "Members who haven't solved anything in 7+ days. Wake them up: challenge them to a duel!" },
 ] as const;
 export type BoardId = (typeof BOARDS)[number]["id"];
@@ -56,17 +56,6 @@ export async function seasonStart() {
   if (m === 1) return new Date(`${y - 1}-09-01T00:00:00+03:00`);
   if (m >= 6 && !(m === 6 && Number(dayKey(now).slice(8)) < 15)) return new Date(`${y}-06-15T00:00:00+03:00`);
   return new Date(`${y}-02-01T00:00:00+03:00`);
-}
-
-async function pointsSince(start: Date, before?: Date): Promise<Row[]> {
-  const rows = await db
-    .select({ ...base, value: sql<number>`sum(${solves.points})::int`, solved: sql<number>`count(*)::int` })
-    .from(solves)
-    .innerJoin(users, eq(users.id, solves.userId))
-    .where(and(visible, gte(solves.solvedAt, start), before ? lt(solves.solvedAt, before) : undefined))
-    .groupBy(users.id)
-    .orderBy(desc(sql`sum(${solves.points})`), asc(sql`max(${solves.solvedAt})`));
-  return rows.map(({ solved, ...r }) => ({ ...r, detail: `${solved} solved` }));
 }
 
 async function solveDaysByUser(since: Date) {
@@ -184,7 +173,8 @@ export async function wakeUpQuest(userId: string, rating: number | null) {
   return { days, problem: problem ?? null };
 }
 
-async function gitGudBoard(): Promise<Row[]> {
+/** GIT GUD points (GP) from quests solved in [start, before). */
+export async function gitGudBoard(start?: Date, before?: Date): Promise<Row[]> {
   const rows = await db
     .select({
       ...base,
@@ -194,7 +184,14 @@ async function gitGudBoard(): Promise<Row[]> {
     })
     .from(quests)
     .innerJoin(users, eq(users.id, quests.userId))
-    .where(and(visible, eq(quests.status, "solved"), gte(quests.solvedAt, weekStart())))
+    .where(
+      and(
+        visible,
+        eq(quests.status, "solved"),
+        start ? gte(quests.solvedAt, start) : undefined,
+        before ? lt(quests.solvedAt, before) : undefined,
+      ),
+    )
     .groupBy(users.id)
     .orderBy(desc(sql`sum(${quests.gp})`), asc(sql`max(${quests.solvedAt})`));
   return rows.map(({ n, combo, ...r }) => ({ ...r, detail: `${n} quest${n === 1 ? "" : "s"}${combo ? ` · combo ${combo}` : ""}` }));
@@ -211,11 +208,13 @@ async function ratingBoard(): Promise<Row[]> {
 
 export async function board(id: BoardId, filters: { batch?: number } = {}) {
   const rows =
-    id === "week"
-      ? await pointsSince(weekStart())
-      : id === "month"
-        ? await pointsSince(monthStart())
-        : id === "streak"
+    id === "gg-week"
+      ? await gitGudBoard(weekStart())
+      : id === "gg-month"
+        ? await gitGudBoard(monthStart())
+        : id === "gg-all"
+          ? await gitGudBoard()
+          : id === "streak"
           ? await streaks()
           : id === "improved"
             ? await improved()
@@ -223,9 +222,7 @@ export async function board(id: BoardId, filters: { batch?: number } = {}) {
               ? await duelBoard()
               : id === "zzz"
                 ? await sleeping()
-                : id === "gitgud"
-                  ? await gitGudBoard()
-                  : await ratingBoard();
+                : await ratingBoard();
   // The ZZZ board is all sleepers already; no need to tag each row there.
   const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
   return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
@@ -260,18 +257,18 @@ function matches(r: Row, filters: { batch?: number }) {
  * board can show ▲/▼ movement. Null when today is the first day of the period.
  */
 export async function ranksAtStartOfToday(id: BoardId, filters: { batch?: number } = {}) {
-  if (id !== "week" && id !== "month") return null;
-  const start = id === "week" ? weekStart() : monthStart();
+  if (id !== "gg-week" && id !== "gg-month" && id !== "gg-all") return null;
+  const start = id === "gg-week" ? weekStart() : id === "gg-month" ? monthStart() : undefined;
   const today = ammanMidnight(dayKey(new Date()));
-  if (today.getTime() <= start.getTime()) return null;
-  const rows = (await pointsSince(start, today)).filter((r) => matches(r, filters));
+  if (start && today.getTime() <= start.getTime()) return null;
+  const rows = (await gitGudBoard(start, today)).filter((r) => matches(r, filters));
   return new Map(rows.map((r, i) => [r.id, i + 1]));
 }
 
 /** When the weekly/monthly board starts over. */
 export function resetsAt(id: BoardId) {
-  if (id === "week" || id === "gitgud") return new Date(weekStart().getTime() + 7 * 86400_000);
-  if (id === "month") {
+  if (id === "gg-week") return new Date(weekStart().getTime() + 7 * 86400_000);
+  if (id === "gg-month") {
     const [y, m] = dayKey(new Date()).split("-").map(Number);
     const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
     return ammanMidnight(next);
@@ -374,11 +371,18 @@ export async function profile(handle: string, viewerId?: string) {
     };
   });
 
-  const weekBoard = await pointsSince(weekStart());
+  const weekBoard = await gitGudBoard(weekStart());
   const weekRank = weekBoard.findIndex((r) => r.id === member.id) + 1 || null;
+  const [gp] = await db
+    .select({
+      week: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${weekStart().toISOString()}::timestamptz), 0)::int`,
+      month: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${monthStart().toISOString()}::timestamptz), 0)::int`,
+      all: sql<number>`coalesce(sum(${quests.gp}), 0)::int`,
+      done: sql<number>`count(*)::int`,
+    })
+    .from(quests)
+    .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
 
-  const week = weekStart();
-  const month = monthStart();
   return {
     member,
     buckets,
@@ -388,8 +392,7 @@ export async function profile(handle: string, viewerId?: string) {
     contests: history.length,
     giantSlayer: all.some((s) => s.points >= 40),
     totalSolved: all.length,
-    weekPoints: all.filter((s) => s.solvedAt >= week).reduce((n, s) => n + s.points, 0),
-    monthPoints: all.filter((s) => s.solvedAt >= month).reduce((n, s) => n + s.points, 0),
+    gp,
     streak: currentStreak(days),
     bestStreak: longestStreak(days),
     hardest: all.reduce<(typeof all)[number] | null>((h, s) => ((s.problemRating ?? 0) > (h?.problemRating ?? 0) ? s : h), null),

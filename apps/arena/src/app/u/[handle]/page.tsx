@@ -1,10 +1,11 @@
 import { and, eq, or } from "drizzle-orm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { db, duels } from "@/db";
+import { db, duels, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { type BadgeData, Badges, Showcase } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
+import { GitGudStats } from "@/components/GitGudStats";
 import { Heatmap } from "@/components/Heatmap";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
@@ -13,7 +14,6 @@ import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges"
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { comboMultiplier, rankColor } from "@/lib/scoring";
-import { weekGp } from "@/lib/quests";
 import { toggleShowcase } from "./actions";
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
@@ -70,7 +70,10 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     showcase: member.showcase.filter((b) => earnedSet.has(b)),
   };
   const earned = earnedSet.size;
-  const gg = await weekGp(member.id);
+  const doneQuests = await db
+    .select()
+    .from(quests)
+    .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
   const maxTag = p.tags[0]?.[1] ?? 1;
   const history = p.history.map((h) => ({
     at: h.at.toISOString(),
@@ -131,7 +134,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label="Rating" value={member.cfRating ?? "—"} sub={`max ${member.cfMaxRating ?? "—"} · ${p.contests} contests`} />
         <Stat label="Solved" value={p.totalSolved} sub={p.hardest ? `hardest: ${p.hardest.problemRating}` : "no solves yet"} />
-        <Stat label="This week" value={`${p.weekPoints} pts`} sub={`${p.monthPoints} pts this month`} />
+        <Stat label="GP this week" value={`${p.gp.week} GP`} sub={`${p.gp.month} this month · ${p.gp.all} all-time`} />
         <Stat label="Streak" value={`${p.streak} day${p.streak === 1 ? "" : "s"}`} sub={`best ${p.bestStreak}`} />
         <Stat label="Duel rating" value={member.duelRating} sub={`${member.duelWins}W ${member.duelLosses}L ${member.duelDraws}D`} />
         {h2h ? (
@@ -139,11 +142,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         ) : (
           <Stat label="Badges" value={earned} sub="see the cabinet below" />
         )}
-        <Stat
-          label="Git gud"
-          value={`${gg.gp} GP`}
-          sub={`${gg.n} quest${gg.n === 1 ? "" : "s"} this week · combo ×${comboMultiplier(member.questCombo)}`}
-        />
+        <Stat label="Quests" value={`${p.gp.done} done`} sub={`combo ×${comboMultiplier(member.questCombo)} · ${member.questCombo} in a row`} />
         <Stat label="Member since" value={member.createdAt.getFullYear()} sub={member.createdAt.toLocaleDateString("en-GB", { month: "long", timeZone: "Asia/Amman" })} />
       </div>
 
@@ -153,6 +152,10 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
       <Window title="RATING.GRAPH">
         <RatingChart history={history} />
+      </Window>
+
+      <Window title="GIT_GUD.STATS">
+        <GitGudStats quests={doneQuests} />
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
@@ -184,6 +187,9 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="RECENT_SOLVES.LOG">
+          <Link href={`/stalk?handle=${encodeURIComponent(member.cfHandle!)}`} className="mb-2 inline-block font-term text-lg text-acm-dark underline">
+            stalk all {p.totalSolved} solves ▶
+          </Link>
           {p.recent.length === 0 ? (
             <p className="font-term text-xl text-ink/70">&gt; nothing yet<span className="blink">_</span></p>
           ) : (

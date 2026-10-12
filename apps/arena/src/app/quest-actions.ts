@@ -15,6 +15,18 @@ async function member() {
   return user?.cfHandle ? (user as typeof user & { cfHandle: string }) : null;
 }
 
+/** "Make it my quest" from Gimme / Upsolve / Retry. */
+export async function questThis(form: FormData): Promise<ActionResult> {
+  const me = await member();
+  if (!me) return { ok: false, error: "Link your Codeforces handle first." };
+  const key = z.string().regex(/^\d+-[A-Z]\d?$/).safeParse(form.get("problem"));
+  if (!key.success) return { ok: false, error: "Unknown problem." };
+  const res = await rollQuest(me, 800, null, key.data);
+  revalidatePath("/");
+  revalidatePath("/practice");
+  return res.ok ? { ok: true, message: "It's your quest now. The clock is running; go to the home page to track it." } : res;
+}
+
 const rollInput = z.object({
   rating: z.coerce.number().int().min(800).max(3500).multipleOf(100),
   tag: z.union([z.literal(""), z.enum(GIT_GUD_TAGS)]),
@@ -41,9 +53,9 @@ export async function reroll(): Promise<ActionResult> {
 export async function abandon(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
-  await abandonQuest(me.id);
+  const res = await abandonQuest(me.id);
   revalidatePath("/");
-  return { ok: true };
+  return res.ok ? { ok: true } : res;
 }
 
 export async function solvedIt(): Promise<ActionResult> {
