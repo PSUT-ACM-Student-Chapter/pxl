@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { BoardTable } from "@/components/BoardTable";
+import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { batches, board, BOARDS, type BoardId, lastSyncedLabel } from "@/lib/boards";
 import { LEAGUES, type LeagueId } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
 
-const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "" };
+const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days" };
 
 export default async function LeaderboardPage({ searchParams }: PageProps<"/leaderboard">) {
   await syncIfStale();
@@ -63,7 +64,15 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       </div>
 
       <Window title={`${meta.name.toUpperCase().replace(/ /g, "_")}.SCORES`}>
-        <p className="mb-4 font-term text-xl text-acm-dark">&gt; {meta.blurb}</p>
+        {id === "zzz" ? (
+          <div className="mb-4 flex items-end gap-3">
+            <Pxl mood="sleep" size={56} />
+            <span className="zzz font-pixel text-xs text-acm-dark">z z Z</span>
+            <p className="font-term text-xl text-acm-dark">&gt; {meta.blurb}</p>
+          </div>
+        ) : (
+          <p className="mb-4 font-term text-xl text-acm-dark">&gt; {meta.blurb}</p>
+        )}
         <BoardTable rows={rows} unit={UNITS[id]} highlight={user?.id} />
       </Window>
 

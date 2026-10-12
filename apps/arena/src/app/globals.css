@@ -189,7 +189,38 @@ body {
   }
 }
 
+/* New line in the live terminal. */
+.live-flash {
+  animation: live-flash 2.4s ease-out;
+}
+@keyframes live-flash {
+  0%,
+  30% {
+    background: color-mix(in srgb, var(--color-phosphor) 35%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* PXL sleeping. */
+.zzz {
+  animation: zzz 2.4s steps(3) infinite;
+}
+@keyframes zzz {
+  0% {
+    opacity: 0.2;
+    transform: translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(-6px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .live-flash,
+  .zzz,
   .blink,
   .pxl-eyes,
   .pxl-bob {

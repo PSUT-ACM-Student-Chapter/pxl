@@ -1,7 +1,7 @@
 // PXL — the PSUT ACM mascot: a beige retro computer with a green CRT face.
 // Drawn as pixel art on a 16×18 grid so it stays crisp at any size.
 
-type Mood = "idle" | "happy" | "think" | "wow";
+type Mood = "idle" | "happy" | "think" | "wow" | "sleep";
 
 const BODY = [
   "..KKKKKKKKKKKK..",
@@ -28,11 +28,16 @@ const BODY = [
 const EYES: [number, number][] = [
   [5, 4], [5, 5], [10, 4], [10, 5],
 ];
+// Closed eyes: flat lines.
+const SLEEPY_EYES: [number, number][] = [
+  [4, 5], [5, 5], [10, 5], [11, 5],
+];
 const MOUTHS: Record<Mood, [number, number][]> = {
   idle: [[7, 7], [8, 7], [7, 8], [8, 8]],
   happy: [[6, 7], [9, 7], [7, 8], [8, 8]],
   think: [[7, 8], [8, 8], [9, 8]],
   wow: [[7, 7], [8, 7], [6, 8], [9, 8], [7, 8], [8, 8]],
+  sleep: [[7, 8], [8, 8]],
 };
 
 const COLORS: Record<string, string> = {
@@ -68,8 +73,8 @@ export function Pxl({
           COLORS[c] ? <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={COLORS[c]} /> : null,
         ),
       )}
-      <g className={animate ? "pxl-eyes" : ""} fill="var(--color-phosphor)">
-        {EYES.map(([x, y]) => (
+      <g className={animate && mood !== "sleep" ? "pxl-eyes" : ""} fill="var(--color-phosphor)">
+        {(mood === "sleep" ? SLEEPY_EYES : EYES).map(([x, y]) => (
           <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} />
         ))}
       </g>

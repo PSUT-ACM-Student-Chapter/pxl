@@ -5,6 +5,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { PENDING_MINUTES } from "@/lib/duels";
+import { cachedLiveContests } from "@/lib/live";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -32,7 +33,7 @@ async function incomingChallenges(userId: string) {
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
-  const incoming = user ? await incomingChallenges(user.id) : 0;
+  const [incoming, live] = await Promise.all([user ? incomingChallenges(user.id) : 0, cachedLiveContests()]);
   return (
     <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}>
       <body className="flex min-h-full flex-col font-sans antialiased">
@@ -47,6 +48,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               </span>
             </Link>
             <nav className="ml-auto flex items-center gap-4 font-term text-xl">
+              <Link href="/live" className={live.length ? "text-signal hover:text-phosphor" : "hover:text-phosphor"}>
+                {live.length ? (
+                  <>
+                    <span className="blink">●</span> LIVE
+                  </>
+                ) : (
+                  "live"
+                )}
+              </Link>
               <Link href="/leaderboard" className="hover:text-phosphor">boards</Link>
               <Link href="/duels" className="relative hover:text-phosphor">
                 duels

@@ -32,6 +32,7 @@ export type CfSubmission = {
   id: number;
   contestId?: number;
   creationTimeSeconds: number;
+  relativeTimeSeconds: number;
   problem: CfProblem;
   author: { participantType: string; members: { handle: string }[] };
   verdict?: string;

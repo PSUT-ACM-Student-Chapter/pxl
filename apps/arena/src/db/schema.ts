@@ -202,3 +202,27 @@ export const kv = pgTable("kv", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+
+/**
+ * Members' submissions during official Codeforces rounds (contestant or out of
+ * competition only), collected while /live is open. Feeds the live terminal and
+ * the unofficial PSUT standings.
+ */
+export const liveEvents = pgTable(
+  "live_events",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    contestId: integer("contest_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    problemIndex: text("problem_index").notNull(),
+    problemName: text("problem_name").notNull(),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull().default(0),
+    // Seconds since the contest started (Codeforces' relativeTimeSeconds).
+    relativeSec: integer("relative_sec").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("live_events_contest_idx").on(t.contestId, t.at)],
+);

@@ -1,6 +1,6 @@
 import "server-only";
-import { and, asc, desc, eq, gte, isNotNull, sql } from "drizzle-orm";
-import { db, kv, ratingChanges, solves, users } from "@/db";
+import { and, asc, desc, eq, gte, isNotNull, notInArray, sql } from "drizzle-orm";
+import { db, kv, problems, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
 import { currentStreak, dayKey, LEAGUES, type LeagueId, leagueOf, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
 
@@ -11,6 +11,7 @@ export const BOARDS = [
   { id: "improved", name: "Most improved", blurb: "Codeforces rating gained this season." },
   { id: "duel", name: "Duels", blurb: "Duel rating from 1v1 races (starts at 1200)." },
   { id: "rating", name: "CF rating", blurb: "Plain Codeforces rating. The all-time hall of fame." },
+  { id: "zzz", name: "ZZZ", blurb: "Members who haven't solved anything in 7+ days. Wake them up: challenge them to a duel!" },
 ] as const;
 export type BoardId = (typeof BOARDS)[number]["id"];
 
@@ -121,6 +122,63 @@ async function duelBoard(): Promise<Row[]> {
   return rows.map(({ w, l, d, ...r }) => ({ ...r, detail: `${w}W ${l}L${d ? ` ${d}D` : ""}` }));
 }
 
+export const SLEEP_TIERS = [
+  { days: 90, name: "fossil" },
+  { days: 30, name: "hibernating" },
+  { days: 14, name: "asleep" },
+  { days: 7, name: "dozing" },
+] as const;
+
+export function sleepTier(days: number) {
+  return SLEEP_TIERS.find((t) => days >= t.days)?.name ?? null;
+}
+
+/** Days since each member's last solve (or since joining, if they never solved). 7+ only. */
+async function sleeping(): Promise<Row[]> {
+  const rows = await db
+    .select({ ...base, last: sql<Date | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
+    .from(users)
+    .leftJoin(solves, eq(solves.userId, users.id))
+    .where(visible)
+    .groupBy(users.id);
+  const now = Date.now();
+  return rows
+    .map(({ last, joined, ...r }) => {
+      const since = last ? new Date(last) : joined;
+      const value = since ? Math.floor((now - since.getTime()) / 86400_000) : 0;
+      const when = last ? `last solve ${new Date(last).toLocaleDateString("en-GB", { timeZone: TIME_ZONE, day: "numeric", month: "short", year: "numeric" })}` : "no solves yet";
+      return { ...r, value, detail: `${sleepTier(value) ?? ""} · ${when}` };
+    })
+    .filter((r) => r.value >= 7)
+    .sort((a, b) => b.value - a.value);
+}
+
+/**
+ * For a member who hasn't solved in a while: days asleep and a warm-up problem
+ * slightly below their rating that they haven't solved. Same problem all day.
+ */
+export async function wakeUpQuest(userId: string, rating: number | null) {
+  const [row] = await db
+    .select({ last: sql<Date | null>`max(${solves.solvedAt})` })
+    .from(solves)
+    .where(eq(solves.userId, userId));
+  const last = row?.last ? new Date(row.last) : null;
+  const days = last ? Math.floor((Date.now() - last.getTime()) / 86400_000) : null;
+  if (days != null && days < 3) return null;
+
+  // Gentler after a long break.
+  const drop = days == null || days >= 30 ? 300 : 100;
+  const target = Math.min(3500, Math.max(800, Math.round(((rating || 800) - drop) / 100) * 100));
+  const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
+  const [problem] = await db
+    .select()
+    .from(problems)
+    .where(and(eq(problems.rating, target), notInArray(problems.key, solved)))
+    .orderBy(sql`md5(${problems.key} || ${userId} || ${dayKey(new Date())})`)
+    .limit(1);
+  return { days, problem: problem ?? null };
+}
+
 async function ratingBoard(): Promise<Row[]> {
   const rows = await db
     .select({ ...base, max: users.cfMaxRating, rank: users.cfRank })
@@ -142,7 +200,9 @@ export async function board(id: BoardId, filters: { league?: LeagueId; batch?: n
             ? await improved()
             : id === "duel"
               ? await duelBoard()
-              : await ratingBoard();
+              : id === "zzz"
+                ? await sleeping()
+                : await ratingBoard();
   return rows.filter(
     (r) => (!filters.league || leagueOf(r.rating).id === filters.league) && (!filters.batch || r.batch === filters.batch),
   );

@@ -4,21 +4,55 @@ import { Pxl } from "@/components/Pxl";
 import { Ticker } from "@/components/Ticker";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
-import { board, memberCount, recentSolves } from "@/lib/boards";
+import { board, memberCount, recentSolves, wakeUpQuest } from "@/lib/boards";
+import { problemUrl } from "@/lib/cf";
+import { cachedLiveContests } from "@/lib/live";
 import { syncIfStale } from "@/lib/sync";
 
 export default async function Home() {
   await syncIfStale();
-  const [user, week, duelists, ticker, members] = await Promise.all([
+  const [user, week, duelists, ticker, members, live] = await Promise.all([
     currentUser(),
     board("week"),
     board("duel"),
     recentSolves(10),
     memberCount(),
+    cachedLiveContests(),
   ]);
+  const quest = user?.cfHandle ? await wakeUpQuest(user.id, user.cfRating) : null;
 
   return (
     <div className="space-y-10">
+      {live.length > 0 && (
+        <Link href="/live" className="crt block px-4 py-3 text-xl hover:brightness-125">
+          <span className="blink text-signal">●</span> LIVE NOW: {live.map((c) => c.name).join(" + ")} · watch PSUT fight it out ▶
+        </Link>
+      )}
+
+      {quest && (
+        <Window title="WAKE_UP.EXE">
+          <div className="flex flex-wrap items-center gap-4">
+            <Pxl mood="sleep" size={56} animate={false} />
+            <div className="min-w-0 flex-1">
+              <p className="font-term text-xl">
+                &gt; zzz… oh!{" "}
+                {quest.days == null ? "you haven't solved anything yet." : `${quest.days} days since your last solve.`} PXL
+                missed you.
+              </p>
+              {quest.problem && (
+                <p className="mt-1">
+                  Warm-up quest:{" "}
+                  <a href={problemUrl(quest.problem.key)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                    {quest.problem.key.replace("-", "")} · {quest.problem.name}
+                  </a>{" "}
+                  ({quest.problem.rating})
+                </p>
+              )}
+            </div>
+          </div>
+        </Window>
+      )}
+
       <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
         <div className="space-y-5">
           <h1 className="font-pixel text-xl leading-relaxed text-navy sm:text-2xl">

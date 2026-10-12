@@ -17,12 +17,12 @@ const LOCK_MS = 4 * 60 * 1000;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
 
-async function getKv(key: string) {
+export async function getKv(key: string) {
   const [row] = await db.select().from(kv).where(eq(kv.key, key));
   return row?.value ?? null;
 }
 
-async function setKv(key: string, value: string) {
+export async function setKv(key: string, value: string) {
   await db
     .insert(kv)
     .values({ key, value })
@@ -30,8 +30,8 @@ async function setKv(key: string, value: string) {
 }
 
 /** Take a short-lived named lock; false if someone else holds it. */
-async function tryLock(name: string) {
-  const until = String(Date.now() + LOCK_MS);
+export async function tryLock(name: string, ms = LOCK_MS) {
+  const until = String(Date.now() + ms);
   const rows = await db
     .insert(kv)
     .values({ key: `lock:${name}`, value: until })
@@ -44,7 +44,7 @@ async function tryLock(name: string) {
   return rows.length > 0;
 }
 
-async function unlock(name: string) {
+export async function unlock(name: string) {
   await db.update(kv).set({ value: "0" }).where(eq(kv.key, `lock:${name}`));
 }
 
