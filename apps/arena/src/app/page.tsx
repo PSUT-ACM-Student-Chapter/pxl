@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BoardTable } from "@/components/BoardTable";
+import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
 import { Ticker } from "@/components/Ticker";
 import { Window } from "@/components/Window";
@@ -92,6 +93,15 @@ export default async function Home() {
           <Pxl size={180} mood="happy" />
         </div>
       </section>
+
+      {user?.cfHandle && (
+        <Window title="GIT_GUD.EXE">
+          <p className="mb-3 font-term text-xl text-acm-dark">
+            &gt; pick a rating, press the button, get a random problem you&apos;ve never solved. no excuses.
+          </p>
+          <GitGud defaultRating={Math.min(3500, Math.max(800, Math.round(((user.cfRating || 800) + 100) / 100) * 100))} />
+        </Window>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="HIGH_SCORES · THIS WEEK">

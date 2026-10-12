@@ -1,0 +1,21 @@
+// Topics offered by the GIT GUD picker (Codeforces tag names).
+export const GIT_GUD_TAGS = [
+  "greedy",
+  "math",
+  "implementation",
+  "constructive algorithms",
+  "dp",
+  "brute force",
+  "sortings",
+  "binary search",
+  "number theory",
+  "strings",
+  "graphs",
+  "trees",
+  "data structures",
+  "dfs and similar",
+  "two pointers",
+  "bitmasks",
+  "combinatorics",
+  "geometry",
+] as const;
