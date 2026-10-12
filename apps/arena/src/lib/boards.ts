@@ -1,6 +1,6 @@
 import "server-only";
-import { and, asc, desc, eq, gte, isNotNull, lt, notInArray, sql } from "drizzle-orm";
-import { db, kv, problems, ratingChanges, solves, users } from "@/db";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { db, duels, kv, problems, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
 import { ammanMidnight, currentStreak, dayKey, LEAGUES, type LeagueId, leagueOf, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
 
@@ -298,10 +298,50 @@ export async function profile(handle: string, viewerId?: string) {
     .where(eq(ratingChanges.userId, member.id))
     .orderBy(asc(ratingChanges.at));
 
+  const buckets = new Map<number, number>();
+  let unrated = 0;
+  for (const s of all) {
+    if (s.problemRating) buckets.set(s.problemRating, (buckets.get(s.problemRating) ?? 0) + 1);
+    else unrated++;
+  }
+
+  const duelRows = await db
+    .select()
+    .from(duels)
+    .where(and(eq(duels.status, "finished"), or(eq(duels.challengerId, member.id), eq(duels.opponentId, member.id))))
+    .orderBy(desc(duels.finishedAt))
+    .limit(5);
+  const opponentIds = duelRows.map((d) => (d.challengerId === member.id ? d.opponentId : d.challengerId));
+  const opponents = opponentIds.length
+    ? await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(inArray(users.id, opponentIds))
+    : [];
+  const recentDuels = duelRows.map((d) => {
+    const opp = opponents.find((o) => o.id === (d.challengerId === member.id ? d.opponentId : d.challengerId));
+    return {
+      id: d.id,
+      opponent: opp?.handle ?? "?",
+      opponentRating: opp?.rating ?? null,
+      result: d.winnerId === member.id ? ("win" as const) : d.winnerId ? ("loss" as const) : ("draw" as const),
+      delta: d.challengerId === member.id ? d.challengerDelta : d.opponentDelta,
+      problemRating: d.problemRating ?? d.targetRating,
+      rated: d.rated,
+      at: d.finishedAt,
+    };
+  });
+
+  const weekBoard = await pointsSince(weekStart());
+  const weekRank = weekBoard.findIndex((r) => r.id === member.id) + 1 || null;
+
   const week = weekStart();
   const month = monthStart();
   return {
     member,
+    buckets,
+    unrated,
+    recentDuels,
+    weekRank,
+    contests: history.length,
+    giantSlayer: all.some((s) => s.points >= 40),
     totalSolved: all.length,
     weekPoints: all.filter((s) => s.solvedAt >= week).reduce((n, s) => n + s.points, 0),
     monthPoints: all.filter((s) => s.solvedAt >= month).reduce((n, s) => n + s.points, 0),
