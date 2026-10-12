@@ -418,6 +418,7 @@ export async function profile(handle: string, viewerId?: string) {
     contests: history.length,
     giantSlayer: all.some((s) => s.points >= 40),
     totalSolved: all.length,
+    gymSolved: all.filter((s) => s.contestId >= 100000).length,
     gp,
     streak: currentStreak(days),
     bestStreak: longestStreak(days),

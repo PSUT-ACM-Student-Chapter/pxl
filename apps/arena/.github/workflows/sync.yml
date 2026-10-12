@@ -1,11 +1,12 @@
 # Free scheduler: Vercel's Hobby plan only runs cron jobs once a day, so GitHub
-# Actions pings the sync endpoint every 30 minutes instead (GitHub may delay it a bit).
+# Actions pings the sync endpoint twice an hour. Off-peak minutes (:11, :41):
+# GitHub delays or drops scheduled runs at busy times like :00 and :30.
 # Needs two repository secrets: ARENA_URL (e.g. https://pxl-arena.vercel.app) and CRON_SECRET.
 name: Codeforces sync
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "11,41 * * * *"
   workflow_dispatch:
 
 jobs:

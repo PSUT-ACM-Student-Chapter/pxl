@@ -6,6 +6,7 @@ import { Avatar } from "@/components/Avatar";
 import { type BadgeData, Badges, Showcase } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
+import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Heatmap } from "@/components/Heatmap";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
@@ -15,6 +16,15 @@ import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { comboMultiplier, rankColor } from "@/lib/scoring";
 import { toggleShowcase } from "./actions";
+
+function agoShort(d: Date) {
+  const m = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
+}
+
+function isStale(d: Date) {
+  return Date.now() - d.getTime() > 5 * 60_000;
+}
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
@@ -133,7 +143,11 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       {/* Stat tiles */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label="Rating" value={member.cfRating ?? "—"} sub={`max ${member.cfMaxRating ?? "—"} · ${p.contests} contests`} />
-        <Stat label="Solved" value={p.totalSolved} sub={p.hardest ? `hardest: ${p.hardest.problemRating}` : "no solves yet"} />
+        <Stat
+          label="Solved"
+          value={p.totalSolved - p.gymSolved}
+          sub={`${p.gymSolved ? `+${p.gymSolved} gym · ` : ""}synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt) : "never"}`}
+        />
         <Stat label="GP this week" value={`${p.gp.week} GP`} sub={`${p.gp.month} this month · ${p.gp.all} all-time`} />
         <Stat label="Streak" value={`${p.streak} day${p.streak === 1 ? "" : "s"}`} sub={`best ${p.bestStreak}`} />
         <Stat label="Duel rating" value={member.duelRating} sub={`${member.duelWins}W ${member.duelLosses}L ${member.duelDraws}D`} />
@@ -145,6 +159,8 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         <Stat label="Quests" value={`${p.gp.done} done`} sub={`combo ×${comboMultiplier(member.questCombo)} · ${member.questCombo} in a row`} />
         <Stat label="Member since" value={member.createdAt.getFullYear()} sub={member.createdAt.toLocaleDateString("en-GB", { month: "long", timeZone: "Asia/Amman" })} />
       </div>
+
+      <ProfileRefresher handle={member.cfHandle!} stale={!member.cfSyncedAt || isStale(member.cfSyncedAt)} />
 
       <Window title="ACTIVITY.MAP">
         <Heatmap perDay={p.perDay} />

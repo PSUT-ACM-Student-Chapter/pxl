@@ -328,6 +328,35 @@ export async function syncIfStale() {
   });
 }
 
+/**
+ * Bring one member up to date right now (used when their profile is opened):
+ * profile info, new submissions, and contest history if their rating moved.
+ * Skipped if they were synced in the last `maxAgeMs`.
+ */
+export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Promise<boolean> {
+  const [u] = await db.select().from(users).where(eq(users.id, userId));
+  if (!u?.cfHandle) return false;
+  if (!u.cfSyncedAt) {
+    await importMember(u.id); // never imported: one full fetch
+    return true;
+  }
+  if (Date.now() - u.cfSyncedAt.getTime() < maxAgeMs) return false;
+  const member = u as Member;
+  const [info] = await cf.userInfo([member.cfHandle]);
+  await applyInfo(member, info);
+  await syncNewSubmissions(member);
+  const [latest] = await db
+    .select({ rating: ratingChanges.newRating })
+    .from(ratingChanges)
+    .where(eq(ratingChanges.userId, userId))
+    .orderBy(sql`${ratingChanges.at} desc`)
+    .limit(1);
+  if ((info.rating ?? null) !== (latest?.rating ?? null)) await syncRatingHistory({ ...member, cfHandle: info.handle });
+  const { afterSync } = await import("./badges");
+  await afterSync([userId], false);
+  return true;
+}
+
 /** Handles already linked to another account (case-insensitive). */
 export async function handleTaken(handle: string, exceptUserId: string) {
   const rows = await db
