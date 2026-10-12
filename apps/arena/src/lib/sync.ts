@@ -3,6 +3,7 @@ import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { contests, db, kv, liveEvents, problems, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
+import { decrypt } from "./crypto";
 import { solvePoints } from "./scoring";
 
 // How Codeforces data gets into the Arena (see README "Syncing"):
@@ -53,8 +54,22 @@ export async function unlock(name: string) {
 // Per-member
 // ---------------------------------------------------------------------------
 
-/** Store first accepted submissions as solves. Returns how many were new. */
-async function recordSolves(member: Member, subs: cf.CfSubmission[]) {
+/** The member's own Codeforces API key, if they connected one. */
+export function memberAuth(member: { cfApiKeyEnc: string | null }): cf.ApiKey | undefined {
+  if (!member.cfApiKeyEnc) return undefined;
+  try {
+    return JSON.parse(decrypt(member.cfApiKeyEnc)) as cf.ApiKey;
+  } catch {
+    return undefined; // APP_SECRET changed or corrupt: fall back to public data
+  }
+}
+
+/**
+ * Store first accepted submissions as solves. Returns how many were new.
+ * `viaKey`: these came from a signed request, so gym/group problems among them
+ * may be private (their names are never shown publicly).
+ */
+async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = false) {
   const accepted = subs
     .filter((s) => s.verdict === "OK" && s.problem.contestId)
     .sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
@@ -75,6 +90,7 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[]) {
       submissionId: s.id,
       solvedAt: new Date(s.creationTimeSeconds * 1000),
       points: solvePoints(s.problem.rating, member.cfRating),
+      private: viaKey && s.problem.contestId! >= 100000,
     });
   }
   let added = 0;
@@ -111,13 +127,14 @@ async function syncNewSubmissions(member: Member) {
   const PAGE = 100;
   const fresh: cf.CfSubmission[] = [];
   const last = member.cfLastSubmissionId ?? 0;
+  const auth = memberAuth(member);
   for (let from = 1; from <= 2000; from += PAGE) {
-    const page = await cf.userStatus(member.cfHandle, from, PAGE);
+    const page = await cf.userStatus(member.cfHandle, from, PAGE, auth);
     const newer = page.filter((s) => s.id > last);
     fresh.push(...newer);
     if (newer.length < page.length || page.length < PAGE) break;
   }
-  await recordSolves(member, fresh);
+  await recordSolves(member, fresh, Boolean(auth));
   // Submissions still being judged are revisited next time.
   const judged = fresh.filter((s) => s.verdict && s.verdict !== "TESTING");
   const newest = Math.max(last, ...judged.map((s) => s.id));
@@ -134,8 +151,9 @@ export async function importMember(userId: string) {
   const [info] = await cf.userInfo([member.cfHandle]);
   await applyInfo(member, info);
   member.cfRating = info.rating ?? null;
-  const all = await cf.userStatus(member.cfHandle);
-  await recordSolves(member, all);
+  const auth = memberAuth(member);
+  const all = await cf.userStatus(member.cfHandle, 1, undefined, auth);
+  await recordSolves(member, all, Boolean(auth));
   const judged = all.filter((s) => s.verdict && s.verdict !== "TESTING").map((s) => s.id);
   await db
     .update(users)

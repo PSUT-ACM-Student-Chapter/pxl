@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { confirmCheck, saveSettings, startCheck, type FormState } from "./actions";
+import { confirmCheck, connectApiKey, saveSettings, startCheck, type FormState } from "./actions";
 
 export function StartCheckForm({ current }: { current?: string | null }) {
   const [state, action] = useActionState<FormState, FormData>(startCheck, undefined);
@@ -47,6 +47,27 @@ export function SettingsForm({ batch, hidden }: { batch: number | null; hidden: 
         </span>
       </label>
       <SubmitButton>SAVE</SubmitButton>
+      {state?.error && <Flash>{state.error}</Flash>}
+      {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
+    </form>
+  );
+}
+
+export function ApiKeyForm() {
+  const [state, action] = useActionState<FormState, FormData>(connectApiKey, undefined);
+  return (
+    <form action={action} className="space-y-3" autoComplete="off">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="label block" htmlFor="key">Key</label>
+          <input id="key" name="key" required className="field mt-1 font-mono text-sm" spellCheck={false} />
+        </div>
+        <div>
+          <label className="label block" htmlFor="secret">Secret</label>
+          <input id="secret" name="secret" type="password" required className="field mt-1 font-mono text-sm" spellCheck={false} />
+        </div>
+      </div>
+      <SubmitButton pendingText="CHECKING WITH CODEFORCES…">🔑 CONNECT KEY</SubmitButton>
       {state?.error && <Flash>{state.error}</Flash>}
       {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
     </form>

@@ -146,7 +146,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         <Stat
           label="Solved"
           value={p.totalSolved}
-          sub={`public submissions · synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt) : "never"}`}
+          sub={`${p.privateSolved ? `incl. ${p.privateSolved} private · ` : member.cfApiKeyEnc ? "" : "public only · "}synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt) : "never"}`}
         />
         <Stat label="GP this week" value={`${p.gp.week} GP`} sub={`${p.gp.month} this month · ${p.gp.all} all-time`} />
         <Stat label="Streak" value={`${p.streak} day${p.streak === 1 ? "" : "s"}`} sub={`best ${p.bestStreak}`} />
@@ -215,9 +215,13 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
                   <span className="w-14 shrink-0 font-term text-lg text-ink/75">
                     {s.solvedAt.toLocaleDateString("en-GB", { timeZone: "Asia/Amman", day: "2-digit", month: "short" })}
                   </span>
-                  <a href={problemUrl(s.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
-                    {s.problemKey.replace("-", "")} · {s.problemName}
-                  </a>
+                  {s.private && !isMe ? (
+                    <span className="min-w-0 flex-1 truncate text-ink/75">🔒 private group problem</span>
+                  ) : (
+                    <a href={problemUrl(s.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+                      {s.problemKey.replace("-", "")} · {s.problemName}
+                    </a>
+                  )}
                   <span className="shrink-0 font-term text-lg">{s.problemRating ?? "?"}</span>
                 </li>
               ))}

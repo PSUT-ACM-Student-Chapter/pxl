@@ -325,7 +325,7 @@ export async function recentSolves(limit = 12) {
     })
     .from(solves)
     .innerJoin(users, eq(users.id, solves.userId))
-    .where(and(visible, gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
+    .where(and(visible, eq(solves.private, false), gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
     .orderBy(desc(solves.solvedAt))
     .limit(limit);
 }
@@ -419,6 +419,7 @@ export async function profile(handle: string, viewerId?: string) {
     giantSlayer: all.some((s) => s.points >= 40),
     totalSolved: all.length,
     gymSolved: all.filter((s) => s.contestId >= 100000).length,
+    privateSolved: all.filter((s) => s.private).length,
     gp,
     streak: currentStreak(days),
     bestStreak: longestStreak(days),

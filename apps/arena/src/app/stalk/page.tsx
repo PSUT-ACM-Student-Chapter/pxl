@@ -24,7 +24,8 @@ function ago(d: Date) {
 async function load(handle: string): Promise<{ handle: string; rating: number | null; member: boolean; solves: Solve[] } | { error: string }> {
   const [m] = await db.select().from(users).where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.hidden, false), eq(users.banned, false)));
   if (m?.cfHandle) {
-    const rows = await db.select().from(solves).where(eq(solves.userId, m.id));
+    // Private group problems (seen through the member's API key) are counted but never listed.
+    const rows = await db.select().from(solves).where(and(eq(solves.userId, m.id), eq(solves.private, false)));
     return {
       handle: m.cfHandle,
       rating: m.cfRating,

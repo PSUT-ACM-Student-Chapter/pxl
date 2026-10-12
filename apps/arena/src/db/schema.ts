@@ -45,6 +45,9 @@ export const users = pgTable(
     // Newest Codeforces submission id already processed (incremental sync).
     cfLastSubmissionId: bigint("cf_last_submission_id", { mode: "number" }),
     cfSyncedAt: timestamp("cf_synced_at", { withTimezone: true }),
+    // Optional: the member's own Codeforces API key, AES-256-GCM encrypted, so
+    // syncs can see their private group / mashup submissions too.
+    cfApiKeyEnc: text("cf_api_key_enc"),
 
     // Up to 3 badge ids the member pinned to the top of their profile.
     showcase: text("showcase").array().notNull().default([]),
@@ -119,6 +122,9 @@ export const solves = pgTable(
     submissionId: bigint("submission_id", { mode: "number" }).notNull(),
     solvedAt: timestamp("solved_at", { withTimezone: true }).notNull(),
     points: integer("points").notNull(),
+    // Only visible with the member's API key (private group / mashup): counted,
+    // but its name is never shown publicly.
+    private: boolean("private").notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("solves_time_idx").on(t.solvedAt)],
 );

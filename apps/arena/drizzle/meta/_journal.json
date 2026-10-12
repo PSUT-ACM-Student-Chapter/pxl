@@ -50,6 +50,13 @@
       "when": 1791837765388,
       "tag": "0006_training",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1791839905805,
+      "tag": "0007_cf_api_key",
+      "breakpoints": true
     }
   ]
 }

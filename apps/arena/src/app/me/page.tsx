@@ -1,14 +1,15 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, handleChecks } from "@/db";
+import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { CHECK_MINUTES } from "@/lib/verify";
-import { cancelCheck, logoutEverywhere } from "./actions";
-import { ConfirmCheckForm, SettingsForm, StartCheckForm } from "./forms";
+import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
+import { ApiKeyForm, ConfirmCheckForm, SettingsForm, StartCheckForm } from "./forms";
 
 export default async function MePage() {
   const user = await requireUser();
@@ -87,6 +88,43 @@ export default async function MePage() {
           </div>
         )}
       </Window>
+
+      {user.cfHandle && (
+        <Window title="PRIVATE_GROUP_SOLVES">
+          <p className="mb-3">
+            Codeforces hides solves inside <strong>private groups and mashups</strong> (like ACM training sheets) from public
+            data, so your Arena count can be lower than your Codeforces profile. To count them, connect your own
+            <strong> read-only API key</strong>.
+          </p>
+          {user.cfApiKeyEnc ? (
+            <div className="space-y-3">
+              <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
+              <form action={disconnectApiKey}>
+                <button className="btn btn-ghost">REMOVE KEY</button>
+              </form>
+              <p className="text-sm text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <ol className="list-decimal space-y-1 pl-5 text-sm">
+                <li>
+                  Open{" "}
+                  <a href="https://codeforces.com/settings/api" target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                    codeforces.com/settings/api ↗
+                  </a>{" "}
+                  and press <strong>Add API key</strong> (name it &quot;PXL Arena&quot;).
+                </li>
+                <li>Paste the key and the secret below.</li>
+              </ol>
+              <ApiKeyForm />
+              <p className="text-sm text-ink/75">
+                Stored encrypted, used only to read your own submissions, never shown back. Problem names from private
+                groups stay hidden on your public profile, Stalk and the live feed.
+              </p>
+            </div>
+          )}
+        </Window>
+      )}
 
       <Window title="SETTINGS.CFG">
         <SettingsForm batch={user.batch} hidden={user.hidden} />

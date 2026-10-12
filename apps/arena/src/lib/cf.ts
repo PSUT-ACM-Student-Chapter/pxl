@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash, randomBytes } from "node:crypto";
 
 // Thin Codeforces API client. Docs: https://codeforces.com/apiHelp
 // Codeforces asks for at most one call every 2 seconds, so calls made by this
@@ -61,8 +62,25 @@ export class CfError extends Error {
 
 const globalForCf = globalThis as unknown as { cfQueue?: Promise<unknown> };
 
-async function call<T>(method: string, params: Record<string, string | number | boolean> = {}): Promise<T> {
-  const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+export type ApiKey = { key: string; secret: string };
+
+/**
+ * Sign a request with a member's own API key (https://codeforces.com/apiHelp):
+ * apiSig = rand + sha512(`${rand}/${method}?${sorted params}#${secret}`).
+ * Signed calls see what that member can see, e.g. their private group submissions.
+ */
+function signed(method: string, params: Record<string, string>, auth: ApiKey) {
+  const all: Record<string, string> = { ...params, apiKey: auth.key, time: String(Math.floor(Date.now() / 1000)) };
+  const sorted = Object.entries(all).sort(([a, x], [b, y]) => (a === b ? x.localeCompare(y) : a.localeCompare(b)));
+  const qs = sorted.map(([k, v]) => `${k}=${v}`).join("&");
+  const rand = randomBytes(3).toString("hex");
+  const sig = createHash("sha512").update(`${rand}/${method}?${qs}#${auth.secret}`).digest("hex");
+  return new URLSearchParams([...sorted, ["apiSig", rand + sig]]);
+}
+
+async function call<T>(method: string, params: Record<string, string | number | boolean> = {}, auth?: ApiKey): Promise<T> {
+  const plain = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)]));
+  const query = auth ? signed(method, plain, auth) : new URLSearchParams(plain);
   const url = `${BASE}/${method}${query.size ? `?${query}` : ""}`;
 
   const run = async () => {
@@ -115,8 +133,8 @@ export async function userInfo(handles: string[]) {
   return call<CfUser[]>("user.info", { handles: handles.join(";") });
 }
 
-export async function userStatus(handle: string, from = 1, count?: number) {
-  return call<CfSubmission[]>("user.status", count ? { handle, from, count } : { handle });
+export async function userStatus(handle: string, from = 1, count?: number, auth?: ApiKey) {
+  return call<CfSubmission[]>("user.status", count ? { handle, from, count } : { handle }, auth);
 }
 
 export async function userRating(handle: string) {

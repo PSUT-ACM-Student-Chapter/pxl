@@ -1,11 +1,13 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { db, handleChecks, users } from "@/db";
+import { db, handleChecks, solves, users } from "@/db";
 import { requireUser } from "@/lib/auth";
+import * as cf from "@/lib/cf";
+import { encrypt } from "@/lib/crypto";
 import { evaluateBadges } from "@/lib/badges";
 import { importMember } from "@/lib/sync";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
@@ -62,5 +64,49 @@ export async function saveSettings(_prev: FormState, form: FormData): Promise<Fo
 export async function logoutEverywhere() {
   const user = await requireUser();
   await db.update(users).set({ sessionVersion: user.sessionVersion + 1 }).where(eq(users.id, user.id));
+  revalidatePath("/", "layout");
+}
+
+// ---------------------------------------------------------------------------
+// Optional Codeforces API key (counts private group / mashup solves)
+// ---------------------------------------------------------------------------
+
+const keySchema = z.object({
+  key: z.string().trim().regex(/^[A-Za-z0-9]{20,64}$/, "That doesn't look like a Codeforces API key."),
+  secret: z.string().trim().regex(/^[A-Za-z0-9]{20,64}$/, "That doesn't look like a Codeforces API secret."),
+});
+
+export async function connectApiKey(_prev: FormState, form: FormData): Promise<FormState> {
+  const user = await requireUser();
+  if (!user.cfHandle) return { error: "Link your handle first." };
+  const parsed = keySchema.safeParse({ key: form.get("key"), secret: form.get("secret") });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  const auth = { key: parsed.data.key, secret: parsed.data.secret };
+  try {
+    await cf.userStatus(user.cfHandle, 1, 1, auth);
+  } catch (e) {
+    const msg = e instanceof cf.CfError ? e.message : "";
+    return { error: /apiKey|apiSig|Incorrect/i.test(msg) ? "Codeforces rejected that key/secret pair. Copy both again." : "Codeforces didn't answer. Try again in a minute." };
+  }
+  await db.update(users).set({ cfApiKeyEnc: encrypt(JSON.stringify(auth)) }).where(eq(users.id, user.id));
+  // Re-import everything with the key (can take a little while for big histories).
+  after(async () => {
+    try {
+      await importMember(user.id);
+      await evaluateBadges([user.id]);
+    } catch (e) {
+      console.error("[me] key re-import failed", e);
+    }
+  });
+  revalidatePath("/me");
+  return { ok: "Connected! PXL is re-importing your history with the key. Your profile updates within a minute." };
+}
+
+export async function disconnectApiKey() {
+  const user = await requireUser();
+  await db.update(users).set({ cfApiKeyEnc: null }).where(eq(users.id, user.id));
+  // Forget what only the key could see.
+  await db.delete(solves).where(and(eq(solves.userId, user.id), eq(solves.private, true)));
+  revalidatePath("/me");
   revalidatePath("/", "layout");
 }
