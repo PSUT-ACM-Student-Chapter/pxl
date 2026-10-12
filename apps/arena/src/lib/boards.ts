@@ -25,7 +25,11 @@ export type Row = {
   kind: string;
   value: number;
   detail?: string;
+  /** Days since the member's last solve, when it's 7+ (they'd be on the ZZZ board). */
+  sleepDays?: number;
 };
+
+export const SLEEP_AFTER_DAYS = 7;
 
 // Only verified, visible members appear anywhere public.
 const visible = and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false));
@@ -203,7 +207,29 @@ export async function board(id: BoardId, filters: { league?: LeagueId; batch?: n
               : id === "zzz"
                 ? await sleeping()
                 : await ratingBoard();
-  return rows.filter((r) => matches(r, filters));
+  // The ZZZ board is all sleepers already; no need to tag each row there.
+  const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
+  return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
+}
+
+/** Members (of `ids`) whose last solve — or join date, if they never solved — is 7+ days ago. */
+async function sleepDaysByUser(ids: string[]) {
+  const out = new Map<string, number>();
+  if (!ids.length) return out;
+  const rows = await db
+    .select({ id: users.id, last: sql<string | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
+    .from(users)
+    .leftJoin(solves, eq(solves.userId, users.id))
+    .where(inArray(users.id, ids))
+    .groupBy(users.id);
+  const now = Date.now();
+  for (const r of rows) {
+    const since = r.last ? new Date(r.last) : r.joined;
+    if (!since) continue;
+    const days = Math.floor((now - since.getTime()) / 86400_000);
+    if (days >= SLEEP_AFTER_DAYS) out.set(r.id, days);
+  }
+  return out;
 }
 
 function matches(r: Row, filters: { league?: LeagueId; batch?: number }) {

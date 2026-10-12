@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BoardTable } from "@/components/BoardTable";
+import { BoardTable, SleepChip } from "@/components/BoardTable";
 import { formatValue, unitLabel } from "@/components/format";
 import { Podium } from "@/components/Podium";
 import { Pxl } from "@/components/Pxl";
@@ -17,10 +17,10 @@ const MAIN: { id: BoardId; label: string }[] = [
   { id: "rating", label: "RATING" },
   { id: "duel", label: "DUELS" },
 ];
-const EXTRA: { id: BoardId; label: string }[] = [
-  { id: "streak", label: "streaks" },
-  { id: "improved", label: "most improved" },
-  { id: "zzz", label: "zzz (slackers)" },
+const EXTRA: { id: BoardId; label: string; icon: string; hint: string; color: string }[] = [
+  { id: "streak", label: "STREAKS", icon: "▶", hint: "days in a row", color: "bg-signal text-white" },
+  { id: "improved", label: "MOST IMPROVED", icon: "⇡", hint: "rating gained this season", color: "bg-phosphor" },
+  { id: "zzz", label: "ZZZ SLACKERS", icon: "Z", hint: "no solves in 7+ days", color: "bg-grape text-white" },
 ];
 const PAGE = 25;
 
@@ -190,26 +190,53 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             )}
           </div>
         </section>
+        {rows.some((r) => r.sleepDays != null) && (
+          <p className="mt-3 flex flex-wrap items-center gap-2 font-term text-lg text-ink/70">
+            <SleepChip days={7} /> = no solves in that many days.{" "}
+            <Link href={href({ board: "zzz" })} className="text-acm-dark underline">
+              see who&apos;s asleep
+            </Link>
+          </p>
+        )}
       </div>
 
-      <p className="font-term text-lg">
-        also:{" "}
-        {EXTRA.map((b, i) => (
-          <span key={b.id}>
-            {i > 0 && " · "}
-            <Link href={href({ board: b.id })} className={b.id === id ? "font-semibold text-navy underline" : "text-acm-dark hover:underline"}>
-              » {b.label}
-            </Link>
-          </span>
-        ))}
-      </p>
+      <nav aria-label="More boards">
+        <h2 className="mb-2 font-pixel text-[10px] text-navy">MORE BOARDS</h2>
+        <ul className="grid gap-3 sm:grid-cols-3">
+          {EXTRA.map((b) => {
+            const active = b.id === id;
+            return (
+              <li key={b.id}>
+                <Link
+                  href={href({ board: b.id })}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-h-14 items-center gap-3 border-[3px] border-ink px-3 py-2 shadow-[4px_4px_0_0_var(--color-ink)] transition-transform focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber active:translate-x-1 active:translate-y-1 active:shadow-none ${
+                    active ? "bg-navy text-paper" : "bg-paper hover:bg-beige"
+                  }`}
+                >
+                  <span className={`grid h-9 w-9 shrink-0 place-items-center border-2 border-ink font-pixel text-xs ${b.color}`} aria-hidden>
+                    {b.icon}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block font-pixel text-[10px]">{b.label}</span>
+                    <span className={`block font-term text-lg leading-tight ${active ? "text-sky" : "text-ink/70"}`}>{b.hint}</span>
+                  </span>
+                  <span className="ml-auto font-term text-xl" aria-hidden>
+                    {active ? "●" : "▶"}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
 
       <details className="text-xs text-ink/60">
         <summary className="cursor-pointer">how scoring works</summary>
         <p className="mt-2">
           Points: a problem at your own rating is worth 10, doubling every 300 above it and halving every 300 below
           (1–40). Leagues: Bronze &lt; 1200 ≤ Silver &lt; 1600 ≤ Gold (current Codeforces rating). ▲▼ = change since
-          midnight. {synced}
+          midnight. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ board). {synced}
         </p>
       </details>
     </div>

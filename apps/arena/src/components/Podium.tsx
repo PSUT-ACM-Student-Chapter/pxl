@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Avatar } from "./Avatar";
+import { SleepChip } from "./BoardTable";
 import { formatValue, unitLabel } from "./format";
 import { rankColor } from "@/lib/scoring";
 import type { Row } from "@/lib/boards";
@@ -44,6 +45,7 @@ export function Podium({ rows, unit, highlight }: { rows: Row[]; unit: string; h
             >
               {r.handle}
             </Link>
+            {r.sleepDays != null && <SleepChip days={r.sleepDays} />}
             <span className="font-pixel text-[11px] text-navy">
               {formatValue(r.value, unit)}
               <span className="ml-1 font-term text-base text-ink/60">{unitLabel(unit)}</span>

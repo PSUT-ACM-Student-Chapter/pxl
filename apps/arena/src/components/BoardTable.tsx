@@ -6,6 +6,18 @@ import type { Row } from "@/lib/boards";
 
 const MEDALS = ["bg-amber", "bg-beige", "bg-beige-dark"];
 
+/** Marks a member who hasn't solved in 7+ days. Text + color, never color alone. */
+export function SleepChip({ days }: { days: number }) {
+  return (
+    <span
+      className="border border-grape bg-grape px-1 font-pixel text-[7px] text-white"
+      title={`No solves in ${days} days: on the ZZZ board`}
+    >
+      Z<span className="sr-only">zz, asleep</span> {days}D
+    </span>
+  );
+}
+
 function Move({ now, before }: { now: number; before: number | undefined }) {
   if (before === undefined) return <span className="font-pixel text-[7px] text-acm-dark" title="New on the board today">NEW</span>;
   const d = before - now;
@@ -43,7 +55,11 @@ export function BoardTable({
         const rank = startRank + i;
         const league = leagueOf(r.rating);
         return (
-          <li key={r.id} id={r.id === highlight ? "me" : undefined} className={`flex items-center gap-3 px-1 py-2 ${r.id === highlight ? "bg-sky/70" : ""}`}>
+          <li
+            key={r.id}
+            id={r.id === highlight ? "me" : undefined}
+            className={`flex items-center gap-3 px-1 py-2 ${r.id === highlight ? "bg-sky/70" : r.sleepDays ? "bg-grape/10" : ""}`}
+          >
             <span className={`grid h-8 w-8 shrink-0 place-items-center border-2 border-ink font-pixel text-[10px] ${MEDALS[rank - 1] ?? "bg-white"}`}>
               {rank}
             </span>
@@ -60,6 +76,7 @@ export function BoardTable({
                   {league.name.toUpperCase()}
                 </span>
                 {r.kind !== "student" && <span className="font-term text-base text-grape">[{r.kind}]</span>}
+                {r.sleepDays != null && <SleepChip days={r.sleepDays} />}
               </div>
               <div className="truncate text-xs text-ink/70">
                 {r.name}
