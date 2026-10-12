@@ -1,5 +1,8 @@
 # PXL Arena — PSUT ACM Codeforces Leaderboard & Duels
 
+> Part of the PSUT ACM apps, next to [PXL Reviews](https://acm-anonymous-reviews.vercel.app/) (linked from the nav
+> and footer with `rel="noreferrer"`, so Reviews never learns which Arena page someone came from).
+
 Leaderboards and 1v1 duels for **PSUT** students, built on the public Codeforces API, by the
 **PSUT ACM Student Chapter**. Sister app of [PXL Reviews](https://acm-anonymous-reviews.vercel.app/) — same
 retro look and PXL mascot, **completely separate** code, database and login (see *Privacy rules*).
@@ -8,7 +11,7 @@ retro look and PXL mascot, **completely separate** code, database and login (see
 
 | Page | What it does |
 | --- | --- |
-| `/` | Weekly top 8, live CRT feed of solves, top duelists |
+| `/` | GIT GUD teaser, weekly gitgudders, live CRT feed of solves, top duelists |
 | `/leaderboard` | Boards: **this week**, **this month**, **streaks**, **most improved** (season), **duels**, **CF rating** — filterable by **batch** |
 | `/u/<handle>` | Profile: stats, 26-week heatmap, rating graph, top tags, recent solves, your head-to-head record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
@@ -45,9 +48,11 @@ quest (no GP, combo kept). Quest problems can be turned into an unrated duel. We
 | Page | TLE command | What it does here |
 | --- | --- | --- |
 | `/leaderboard` (Weekly / Monthly / All-time GG) | `;gitgudders`, `;mgg`, `;wgg` | GIT GUD points boards; top 3 of each finished week and month are saved (`weekly_results`, scopes `gg-week` / `gg-month`) for crown badges. Points are doubled in the month's last 7 days, and a quest can only be abandoned 2 h after rolling (`;nogud`). |
-| `/practice` | `;gimme`, `;upsolve`, `;retry` | Recommendation with rating range, ± tags and division (biased towards newer problems); unsolved problems from your rated contests; attempted-never-accepted problems. Any of them can become your quest. |
+| `/gitgud` (tabs) | `;gitgud`, `;gimme`, `;upsolve`, `;retry`, `;training` | One page for everything practice: **Quest**, **Daily Gud**, **Training** (adaptive ladder: +100 on solve, −100 on skip; infinite / survival with 3 lives / time trials of 15, 30, 60 min with banked time; highscores per mode), and the practice tools — recommendation with rating range, ± tags and division (biased towards newer problems); unsolved problems from your rated contests; attempted-never-accepted problems. Any of them can become your quest. |
 | `/minidiv` | `;mashup` | A real timed mini round: host schedules it, up to 12 members join, problems (±300 of average rating + offset, unsolved by all players) are revealed at the start, live ICPC standings. |
 | `/contests` + `/api/contests.ics` | `;remind` | Upcoming rounds and Mini Divs, plus a subscribable calendar with alarms 1 h and 10 min before each. |
+| `/leaderboard?board=pace` | `;slackers` | **Below pace**: this week's solves vs the member's own last 10 weeks (z ≤ −0.5 and fewer than 2 solves). |
+| `/wrapup` | `;wrapup` | Weekly wrap-up: top gitgudders, most solves, biggest rating gains, hardest solve, Daily Gud first bloods, duels and Mini Divs, with the last 8 weeks. |
 | `/stalk` | `;stalk` | Filterable solved list for members (database) or any Codeforces handle (live). |
 | Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
 

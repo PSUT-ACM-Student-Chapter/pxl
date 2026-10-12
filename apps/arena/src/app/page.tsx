@@ -1,7 +1,5 @@
 import Link from "next/link";
 import { BoardTable } from "@/components/BoardTable";
-import { DailyGud } from "@/components/DailyGud";
-import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
 import { Ticker } from "@/components/Ticker";
 import { Window } from "@/components/Window";
@@ -102,40 +100,40 @@ export default async function Home() {
         </div>
       </section>
 
-      {user?.cfHandle && (
-        <Window title="GIT_GUD.EXE">
-          <p className="mb-3 font-term text-xl text-acm-dark">
-            &gt; roll a problem you&apos;ve never solved. solve it fast, don&apos;t reroll, keep the combo alive.
-          </p>
-          <GitGud
-            quest={
-              active && {
-                problemKey: active.problemKey,
-                problemName: active.problemName,
-                problemRating: active.problemRating,
-                tags: active.tags,
-                rolledAt: active.rolledAt.getTime(),
-                rerolls: active.rerolls,
-                comboBefore: active.comboBefore,
-                ratingAtRoll: active.ratingAtRoll,
-              }
-            }
-            combo={user.questCombo}
-            weekGp={gpWeek}
-            defaultRating={Math.min(3500, Math.max(800, Math.round(((user.cfRating || 800) + 100) / 100) * 100))}
-            serverNow={daily.serverNow}
-          />
-        </Window>
-      )}
-
-      <Window title={`DAILY_GUD #${daily.number}`}>
-        <DailyGud view={daily} signedIn={Boolean(user?.cfHandle)} serverNow={daily.serverNow} />
+      <Window title="GIT_GUD.EXE">
+        <div className="grid items-center gap-4 sm:grid-cols-[1fr_auto]">
+          <div className="space-y-1">
+            {active ? (
+              <p className="font-term text-xl">
+                &gt; active quest:{" "}
+                <span className="font-semibold">
+                  {active.problemKey.replace("-", "")} · {active.problemName}
+                </span>{" "}
+                [{active.problemRating}]
+              </p>
+            ) : (
+              <p className="font-term text-xl">&gt; no active quest. roll a problem you&apos;ve never solved and earn GP.</p>
+            )}
+            <p className="font-term text-xl text-acm-dark">
+              &gt; DAILY GUD #{daily.number}:{" "}
+              {daily.tiers.reduce((n, t) => n + t.solvers.length, 0)} solve{daily.tiers.reduce((n, t) => n + t.solvers.length, 0) === 1 ? "" : "s"} so far ·
+              this week {gpWeek.gp} GP
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link href="/gitgud" className="btn btn-danger">{active ? "▶ BACK TO MY QUEST" : "▶ GIT GUD"}</Link>
+            <Link href="/gitgud?tab=daily" className="btn btn-ghost">DAILY GUD</Link>
+          </div>
+        </div>
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="GITGUDDERS · THIS WEEK">
           <BoardTable rows={week} unit="GP" highlight={user?.id} limit={8} />
-          <Link href="/leaderboard" className="mt-4 inline-block font-term text-xl text-acm-dark hover:underline">all boards ▶</Link>
+          <p className="mt-4 flex flex-wrap gap-x-4 font-term text-xl">
+            <Link href="/leaderboard" className="text-acm-dark hover:underline">all boards ▶</Link>
+            <Link href="/wrapup" className="text-acm-dark hover:underline">last week&apos;s wrap-up ▶</Link>
+          </p>
         </Window>
         <div className="space-y-6">
           <Window title="LIVE_FEED.LOG" bodyClassName="p-0">

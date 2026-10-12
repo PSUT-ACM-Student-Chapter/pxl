@@ -5,6 +5,7 @@ import { FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from ".
 import { gitGudBoard, seasonStart } from "./boards";
 import { completeDailyFromSolves, dailyStats } from "./daily";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
+import { bestTraining } from "./training";
 import { dayKey, isDoubleWeek, longestStreak, monthStart, weekStart } from "./scoring";
 import { getKv, setKv } from "./sync";
 
@@ -215,6 +216,9 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   v["max-combo"] = Math.max(0, ...done.map((q) => q.comboBefore));
   v["gp-hoarder"] = done.reduce((n, q) => n + (q.gp ?? 0), 0);
   v["double-trouble"] = done.filter((q) => q.solvedAt && isDoubleWeek(q.solvedAt)).length;
+  const train = await bestTraining(userId);
+  v["ladder-climber"] = train.survival ?? 0;
+  v["time-lord"] = Math.max(train.timed15 ?? 0, train.timed30 ?? 0, train.timed60 ?? 0);
   const daily = await dailyStats(userId);
   v["daily-devotee"] = longestStreak(daily.days);
   v["first-blood"] = daily.firstBloods;

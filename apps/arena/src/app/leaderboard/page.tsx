@@ -8,7 +8,7 @@ import { currentUser } from "@/lib/auth";
 import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
 import { syncIfStale } from "@/lib/sync";
 
-const UNITS: Record<BoardId, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days" };
+const UNITS: Record<BoardId, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days", pace: "this week" };
 // The gitgudder boards and the classics get tabs; the fun ones are buttons underneath.
 const MAIN: { id: BoardId; label: string }[] = [
   { id: "gg-week", label: "WEEKLY GG" },
@@ -20,6 +20,7 @@ const MAIN: { id: BoardId; label: string }[] = [
 const EXTRA: { id: BoardId; label: string; icon: string; hint: string; color: string }[] = [
   { id: "streak", label: "STREAKS", icon: "▶", hint: "days in a row", color: "bg-signal text-white" },
   { id: "improved", label: "MOST IMPROVED", icon: "⇡", hint: "rating gained this season", color: "bg-phosphor" },
+  { id: "pace", label: "BELOW PACE", icon: "↓", hint: "solving less than usual", color: "bg-amber" },
   { id: "zzz", label: "ZZZ SLACKERS", icon: "Z", hint: "no solves in 7+ days", color: "bg-grape text-white" },
 ];
 const PAGE = 25;
@@ -82,7 +83,10 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HIGH SCORES</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">
+            HIGH SCORES{" "}
+            <Link href="/wrapup" className="ml-2 align-middle font-term text-lg text-acm-dark underline">last week&apos;s wrap-up ▶</Link>
+          </h1>
           <p className="font-term text-xl text-acm-dark">
             &gt; {meta.blurb}
             {reset && <span className="text-signal"> resets in {countdown(reset)}.</span>}
@@ -200,7 +204,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
       <nav aria-label="More boards">
         <h2 className="mb-2 font-pixel text-[10px] text-navy">MORE BOARDS</h2>
-        <ul className="grid gap-3 sm:grid-cols-3">
+        <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {EXTRA.map((b) => {
             const active = b.id === id;
             return (

@@ -431,3 +431,40 @@ export const minidivEvents = pgTable(
   },
   (t) => [index("minidiv_events_idx").on(t.minidivId)],
 );
+
+// ---------------------------------------------------------------------------
+// Training (TLE's ;training): an adaptive ladder. Solve → next problem +100,
+// skip → −100. Survival has 3 lives; timed modes give a clock per problem.
+// ---------------------------------------------------------------------------
+
+export const trainingModeEnum = pgEnum("training_mode", ["infinite", "survival", "timed15", "timed30", "timed60"]);
+
+export const trainings = pgTable(
+  "trainings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    mode: trainingModeEnum("mode").notNull(),
+    active: boolean("active").notNull().default(true),
+    score: integer("score").notNull().default(0),
+    // null = unlimited (infinite mode).
+    lives: integer("lives"),
+    // Seconds on the clock for the current problem (timed modes).
+    timeLeftSec: integer("time_left_sec"),
+    rating: integer("rating").notNull(),
+    peakRating: integer("peak_rating").notNull(),
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    // Every problem served in this run, so it never repeats.
+    seen: text("seen").array().notNull().default([]),
+  },
+  (t) => [
+    uniqueIndex("trainings_one_active_idx").on(t.userId).where(sql`${t.active}`),
+    index("trainings_mode_score_idx").on(t.mode, t.score),
+  ],
+);

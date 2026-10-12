@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, quests, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
-import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
+import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 
 export const BOARDS = [
   { id: "gg-week", name: "Weekly gitgudders", blurb: "GIT GUD points this week. Speed, no rerolls and combos multiply them." },
@@ -12,6 +12,7 @@ export const BOARDS = [
   { id: "improved", name: "Most improved", blurb: "Codeforces rating gained this season." },
   { id: "duel", name: "Duels", blurb: "Duel rating from 1v1 races (starts at 1200)." },
   { id: "rating", name: "CF rating", blurb: "Plain Codeforces rating. The all-time hall of fame." },
+  { id: "pace", name: "Below pace", blurb: "Solving way less than usual this week, compared to their own last 10 weeks (TLE's slacker math)." },
   { id: "zzz", name: "ZZZ", blurb: "Members who haven't solved anything in 7+ days. Wake them up: challenge them to a duel!" },
 ] as const;
 export type BoardId = (typeof BOARDS)[number]["id"];
@@ -127,6 +128,29 @@ export function sleepTier(days: number) {
   return SLEEP_TIERS.find((t) => days >= t.days)?.name ?? null;
 }
 
+/** TLE's ;slackers: this week's solves vs the member's own last 10 weeks. */
+async function belowPace(): Promise<Row[]> {
+  const now = Date.now();
+  const since = new Date(now - 11 * 7 * 86400_000);
+  const recent = await db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since));
+  const members = await db.select(base).from(users).where(visible);
+  const out: { row: Row; z: number }[] = [];
+  for (const m of members) {
+    const weeks = Array.from({ length: 11 }, () => 0);
+    for (const r of recent) {
+      if (r.userId !== m.id) continue;
+      const w = Math.floor((now - r.at.getTime()) / (7 * 86400_000));
+      if (w >= 0 && w < 11) weeks[w]++;
+    }
+    const history = weeks.slice(1);
+    if (!history.some((x) => x > 0)) continue; // no recent history: that's the ZZZ board's job
+    const pace = paceCheck(history, weeks[0]);
+    if (!pace.slacking) continue;
+    out.push({ row: { ...m, value: weeks[0], detail: `usually ${pace.mean.toFixed(1)}/week` }, z: pace.z });
+  }
+  return out.sort((a, b) => a.z - b.z).map((o) => o.row);
+}
+
 /** Days since each member's last solve (or since joining, if they never solved). 7+ only. */
 async function sleeping(): Promise<Row[]> {
   const rows = await db
@@ -222,7 +246,9 @@ export async function board(id: BoardId, filters: { batch?: number } = {}) {
               ? await duelBoard()
               : id === "zzz"
                 ? await sleeping()
-                : await ratingBoard();
+                : id === "pace"
+                  ? await belowPace()
+                  : await ratingBoard();
   // The ZZZ board is all sleepers already; no need to tag each row there.
   const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
   return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));

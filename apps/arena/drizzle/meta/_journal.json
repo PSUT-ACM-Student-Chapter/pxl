@@ -43,6 +43,13 @@
       "when": 1791836911735,
       "tag": "0005_minidiv",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1791837765388,
+      "tag": "0006_training",
+      "breakpoints": true
     }
   ]
 }

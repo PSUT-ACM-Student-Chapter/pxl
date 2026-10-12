@@ -142,3 +142,45 @@ test("double GP week = last 7 days of the month (Amman)", () => {
   const doubled = questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 7200, rerolls: 1, comboBefore: 0, doubleWeek: true });
   assert.equal(doubled.total, normal.total * 2);
 });
+
+import { type TrainingState, trainingStep } from "./scoring";
+
+test("training: solve climbs +100, skip drops −100", () => {
+  const s = { mode: "infinite" as const, score: 0, lives: null, timeLeftSec: null, rating: 1200 };
+  const a = trainingStep(s, "solved", 9999);
+  assert.deepEqual([a.outcome, a.state.score, a.state.rating, a.alive], ["solved", 1, 1300, true]);
+  const b = trainingStep(a.state, "skip", 10);
+  assert.deepEqual([b.outcome, b.state.score, b.state.rating, b.state.lives, b.alive], ["skipped", 1, 1200, null, true]);
+});
+
+test("training: survival loses a life per skip and ends at 0", () => {
+  let s: TrainingState = { mode: "survival", score: 0, lives: 3, timeLeftSec: null, rating: 800 };
+  for (let i = 0; i < 2; i++) s = trainingStep(s, "skip", 1).state;
+  assert.equal(s.rating, 800); // floors at 800
+  const last = trainingStep(s, "skip", 1);
+  assert.equal(last.state.lives, 0);
+  assert.equal(last.alive, false);
+});
+
+test("training: time trial banks time, too slow costs a life", () => {
+  const s = { mode: "timed15" as const, score: 0, lives: 3, timeLeftSec: 900, rating: 1500 };
+  const fast = trainingStep(s, "solved", 300); // 600 left + 900 base = 1500
+  assert.equal(fast.state.timeLeftSec, 1500);
+  const capped = trainingStep({ ...s, timeLeftSec: 1700 }, "solved", 100); // capped at 2×900
+  assert.equal(capped.state.timeLeftSec, 1800);
+  const slow = trainingStep(s, "solved", 1000);
+  assert.deepEqual([slow.outcome, slow.state.lives, slow.state.rating, slow.state.timeLeftSec], ["too-slow", 2, 1400, 900]);
+});
+
+import { paceCheck } from "./scoring";
+
+test("below pace: own-history z-score with a grace minimum", () => {
+  // Usually ~6 a week, 0 now: slacking.
+  assert.equal(paceCheck([5, 6, 7, 6, 5, 7, 6, 6, 5, 7], 0).slacking, true);
+  // Solved 2+ this week: always fine.
+  assert.equal(paceCheck([5, 6, 7, 6, 5, 7, 6, 6, 5, 7], 2).slacking, false);
+  // Usually ~1 a week with spread, 1 now: within normal range.
+  assert.equal(paceCheck([0, 2, 1, 0, 2, 1, 1, 0, 2, 1], 1).slacking, false);
+  // Perfectly steady at 3, now 1: below their exact mean.
+  assert.equal(paceCheck([3, 3, 3, 3], 1).slacking, true);
+});

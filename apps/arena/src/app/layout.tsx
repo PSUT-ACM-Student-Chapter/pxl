@@ -17,6 +17,9 @@ export const metadata: Metadata = {
   description: "Codeforces leaderboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
 };
 
+// The anonymous lecture-review app, same chapter, deliberately separate (see README "Privacy rules").
+const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://acm-anonymous-reviews.vercel.app/";
+
 async function incomingChallenges(userId: string) {
   const [{ n }] = await db
     .select({ n: sql<number>`count(*)::int` })
@@ -58,9 +61,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 )}
               </Link>
               <Link href="/leaderboard" className="hover:text-phosphor">boards</Link>
-              <Link href="/practice" className="hover:text-phosphor">practice</Link>
+              <Link href="/gitgud" className="text-amber hover:text-phosphor">git gud</Link>
               <Link href="/minidiv" className="hover:text-phosphor">mini div</Link>
               <Link href="/contests" className="hover:text-phosphor">contests</Link>
+              {/* Sister app. noreferrer: Reviews never learns which Arena page (or profile) you came from. */}
+              <a href={REVIEWS_URL} rel="noreferrer noopener" className="hover:text-phosphor" title="PXL Reviews: anonymous lecture reviews">
+                reviews ↗
+              </a>
               <Link href="/duels" className="relative hover:text-phosphor">
                 duels
                 {incoming > 0 && (
@@ -82,8 +89,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <div className="checker" aria-hidden />
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">{children}</main>
         <footer className="border-t-[3px] border-ink bg-ink px-4 py-4 text-center font-term text-lg text-phosphor">
-          &gt; arena knows your handle. reviews doesn&apos;t know you exist. they don&apos;t talk.
-          <span className="blink">_</span> <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
+          <p>
+            PSUT ACM apps: <span className="text-paper">ARENA</span> ·{" "}
+            <a href={REVIEWS_URL} rel="noreferrer noopener" className="underline hover:text-paper">REVIEWS ↗</a>
+          </p>
+          <p>
+            &gt; arena knows your handle. reviews doesn&apos;t know you exist. they don&apos;t talk.
+            <span className="blink">_</span> <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
+          </p>
         </footer>
       </body>
     </html>
