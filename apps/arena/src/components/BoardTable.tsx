@@ -20,7 +20,7 @@ export function BoardTable({ rows, unit, highlight, limit }: { rows: Row[]; unit
             <span className={`grid h-8 w-8 shrink-0 place-items-center border-2 border-ink font-pixel text-[10px] ${MEDALS[i] ?? "bg-white"}`}>
               {i + 1}
             </span>
-            <Avatar src={r.avatar} size={32} />
+            <Avatar seed={r.handle} size={32} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <Handle handle={r.handle} rating={r.rating} />

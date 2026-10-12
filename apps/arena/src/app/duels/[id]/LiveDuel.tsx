@@ -151,6 +151,7 @@ export function LiveDuel({
               </form>
             </>
           )}
+          {me === "a" && <InviteButton opponent={b.handle ?? "your opponent"} />}
           {me === "a" && (
             <form action={actions.cancel}>
               {hidden("id", view.id)}
@@ -227,7 +228,7 @@ function PlayerCard({ side, label, won, you }: { side: DuelView["sides"]["a"]; l
         <span className="dots" aria-hidden><i /><i /></span>
       </div>
       <div className="flex items-center gap-3 p-4">
-        <Avatar src={side.avatar} size={48} />
+        <Avatar seed={side.handle ?? side.id} size={48} />
         <div className="min-w-0 flex-1">
           <Link href={`/u/${side.handle}`} className="font-pixel text-xs hover:underline">{side.handle}</Link>
           <div className="text-xs text-ink/70">
@@ -253,5 +254,30 @@ function PlayerCard({ side, label, won, you }: { side: DuelView["sides"]["a"]; l
         </div>
       </div>
     </div>
+  );
+}
+
+/** Lets the challenger send the duel link (WhatsApp etc.), since the site has no notifications. */
+function InviteButton({ opponent }: { opponent: string }) {
+  const [copied, setCopied] = useState(false);
+  const share = async () => {
+    const url = location.href.split("?")[0];
+    const text = `⚔ ${opponent}, I challenged you to a duel on PXL Arena! Accept here (expires in 15 min):`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "PXL Arena duel", text, url });
+        return;
+      } catch {
+        // cancelled or unsupported: fall back to copying
+      }
+    }
+    await navigator.clipboard.writeText(`${text} ${url}`);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
+  };
+  return (
+    <button type="button" onClick={share} className="btn">
+      {copied ? "✓ LINK COPIED" : "✉ SEND INVITE LINK"}
+    </button>
   );
 }

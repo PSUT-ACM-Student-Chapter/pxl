@@ -54,7 +54,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
   return (
     <div className="space-y-6">
       <section className="flex flex-wrap items-center gap-4">
-        <Avatar src={member.cfAvatar} size={88} alt={`${member.cfHandle}'s Codeforces avatar`} />
+        <Avatar seed={member.cfHandle!} size={88} label={`${member.cfHandle}'s avatar`} />
         <div className="min-w-0 flex-1">
           <h1 className="font-pixel text-base leading-relaxed sm:text-lg">
             <Handle handle={member.cfHandle!} rating={member.cfRating} />
