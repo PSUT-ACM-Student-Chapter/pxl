@@ -1,85 +1,217 @@
 import Link from "next/link";
 import { BoardTable } from "@/components/BoardTable";
+import { formatValue, unitLabel } from "@/components/format";
+import { Podium } from "@/components/Podium";
 import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { ScopeSelect } from "@/components/ScopeSelect";
 import { currentUser } from "@/lib/auth";
-import { batches, board, BOARDS, type BoardId, lastSyncedLabel } from "@/lib/boards";
+import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
 import { LEAGUES, type LeagueId } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
 
 const UNITS: Record<BoardId, string> = { week: "pts", month: "pts", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days" };
+// The four main boards get tabs; the fun ones are links underneath.
+const MAIN: { id: BoardId; label: string }[] = [
+  { id: "week", label: "WEEKLY" },
+  { id: "month", label: "MONTHLY" },
+  { id: "rating", label: "RATING" },
+  { id: "duel", label: "DUELS" },
+];
+const EXTRA: { id: BoardId; label: string }[] = [
+  { id: "streak", label: "streaks" },
+  { id: "improved", label: "most improved" },
+  { id: "zzz", label: "zzz (slackers)" },
+];
+const PAGE = 25;
+
+function countdown(to: Date) {
+  const s = Math.max(0, Math.floor((to.getTime() - Date.now()) / 1000));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return d ? `${d}d ${h}h` : `${h}h ${m}m`;
+}
+
+function parseScope(scope: unknown): { league?: LeagueId; batch?: number; value: string } {
+  if (typeof scope !== "string") return { value: "all" };
+  const [kind, v] = scope.split(":");
+  if (kind === "league" && LEAGUES.some((l) => l.id === v)) return { league: v as LeagueId, value: scope };
+  if (kind === "batch" && Number(v)) return { batch: Number(v), value: scope };
+  return { value: "all" };
+}
 
 export default async function LeaderboardPage({ searchParams }: PageProps<"/leaderboard">) {
   await syncIfStale();
   const sp = await searchParams;
   const id = (BOARDS.find((b) => b.id === sp.board)?.id ?? "week") as BoardId;
-  const league = LEAGUES.find((l) => l.id === sp.league)?.id as LeagueId | undefined;
-  const batch = Number(sp.batch) || undefined;
-  const [user, rows, years, synced] = await Promise.all([
+  const scope = parseScope(sp.scope);
+  const filters = { league: scope.league, batch: scope.batch };
+  const showAll = sp.all === "1";
+  const [user, rows, years, synced, moves] = await Promise.all([
     currentUser(),
-    board(id, { league, batch }),
+    board(id, filters),
     batches(),
     lastSyncedLabel(),
+    ranksAtStartOfToday(id, filters),
   ]);
   const meta = BOARDS.find((b) => b.id === id)!;
+  const unit = UNITS[id];
+  const reset = resetsAt(id);
+  const usePodium = id !== "zzz" && rows.length > 0;
 
-  const href = (patch: Record<string, string | number | undefined>) => {
+  const href = (patch: Record<string, string | undefined>) => {
     const q = new URLSearchParams();
-    const next = { board: id, league, batch, ...patch };
-    for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, String(v));
+    const next = { board: id, scope: scope.value === "all" ? undefined : scope.value, ...patch };
+    for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, v);
     return `/leaderboard?${q}`;
   };
-  const chip = (active: boolean) =>
-    `border-2 border-ink px-2 py-1 font-pixel text-[9px] ${active ? "bg-navy text-paper" : "bg-paper hover:bg-beige"}`;
+
+  // The viewer's own standing and the gap to the person right above.
+  const myIndex = user ? rows.findIndex((r) => r.id === user.id) : -1;
+  const me = myIndex >= 0 ? rows[myIndex] : null;
+  const above = myIndex > 0 ? rows[myIndex - 1] : null;
+  const tableStart = usePodium ? 3 : 0;
+  const tableRows = rows.slice(tableStart, showAll ? undefined : PAGE);
+  const meHiddenBelow = me && !showAll && myIndex >= PAGE;
+
+  const scopeOptions = [
+    { value: "all", label: "All PSUT" },
+    ...LEAGUES.map((l) => ({ value: `league:${l.id}`, label: `${l.name} league`, group: "League" })),
+    ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" })),
+  ];
 
   return (
-    <div className="space-y-6">
-      <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HIGH SCORES</h1>
-
-      <nav className="flex flex-wrap gap-2" aria-label="Boards">
-        {BOARDS.map((b) => (
-          <Link key={b.id} href={href({ board: b.id })} className={chip(b.id === id)} aria-current={b.id === id ? "page" : undefined}>
-            {b.name.toUpperCase()}
-          </Link>
-        ))}
-      </nav>
-
-      <div className="flex flex-wrap items-center gap-2 font-term text-lg">
-        <span>league:</span>
-        <Link href={href({ league: undefined })} className={chip(!league)}>ALL</Link>
-        {LEAGUES.map((l) => (
-          <Link key={l.id} href={href({ league: l.id })} className={chip(league === l.id)}>
-            {l.name.toUpperCase()}
-          </Link>
-        ))}
-        {years.length > 0 && (
-          <>
-            <span className="ml-3">batch:</span>
-            <Link href={href({ batch: undefined })} className={chip(!batch)}>ALL</Link>
-            {years.map((y) => (
-              <Link key={y} href={href({ batch: y })} className={chip(batch === y)}>{y}</Link>
-            ))}
-          </>
-        )}
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HIGH SCORES</h1>
+          <p className="font-term text-xl text-acm-dark">
+            &gt; {meta.blurb}
+            {reset && <span className="text-signal"> resets in {countdown(reset)}.</span>}
+          </p>
+        </div>
+        <ScopeSelect value={scope.value} options={scopeOptions} />
       </div>
 
-      <Window title={`${meta.name.toUpperCase().replace(/ /g, "_")}.SCORES`}>
-        {id === "zzz" ? (
-          <div className="mb-4 flex items-end gap-3">
-            <Pxl mood="sleep" size={56} />
-            <span className="zzz font-pixel text-xs text-acm-dark">z z Z</span>
-            <p className="font-term text-xl text-acm-dark">&gt; {meta.blurb}</p>
-          </div>
-        ) : (
-          <p className="mb-4 font-term text-xl text-acm-dark">&gt; {meta.blurb}</p>
-        )}
-        <BoardTable rows={rows} unit={UNITS[id]} highlight={user?.id} />
-      </Window>
+      <div>
+        {/* Window tabs */}
+        <nav className="flex flex-wrap gap-1" aria-label="Boards">
+          {MAIN.map((b) => {
+            const active = b.id === id;
+            return (
+              <Link
+                key={b.id}
+                href={href({ board: b.id })}
+                aria-current={active ? "page" : undefined}
+                className={`relative -mb-[3px] border-[3px] border-ink px-3 py-2 font-pixel text-[9px] sm:text-[10px] ${
+                  active ? "z-10 border-b-paper bg-paper text-navy" : "bg-navy text-paper hover:bg-acm-dark"
+                }`}
+              >
+                {b.label}
+              </Link>
+            );
+          })}
+        </nav>
 
-      <p className="text-xs text-ink/60">
-        Leagues: Bronze &lt; 1200 ≤ Silver &lt; 1600 ≤ Gold (current Codeforces rating). Points: a problem at your
-        own rating is worth 10, doubling every 300 above it and halving every 300 below (1–40). {synced}
+        <section className="window">
+          <div className="p-4 sm:p-6">
+            {id === "zzz" && (
+              <div className="mb-4 flex items-end gap-3">
+                <Pxl mood="sleep" size={56} />
+                <span className="zzz font-pixel text-xs text-acm-dark">z z Z</span>
+              </div>
+            )}
+
+            {usePodium && (
+              <div className="mx-auto mb-6 max-w-xl">
+                <Podium rows={rows} unit={unit} highlight={user?.id} />
+              </div>
+            )}
+
+            {rows.length === 0 ? (
+              <p className="font-term text-xl text-ink/70">&gt; nobody here yet. be the first!<span className="blink">_</span></p>
+            ) : (
+              tableRows.length > 0 && (
+                <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
+              )
+            )}
+
+            {!showAll && rows.length > PAGE && (
+              <Link href={href({ all: "1" })} className="mt-4 inline-block font-term text-xl text-acm-dark hover:underline">
+                show all {rows.length} ▼
+              </Link>
+            )}
+          </div>
+
+          {/* Your standing, pinned to the bottom of the window */}
+          <div className="sticky bottom-0 border-t-[3px] border-ink bg-navy px-4 py-3 font-term text-xl text-paper">
+            {!user ? (
+              <>
+                &gt; <Link href="/login" className="text-phosphor underline">sign in</Link> to see where you stand
+              </>
+            ) : !user.cfHandle ? (
+              <>
+                &gt; <Link href="/me" className="text-phosphor underline">link your handle</Link> to get on the board
+              </>
+            ) : me ? (
+              <span className="flex flex-wrap items-baseline gap-x-3">
+                <span className="font-pixel text-xs text-amber">YOU #{myIndex + 1}</span>
+                <span>
+                  {formatValue(me.value, unit)} {unitLabel(unit)}
+                </span>
+                <span className="text-sky">
+                  {id === "zzz"
+                    ? "PXL is worried. solve one problem to escape!"
+                    : !above
+                      ? "you're on top. defend it!"
+                      : above.value === me.value
+                        ? `tied with ${above.handle}`
+                        : `${formatValue(above.value - me.value, unit === "delta" ? "" : unit)} ${unitLabel(unit)} behind ${above.handle}`}
+                </span>
+                {meHiddenBelow && (
+                  <Link href={`${href({ all: "1" })}#me`} className="ml-auto text-phosphor underline">
+                    find me ▼
+                  </Link>
+                )}
+              </span>
+            ) : id === "zzz" ? (
+              <>&gt; you&apos;re wide awake. nice.</>
+            ) : (
+              <>
+                &gt;{" "}
+                {id === "week" || id === "month"
+                  ? "not on this board yet: solve one problem to enter."
+                  : id === "duel"
+                    ? "no duels yet. challenge someone!"
+                    : id === "rating"
+                      ? "play a rated Codeforces contest to appear here."
+                      : "not on this board yet."}
+              </>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <p className="font-term text-lg">
+        also:{" "}
+        {EXTRA.map((b, i) => (
+          <span key={b.id}>
+            {i > 0 && " · "}
+            <Link href={href({ board: b.id })} className={b.id === id ? "font-semibold text-navy underline" : "text-acm-dark hover:underline"}>
+              » {b.label}
+            </Link>
+          </span>
+        ))}
       </p>
+
+      <details className="text-xs text-ink/60">
+        <summary className="cursor-pointer">how scoring works</summary>
+        <p className="mt-2">
+          Points: a problem at your own rating is worth 10, doubling every 300 above it and halving every 300 below
+          (1–40). Leagues: Bronze &lt; 1200 ≤ Silver &lt; 1600 ≤ Gold (current Codeforces rating). ▲▼ = change since
+          midnight. {synced}
+        </p>
+      </details>
     </div>
   );
 }

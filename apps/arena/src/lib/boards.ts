@@ -1,8 +1,8 @@
 import "server-only";
-import { and, asc, desc, eq, gte, isNotNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, lt, notInArray, sql } from "drizzle-orm";
 import { db, kv, problems, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
-import { currentStreak, dayKey, LEAGUES, type LeagueId, leagueOf, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
+import { ammanMidnight, currentStreak, dayKey, LEAGUES, type LeagueId, leagueOf, longestStreak, monthStart, TIME_ZONE, weekStart } from "./scoring";
 
 export const BOARDS = [
   { id: "week", name: "This week", blurb: "Points for problems solved since Sunday. Harder for you = more points." },
@@ -53,12 +53,12 @@ export async function seasonStart() {
   return new Date(`${y}-02-01T00:00:00+03:00`);
 }
 
-async function pointsSince(start: Date): Promise<Row[]> {
+async function pointsSince(start: Date, before?: Date): Promise<Row[]> {
   const rows = await db
     .select({ ...base, value: sql<number>`sum(${solves.points})::int`, solved: sql<number>`count(*)::int` })
     .from(solves)
     .innerJoin(users, eq(users.id, solves.userId))
-    .where(and(visible, gte(solves.solvedAt, start)))
+    .where(and(visible, gte(solves.solvedAt, start), before ? lt(solves.solvedAt, before) : undefined))
     .groupBy(users.id)
     .orderBy(desc(sql`sum(${solves.points})`), asc(sql`max(${solves.solvedAt})`));
   return rows.map(({ solved, ...r }) => ({ ...r, detail: `${solved} solved` }));
@@ -203,9 +203,35 @@ export async function board(id: BoardId, filters: { league?: LeagueId; batch?: n
               : id === "zzz"
                 ? await sleeping()
                 : await ratingBoard();
-  return rows.filter(
-    (r) => (!filters.league || leagueOf(r.rating).id === filters.league) && (!filters.batch || r.batch === filters.batch),
-  );
+  return rows.filter((r) => matches(r, filters));
+}
+
+function matches(r: Row, filters: { league?: LeagueId; batch?: number }) {
+  return (!filters.league || leagueOf(r.rating).id === filters.league) && (!filters.batch || r.batch === filters.batch);
+}
+
+/**
+ * Ranks on the points boards as they stood at the start of today (Amman), so the
+ * board can show ▲/▼ movement. Null when today is the first day of the period.
+ */
+export async function ranksAtStartOfToday(id: BoardId, filters: { league?: LeagueId; batch?: number } = {}) {
+  if (id !== "week" && id !== "month") return null;
+  const start = id === "week" ? weekStart() : monthStart();
+  const today = ammanMidnight(dayKey(new Date()));
+  if (today.getTime() <= start.getTime()) return null;
+  const rows = (await pointsSince(start, today)).filter((r) => matches(r, filters));
+  return new Map(rows.map((r, i) => [r.id, i + 1]));
+}
+
+/** When the weekly/monthly board starts over. */
+export function resetsAt(id: BoardId) {
+  if (id === "week") return new Date(weekStart().getTime() + 7 * 86400_000);
+  if (id === "month") {
+    const [y, m] = dayKey(new Date()).split("-").map(Number);
+    const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+    return ammanMidnight(next);
+  }
+  return null;
 }
 
 export async function batches() {

@@ -91,7 +91,7 @@ export default async function Home() {
         </div>
       </section>
 
-      <div className="grid gap-6 md:grid-cols-2">
+      <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="HIGH_SCORES · THIS WEEK">
           <BoardTable rows={week} unit="pts" highlight={user?.id} limit={8} />
           <Link href="/leaderboard" className="mt-4 inline-block font-term text-xl text-acm-dark hover:underline">all boards ▶</Link>
