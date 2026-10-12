@@ -1,7 +1,7 @@
 import "server-only";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { contests, db, kv, problems, ratingChanges, solves, users } from "@/db";
+import { contests, db, kv, liveEvents, problems, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { solvePoints } from "./scoring";
 
@@ -14,6 +14,7 @@ import { solvePoints } from "./scoring";
 
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
 const LOCK_MS = 4 * 60 * 1000;
+const LIVE_KEEP_DAYS = 60;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
 
@@ -241,6 +242,10 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
     const [{ n: knownContests }] = await db.select({ n: sql<number>`count(*)::int` }).from(contests);
     if (daily || !(await getKv("sync:problems")) || !knownContests) {
       report.problems = await syncProblems();
+    }
+    if (daily) {
+      // The /live feed only needs recent rounds; older submissions are dropped.
+      await db.delete(liveEvents).where(lt(liveEvents.at, new Date(Date.now() - LIVE_KEEP_DAYS * 86400_000)));
     }
 
     const members = (await db.select().from(users).where(isNotNull(users.cfHandle))) as Member[];
