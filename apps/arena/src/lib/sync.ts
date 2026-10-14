@@ -16,6 +16,8 @@ import { solvePoints } from "./scoring";
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
 const LOCK_MS = 4 * 60 * 1000;
 const LIVE_KEEP_DAYS = 60;
+// Refresh members at least this often, even if Codeforces says they were offline.
+const STALE_AFTER_MS = 6 * 3600_000;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
 
@@ -105,6 +107,36 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
   return added;
 }
 
+const LIVE_COUNTED = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
+
+/**
+ * Store official-round submissions (as a contestant) for /live. Used by the live
+ * poller, the post-round sweep and the regular sync, so a submission missed by
+ * one is still picked up by another. `contestIds` limits it to those rounds.
+ */
+export async function recordLiveEvents(userId: string, subs: cf.CfSubmission[], contestIds?: Set<number>) {
+  const since = Date.now() - LIVE_KEEP_DAYS * 86400_000;
+  for (const s of subs) {
+    if (!s.contestId || s.contestId >= 100000 || !LIVE_COUNTED.has(s.author.participantType)) continue;
+    if (contestIds ? !contestIds.has(s.contestId) : s.creationTimeSeconds * 1000 < since) continue;
+    const verdict = s.verdict ?? "TESTING";
+    await db
+      .insert(liveEvents)
+      .values({
+        submissionId: s.id,
+        contestId: s.contestId,
+        userId,
+        problemIndex: s.problem.index,
+        problemName: s.problem.name.slice(0, 200),
+        verdict,
+        passedTests: s.passedTestCount,
+        relativeSec: Math.max(0, s.relativeTimeSeconds),
+        at: new Date(s.creationTimeSeconds * 1000),
+      })
+      .onConflictDoUpdate({ target: liveEvents.submissionId, set: { verdict, passedTests: s.passedTestCount } });
+  }
+}
+
 async function syncRatingHistory(member: Member) {
   const changes = await cf.userRating(member.cfHandle);
   if (!changes.length) return;
@@ -135,6 +167,7 @@ async function syncNewSubmissions(member: Member) {
     if (newer.length < page.length || page.length < PAGE) break;
   }
   await recordSolves(member, fresh, Boolean(auth));
+  await recordLiveEvents(member.id, fresh);
   // Submissions still being judged are revisited next time.
   const judged = fresh.filter((s) => s.verdict && s.verdict !== "TESTING");
   const newest = Math.max(last, ...judged.map((s) => s.id));
@@ -285,7 +318,12 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
       if (!member) continue;
       const lastOnline = info.lastOnlineTimeSeconds * 1000;
       const ratingChanged = (info.rating ?? null) !== (storedRating.get(member.id) ?? null);
-      const active = !member.cfSyncedAt || lastOnline > member.cfSyncedAt.getTime() - 60_000;
+      // Codeforces' last-online time can lag by hours (members who stay logged in),
+      // so anyone not synced for STALE_AFTER_MS is refreshed regardless.
+      const active =
+        !member.cfSyncedAt ||
+        lastOnline > member.cfSyncedAt.getTime() - 60_000 ||
+        Date.now() - member.cfSyncedAt.getTime() > STALE_AFTER_MS;
       await applyInfo(member, info);
       if (active || ratingChanged) due.push({ member: { ...member, cfHandle: info.handle }, ratingChanged });
     }

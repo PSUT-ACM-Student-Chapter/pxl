@@ -1,10 +1,10 @@
 import { pollAbandoned } from "@/lib/duels";
-import { contestsState } from "@/lib/live";
+import { contestsState, sweepFinishedRounds } from "@/lib/live";
 import { pollStaleMinidivs } from "@/lib/minidiv";
 import { safeEqual } from "@/lib/crypto";
 import { syncAll } from "@/lib/sync";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 // Called by Vercel Cron once a day (with ?daily=1) and by the free GitHub
 // Actions schedule every 30 minutes. Both send `Authorization: Bearer $CRON_SECRET`.
@@ -20,5 +20,7 @@ export async function GET(request: Request) {
   await pollStaleMinidivs().catch((e) => console.error("[cron] minidiv poll failed", e));
   // Keeps the LIVE badge current even when nobody opens /live.
   await contestsState().catch((e) => console.error("[cron] contest list failed", e));
+  // Fill in anyone /live missed during the last round.
+  await sweepFinishedRounds().catch((e) => console.error("[cron] live sweep failed", e));
   return Response.json(report);
 }
