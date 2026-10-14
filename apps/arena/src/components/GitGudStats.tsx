@@ -1,10 +1,11 @@
 import { Columns } from "./Columns";
-import { dayKey, weekStart } from "@/lib/scoring";
+import { GitGudProgress } from "./GitGudProgress";
+import { dayKey, gitgudTrend, weekStart } from "@/lib/scoring";
 
 // TLE's ;gitgudplot on the profile: GP per week, quests by problem rating, and
 // time to solve per rating (each quest a dot, the average a diamond).
 
-type Q = { problemKey: string; problemName: string; problemRating: number; gp: number | null; rolledAt: Date; solvedAt: Date | null };
+type Q = { problemKey: string; problemName: string; problemRating: number; ratingAtRoll: number | null; gp: number | null; rolledAt: Date; solvedAt: Date | null };
 
 const H = 150;
 const MAX_H = 48; // hours; slower solves sit on the right edge
@@ -17,6 +18,12 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
   if (!quests.length) {
     return <p className="font-term text-xl text-ink/70">&gt; no GIT GUD quests finished yet. roll one on the home page!</p>;
   }
+
+  // 0. Improving or not: rating of each quest over time + verdict.
+  const progress = quests
+    .filter((q) => q.solvedAt)
+    .map((q) => ({ key: q.problemKey, name: q.problemName, solvedAt: q.solvedAt!.getTime(), problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll, hours: hours(q), gp: q.gp ?? 0 }));
+  const trend = gitgudTrend(progress);
 
   // 1. GP per week, last 12 weeks.
   const thisWeek = weekStart().getTime();
@@ -48,6 +55,11 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
 
   return (
     <div className="space-y-6">
+      <section>
+        <h3 className="mb-2 font-pixel text-[9px] text-navy">ARE YOU GETTING BETTER?</h3>
+        <GitGudProgress quests={progress} trend={trend} />
+      </section>
+
       <div className="grid gap-6 md:grid-cols-2">
         <section>
           <h3 className="mb-2 font-pixel text-[9px] text-navy">GP PER WEEK (LAST 12)</h3>

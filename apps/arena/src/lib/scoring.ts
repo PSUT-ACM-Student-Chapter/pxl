@@ -305,3 +305,58 @@ export function paceCheck(history: number[], current: number, threshold = -0.5, 
   const z = (current - mean) / sd;
   return { slacking: z <= threshold, mean, sd, z };
 }
+
+// ---------------------------------------------------------------------------
+// GIT GUD trend: is a member improving? Compares their last N solved quests
+// with the N before (N = up to 10, at least 3), on two things that only move
+// when you get better: how hard the problems are, and how fast they fall.
+// ---------------------------------------------------------------------------
+
+export type TrendQuest = { solvedAt: number; problemRating: number; hours: number };
+export type TrendVerdict = "improving" | "faster" | "steady" | "slower" | "easing" | "quiet" | "new";
+export type TrendWindow = { n: number; avgRating: number; medianHours: number; perWeek: number };
+export type GitGudTrend = { verdict: TrendVerdict; recent: TrendWindow | null; before: TrendWindow | null };
+
+function median(xs: number[]) {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function trendWindow(qs: TrendQuest[], until: number): TrendWindow {
+  const weeks = Math.max(1, (until - qs[0].solvedAt) / (7 * 86400_000));
+  return {
+    n: qs.length,
+    avgRating: Math.round(qs.reduce((s, q) => s + q.problemRating, 0) / qs.length),
+    medianHours: median(qs.map((q) => q.hours)),
+    perWeek: qs.length / weeks,
+  };
+}
+
+/** Rolling mean of problem rating over the last `size` quests (oldest first in, same order out). */
+export function rollingRating(sorted: TrendQuest[], size = 5) {
+  return sorted.map((_, i) => {
+    const w = sorted.slice(Math.max(0, i - size + 1), i + 1);
+    return Math.round(w.reduce((s, q) => s + q.problemRating, 0) / w.length);
+  });
+}
+
+export function gitgudTrend(quests: TrendQuest[], now = Date.now()): GitGudTrend {
+  const sorted = [...quests].sort((a, b) => a.solvedAt - b.solvedAt);
+  const n = Math.min(10, Math.floor(sorted.length / 2));
+  if (n < 3) return { verdict: "new", recent: null, before: null };
+  const prev = sorted.slice(-2 * n, -n);
+  const last = sorted.slice(-n);
+  const before = trendWindow(prev, last[0].solvedAt);
+  const recent = trendWindow(last, now);
+  const dRating = recent.avgRating - before.avgRating;
+  const tRatio = before.medianHours > 0 ? recent.medianHours / before.medianHours : 1;
+  let verdict: TrendVerdict;
+  if (now - last[n - 1].solvedAt > 21 * 86400_000) verdict = "quiet";
+  else if (dRating >= 50 && tRatio <= 2) verdict = "improving";
+  else if (dRating <= -100) verdict = "easing";
+  else if (tRatio <= 0.75 && dRating > -50) verdict = "faster";
+  else if (tRatio >= 1.5 && dRating < 50) verdict = "slower";
+  else verdict = "steady";
+  return { verdict, recent, before };
+}

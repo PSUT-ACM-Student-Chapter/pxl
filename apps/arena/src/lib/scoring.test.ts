@@ -184,3 +184,20 @@ test("below pace: own-history z-score with a grace minimum", () => {
   // Perfectly steady at 3, now 1: below their exact mean.
   assert.equal(paceCheck([3, 3, 3, 3], 1).slacking, true);
 });
+
+import { gitgudTrend, rollingRating } from "./scoring";
+
+test("git gud trend: harder problems, faster solves, or neither", () => {
+  const day = 86400_000;
+  const now = 100 * day;
+  const make = (ratings: number[], hours: number[]) =>
+    ratings.map((r, i) => ({ solvedAt: now - (ratings.length - i) * day, problemRating: r, hours: hours[i] ?? 2 }));
+  assert.equal(gitgudTrend(make([1200, 1200, 1200, 1200, 1200], []), now).verdict, "new");
+  assert.equal(gitgudTrend(make([1200, 1200, 1200, 1400, 1400, 1400], []), now).verdict, "improving");
+  assert.equal(gitgudTrend(make([1200, 1200, 1200, 1200, 1200, 1200], [4, 4, 4, 1, 1, 1]), now).verdict, "faster");
+  assert.equal(gitgudTrend(make([1200, 1200, 1200, 1200, 1200, 1200], [1, 1, 1, 4, 4, 4]), now).verdict, "slower");
+  assert.equal(gitgudTrend(make([1500, 1500, 1500, 1300, 1300, 1300], []), now).verdict, "easing");
+  assert.equal(gitgudTrend(make([1200, 1300, 1200, 1250, 1200, 1250], []), now).verdict, "steady");
+  assert.equal(gitgudTrend(make([1200, 1200, 1200, 1400, 1400, 1400], []), now + 30 * day).verdict, "quiet");
+  assert.deepEqual(rollingRating(make([1000, 1200, 1400], []), 2), [1000, 1100, 1300]);
+});
