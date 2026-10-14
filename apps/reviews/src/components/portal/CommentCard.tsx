@@ -1,4 +1,4 @@
-import { moderateComment } from "@/app/admin/actions";
+import { deleteReview, moderateComment } from "@/app/admin/actions";
 import { reportComment } from "@/app/lecture-actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -56,6 +56,18 @@ export function CommentCard({ c, portal, showLecture }: { c: CommentView; portal
           )}
           {portal === "admin" && c.status === "visible" && <Decide id={c.id} status="hidden" label="HIDE" />}
           {portal === "admin" && c.status === "hidden" && <Decide id={c.id} status="visible" label="UNHIDE" />}
+          {portal === "admin" && (
+            <form action={deleteReview}>
+              <input type="hidden" name="id" value={c.id} />
+              <ConfirmSubmit
+                className={`${small} !bg-signal !text-white`}
+                label="🗑 DELETE"
+                title="DELETE.EXE"
+                message="Delete this whole review? Its comment AND its star ratings are removed for good, and the lecture's averages update. This can't be undone. (To just keep the comment from the trainer, use HIDE instead.)"
+                confirmLabel="DELETE REVIEW"
+              />
+            </form>
+          )}
           {portal === "trainer" && (
             <form action={reportComment}>
               <input type="hidden" name="id" value={c.id} />

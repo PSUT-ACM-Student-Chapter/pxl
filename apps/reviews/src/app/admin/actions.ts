@@ -269,3 +269,23 @@ export async function moderateComment(formData: FormData) {
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
 }
+
+/**
+ * Remove a review completely (ratings and comment), e.g. spam or a troll.
+ * Admin only. Neither the text nor the ratings are copied into the log.
+ */
+export async function deleteReview(formData: FormData) {
+  const me = await requireAdmin();
+  const id = z.uuid().parse(formData.get("id"));
+  const [before] = await db
+    .select({ lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
+    .from(reviews)
+    .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
+    .where(eq(reviews.id, id));
+  if (!before) return;
+  await db.delete(reviews).where(eq(reviews.id, id));
+  await audit(asActor("admin", me), "review.delete", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
+  revalidatePath(`/admin/lectures/${before.lectureId}`);
+  revalidatePath(`/trainer/lectures/${before.lectureId}`);
+  revalidatePath("/admin", "layout");
+}

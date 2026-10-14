@@ -43,13 +43,14 @@ export function describe(e: AuditEntry): string {
     case "comment.hide": return `hid a comment on ${t}`;
     case "comment.unhide": return `un-hid a comment on ${t}`;
     case "comment.report": return `reported a comment on ${t}`;
+    case "review.delete": return `deleted a review on ${t}`;
     case "export.csv": return `downloaded reviews as CSV (${e.targetLabel ?? "all"})`;
     default: return `${e.action} ${t}`;
   }
 }
 
 /** Actions where something important changed — highlighted in the log. */
-export const IMPORTANT = new Set(["lecture.delete", "trainer.delete", "trainer.revoke", "admin.remove", "lecture.attendance", "comment.keep_hidden", "comment.hide"]);
+export const IMPORTANT = new Set(["lecture.delete", "trainer.delete", "trainer.revoke", "admin.remove", "lecture.attendance", "comment.keep_hidden", "comment.hide", "review.delete"]);
 
 export async function activity(opts: { trainerId?: string; actorId?: string; category?: Category; page?: number; pageSize?: number }) {
   const pageSize = opts.pageSize ?? 50;
