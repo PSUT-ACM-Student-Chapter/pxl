@@ -85,8 +85,12 @@ export async function finishGoogleLogin(base: string, params: URLSearchParams) {
     aud?: string;
     email?: string;
     email_verified?: boolean;
+    hd?: string;
     name?: string;
   };
   if (claims.aud !== process.env.GOOGLE_CLIENT_ID || !claims.email || claims.email_verified !== true) return null;
+  // A student address only counts when Google says the account belongs to PSUT's
+  // Workspace (`hd`), not a personal Google account that merely uses that address.
+  if (claims.email.toLowerCase().endsWith(`@${STUDENT_DOMAIN}`) && claims.hd !== STUDENT_DOMAIN) return null;
   return { email: claims.email, name: claims.name ?? "" };
 }

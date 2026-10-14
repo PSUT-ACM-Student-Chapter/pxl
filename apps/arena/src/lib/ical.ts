@@ -7,7 +7,7 @@ function stamp(d: Date) {
 }
 
 function escape(text: string) {
-  return text.replace(/\\/g, "\\\\").replace(/;/g, "\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+  return text.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n?|\n/g, "\\n");
 }
 
 /** Lines longer than 75 octets must be folded (RFC 5545 §3.1). */
