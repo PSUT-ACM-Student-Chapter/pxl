@@ -86,7 +86,7 @@ export default async function Home() {
             <div className="window w-[300px] sm:w-[360px]">
               <header className="window-bar">
                 <span aria-hidden>▣</span>
-                <span>PLAYER_1.EXE</span>
+                <span>PXL.EXE</span>
                 <span className="dots" aria-hidden>
                   <i />
                   <i />
