@@ -5,6 +5,7 @@ import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, LEVEL_LABELS } from "@/lib/criteria";
 import { NewLectureForm } from "./NewLectureForm";
+import { type ProgressPoint, ProgressChart } from "./ProgressChart";
 import { fmt, lectureStats, overAttendance, responseRate } from "@/lib/stats";
 
 /** A trainer's stats, lecture history and "new lecture" form — shown to admins and to the trainer. */
@@ -27,6 +28,17 @@ export async function TrainerDashboard({
     return n ? rows.reduce((s, r) => s + (r.averages[key] ?? 0) * r.reviews, 0) / n : null;
   };
   const today = new Date().toISOString().slice(0, 10);
+  const progress: ProgressPoint[] = rows
+    .filter((r) => r.reviews > 0)
+    .reverse()
+    .map((r) => ({
+      id: r.id,
+      title: r.title,
+      date: r.heldOn.toISOString().slice(0, 10),
+      level: LEVEL_LABELS[r.level],
+      reviews: r.reviews,
+      averages: r.averages,
+    }));
 
   return (
     <div className="space-y-6">
@@ -56,6 +68,12 @@ export async function TrainerDashboard({
           )}
         </div>
       </Window>
+
+      {progress.length > 0 && (
+        <Window title="PROGRESS.DAT">
+          <ProgressChart points={progress} base={base} />
+        </Window>
+      )}
 
       <Window title="LECTURES.LOG" bodyClassName="overflow-x-auto">
         <table className="w-full min-w-[640px] text-sm">
