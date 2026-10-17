@@ -1,10 +1,10 @@
 # PXL Arena — PSUT ACM Codeforces Leaderboard & Duels
 
-> Part of the PSUT ACM apps, next to [PXL Reviews](https://acm-anonymous-reviews.vercel.app/) (linked from the nav
+> Part of the PSUT ACM apps, next to [PXL Reviews](https://reviews.psutacm.com/) (linked from the nav
 > and footer with `rel="noreferrer"`, so Reviews never learns which Arena page someone came from).
 
 Leaderboards and 1v1 duels for **PSUT** students, built on the public Codeforces API, by the
-**PSUT ACM Student Chapter**. Sister app of [PXL Reviews](https://acm-anonymous-reviews.vercel.app/) — same
+**PSUT ACM Student Chapter**. Sister app of [PXL Reviews](https://reviews.psutacm.com/) — same
 retro look and PXL mascot, **completely separate** code, database and login (see *Privacy rules*).
 
 ## What's in it

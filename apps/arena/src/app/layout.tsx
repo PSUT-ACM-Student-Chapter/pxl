@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 };
 
 // The anonymous lecture-review app, same chapter, deliberately separate (see README "Privacy rules").
-const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://acm-anonymous-reviews.vercel.app/";
+const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
 
 async function incomingChallenges(userId: string) {
   const [{ n }] = await db
