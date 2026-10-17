@@ -149,3 +149,24 @@ export function responseRate(l: { reviews: number; attendance: number | null }) 
 export function fmt(n: number | null | undefined) {
   return n == null ? "—" : n.toFixed(2);
 }
+
+/** Every trainer's overall average per reviewed lecture, oldest first, for the dashboard sparklines. */
+export async function overallByLecture() {
+  const rows = await db
+    .select({
+      trainerId: lectures.trainerId,
+      reviews: count(reviews.id),
+      overall: sql<string>`round(avg(${reviews.overall}), 2)`.mapWith(Number),
+    })
+    .from(lectures)
+    .innerJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .groupBy(lectures.id)
+    .orderBy(asc(lectures.heldOn));
+  const byTrainer = new Map<string, { reviews: number; value: number }[]>();
+  for (const r of rows) {
+    const list = byTrainer.get(r.trainerId) ?? [];
+    list.push({ reviews: r.reviews, value: r.overall });
+    byTrainer.set(r.trainerId, list);
+  }
+  return byTrainer;
+}

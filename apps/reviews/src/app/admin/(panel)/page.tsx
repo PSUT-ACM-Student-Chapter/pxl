@@ -1,11 +1,17 @@
 import Link from "next/link";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
-import { flaggedLectures, fmt, moderationCount, trainerOverview } from "@/lib/stats";
+import { Sparkline } from "@/components/portal/Sparkline";
+import { flaggedLectures, fmt, moderationCount, overallByLecture, trainerOverview } from "@/lib/stats";
 import { NewTrainerForm } from "./NewTrainerForm";
 
 export default async function Dashboard() {
-  const [rows, flagged, pending] = await Promise.all([trainerOverview(), flaggedLectures(), moderationCount()]);
+  const [rows, flagged, pending, trends] = await Promise.all([
+    trainerOverview(),
+    flaggedLectures(),
+    moderationCount(),
+    overallByLecture(),
+  ]);
   const totalReviews = rows.reduce((s, r) => s + r.reviews, 0);
   const totalLectures = rows.reduce((s, r) => s + r.lectures, 0);
 
@@ -47,13 +53,14 @@ export default async function Dashboard() {
       </div>
 
       <Window title="TRAINERS.DB" bodyClassName="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-sm">
+        <table className="w-full min-w-[780px] text-sm">
           <thead className="bg-sky font-pixel text-[9px] uppercase">
             <tr>
               <th className="p-3 text-left">Trainer</th>
               <th className="p-3">Lectures</th>
               <th className="p-3">Reviews</th>
               <th className="p-3 text-left">Overall</th>
+              <th className="p-3 text-left" title="Overall rating per lecture, oldest to newest; change from first to latest lectures">Trend</th>
               <th className="p-3">Clarity</th>
               <th className="p-3">Pace</th>
               <th className="p-3">Interactivity</th>
@@ -75,6 +82,9 @@ export default async function Dashboard() {
                     <Meter value={t.averages.overall} /> {fmt(t.averages.overall)}
                   </span>
                 </td>
+                <td className="p-3">
+                  <Sparkline points={trends.get(t.id) ?? []} />
+                </td>
                 <td className="p-3 text-center">{fmt(t.averages.clarity)}</td>
                 <td className="p-3 text-center">{fmt(t.averages.pace)}</td>
                 <td className="p-3 text-center">{fmt(t.averages.interactivity)}</td>
@@ -82,7 +92,7 @@ export default async function Dashboard() {
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={7} className="p-6 text-center font-term text-xl">&gt; no trainers yet. add one below.</td>
+                <td colSpan={8} className="p-6 text-center font-term text-xl">&gt; no trainers yet. add one below.</td>
               </tr>
             )}
           </tbody>
