@@ -15,6 +15,20 @@ function unescape(v: string) {
   return v.replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1");
 }
 
+// Links from the feed end up in hrefs. Only allow https links to the sites we
+// expect, so a tampered feed can't inject javascript: or phishing URLs.
+const LINK_HOSTS = new Set(["codeforces.com", "atcoder.jp", "arena.psutacm.com"]);
+
+export function safeUrl(v: string | undefined): string | null {
+  if (!v) return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" && LINK_HOSTS.has(u.hostname) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseDate(v: string) {
   const m = v.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/);
   return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])) : null;
@@ -29,9 +43,9 @@ export function parseIcs(ics: string): Upcoming[] {
     const uid = field("UID") ?? "";
     if (!title || !start) continue;
     out.push({
-      title: unescape(title),
+      title: unescape(title).slice(0, 120),
       start,
-      url: field("URL") ?? null,
+      url: safeUrl(field("URL")),
       site: uid.startsWith("atcoder") ? "atcoder" : uid.startsWith("minidiv") ? "psut" : "codeforces",
     });
   }
