@@ -1,0 +1,53 @@
+# `src/lib/` — logic without UI
+
+Files that start with `import "server-only"` touch the database, cookies or secrets and can't be
+imported by client components. `trend.ts`, `criteria.ts`, `csv.ts`, `dates.ts` and `use-kept-form.ts` are
+safe on both sides.
+
+## Accounts, sessions and permissions
+
+| File | What it does |
+| --- | --- |
+| `auth.ts` | Admin and trainer sessions (signed cookies checked against `session_version`): `currentAdmin`, `requireAdmin`, `currentTrainer`, `requireTrainer`, start/end session, first-admin setup password |
+| `access.ts` | Who may manage a trainer or lecture: `requireTrainerScope`, `requireLectureScope` (admins: anything; trainers: only their own, others get a 404) |
+| `password.ts` | scrypt hashing, `NewPassword` rules, `verifyLogin` (same timing for known and unknown emails) |
+| `crypto.ts` | `hmac` (keyed with `APP_SECRET`), constant-time `safeEqual`, random lecture codes and ids |
+| `cookie-options.ts` | The settings every cookie uses (httpOnly, secure in production, SameSite=Lax) |
+| `rate-limit.ts` | Per-network limits for reviews, wrong codes and failed logins, stored as hashed fixed-window counters |
+| `audit.ts` | `audit()` writes one activity-log entry (never for student reviews, never comment text) |
+| `activity.ts` | Reads the activity log: plain-language descriptions, categories, filters, pagination |
+
+## Students and reviews
+
+| File | What it does |
+| --- | --- |
+| `live-code.ts` | The rotating projector code (HMAC of lecture + 30-second window), finding the lecture for a typed code, and the 45-minute review pass cookie |
+| `anon.ts` | The anonymous browser id and the per-lecture `submission_key` that blocks double reviews |
+| `criteria.ts` | The rating questions, difficulty options, levels, the 30-minute review window, `acceptingReviews()` |
+| `moderation.ts` | `isOffensive()` — the English/Arabic/Franco comment filter (normalisation, disguise handling, matching). Header comment explains the layers. |
+| `moderation-words.ts` | The word and phrase lists the filter matches against. Edit these, not the matcher; instructions at the top. |
+
+## Statistics and exports
+
+| File | What it does |
+| --- | --- |
+| `stats.ts` | SQL aggregates: trainer overview, per-lecture stats, comments (random order), moderation queue, suspicious attendance, per-lecture overall averages for sparklines; small formatters |
+| `trend.ts` | `lectureTrend()` — improving / steady / dipping, comparing a trainer's first and latest lectures (pure, unit-tested) |
+| `export.ts` | Builds the reviews CSV (shuffled, no identifying data, held/hidden comments masked for trainers) |
+| `csv.ts` | CSV encoding that's safe in Excel (formula injection escaped, BOM for Arabic) and the download response |
+
+## Small helpers
+
+| File | What it does |
+| --- | --- |
+| `base-url.ts` | The site's public URL for QR codes and invite links (`NEXT_PUBLIC_APP_URL`, else the request host) |
+| `dates.ts` | Date/time formatting in Amman time |
+| `use-kept-form.ts` | Client hook: like `useActionState`, but the form keeps what was typed when the server returns an error |
+
+## Tests
+
+`npm test` runs every `*.test.ts` here with Node's test runner:
+
+- `moderation.test.ts` — generates thousands of disguised spellings of offensive words and checks a corpus
+  of normal feedback full of "trap" words, plus two blind red-team sets in [`__fixtures__/`](__fixtures__/README.md).
+- `trend.test.ts` — the progress verdict rules.

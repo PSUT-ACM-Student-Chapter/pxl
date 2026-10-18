@@ -1,0 +1,27 @@
+# `src/app/admin/` — committee panel
+
+Everything under `/admin`. All data-changing logic is in `actions.ts`; every action starts with
+`requireAdmin()` (except login, first-time setup and accepting an invite).
+
+| URL | Folder | What |
+| --- | --- | --- |
+| `/admin/login` | `login/` | Email + password login. While no admin account exists it shows the one-time **setup form** instead (needs `ADMIN_PASSWORD`). |
+| `/admin/invite/<token>` | `invite/[token]/` | A new (or resetting) admin chooses a password |
+| `/admin` | `(panel)/page.tsx` | Dashboard: alerts (comments to moderate, suspicious attendance), trainers table with averages and trend sparklines, add trainer, download all reviews |
+| `/admin/trainers/<id>` | `(panel)/trainers/[id]/` | One trainer: their dashboard (same as the trainer sees), *Access* panel (invite / revoke login), *Settings* (rename, active, delete), recent activity |
+| `/admin/lectures/<id>` | `(panel)/lectures/[id]/` | One lecture: stats, live code, attendance, open/close, all comments incl. held/hidden with moderation buttons |
+| `/admin/lectures/<id>/present` | `(panel)/lectures/[id]/present/` | Full-screen projector view (code + QR) |
+| `/admin/moderation` | `(panel)/moderation/` | Inbox of held comments (filter or trainer report): approve / keep hidden |
+| `/admin/log` | `(panel)/log/` | Activity log, filterable by person and type, paginated |
+| `/admin/admins` | `(panel)/admins/` | Committee accounts: invite, reset link, remove |
+
+`(panel)` is a route group: its `layout.tsx` checks the admin session and draws the admin nav (with the
+moderation badge) for every page inside it, without adding `/panel` to the URL. Login and invite pages
+sit outside it because they must work without a session.
+
+The lecture pages reuse `LectureDetail` / `PresentView` from `src/components/portal/` with
+`portal="admin"`.
+
+`actions.ts` sections: login & first admin setup · admin accounts · trainers (create, rename/activate,
+delete only if they have no lectures, invite links, revoke) · comment moderation and review deletion.
+Every change is written to the activity log with `audit()`.
