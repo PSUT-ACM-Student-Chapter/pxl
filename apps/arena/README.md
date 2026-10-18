@@ -1,28 +1,51 @@
 # PXL Arena — PSUT ACM Codeforces Leaderboard & Duels
 
-> Part of the PSUT ACM apps, next to [PXL Reviews](https://reviews.psutacm.com/) (linked from the nav
-> and footer with `rel="noreferrer"`, so Reviews never learns which Arena page someone came from).
+**Live:** https://arena.psutacm.com · **Repo:** `PSUT-ACM-Student-Chapter/pxl-arena` (private)
 
-Leaderboards and 1v1 duels for **PSUT** students, built on the public Codeforces API, by the
-**PSUT ACM Student Chapter**. Sister app of [PXL Reviews](https://reviews.psutacm.com/) — same
-retro look and PXL mascot, **completely separate** code, database and login (see *Privacy rules*).
+Leaderboards, 1v1 duels, practice quests and live contest standings for **PSUT** students, built on the
+public Codeforces API by the **PSUT ACM Student Chapter**. Sister app of [PXL Reviews](https://reviews.psutacm.com/)
+(anonymous lecture reviews): same retro look and PXL mascot, but **completely separate** code, database and
+login (see [Privacy rules](#privacy-rules-do-not-break-these)). The chapter's landing page is
+[psutacm.com](https://psutacm.com).
 
-## What's in it
+This README is the handbook for whoever runs the Arena next: what it does, how it is built, how changes
+reach the live site, and which accounts to hand over. Each folder with something non-obvious in it has its
+own README (linked in the [repo map](#repo-map)).
+
+**Contents:** [Features](#features) · [Privacy rules](#privacy-rules-do-not-break-these) ·
+[Tech stack](#tech-stack) · [Architecture](#architecture) · [Repo map](#repo-map) ·
+[Local development](#local-development) · [Environment variables](#environment-variables) ·
+[Database & migrations](#database--migrations) · [Making a change (CI/CD)](#making-a-change-cicd) ·
+[Scheduled jobs](#scheduled-jobs) · [Domain & DNS](#domain--dns) · [Accounts & hand-over](#accounts--hand-over) ·
+[Common tasks](#common-tasks) · [Troubleshooting](#troubleshooting)
+
+---
+
+## Features
 
 | Page | What it does |
 | --- | --- |
-| `/` | GIT GUD teaser, weekly gitgudders, live CRT feed of solves, top duelists |
-| `/leaderboard` | Boards: **this week**, **this month**, **streaks**, **most improved** (season), **duels**, **CF rating** — filterable by **batch** |
-| `/u/<handle>` | Profile: stats, 26-week heatmap, rating graph, top tags, recent solves, your head-to-head record |
+| `/` | GIT GUD teaser, weekly gitgudders, live CRT feed of solves, top duelists, recent badge unlocks |
+| `/leaderboard` | Boards: **weekly / monthly / all-time GIT GUD points**, **streaks**, **most improved** (season), **duels**, **CF rating**, plus **below pace** and **ZZZ** (sleepers) — filterable by **batch** |
+| `/u/<handle>` | Profile: stats, heatmap, rating graph, difficulty chart, top tags, badges, recent solves, duel record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
-| `/me` | Link and verify your Codeforces handle, batch year, hide yourself, log out |
-| `/admin` | Sync now, season start, allowlist (alumni/trainers), members (ban/hide/admin/unlink) |
+| `/gitgud` | Tabs: **Quest**, **Daily Gud**, **Training**, and the practice tools **Gimme / Upsolve / Retry** |
+| `/daily` | Full Daily Gud results and the last rounds |
+| `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
+| `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
+| `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a calendar feed |
+| `/wrapup` | The week's story: top gitgudders, most solves, rating gains, hardest solve, duels, dailies |
+| `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |
+| `/me` | Link and verify your Codeforces handle, batch year, hide yourself, API key, log out everywhere |
+| `/admin` | Sync now, season start, allowlist (alumni/trainers), members (ban/hide/admin/unlink), club badges |
+| `/privacy` | What the Arena stores and what it never does |
 
 ### Points
 A problem at **your own rating is worth 10**; every 300 above it doubles, every 300 below halves (1–40).
 Unrated members count as 800. Brand-new problems (not rated yet) score 5 until Codeforces rates them, then
 the daily sync re-scores them. Only your **first** accepted submission per problem counts.
+(Code: `solvePoints` in `src/lib/scoring.ts`.)
 
 ### Duels (CPC rules)
 1. Challenger picks opponent, problem rating (800–3500) and time (30/45/60/90 min). Challenges expire in 15 min.
@@ -34,15 +57,17 @@ the daily sync re-scores them. Only your **first** accepted submission per probl
 5. Submissions still being judged when time ends are waited for (up to 10 min).
 6. Duel rating: Elo (K=32), starts at 1200. At most **3 rated duels per pair per week** (anti-farming).
 
-All timing comes from **Codeforces' submission timestamps**, never the browser.
+All timing comes from **Codeforces' submission timestamps**, never the browser. (Code: `src/lib/duels.ts`,
+`decideDuel` / `elo` in `src/lib/scoring.ts`.)
 
 ### GIT GUD quests
-Home page → pick a rating (and optionally a topic) → **GIT GUD** rolls a random problem you've never solved and
-makes it your active quest (one at a time, expires after 7 days). Solve it on Codeforces, then press **✔ I SOLVED IT**
-(or wait for the sync). Gud Points: solve points × 1.5, × 1.5 if accepted within an hour of rolling (× 1.25 within a
-day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo (×1 → 1.2 → 1.5 → 2 for
-quests finished in a row; abandoning or expiring resets it). An accepted submission from *before* the roll voids the
-quest (no GP, combo kept). Quest problems can be turned into an unrated duel. Weekly GP has its own board.
+Home page or `/gitgud` → pick a rating (and optionally a topic) → **GIT GUD** rolls a random problem you've never
+solved and makes it your active quest (one at a time, expires after 7 days). Solve it on Codeforces, then press
+**✔ I SOLVED IT** (or wait for the sync). Gud Points: solve points × 1.5, × 1.5 if accepted within an hour of
+rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo
+(×1 → 1.2 → 1.5 → 2 for quests finished in a row; abandoning or expiring resets it). An accepted submission from
+*before* the roll voids the quest (no GP, combo kept). Quest problems can be turned into an unrated duel.
+(Code: `src/lib/quests.ts`, `questGp` in `src/lib/scoring.ts`.)
 
 ### From the PSUT TLE bot
 | Page | TLE command | What it does here |
@@ -52,22 +77,22 @@ quest (no GP, combo kept). Quest problems can be turned into an unrated duel. We
 | `/minidiv` | `;mashup` | A real timed mini round: host schedules it, up to 12 members join, problems (±300 of average rating + offset, unsolved by all players) are revealed at the start, live ICPC standings. |
 | `/contests` + `/api/contests.ics` | `;remind` | Upcoming Codeforces rounds, **AtCoder** contests and Mini Divs, plus a subscribable calendar with alarms 1 h and 10 min before each (`?only=codeforces` / `?only=atcoder` for one site). AtCoder has no contest API, so its upcoming table on atcoder.jp is read at most every 3 h and cached (`src/lib/atcoder.ts`, parser tested against a saved copy). |
 | `/leaderboard?board=pace` | `;slackers` | **Below pace**: this week's solves vs the member's own last 10 weeks (z ≤ −0.5 and fewer than 2 solves). |
-| `/wrapup` | `;wrapup` | Weekly wrap-up: top gitgudders, most solves, biggest rating gains, hardest solve, Daily Gud first bloods, duels and Mini Divs, with the last 8 weeks. |
+| `/wrapup` | `;wrapup` | Weekly wrap-up: top gitgudders, most solves, biggest rating gains, hardest solve, Daily Gud first bloods, duels and Mini Divs. |
 | `/stalk` | `;stalk` | Filterable solved list for members (database) or any Codeforces handle (live). |
 | Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
 
 ### Daily Gud
 Every day at **08:00 Amman** (not midnight, so nobody races at 3 AM) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time
-after the drop; the first PSUT solver per tier takes FIRST BLOOD. `/daily` has full results and the last 7 rounds.
+after the drop; the first PSUT solver per tier takes FIRST BLOOD. (Code: `src/lib/daily.ts`.)
 
 ### Badges
-45 badge families in `src/lib/badge-catalog.ts` (growth, habits, topic mastery, contests, duels, club, secret).
-Each family is measured by one number with tier targets (e.g. UPSOLVER 1/10/50); `src/lib/badges.ts` measures
-members after every sync (everyone on the daily run), after duels and imports, and when a profile is opened, and
-stores each tier reached in `user_badges`. A member's first evaluation is stored quietly; later unlocks are
-announced in the home feed. Profiles show progress bars, rarity ("12% of PSUT") and up to 3 pinned badges.
-Weekly top 3 are saved at the Sunday reset in `weekly_results` for the crown badges.
+Around 45 badge families in `src/lib/badge-catalog.ts` (growth, habits, topic mastery, contests, GIT GUD, duels,
+club, secret). Each family is measured by one number with tier targets (e.g. UPSOLVER 1/10/50); `src/lib/badges.ts`
+measures members after every sync (everyone on the daily run), after duels, Mini Divs and imports, and when a
+profile is opened, and stores each tier reached in `user_badges`. A member's first evaluation is stored quietly;
+later unlocks are announced in the home feed. Profiles show progress bars, rarity ("12% of PSUT") and up to 3
+pinned badges. Weekly top 3 are saved at the Sunday reset in `weekly_results` for the crown badges.
 Club badges (Marathon finalist, PCPC team…) are created and awarded by admins in `/admin`.
 
 ### Joining
@@ -78,46 +103,275 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
 ## Privacy rules (do not break these)
 
 - **The Arena never connects to the PXL Reviews database, and Reviews never uses Arena logins.** Separate repos,
-  Vercel projects, Neon projects, domains.
-- The session cookie is **host-only** (no `Domain`), so it is never sent to another subdomain.
-- The Arena does **not** track attendance or anything tied to the lecture code.
-- No IP addresses are stored.
+  Vercel projects, Neon databases, subdomains.
+- The session cookie is **host-only** (no `Domain`), so it is never sent to another subdomain
+  (in particular never to `reviews.psutacm.com`).
+- Links to Reviews use `rel="noreferrer"`, so Reviews never learns which Arena page someone came from.
+- The Arena does **not** track attendance or anything tied to lectures.
+- No IP addresses are stored. Members can hide themselves from every public page.
 
-## Syncing with Codeforces (free-tier friendly)
+## Tech stack
 
-| Trigger | What runs |
+| Layer | What | Version / where |
+| --- | --- | --- |
+| Framework | **Next.js** (App Router, Server Components, Server Actions, `proxy.ts`) | 16.3.8 |
+| UI | **React** | 19.2.8 |
+| Styling | **Tailwind CSS v4** (theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
+| Language | **TypeScript** (strict) | 5.x |
+| Database | **PostgreSQL** on **Neon** (free tier, Frankfurt), added through the Vercel Marketplace | Neon |
+| DB access | **Drizzle ORM** + **postgres.js** driver; migrations with **drizzle-kit** | 0.45 / 3.4 / 0.31 |
+| Validation | **zod** (server action input) | 4.x |
+| Hosting | **Vercel** Hobby (free), region `fra1` (Frankfurt) | `vercel.json` |
+| Login | **Google OAuth** (hand-rolled, PKCE) + signed session cookie | `src/lib/google.ts`, `src/lib/auth.ts` |
+| Data source | **Codeforces API** (public + optional per-member API keys), AtCoder contest page | `src/lib/cf.ts`, `src/lib/atcoder.ts` |
+| CI/CD, cron, backups | **GitHub Actions** | `.github/workflows/` |
+| Tests | Node's built-in test runner via **tsx** | `npm test` |
+| Local DB | **PGlite** (Postgres in WebAssembly) served on port 5434 | `npm run db:local` |
+
+No auth framework, no UI component library, no state library: everything is plain Next.js + React.
+
+## Architecture
+
+```
+ Browser ──► Vercel (fra1) ──► src/proxy.ts          sets a per-request CSP nonce
+                 │
+                 ├─► Server Components (src/app/**/page.tsx)  read the DB via src/lib/*
+                 ├─► Server Actions  (src/app/**/actions.ts)   forms: duels, quests, admin…
+                 └─► Route handlers  (src/app/api/*, src/app/auth/*)
+                          │
+                          ▼
+                 src/lib/*  (business logic) ──► src/db (Drizzle) ──► Neon Postgres
+                          │
+                          └─► Codeforces API (one call per 2.1 s, queued)  /  atcoder.jp
+```
+
+- **Rendering.** Every page is rendered on the server per request (the layout reads the session cookie).
+  Client components (`"use client"`) are only used for interactive bits: countdowns, live views, charts, forms.
+  Live pages (`/live`, `/duels/<id>`, `/minidiv/<id>`) poll a JSON route every few seconds.
+- **Business logic lives in `src/lib`**, not in pages. Pages and actions call into it; `src/lib/scoring.ts` is
+  pure (no DB, no network) so the rules are unit-tested.
+- **Auth.** `/auth/google` → Google → `/auth/google/callback` → `admit()` decides who may join (student domain,
+  allowlist, or `ADMIN_EMAILS`) → `startSession()` sets an HMAC-signed, host-only, 30-day cookie
+  (`userId.sessionVersion.expires.sig`). Every request re-checks the user in the DB, so bans and
+  "log out everywhere" (bumping `sessionVersion`) apply immediately. Every protected page **and** every server
+  action calls `requireUser()` / `requireMember()` / `requireAdmin()`.
+- **Security.** Strict CSP with nonces (`src/proxy.ts`), security headers (`next.config.ts`), same-origin checks on
+  POST route handlers (`src/lib/origin.ts`), members' Codeforces API keys encrypted with AES-256-GCM
+  (`src/lib/crypto.ts`), `APP_SECRET` used for all signing.
+- **Codeforces sync** (free-tier friendly, `src/lib/sync.ts`):
+
+  | Trigger | What runs |
+  | --- | --- |
+  | Page view, data older than 15 min | Background light sync (after the response, via `after()`) |
+  | GitHub Actions, every 30 min (`.github/workflows/sync.yml`) | `GET /api/cron/sync` (light) |
+  | Vercel Cron, daily 01:00 UTC (`vercel.json`) | `GET /api/cron/sync?daily=1` (+ problemset refresh, everyone's badges) |
+  | Opening a profile older than 5 min | `POST /api/refresh/<handle>` refreshes that one member |
+  | Viewing a duel / Mini Div / `/live` | Polls the players' latest submissions (rate-limited per round) |
+
+  A light sync makes **one** `user.info` call for everyone, then fetches new submissions only for members who were
+  online on Codeforces since the last sync (or not synced for 6 h), within a 40 s budget. Calls are spaced 2.1 s
+  apart (Codeforces' limit). After a sync, quests and Daily Gud solves are completed and badges re-measured.
+- **Locks.** Concurrent work (sync, live polling, profile refresh) is serialised with short-lived locks stored in
+  the `kv` table (`tryLock` / `unlock` in `src/lib/sync.ts`), because Vercel may run several instances at once.
+
+## Repo map
+
+| Path | What's there |
 | --- | --- |
-| Page view, data older than 15 min | Background light sync (after the response) |
-| GitHub Actions, every 30 min (`.github/workflows/sync.yml`) | `GET /api/cron/sync` (light) |
-| Vercel Cron, daily 01:00 UTC (`vercel.json`) | `GET /api/cron/sync?daily=1` (+ problemset refresh) |
-| Viewing a duel | Polls both players' latest submissions, at most every 6 s per duel |
-
-A light sync makes **one** `user.info` call for everyone, then fetches new submissions only for members who were
-online on Codeforces since the last sync, within a 40 s budget. Calls are spaced 2.1 s apart (Codeforces' limit).
+| [`src/`](src/README.md) | All application code |
+| [`src/app/`](src/app/README.md) | Pages, server actions and route handlers (Next.js App Router) — route map inside |
+| [`src/app/api/`](src/app/api/README.md) | JSON / calendar / cron endpoints |
+| [`src/app/auth/`](src/app/auth/README.md) | Google sign-in, dev login, logout |
+| [`src/app/admin/`](src/app/admin/README.md) | The admin panel |
+| [`src/lib/`](src/lib/README.md) | Business logic: sync, scoring, boards, duels, quests, badges, auth… |
+| [`src/components/`](src/components/README.md) | Shared UI components (pixel windows, charts, PXL mascot…) |
+| [`src/db/`](src/db/README.md) | Drizzle schema (every table) and the database client |
+| `src/proxy.ts` | Runs before every page: Content-Security-Policy with a fresh nonce |
+| [`drizzle/`](drizzle/README.md) | SQL migrations generated from the schema (applied by CI on deploy) |
+| [`.github/workflows/`](.github/workflows/README.md) | CI/CD, the 30-minute sync scheduler, monthly backups |
+| `vercel.json` | Region (`fra1`) and the daily Vercel Cron |
+| `next.config.ts` | Security headers |
+| `drizzle.config.ts` | Where drizzle-kit finds the schema, migrations and database |
+| `.env.example` | Template for `.env.local` (names only; never commit real values) |
+| `.vercelignore` | Files never uploaded to Vercel (local secrets, local DB) |
+| `eslint.config.mjs`, `tsconfig.json`, `postcss.config.mjs` | Tooling config |
+| `AGENTS.md`, `CLAUDE.md` | Notes for AI coding assistants (this Next.js version has breaking changes; read `node_modules/next/dist/docs/`) |
 
 ## Local development
+
+Requirements: Node.js 20.9 or newer (CI and Vercel use 24) and npm.
 
 ```bash
 npm install
 cp .env.example .env.local        # set APP_SECRET (openssl rand -base64 32); DEV_LOGIN=1 enables a fake login
-npm run db:local                  # local Postgres (PGlite) on :5434, in another terminal
-npx drizzle-kit migrate
-npm run dev
-npm test                          # scoring rules
+npm run db:local                  # local Postgres (PGlite) on :5434 — leave running in another terminal
+DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-kit migrate
+npm run dev                       # http://localhost:3000
 ```
 
-## Deploying (Vercel Hobby + Neon free)
+In `.env.local` point `DATABASE_URL` at the local database (`postgres://postgres:postgres@localhost:5434/postgres`).
+**Never point a local `.env.local` at the production database** — a dev server would sync into and write to the
+live data. With `DEV_LOGIN=1` the login page offers "sign in as any email" (ignored in production).
+Then open `/admin` → **Sync now** once to load the Codeforces problemset.
 
-1. **Vercel:** import this repo as a **new** project (not the Reviews project). Region `fra1` is set in `vercel.json`.
-2. **Neon:** add a **new** Neon database from the Vercel Marketplace (Storage → Neon) — not the Reviews one. It sets
-   `DATABASE_URL`. Run migrations once: `DATABASE_URL=... npx drizzle-kit migrate`.
-   Optional: a second Neon branch for previews → `PREVIEW_DATABASE_URL`.
-3. **Google OAuth:** Google Cloud Console → APIs & Services → Credentials → *OAuth client ID* (Web). Authorized
-   redirect URI: `https://<your-domain>/auth/google/callback`. OAuth consent screen: *External*, app name
-   "PXL Arena", scopes `openid email profile`.
-4. **Environment variables (Production):** `APP_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
-   `ADMIN_EMAILS`, `CRON_SECRET`, `NEXT_PUBLIC_APP_URL`. Never set `DEV_LOGIN` in production (it's ignored anyway).
-5. **GitHub secrets** for the scheduler: `ARENA_URL`, `CRON_SECRET`; for monthly backups: `BACKUP_DATABASE_URL`.
-6. Sign in with an `ADMIN_EMAILS` account → `/admin` → **Sync now** (loads the problemset).
+Checks (the same ones CI runs on every push):
 
-Neon free tier note: keep the compute at the minimum size (0.25 CU) so the 100 CU-hours/month last.
+```bash
+npm run lint        # ESLint
+npm run typecheck   # next typegen (route types) + tsc --noEmit
+npm test            # scoring rules, crypto, AtCoder parser
+```
+
+## Environment variables
+
+Set in Vercel → Project → Settings → Environment Variables (Production). Locally in `.env.local`.
+Names and purpose only — values live in Vercel and in the password manager of whoever runs the chapter.
+
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | Postgres connection string (set automatically by the Neon integration) |
+| `PREVIEW_DATABASE_URL` | for previews | Separate database for Vercel preview deployments; previews refuse to start without it, so they can never touch live data |
+| `DATABASE_POOL_MAX` | no | Connections per instance (default 5 in production, 1 in dev) |
+| `APP_SECRET` | yes | 32+ random characters; signs session/OAuth cookies and encrypts members' API keys. **Changing it logs everyone out and makes stored API keys unreadable** |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client ("PXL Arena") |
+| `ADMIN_EMAILS` | yes | Comma-separated emails that become admins on sign-in (bootstrap admins) |
+| `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` (Vercel Cron sends it automatically; GitHub Actions has it as a secret) |
+| `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` — used for OAuth redirects and absolute links |
+| `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com/`) |
+| `DEV_LOGIN` | dev only | `1` enables the fake login locally; ignored in production |
+
+`NEXT_PUBLIC_*` values are baked in at build time: redeploy after changing them.
+
+## Database & migrations
+
+The schema is defined in TypeScript in [`src/db/schema.ts`](src/db/README.md); the SQL that creates it lives in
+[`drizzle/`](drizzle/README.md). To change the database:
+
+1. Edit `src/db/schema.ts`.
+2. `npm run db:generate` — drizzle-kit writes a new `drizzle/NNNN_name.sql` (+ snapshot in `drizzle/meta/`).
+   Read the SQL it produced.
+3. Apply it to your local database (`DATABASE_URL=…5434… npx drizzle-kit migrate`) and test.
+4. Commit the schema change **and** the generated files together, open a PR, merge.
+5. On merge to `main`, CI runs `drizzle-kit migrate` against production **before** deploying the new code.
+
+Rules:
+- **Migrations must work with the code that is still live** for the minute until the deploy finishes. Add
+  columns/tables (nullable or with defaults); don't rename or drop something the live code uses in the same change —
+  stop using it in one deploy, drop it in a later one.
+- **Never edit or delete a migration that has been merged** — production has already run it. Write a new one.
+- Backups: a full `pg_dump` runs monthly (see [Scheduled jobs](#scheduled-jobs)); Neon also offers point-in-time
+  restore for its history window. Take a manual backup (Actions → "Database backup" → Run workflow) before a risky
+  migration.
+
+## Making a change (CI/CD)
+
+Everything is in [`.github/workflows/ci.yml`](.github/workflows/README.md):
+
+```
+push to any branch      ->  check: npm ci, lint, typecheck, tests
+merge / push to main    ->  check, then migrate the production database, then deploy to Vercel production
+```
+
+The workflow for collaborators:
+
+1. `git checkout -b my-change` (never commit straight to `main` for anything non-trivial).
+2. Make the change, run `npm run lint && npm run typecheck && npm test` locally.
+3. Push the branch and open a pull request on GitHub. The **CI** check runs on the branch; fix it until it's green.
+4. Get someone to review, then **merge**. CI runs again on `main`, migrates and deploys. In 2–4 minutes the change is
+   live on arena.psutacm.com. If the Vercel build fails, the site keeps serving the previous version.
+5. To redeploy without a code change: Actions → CI → **Run workflow** on `main`.
+
+Why GitHub Actions and not Vercel's own Git integration: the repo is a **private repo owned by a GitHub
+organization**, and Vercel's free Hobby plan can't auto-deploy those (it also blocks commits by people who
+aren't on the Vercel team). The workflow uploads the code with the Vercel CLI and a token instead, so anyone with
+write access to the repo can ship. Vercel still builds it with the env vars in its dashboard.
+
+Repository secrets (GitHub → repo → Settings → Secrets and variables → Actions):
+
+| Secret | Used by | What |
+| --- | --- | --- |
+| `VERCEL_TOKEN` | ci.yml | Vercel access token for the team (**expires yearly** — see hand-over) |
+| `BACKUP_DATABASE_URL` | ci.yml (migrations), backup.yml | Production database URL |
+| `ARENA_URL` | sync.yml | `https://arena.psutacm.com` |
+| `CRON_SECRET` | sync.yml | Same value as the Vercel env var |
+
+## Scheduled jobs
+
+| Job | When | Where | What |
+| --- | --- | --- | --- |
+| Codeforces sync | every 30 min (:11 and :41) | `.github/workflows/sync.yml` | Calls `/api/cron/sync` (light sync, duel/Mini Div polling, post-round sweep) |
+| Daily sync | 01:00 UTC daily | `vercel.json` (Vercel Cron) | `/api/cron/sync?daily=1`: problemset refresh, everyone's badges, old live events cleanup |
+| Database backup | 03:00 UTC on the 1st of each month | `.github/workflows/backup.yml` | `pg_dump` stored as a workflow artifact for 90 days |
+
+## Domain & DNS
+
+- `psutacm.com` is registered at **Porkbun** (chapter account). DNS is managed there.
+- `arena.psutacm.com` is a **CNAME** to the target Vercel shows under Project → Settings → Domains.
+  Vercel issues the HTTPS certificate automatically.
+- The old `pxl-arena.vercel.app` address permanently redirects (308) to `arena.psutacm.com`.
+- Sister sites: `reviews.psutacm.com` (PXL Reviews), `psutacm.com` (landing page) — separate Vercel projects.
+- If the domain ever changes: add it in Vercel, update `NEXT_PUBLIC_APP_URL`, the Google OAuth redirect URI, and the
+  `ARENA_URL` GitHub secret, then redeploy.
+
+## Accounts & hand-over
+
+Everything the Arena depends on, and what the next president / technical lead must receive:
+
+| Service | What it holds | Hand-over |
+| --- | --- | --- |
+| **GitHub** org `PSUT-ACM-Student-Chapter` | This repo, its secrets and Actions | Make the successor an org owner; give the tech team write access to the repo |
+| **Vercel** team (project `pxl-arena`) | Hosting, env vars, domain, daily cron, logs | Invite the successor to the team as Owner; consider moving the team to a chapter-owned account |
+| **Neon** (via Vercel Marketplace) | The production database | Comes with the Vercel team; check Storage → Neon |
+| **Google Cloud** project | OAuth client "PXL Arena" (client id/secret, redirect URI `https://arena.psutacm.com/auth/google/callback`) | Add the successor as project Owner |
+| **Porkbun** | `psutacm.com` domain + DNS | Transfer the account or add the successor; keep auto-renew on |
+| Secrets | `APP_SECRET`, `CRON_SECRET`, `VERCEL_TOKEN`, DB URLs | Live in Vercel / GitHub; never in the repo or chat |
+
+Checklist each year:
+- [ ] **Renew `VERCEL_TOKEN`** before it expires (Vercel → Account Settings → Tokens → create one scoped to the
+      team, then update the GitHub secret). Deploys fail with an auth error when it has expired.
+- [ ] New committee members added to the GitHub org / repo and, if needed, `ADMIN_EMAILS` or `/admin`.
+- [ ] Old committee members' admin flags and access removed.
+- [ ] Domain auto-renew and payment method still valid at Porkbun.
+- [ ] Download a fresh backup artifact and keep it somewhere safe.
+
+## Common tasks
+
+**Add an admin.** If they've signed in once: `/admin` → Members → **make admin**. To make someone admin on their
+first sign-in, add their email to `ADMIN_EMAILS` in Vercel and redeploy.
+
+**Let in a non-student** (graduate, trainer): `/admin` → Allowlist → add their email (alumni or trainer).
+
+**Add a club badge** (e.g. "PCPC 2026 team"): `/admin` → Club badges → create, then award by handles. No code needed.
+
+**Add an automatic badge.** Add a family to `FAMILIES` in `src/lib/badge-catalog.ts` (id, name, icon, category,
+tiers), then compute `v["<family-id>"]` in `measure()` in `src/lib/badges.ts`. It is awarded on the next sync.
+
+**Add a page.** Create `src/app/<route>/page.tsx` (a Server Component). Call `requireUser()` / `requireMember()` at
+the top if it needs sign-in, put data access in `src/lib`, wrap content in `<Window>`, and link it from the nav in
+`src/app/layout.tsx`. Forms use a server action in an `actions.ts` next to the page (start it with the same
+`require…()` check).
+
+**Change scoring or rules.** Edit `src/lib/scoring.ts` and update/add tests in `src/lib/scoring.test.ts`.
+
+**Restore a backup.** Actions → "Database backup" → pick a run → download the artifact, then
+`pg_restore --clean --no-owner -d "<database url>" pxl-arena-YYYY-MM-DD.dump`. Restore into a new Neon branch
+first to check it, then point `DATABASE_URL` at it or restore into production.
+
+**Start a new season.** `/admin` → Season start (otherwise it follows the PSUT semester automatically).
+
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+| --- | --- |
+| CI "deploy" step fails with an auth/token error | `VERCEL_TOKEN` expired or was revoked → create a new team token and update the secret |
+| CI "Migrate the database" fails | The migration is invalid for production data; nothing was deployed and the migration was rolled back. Fix it with a new migration |
+| Site live but data stale | Actions → "Codeforces sync" runs failing or disabled? Check `ARENA_URL` / `CRON_SECRET` secrets match Vercel; the daily Vercel Cron still runs regardless |
+| "Codeforces didn't answer" | Codeforces is down or rate-limiting; the app retries on the next sync. Nothing to fix |
+| Google sign-in error `redirect_uri_mismatch` | The OAuth client's redirect URI doesn't match the domain → add `https://<domain>/auth/google/callback` in Google Cloud |
+| Sign-in says "Only @std.psut.edu.jo accounts" | Non-student email → add it to the allowlist |
+| Preview deployment crashes: "PREVIEW_DATABASE_URL is not set" | Intended: previews must use their own database. Set `PREVIEW_DATABASE_URL` or don't use previews |
+| Everyone got logged out | `APP_SECRET` changed (also breaks stored API keys; members reconnect them on `/me`) |
+| Neon says compute hours exhausted | Free tier is 100 CU-hours/month: keep compute at the minimum size (0.25 CU) with scale-to-zero |
+| Function timeouts in Vercel logs | The sync stops at its time budget and continues next run; `maxDuration` is set on cron (120 s) and refresh (60 s) routes |
+
+Logs: Vercel → Project → Logs (runtime) and Deployments (builds); GitHub → Actions (CI, sync, backups).

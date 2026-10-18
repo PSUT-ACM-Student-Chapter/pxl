@@ -1,0 +1,16 @@
+# `src/app/api/` — route handlers
+
+| Endpoint | Method | Auth | Caching | What |
+| --- | --- | --- | --- | --- |
+| `/api/cron/sync` | GET | `Authorization: Bearer $CRON_SECRET` | none | The scheduler entry point: `syncAll()` (light, or full with `?daily=1`), then polls unwatched duels and Mini Divs, refreshes the contest list and sweeps the last finished round for `/live`. Called by GitHub Actions every 30 min and Vercel Cron daily. `maxDuration = 120` |
+| `/api/live` | GET | public | CDN `s-maxage=3` | Data for `/live`; each call may advance the live poller by a few members (at most every ~4 s overall) |
+| `/api/duels/<id>` | GET | signed in | `no-store` | Duel state for `LiveDuel.tsx`; may poll Codeforces (at most every ~6 s per duel) |
+| `/api/minidiv/<id>` | GET | public (viewer-aware) | `no-store` | Mini Div state; may start/poll/finish the round (at most every ~5 s per round) |
+| `/api/refresh/<handle>` | POST | same-origin | none | Refresh one member's Codeforces data when their profile is 5+ min old. Lock + 5-minute limit per member so it can't hammer Codeforces. `maxDuration = 60` |
+| `/api/contests.ics` | GET | public | CDN 15 min | iCalendar feed of upcoming Codeforces/AtCoder/Mini Div contests. `?only=codeforces|atcoder`, `?id=<cf contest>`, `?atcoder=<id>` for a single event. The landing page psutacm.com reads this feed too |
+
+Notes:
+- Ids are checked against a UUID pattern before touching the database.
+- POST handlers that act with the visitor's cookie check `sameOrigin()` (`src/lib/origin.ts`), since route handlers
+  don't get Next.js's built-in CSRF protection the way server actions do.
+- The CSP proxy (`src/proxy.ts`) skips `/api/*`.
