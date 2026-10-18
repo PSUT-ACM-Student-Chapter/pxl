@@ -1,0 +1,29 @@
+# Deploys main to Vercel production. Vercel's Hobby plan can't auto-deploy
+# private repos owned by a GitHub organization, so GitHub Actions uploads the
+# code with the Vercel CLI instead; Vercel still does the build with the
+# environment variables set in its dashboard.
+# Needs one repository secret: VERCEL_TOKEN, a Vercel token scoped to this
+# project (vercel tokens create "GitHub Actions deploy" --project <project id>).
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
+          VERCEL_PROJECT_ID: prj_dNgMxM7vm1fIuRMT1lUYGrrDVGui
+        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
