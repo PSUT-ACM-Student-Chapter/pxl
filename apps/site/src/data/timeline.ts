@@ -1,5 +1,7 @@
 // The chapter's storyline, carried over from psutsc.acm.org/story.php.
-// `star` marks the moments the old site highlighted with ★.
+// Years are newest first (the first one is open by default), and moments
+// within a year are newest first too. `star` marks the big moments with ★;
+// `list` adds bullet points under `text`; `photo` is a path under public/.
 
 export type Moment = { month: string; title: string; text?: string; list?: string[]; star?: boolean; photo?: string };
 export type Year = { year: number; moments: Moment[] };
@@ -100,7 +102,7 @@ export const TIMELINE: Year[] = [
   },
 ];
 
-/** Arcade "high score" table: the chapter's biggest results. */
+/** Arcade "high score" table: the chapter's biggest results. The first row is highlighted in amber. */
 export const HIGH_SCORES = [
   { rank: "1ST", who: "Aurora", what: "IEEEXtreme 14.0 · worldwide", year: 2020 },
   { rank: "1ST", who: "Barely Legal", what: "ACPC (Africa & Arab)", year: 2021 },

@@ -1,8 +1,14 @@
 // Links and copy shared across the page. Content comes from the chapter's
 // previous website (psutsc.acm.org) unless noted.
 
+// The chapter's two apps. Each has its own repo in the PSUT-ACM-Student-Chapter
+// GitHub organization; this site only links to them (and reads the Arena's
+// public contest calendar, see src/lib/upcoming.ts).
+export const ARENA_URL = "https://arena.psutacm.com";
 export const REVIEWS_URL = "https://reviews.psutacm.com";
 
+// Shown as buttons in "SAY HI" and in the footer. The first entry is also the
+// "Follow us" step in "JOIN THE CHAPTER", so keep Instagram first.
 export const SOCIAL = [
   { label: "Instagram · @psutacm", short: "Instagram", href: "https://www.instagram.com/psutacm/" },
   { label: "Facebook · psutacmsc", short: "Facebook", href: "https://www.facebook.com/psutacmsc/" },
@@ -18,6 +24,7 @@ export const MISSION = [
   "And so we set our mission to face the false portrait our community perceives Computer Science as. We want to show our community that Computer Science is indeed a Science, like Physics, or Astronomy! And computers are just the tool! You do not need to write code to use Computer Science, it is everywhere!",
 ];
 
+/** The four numbers in the navy bar under the hero. Keep it at four (it's a 2×2 / 4-column grid). */
 export const STATS = [
   { value: "2014", label: "founded" },
   { value: "3", label: "ICPC World Finals teams" },
@@ -25,6 +32,7 @@ export const STATS = [
   { value: "#1", label: "IEEEXtreme worldwide" },
 ];
 
+/** The scrolling amber highlights bar. Order doesn't matter much; it loops. */
 export const TICKER = [
   "★ IEEEXtreme 14.0 · 1st worldwide · Aurora",
   "★ ACPC 2019 · 1st & 2nd place · Aurora & 3legs",
@@ -79,6 +87,7 @@ export const PROGRAMS = [
   },
 ];
 
+/** Questions in FAQ.TXT, in this order. `q` must be unique (it's the React key). */
 export const FAQ = [
   {
     q: "Do I need experience to join?",
