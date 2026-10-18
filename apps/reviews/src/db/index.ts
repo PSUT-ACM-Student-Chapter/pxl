@@ -4,8 +4,9 @@ import * as schema from "./schema";
 
 const globalForDb = globalThis as unknown as { sql?: ReturnType<typeof postgres> };
 
-// Preview deployments (every pushed branch) use their own database, so testing
-// a branch can never write into the live data. Never fall back to production.
+// Preview deployments (`vercel deploy` without --prod) use their own database,
+// so testing a change can never write into the live data. Never fall back to
+// production.
 function databaseUrl() {
   if (process.env.VERCEL_ENV === "preview") {
     const url = process.env.PREVIEW_DATABASE_URL;

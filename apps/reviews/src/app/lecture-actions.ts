@@ -16,9 +16,10 @@ import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { currentLiveCode } from "@/lib/live-code";
 
+/** When a lecture created (or reopened) now stops accepting reviews. */
 const reviewDeadline = () => new Date(Date.now() + REVIEW_WINDOW_MINUTES * 60 * 1000);
 
-const DAY = 864e5;
+const DAY = 24 * 60 * 60 * 1000;
 
 const LectureInput = z.object({
   trainerId: z.uuid(),
@@ -27,6 +28,7 @@ const LectureInput = z.object({
     .transform((t) => t.trim().replace(/\s+/g, " "))
     .pipe(z.string().min(2, "Give the lecture a title (2+ characters).").max(120, "Keep the title under 120 characters.")),
   level: z.enum(LEVELS, "Pick a level."),
+  // A YYYY-MM-DD from the date picker; stored at noon UTC so it is the same day in every time zone.
   heldOn: z.iso
     .date("Pick a valid date.")
     // Catches typos like 2062 or 1926 in the date picker.
@@ -116,6 +118,7 @@ export async function setAttendance(_prev: AttendanceState, formData: FormData):
 
 export type LiveCode = { code: string; secondsLeft: number; url: string; qr: string };
 
+/** Polled by the LiveCode component on the lecture page and the projector view. */
 export async function getLiveCode(portal: Portal, lectureId: string): Promise<LiveCode> {
   const lecture = await requireLectureScope(parsePortal(portal), lectureId);
   if (lecture.attendance == null) throw new Error("Enter the attendance before showing the code.");
@@ -128,13 +131,11 @@ export async function getLiveCode(portal: Portal, lectureId: string): Promise<Li
 export async function deleteLecture(formData: FormData) {
   const portal = parsePortal(formData.get("portal"));
   const lecture = await requireLectureScope(portal, String(formData.get("id")));
-  if (portal === "trainer") {
-    // Trainers can only remove lectures nobody has reviewed — otherwise a bad
-    // lecture's feedback could be wiped. Admins can delete anything.
-    const [{ n }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
-    if (n > 0) throw new Error("Lectures with reviews can only be deleted by an admin.");
-  }
   const [{ n: reviewCount }] = await db.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
+  // Trainers can only remove lectures nobody has reviewed — otherwise a bad
+  // lecture's feedback could be wiped. Admins can delete anything.
+  if (portal === "trainer" && reviewCount > 0) throw new Error("Lectures with reviews can only be deleted by an admin.");
+  // Reviews go with it (ON DELETE CASCADE).
   await db.delete(lectures).where(eq(lectures.id, lecture.id));
   await audit(lecture.actor, "lecture.delete", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
     reviewsDeleted: reviewCount,

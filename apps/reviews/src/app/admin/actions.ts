@@ -6,15 +6,21 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { admins, db, lectures, reviews, trainers } from "@/db";
 import { asActor, audit } from "@/lib/audit";
-import { adminCount, checkBootstrapPassword, currentAdmin, endSession, requireAdmin, startAdminSession } from "@/lib/auth";
+import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { hmac, randomId } from "@/lib/crypto";
-import { hashPassword, verifyPassword } from "@/lib/password";
+import { hashPassword, NewPassword, verifyLogin } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
 
+// Invite links (new accounts and password resets) work once, for this long.
 const INVITE_DAYS = 7;
-const Password = z.string().min(8, "Use at least 8 characters.").max(200);
+const inviteExpiry = () => new Date(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000);
+
 const Email = z.email("Enter a valid email.");
+
+/** "  sami   almajali " → "sami almajali" */
+const cleanName = (raw: FormDataEntryValue | null) => String(raw ?? "").trim().replace(/\s+/g, " ");
+const cleanEmail = (raw: FormDataEntryValue | null) => String(raw ?? "").trim().toLowerCase();
 
 // ---------------------------------------------------------------------------
 // Login, first-time setup, admin accounts
@@ -22,16 +28,12 @@ const Email = z.email("Enter a valid email.");
 
 export type LoginState = { error?: string };
 
-// Compared against when the email is unknown, so timing doesn't reveal which
-// admin emails exist.
-const DUMMY_HASH = hashPassword("not-a-real-password");
-
 export async function login(_prev: LoginState, formData: FormData): Promise<LoginState> {
   if (await isLimited("login")) return { error: "Too many failed attempts. Try again in 15 minutes." };
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  const email = cleanEmail(formData.get("email"));
   const password = String(formData.get("password") ?? "");
   const [admin] = await db.select().from(admins).where(eq(admins.email, email));
-  const ok = await verifyPassword(password, admin?.passwordHash ?? (await DUMMY_HASH));
+  const ok = await verifyLogin(password, admin?.passwordHash);
   if (!admin || !ok || !admin.active) {
     await hit("login");
     return { error: "Wrong email or password." };
@@ -52,11 +54,11 @@ export async function setupFirstAdmin(_prev: LoginState, formData: FormData): Pr
     await hit("login");
     return { error: "Wrong setup password." };
   }
-  const name = String(formData.get("name") ?? "").trim().replace(/\s+/g, " ");
+  const name = cleanName(formData.get("name"));
   if (name.length < 2) return { error: "Enter your name." };
-  const email = Email.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
+  const email = Email.safeParse(cleanEmail(formData.get("email")));
   if (!email.success) return { error: email.error.issues[0].message };
-  const password = Password.safeParse(formData.get("password"));
+  const password = NewPassword.safeParse(formData.get("password"));
   if (!password.success) return { error: password.error.issues[0].message };
 
   const [admin] = await db
@@ -71,7 +73,7 @@ export async function setupFirstAdmin(_prev: LoginState, formData: FormData): Pr
 export async function logout() {
   const admin = await currentAdmin();
   if (admin) await audit(asActor("admin", admin), "admin.logout");
-  await endSession();
+  await endAdminSession();
   redirect("/admin/login");
 }
 
@@ -80,12 +82,13 @@ export type InviteState = { link?: string; error?: string };
 /** Invite another committee member (or reset an admin's password). */
 export async function inviteAdmin(_prev: InviteState, formData: FormData): Promise<InviteState> {
   const me = await requireAdmin();
-  const name = String(formData.get("name") ?? "").trim().replace(/\s+/g, " ");
-  const email = Email.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
+  const name = cleanName(formData.get("name"));
+  const email = Email.safeParse(cleanEmail(formData.get("email")));
   if (!email.success) return { error: email.error.issues[0].message };
 
+  // Only the HMAC of the token is stored; the link itself is shown once.
   const token = randomId();
-  const invite = { inviteTokenHash: hmac(`admin-invite:${token}`), inviteExpiresAt: new Date(Date.now() + INVITE_DAYS * 864e5) };
+  const invite = { inviteTokenHash: hmac(`admin-invite:${token}`), inviteExpiresAt: inviteExpiry() };
   const [existing] = await db.select().from(admins).where(eq(admins.email, email.data));
   if (existing) {
     await db.update(admins).set({ ...invite, active: true }).where(eq(admins.id, existing.id));
@@ -103,9 +106,11 @@ export async function inviteAdmin(_prev: InviteState, formData: FormData): Promi
 
 export async function acceptAdminInvite(_prev: LoginState, formData: FormData): Promise<LoginState> {
   const token = String(formData.get("token") ?? "");
-  const password = Password.safeParse(formData.get("password"));
+  const password = NewPassword.safeParse(formData.get("password"));
   if (!password.success) return { error: password.error.issues[0].message };
   if (password.data !== formData.get("confirm")) return { error: "Passwords don't match." };
+  // Consume the invite in the same statement that sets the password, so a
+  // link can only ever be used once.
   const [admin] = await db
     .update(admins)
     .set({
@@ -141,9 +146,6 @@ export async function removeAdmin(formData: FormData) {
 // ---------------------------------------------------------------------------
 
 export type FormState = { error?: string; ok?: string };
-
-/** "  sami   almajali " → "sami almajali" */
-const cleanName = (raw: FormDataEntryValue | null) => String(raw ?? "").trim().replace(/\s+/g, " ");
 
 function checkName(name: string) {
   if (name.length < 2) return "Name must be at least 2 characters.";
@@ -208,7 +210,7 @@ export async function deleteTrainer(formData: FormData) {
 export async function createInvite(_prev: InviteState, formData: FormData): Promise<InviteState> {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
-  const email = Email.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
+  const email = Email.safeParse(cleanEmail(formData.get("email")));
   if (!email.success) return { error: "Enter a valid email." };
 
   const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
@@ -216,9 +218,10 @@ export async function createInvite(_prev: InviteState, formData: FormData): Prom
   try {
     await db
       .update(trainers)
-      .set({ email: email.data, inviteTokenHash: hmac(`invite:${token}`), inviteExpiresAt: new Date(Date.now() + INVITE_DAYS * 864e5) })
+      .set({ email: email.data, inviteTokenHash: hmac(`invite:${token}`), inviteExpiresAt: inviteExpiry() })
       .where(eq(trainers.id, id));
   } catch {
+    // trainers.email is unique.
     return { error: "That email is already used by another trainer." };
   }
   await audit(
@@ -263,7 +266,11 @@ export async function moderateComment(formData: FormData) {
     .where(eq(reviews.id, id));
   if (!before) return;
   await db.update(reviews).set({ commentStatus: status }).where(eq(reviews.id, id));
-  const action = before.status === "held" ? (status === "visible" ? "comment.approve" : "comment.keep_hidden") : status === "visible" ? "comment.unhide" : "comment.hide";
+  // A held comment is approved or kept hidden; a decided one is hidden or un-hidden.
+  const action =
+    before.status === "held"
+      ? status === "visible" ? "comment.approve" : "comment.keep_hidden"
+      : status === "visible" ? "comment.unhide" : "comment.hide";
   // The comment text is deliberately not copied into the log.
   await audit(asActor("admin", me), action, { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);

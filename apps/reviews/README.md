@@ -1,33 +1,81 @@
 # PXL Reviews — ACM PSUT Anonymous Lecture Reviews
 
+**Live:** https://reviews.psutacm.com · **Repo:** `PSUT-ACM-Student-Chapter/pxl-reviews` (private)
+
 Anonymous feedback for the **PSUT ACM Student Chapter** problem-solving trainings.
 After each lecture the trainer shows a short code / QR; students rate the session in under a minute,
 and the committee gets real per-trainer statistics. Everything can be downloaded as a spreadsheet (CSV).
 
-The UI follows the chapter's Instagram look: ACM blue + navy, halftone sky backgrounds, notebook paper,
-checkerboard strips, pixel fonts, and **PXL** — the beige retro computer with the green CRT face — drawn as
-pixel art in [`src/components/Pxl.tsx`](src/components/Pxl.tsx).
+It is one of three chapter apps, each with its own repo, Vercel project and database:
+
+| App | URL | Repo |
+| --- | --- | --- |
+| Landing page | https://psutacm.com | `psutacm-site` |
+| PXL Arena (Codeforces leaderboards, duels) | https://arena.psutacm.com | `pxl-arena` |
+| **PXL Reviews** (this repo) | https://reviews.psutacm.com | `pxl-reviews` |
+
+The apps never share a database or logins (see [Anonymity](#anonymity--what-is-and-isnt-stored)).
+
+**New here?** Read [How it works](#how-it-works), then [Local development](#local-development), then
+[Making a change](#making-a-change-branch--pr--merge). Handing the chapter over? Go to
+[Accounts & hand-over](#accounts--hand-over-checklist).
+
+---
+
+## Contents
+
+- [How it works](#how-it-works) — roles, the review flow, moderation, anti-abuse, anonymity
+- [Tech stack](#tech-stack)
+- [Architecture](#architecture)
+- [Repository map](#repository-map)
+- [Local development](#local-development)
+- [Environment variables](#environment-variables)
+- [Database & migrations](#database--migrations)
+- [Making a change: branch → PR → merge](#making-a-change-branch--pr--merge)
+- [CI & deployment](#ci--deployment)
+- [Backups](#backups)
+- [Domain & DNS](#domain--dns)
+- [Accounts & hand-over checklist](#accounts--hand-over-checklist)
+- [How-tos](#how-tos)
+- [Troubleshooting](#troubleshooting)
+
+---
 
 ## How it works
 
 ```
- Student ──(code / QR)──▶ /r/CODE ──▶ review saved in Postgres (anonymous)
-                                            │
+ Student ──(live code / QR)──▶ /r/CODE ──▶ review saved in Postgres (anonymous)
+                                               │
  Trainer ──▶ /trainer  (own lectures, stats, comments, ⇩ CSV)
-                                            │
- Committee ──▶ /admin  (all trainers & lectures, moderation, ⇩ CSV)
+                                               │
+ Committee ──▶ /admin  (all trainers & lectures, moderation, activity log, ⇩ CSV)
 ```
 
 **Rated per lecture (1–5):** clarity, pace, interactivity, overall. Students also give perceived
-difficulty (too easy / just right / too hard) and two optional comments.
+difficulty (too easy / just right / too hard) and two optional comments ("what went well",
+"what could be better").
+
+A typical lecture:
+
+1. At the **end** of the session the trainer (or an admin) creates the lecture: title, level, date and
+   the **number of students in the room** (required — it is also the review cap).
+2. They press **▶ PRESENT**: the projector shows a code + QR that change every 30 seconds.
+3. Students scan the QR or type the code at https://reviews.psutacm.com, rate, and submit.
+4. Reviews close automatically 30 minutes after the lecture was created.
+5. The trainer sees averages, the difficulty split, a lecture-to-lecture progress chart and the
+   (moderated) comments. Admins see everything.
+
+The UI follows the chapter's Instagram look: ACM blue + navy, halftone sky backgrounds, notebook paper,
+checkerboard strips, pixel fonts, and **PXL** — the beige retro computer with the green CRT face — drawn as
+pixel art in [`src/components/Pxl.tsx`](src/components/Pxl.tsx).
 
 ### Who can see what
 
 | Role | Logs in at | Can |
 | --- | --- | --- |
 | **Student** | nothing (live code / QR) | Submit one anonymous review per lecture |
-| **Trainer** | `/trainer/login` (email + password) | See **only their own** stats, lectures and comments; create lectures, show the live code, set attendance, close/reopen reviews. Can delete a lecture only if it has no reviews. |
-| **Admin** (committee) | `/admin/login` (own email + password) | Everything: all trainers, any lecture, trainer and admin accounts, comment moderation, activity log, exports |
+| **Trainer** | `/trainer/login` (email + password) | See **only their own** stats, lectures and comments; create lectures, show the live code, set attendance, close/reopen reviews, report a comment. Can delete a lecture only if it has no reviews. |
+| **Admin** (committee) | `/admin/login` (own email + password) | Everything: all trainers, any lecture, trainer and admin accounts, comment moderation, deleting reviews, activity log, exports |
 
 **Giving a trainer access:** Admin → trainer → *Access* panel → enter their email → **Create invite link**
 → send them the link (valid 7 days, works once). They choose a password and land in their portal.
@@ -37,32 +85,40 @@ The same button issues a new link if they forget their password. **Revoke access
 **Admin accounts:** the very first time, `/admin/login` shows a one-time setup form: enter the shared
 `ADMIN_PASSWORD` plus your own name, email and password. After that, the shared password stops working
 and every committee member has their own login: *Admins* → **Create invite link** (also used for
-password resets), and **Remove** logs them out everywhere.
+password resets), and **Remove** logs them out everywhere. You can't remove yourself.
 
 **Activity log** (`/admin/log`, plus *Recent activity* on each trainer's page): every admin and trainer
 action, such as logins, lectures created/closed/reopened/deleted, attendance changes, comment
-moderation and reports, account changes, and CSV downloads, with who did it and when. It can be
-filtered by person and type. Student reviews are never logged and no IP addresses are stored.
+moderation and reports, review deletions, account changes, and CSV downloads, with who did it and when.
+It can be filtered by person and type. Student reviews are never logged and no IP addresses are stored.
 
 Passwords are hashed with scrypt; only an HMAC of invite tokens is stored. Every server action
 re-checks that the caller is an admin or the trainer who owns the lecture.
+
+### Trainer progress
+
+Each trainer page has a **PROGRESS.DAT** chart: one dot per reviewed lecture (oldest left) for the chosen
+question, and a verdict — *improving*, *holding steady* or *dipping* — that compares the review-weighted
+average of the first lectures with the latest ones (up to 3 each, after at least 4 rated lectures; a
+change of 0.2 or more counts). The admin dashboard shows the same idea as a small sparkline per trainer.
+Logic: [`src/lib/trend.ts`](src/lib/trend.ts) (unit-tested).
 
 ### Offensive comments
 
 | Layer | What happens |
 | --- | --- |
-| **Auto-filter** | Comments with offensive words (English, Arabic, Franco/Arabizi; handles `f.u.c.k`, `fuuuck`, diacritics, و/ال prefixes) are **held**: the trainer never sees them. The student isn't told and their ratings still count. Word lists live in `src/lib/moderation.ts`. |
+| **Auto-filter** | Comments with offensive words (English, Arabic, Franco/Arabizi; handles `f.u.c.k`, `fuuuck`, lookalike letters, diacritics, و/ال prefixes) are **held**: the trainer never sees them. The student isn't told and their ratings still count. Matcher: `src/lib/moderation.ts`; word lists: `src/lib/moderation-words.ts`. |
 | **Report button** | Trainers can ⚑ report any comment; it disappears from their view immediately. |
-| **Admin inbox** | `/admin/moderation`, with a red badge and a dashboard alert when anything is waiting. **Approve** shows it to the trainer; **Keep hidden** hides it for good. |
+| **Admin inbox** | `/admin/moderation`, with a red badge and a dashboard alert when anything is waiting. **Approve** shows it to the trainer; **Keep hidden** hides it for good. Admins can also **delete** a review entirely (spam, trolling). |
 
 ### Keeping reviews honest
 
 | Protection | How it works |
 | --- | --- |
-| **Live rotating code** | The projector (`/admin/lectures/<id>/present`) shows a code + QR that change every 30 s (the previous code is still accepted, so each lasts up to ~1 minute). Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
+| **Live rotating code** | The projector (`…/lectures/<id>/present`) shows a code + QR that change every 30 s (the previous code is still accepted, so each lasts up to ~1 minute). Entering it gives that browser a 45-minute pass for the lecture. A forwarded link or an old code does nothing. |
 | **Auto-close** | Reviews close automatically **30 minutes** after a lecture is created, so create it at the end of the session. Trainers and admins can close early, or reopen for another 30 minutes. |
-| **Review cap = attendance** | The head count is **required** when creating a lecture, and the live code/QR doesn't appear (or work) without it. Once a lecture has as many reviews as students, further reviews are refused (checked atomically, so simultaneous submits can't overshoot). Attendance can't be set below the reviews already received. Every turned-away review is counted and shown to admins, so a count set too low (to block reviews) stands out. |
-| **Rate limiting** | Caps per network on reviews, wrong codes and failed admin logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |
+| **Review cap = attendance** | The head count is **required** when creating a lecture, and the live code/QR doesn't appear (or work) without it. Once a lecture has as many reviews as students, further reviews are refused (checked inside a locked transaction, so simultaneous submits can't overshoot). Attendance can't be set below the reviews already received. Every turned-away review is counted and shown to admins, so a count set too low (to block reviews) stands out. |
+| **Rate limiting** | Caps per network on reviews, wrong codes and failed logins. The key is `HMAC(secret, network + time window)`: no IP is stored, and rows expire with the window. |
 | **One review per browser** | A signed anonymous cookie blocks repeat reviews; the page and a pop-up tell the student. |
 
 > Campus Wi-Fi usually puts a whole room behind one public IP, so the per-network review limit is
@@ -80,70 +136,314 @@ re-checks that the caller is an admin or the trainer who owns the lecture.
 - Comments and CSV rows are shown in **random order** so position can't be matched to who left first.
 - Duplicate protection is per browser: clearing cookies / another device allows a second review.
   The lecture code (only given out in the room) is what keeps outsiders out.
+- The public explanation for students is the `/privacy` page — keep it in sync if any of this changes.
 
-## Stack
+**Rules for anyone changing the code:** never add student logins, never store IPs or exact review times,
+never log student reviews in the activity log, and never connect this app to the Arena's database.
 
-- **Next.js 16** (App Router, Server Actions) + **Tailwind CSS 4**
-- **PostgreSQL** via **Drizzle ORM** (`postgres.js` driver)
-- CSV exports (Excel / Google Sheets compatible)
-- Deploys to **Vercel**
+---
 
-### Which database?
+## Tech stack
 
-Postgres. The data is small and relational (trainers → lectures → reviews) and stats are plain SQL
-aggregates. Recommended free host: **[Neon](https://neon.tech)** (it's one click from the Vercel
-Marketplace and auto-sets `DATABASE_URL`). **Supabase** works just as well.
+| Layer | What | Version (package.json) |
+| --- | --- | --- |
+| Framework | **Next.js** App Router, Server Components, Server Actions | 16.3.8 |
+| UI | **React** + **Tailwind CSS** v4 (theme in `src/app/globals.css`) | 19.2.8 / 4 |
+| Database | **PostgreSQL** on **Neon** (free plan), via the **Drizzle ORM** and the `postgres` (postgres.js) driver | drizzle-orm 0.45, drizzle-kit 0.31, postgres 3.4 |
+| Validation | **zod** | 4 |
+| Comment filter | **obscenity** (English dataset) + our own Arabic/Franco matcher | 0.4 |
+| QR codes | **qrcode** (rendered as SVG on the server) | 1.5 |
+| Local database | **PGlite** (Postgres compiled to WebAssembly — no Docker needed) | 0.5 |
+| Tests | Node's built-in test runner via **tsx** | — |
+| Hosting | **Vercel** Hobby (free), region `fra1` (Frankfurt), set in `vercel.json` | — |
+| CI/CD, cron | **GitHub Actions** (`.github/workflows/`) | — |
+| Domain | `psutacm.com` at **Porkbun** | — |
+
+---
+
+## Architecture
+
+There is no separate backend: everything runs inside the Next.js app on Vercel.
+
+- **Pages** are React Server Components in `src/app/`. They query the database directly through
+  `src/lib/*` helpers and render HTML on the server. Only interactive pieces (forms, the live code,
+  the progress chart) are client components (`"use client"`).
+- **Mutations** are **Server Actions** (`src/app/actions.ts`, `src/app/lecture-actions.ts`,
+  `src/app/admin/actions.ts`, `src/app/trainer/actions.ts`). A Server Action is a public POST endpoint,
+  so **every action checks permissions itself** (`requireAdmin`, `requireTrainer`, `requireLectureScope`)
+  — never rely on the page or layout having checked.
+- **Two Route Handlers**: `/j/<code>` (where the projector QR points) and `/export` (CSV downloads).
+- **Auth** (`src/lib/auth.ts`): admins and trainers have email + password accounts. A session is a signed
+  cookie (`acm_admin`, 12 h / `acm_trainer`, 7 days) containing the account id and a `session_version`;
+  bumping the version in the database logs that person out everywhere. Invite links carry a random token
+  of which only an HMAC is stored.
+- **Students** never log in. Entering the live code sets a signed 45-minute pass cookie (`acm_pass`) for
+  that lecture; a random anonymous id cookie (`acm_anon`) is used only to block double reviews.
+- **Live codes** (`src/lib/live-code.ts`) are not stored: they are an HMAC of the lecture id and the
+  current 30-second window, so any server instance can recompute and check them.
+- **Admin vs trainer views share components.** Lecture pages, the trainer dashboard and the projector
+  view live in `src/components/portal/` and take a `portal` prop (`"admin"` or `"trainer"`) that decides
+  links and which login is required (`src/lib/access.ts`).
+- **Secrets:** `APP_SECRET` keys every HMAC (cookies, invite tokens, live codes, submission keys,
+  rate-limit buckets). Changing it logs everyone out, invalidates open invite links and live codes, and
+  lets a browser review an already-reviewed lecture again — only rotate it if it leaked.
+
+Data model (`src/db/schema.ts`):
+
+```
+trainers 1──* lectures 1──* reviews        admins        audit_log (who did what)
+                                            rate_limits   (hashed, short-lived counters)
+```
+
+---
+
+## Repository map
+
+| Path | What it is |
+| --- | --- |
+| [`src/`](src/README.md) | All application code |
+| [`src/app/`](src/app/README.md) | Routes (pages, layouts, route handlers) and Server Actions |
+| [`src/app/admin/`](src/app/admin/README.md) | Committee panel, admin login, admin invites, admin actions |
+| [`src/app/trainer/`](src/app/trainer/README.md) | Trainer portal, trainer login, trainer actions |
+| [`src/components/`](src/components/README.md) | Shared UI (PXL mascot, windows, buttons, meters) |
+| [`src/components/portal/`](src/components/portal/README.md) | Screens shared by the admin panel and the trainer portal |
+| [`src/lib/`](src/lib/README.md) | Business logic: auth, access checks, stats, trend, moderation, CSV, rate limits |
+| [`src/db/`](src/db/README.md) | Drizzle schema (the source of truth for tables) and the database client |
+| [`drizzle/`](drizzle/README.md) | Generated SQL migrations — committed, applied by CI on merge |
+| [`.github/workflows/`](.github/workflows/README.md) | CI + deploy, monthly database backup |
+| `public/` | Static files served as-is (currently empty; the site icons live in `src/app/`) |
+| `drizzle.config.ts` | drizzle-kit settings (schema path, migrations folder, `DATABASE_URL`) |
+| `next.config.ts` | Next.js config — only `allowedDevOrigins` for testing on a phone |
+| `vercel.json` | Vercel settings: functions run in `fra1` (Frankfurt, next to the Neon database) |
+| `.vercelignore` | Files never uploaded to Vercel (local secrets, local database, `node_modules`) |
+| `.env.example` | Template for `.env.local` (names only, no real values) |
+| `eslint.config.mjs`, `tsconfig.json`, `postcss.config.mjs` | Lint, TypeScript and Tailwind/PostCSS config |
+| `AGENTS.md`, `CLAUDE.md` | Notes for AI coding assistants (written by `next dev`) |
+
+---
 
 ## Local development
+
+Requirements: Node.js 22+ (CI uses 24) and npm.
 
 ```bash
 npm install
 cp .env.example .env.local      # then fill APP_SECRET and ADMIN_PASSWORD
 npm run db:local                # terminal 1: local Postgres (PGlite) on :5433, no Docker needed
-npm run db:migrate              # create tables
+npm run db:migrate              # create the tables in the local database
 npm run dev                     # terminal 2: http://localhost:3000
 ```
 
-Admin panel: `/admin` (password = `ADMIN_PASSWORD`). Create a trainer → create a lecture → **▶ PRESENT**
-shows the live code and QR. To test from a phone on the same Wi-Fi, add your LAN IP to `allowedDevOrigins` in
-`next.config.ts` and open the admin page via that IP, so the QR points at your machine.
+- `APP_SECRET`: any random 32+ character string (`openssl rand -base64 32`).
+- `DATABASE_URL` for the local database: `postgres://postgres:postgres@localhost:5433/postgres`.
+- **Never point local development at production.** If your `.env.local` was created with
+  `vercel env pull`, it contains the live `DATABASE_URL` / `DATABASE_URL_UNPOOLED`. Override both when
+  running locally:
 
-Schema changes: edit `src/db/schema.ts`, then `npm run db:generate && npm run db:migrate`.
+  ```bash
+  L=postgres://postgres:postgres@localhost:5433/postgres
+  DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run dev
+  ```
 
-## Deploying for free
+- First visit `/admin/login` → the one-time setup form (uses `ADMIN_PASSWORD`). Create a trainer →
+  create a lecture → **▶ PRESENT** shows the live code and QR.
+- To test from a phone on the same Wi-Fi, put your LAN IP (`ipconfig getifaddr en0`) in
+  `allowedDevOrigins` in `next.config.ts` and open the admin page via that IP, so the QR points at your
+  machine.
+- The local PGlite server mixes up replies across connections, so local dev uses a pool of 1
+  (`DATABASE_POOL_MAX`). That's expected.
 
-| Piece | Free service | Limits that matter here |
+Useful scripts:
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Dev server with hot reload |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | Generates Next's route types, then `tsc --noEmit` |
+| `npm test` | Unit tests in `src/lib/*.test.ts` (comment filter stress test, trend logic) |
+| `npm run db:local` | Local Postgres (PGlite) on port 5433, data kept in `.pglite/` |
+| `npm run db:generate` | Create a migration from changes to `src/db/schema.ts` |
+| `npm run db:migrate` | Apply pending migrations to `DATABASE_URL` |
+| `npm run db:studio` | Browse the database in the browser (Drizzle Studio) |
+| `npm run build` | Production build (needs a reachable database URL) |
+
+Run `npm run lint && npm run typecheck && npm test` before pushing — CI runs exactly these.
+
+---
+
+## Environment variables
+
+Set in Vercel → project `acm-anonymous-reviews` → Settings → Environment Variables (and in
+`.env.local` for local development). Values are secrets; never commit them.
+
+| Name | Required | Purpose |
 | --- | --- | --- |
-| Hosting | **Vercel Hobby** | Non-commercial use (a student club fits) |
-| Database | **Neon Free** (via Vercel Marketplace) | 0.5 GB storage, which is years of reviews |
-| Code | GitHub | — |
+| `DATABASE_URL` | yes | Postgres connection string (pooled). Set automatically by the Neon integration. |
+| `DATABASE_URL_UNPOOLED` | — | Direct (non-pooled) connection, set by the Neon integration; handy for manual migrations and `pg_dump`. |
+| `APP_SECRET` | yes | 32+ random characters; key for every HMAC (see [Architecture](#architecture)). |
+| `ADMIN_PASSWORD` | first setup | Shared password for creating the very first admin account. Ignored once an admin exists. |
+| `NEXT_PUBLIC_APP_URL` | yes in prod | `https://reviews.psutacm.com` — used to build QR and invite links. Falls back to the request's host. |
+| `PREVIEW_DATABASE_URL` | for previews | Separate database for preview deployments. Previews refuse to start without it, so they can never touch live data. |
+| `RATE_LIMIT_REVIEWS` | — | Reviews per network per 10 min (default 120). |
+| `RATE_LIMIT_BAD_CODES` | — | Wrong codes per network per 10 min (default 40). |
+| `RATE_LIMIT_BAD_LOGINS` | — | Failed logins per network per 15 min (default 10). |
+| `CODE_ROTATE_SECONDS` | — | How often the live code changes (default 30). |
+| `DATABASE_POOL_MAX` | — | Connections per server instance (default 5 in production, 1 locally). |
 
-1. Import this repo at vercel.com → *Add New → Project*.
-2. In the project: *Storage → Create → Neon* (free plan). This sets `DATABASE_URL`.
-3. *Settings → Environment Variables*: `APP_SECRET` (`openssl rand -base64 32`), `ADMIN_PASSWORD`,
-   and `NEXT_PUBLIC_APP_URL`.
-4. Create the tables once: `DATABASE_URL="<neon url>" npm run db:migrate`.
-5. Redeploy. Your site is `https://<project>.vercel.app`; set `NEXT_PUBLIC_APP_URL` to it.
+GitHub repository secrets (Settings → Secrets and variables → Actions):
 
-## Preview deployments and backups
+| Name | Used by | Purpose |
+| --- | --- | --- |
+| `VERCEL_TOKEN` | `ci.yml` | Lets GitHub Actions deploy to Vercel. A Vercel token for the team; **expires yearly**. |
+| `BACKUP_DATABASE_URL` | `ci.yml`, `backup.yml` | Production database URL, for migrations on deploy and the monthly dump. |
 
-- **Previews use their own database.** Every pushed branch gets a preview URL; those deployments
-  connect to a separate free Neon database (`PREVIEW_DATABASE_URL`), never the live one. The code
-  refuses to start a preview without it. To log in as admin on a preview, add `ADMIN_PASSWORD` to the
-  Preview environment and do the one-time setup there.
-- **Database changes:** before pushing a change that adds tables or columns, run the migration on both
-  databases:
-  `vercel env run -e production -- sh -c 'DATABASE_URL="$DATABASE_URL_UNPOOLED" npx drizzle-kit migrate'`
-  and the same with `-e preview` and `$PREVIEW_DATABASE_URL_UNPOOLED`.
-- **Monthly backups:** `.github/workflows/backup.yml` dumps the live database on the 1st of each month
+---
+
+## Database & migrations
+
+`src/db/schema.ts` is the source of truth. The SQL files in `drizzle/` are generated from it and applied
+in order; the database records which ones ran (`drizzle.__drizzle_migrations`).
+
+To change the database:
+
+1. Edit `src/db/schema.ts`.
+2. `npm run db:generate` → a new `drizzle/NNNN_*.sql` file (+ `drizzle/meta/` snapshot). Give it a
+   descriptive name if you like (`npx drizzle-kit generate --name add_x`), read the SQL, and check it is
+   what you meant.
+3. `npm run db:migrate` against your **local** database and test.
+4. Commit the schema change and the generated files together, open a PR.
+5. On merge to `main`, CI applies the migration to production **before** deploying the new code.
+
+Rules:
+
+- **Never edit or delete a migration that has been merged** — production already ran it. Fix mistakes
+  with a new migration.
+- **Keep migrations backwards compatible**: for about a minute the old code runs against the new schema.
+  Add columns/tables (nullable or with a default) freely; to rename or drop something, first ship code
+  that no longer uses it, then remove it in a later PR.
+- A failed migration is rolled back and stops the deploy, so the live site keeps running the old version.
+- Previews have their own database; migrate it by hand if you use previews:
+  `vercel env run -e preview -- sh -c 'DATABASE_URL="$PREVIEW_DATABASE_URL_UNPOOLED" npx drizzle-kit migrate'`.
+
+---
+
+## Making a change: branch → PR → merge
+
+Anyone in the GitHub organization with write access to this repo can ship a change:
+
+```bash
+git switch main && git pull
+git switch -c my-change          # work on a branch, never directly on main
+# …edit, then check locally:
+npm run lint && npm run typecheck && npm test
+git push -u origin my-change     # CI checks the branch
+```
+
+Open a pull request on GitHub. The **CI / check** result shows on the PR; fix anything red. When it's
+green and someone has looked at it, **merge** — that's all. Merging to `main` runs the migrations and
+deploys to https://reviews.psutacm.com within a few minutes (watch it under the repo's **Actions** tab).
+
+Note: the GitHub free plan can't *enforce* branch protection on private repos, so pushing directly to
+`main` is technically possible — please don't; it deploys immediately.
+
+There are no automatic preview URLs per branch (see below). To try a branch on a real URL, someone with
+Vercel access can run `vercel deploy` (without `--prod`) from the branch; it uses the preview database.
+
+---
+
+## CI & deployment
+
+`.github/workflows/ci.yml` runs on every push to every branch:
+
+| Job | When | Steps |
+| --- | --- | --- |
+| `check` | every push | `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` |
+| `deploy` | push/merge to `main`, after `check` passes | `npm ci` → `drizzle-kit migrate` (production) → `vercel deploy --prod` |
+
+Why GitHub Actions and not Vercel's own Git integration: the repo is a **private repo owned by a GitHub
+organization**, and Vercel's free Hobby plan can't auto-deploy those. The workflow uploads the code with
+the Vercel CLI instead; Vercel still builds it with the environment variables from its dashboard. If the
+Vercel build fails, the site keeps serving the previous deployment.
+
+The **Run workflow** button (Actions → CI) on `main` redeploys by hand. Rolling back: Vercel dashboard
+→ Deployments → pick the previous one → *Promote to Production* (then revert the bad commit on `main`).
+
+---
+
+## Backups
+
+- **Monthly:** `.github/workflows/backup.yml` dumps the live database on the 1st of each month (03:00 UTC)
   and keeps each dump for 90 days (GitHub → Actions → *Database backup* → a run → *Artifacts*). Use
-  **Run workflow** for an on-demand backup. Restore with
-  `pg_restore --clean --no-owner -d "<database url>" acm-reviews-YYYY-MM-DD.dump`.
-  The dump contains trainer emails and hashed passwords, so only repo collaborators should have access.
+  **Run workflow** for an on-demand backup (do this before any risky migration).
+- **Neon** also keeps a short point-in-time history (restore from the Neon console).
+- **Restore:** `pg_restore --clean --no-owner -d "<database url>" acm-reviews-YYYY-MM-DD.dump`.
+- The dump contains trainer/admin emails and password hashes, so only repo collaborators should have
+  access to it.
 
-## Exporting reviews
+---
 
-Every view has a **⇩ CSV** download (opens in Excel or Google Sheets):
+## Domain & DNS
+
+- `psutacm.com` is registered at **Porkbun**. DNS for this app: a `CNAME` record `reviews` →
+  the Vercel target shown in Vercel → project → Settings → Domains.
+- Vercel issues and renews the HTTPS certificate automatically.
+- The old address `acm-anonymous-reviews.vercel.app` permanently redirects (308) to
+  `reviews.psutacm.com`, keeping the path, so old QR codes and links still work.
+- If the domain ever changes: add it in Vercel → Domains, update `NEXT_PUBLIC_APP_URL`, redeploy.
+
+---
+
+## Accounts & hand-over checklist
+
+Everything the app depends on, and what the next technical lead needs access to:
+
+| Service | What lives there | Hand-over |
+| --- | --- | --- |
+| **GitHub** org `PSUT-ACM-Student-Chapter` | This repo, Actions, secrets, backups | Add the new committee to the org and give them write (and one person admin) on the repo |
+| **Vercel** team (project `acm-anonymous-reviews`) | Hosting, env vars, domains, deployment history | Invite the new lead to the Vercel team, or transfer the project to a chapter-owned team |
+| **Neon** (via the Vercel Marketplace) | The production (and preview) Postgres databases | Comes with the Vercel team/project; check the Neon console access |
+| **Porkbun** | `psutacm.com` registration and DNS (shared by all three apps) | Make sure auto-renew is on and the account is chapter-owned, with 2FA |
+
+Each year:
+
+- [ ] **Rotate `VERCEL_TOKEN`** before it expires (Vercel → Account → Tokens → create one for the team,
+      then update the secret in all three repos). Deploys fail with "missing token value" when it's gone.
+- [ ] Add the new committee as **admins** in the app (Admins → invite) and remove people who left.
+- [ ] Deactivate trainers who stopped training (don't delete them — their history stays in the stats).
+- [ ] Check the domain renewal date at Porkbun.
+- [ ] Download a backup (Actions → Database backup → Run workflow) and keep it somewhere safe.
+
+---
+
+## How-tos
+
+**Add a committee admin** — `/admin/admins` → name + email → **Create invite link** → send them the link
+(7 days, one use). Same form with an existing email = password reset.
+
+**Add a trainer** — `/admin` → *+ ADD TRAINER* → open the trainer → *Access* → their email → **Create
+invite link** → send it. Unchecking *Active trainer* blocks their login without losing their data.
+
+**Run a lecture** — at the end of the session: trainer portal (or admin → trainer) → *New lecture* →
+title, level, date, students in the room → **▶ PRESENT** on the projector. Reviews close after 30 min;
+**Reopen** gives another 30.
+
+**Start a new semester / training season** — nothing to reset: lectures are kept per trainer with their
+dates. Add new trainers, deactivate those who left, and optionally download *all reviews* as CSV for the
+archive.
+
+**Export data** — every view has **⇩ CSV** (see table below).
+
+**Change the offensive-word lists** — edit `src/lib/moderation-words.ts` (instructions at the top of the
+file), run `npm test` (it checks thousands of disguised spellings and a corpus of clean feedback with
+"trap" words), open a PR.
+
+**Add or change a rating question** — schema change (`src/db/schema.ts` column on `reviews`) + migration,
+then `CRITERIA` in `src/lib/criteria.ts`, `ReviewInput` in `src/app/actions.ts`, and the CSV columns
+follow automatically. Old reviews will have no value for a new question, so make the column nullable.
+
+**Restore a backup** — see [Backups](#backups). Try it on the preview database first.
+
+### Exporting reviews
 
 | Where | What you get |
 | --- | --- |
@@ -153,23 +453,25 @@ Every view has a **⇩ CSV** download (opens in Excel or Google Sheets):
 | Any lecture page → *CSV* | That lecture's reviews |
 
 Rows contain only ratings, difficulty, comments and the lecture's details, shuffled within each lecture.
-Comments that are held or hidden show as "(under committee review)" / "(hidden by admin)" in a trainer's export. Cells that start with
-`=`, `+`, `-` or `@` are escaped so a comment can never run as a spreadsheet formula.
+Comments that are held or hidden show as "(under committee review)" / "(hidden by admin)" in a trainer's
+export. Cells that start with `=`, `+`, `-` or `@` are escaped so a comment can never run as a
+spreadsheet formula. Downloads are recorded in the activity log.
 
-## Project layout
+---
 
-```
-src/
-  app/
-    page.tsx               landing + code entry
-    r/[code]/              review form
-    thanks/
-    admin/login/
-    admin/(panel)/         dashboard, trainers/[id], lectures/[id] (QR + comments)
-    admin/actions.ts       admin server actions (every one calls requireAdmin)
-    actions.ts             public submit action
-    export/                CSV download (same access rules as the pages)
-  components/              Pxl mascot, Window, Meter
-  db/                      Drizzle schema + client
-  lib/                     auth, crypto, stats, export, csv, criteria
-```
+## Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| CI **check** is red | Open the run (Actions tab) and read the failing step. Run the same commands locally: `npm run lint && npm run typecheck && npm test`. |
+| CI deploy: `You defined "--token", but it's missing a value` | The `VERCEL_TOKEN` secret is missing or expired. Create a new token and update the secret. |
+| CI deploy fails at **Migrate the database** | The migration SQL failed and was rolled back; nothing was deployed. Fix it with a new migration (don't edit merged ones). |
+| Site shows the old version after a merge | Check the Actions run finished; then Vercel → Deployments for a failed build (build errors are shown there). |
+| `PREVIEW_DATABASE_URL is not set` | A preview deployment without a preview database. Add the variable to Vercel's Preview environment. |
+| `APP_SECRET must be set (32+ chars)` | Missing or too short in the environment the app runs in. |
+| Students: "That code isn't valid" | Codes change every 30 s — type the one on screen now. Also check the lecture has an attendance count and is still open (auto-closes after 30 min; reopen it). |
+| Students: "already has as many reviews as there were students present" | The attendance count is too low — raise it on the lecture page. |
+| Students: "Too many reviews from this network" | Many students behind one Wi-Fi IP; wait 10 min or raise `RATE_LIMIT_REVIEWS`. |
+| A trainer can't log in | Check they are *Active* and have a password (Access panel says ACTIVE); otherwise send a new invite link. Too many failed attempts locks the network for 15 min. |
+| Lost every admin account | While no *active* admin exists, `/admin/login` shows the first-time setup form again (needs `ADMIN_PASSWORD` in Vercel). Use an email that isn't already in the `admins` table. If admins exist but nobody can log in, another admin can send a reset link from *Admins*. |
+| Local dev errors connecting to the database | Is `npm run db:local` running? Is `DATABASE_URL` pointing at `localhost:5433`? |
