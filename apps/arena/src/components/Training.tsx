@@ -2,10 +2,8 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { type ActionResult, trainEnd, trainSkip, trainSolved, trainStart } from "@/app/quest-actions";
-import { TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
+import { PROBLEM_RATINGS, TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
 import { Flash } from "./Flash";
-
-const RATINGS = Array.from({ length: 28 }, (_, i) => 800 + i * 100);
 
 export type TrainingProps = {
   mode: TrainingMode;
@@ -18,7 +16,8 @@ export type TrainingProps = {
   issuedAt: number;
 };
 
-function hms(sec: number) {
+/** Like hms() in ./format, but shows a minus sign when the clock has run out. */
+function signedHms(sec: number) {
   const s = Math.max(0, Math.floor(Math.abs(sec)));
   return `${sec < 0 ? "−" : ""}${[Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":")}`;
 }
@@ -73,7 +72,7 @@ export function Training({ run, defaultRating, serverNow }: { run: TrainingProps
           <div>
             <label className="label block" htmlFor="tr-rating">Start at</label>
             <select id="tr-rating" value={rating} onChange={(e) => setRating(Number(e.target.value))} className="field mt-1 w-auto">
-              {RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
+              {PROBLEM_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           </div>
           <button
@@ -119,11 +118,11 @@ export function Training({ run, defaultRating, serverNow }: { run: TrainingProps
         </p>
         <p className="mt-1 text-lg">
           {clock == null ? (
-            <>⏱ {hms(used)} on this one</>
+            <>⏱ {signedHms(used)} on this one</>
           ) : clock >= 0 ? (
-            <span className="text-amber">⏳ {hms(clock)} left on the clock</span>
+            <span className="text-amber">⏳ {signedHms(clock)} left on the clock</span>
           ) : (
-            <span className="text-signal">⏳ over time by {hms(-clock)}: solving now still costs a life</span>
+            <span className="text-signal">⏳ over time by {signedHms(-clock)}: solving now still costs a life</span>
           )}
         </p>
       </div>

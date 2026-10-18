@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gte, inArray, lt, lte, notInArray, or, sql } from "
 import { db, minidivEvents, minidivPlayers, minidivProblems, minidivs, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { isFreeVerdict, PENALTY_SEC, UNRATED_BASE } from "./scoring";
+import { normalProblem } from "./filters";
 
 // Mini Div: the TLE bot's ;mashup turned into a real timed contest. A host
 // schedules it, members join in the lobby, and at the start PXL picks problems
@@ -20,6 +21,7 @@ const GRACE_MS = 5 * 60_000;
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 export type Minidiv = typeof minidivs.$inferSelect;
 
+/** Schedule a Mini Div; the host joins automatically. At most 2 open rounds per host. */
 export async function createMinidiv(
   hostId: string,
   input: { title: string; problemCount: number; durationMin: number; ratingOffset: number; tag: string | null; startsAt: Date },
@@ -34,6 +36,7 @@ export async function createMinidiv(
   return { ok: true, id: md.id };
 }
 
+/** Join a lobby (up to MAX_PLAYERS). */
 export async function joinMinidiv(id: string, userId: string): Promise<Result> {
   const [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
   if (!md || md.status !== "lobby") return { ok: false, error: "This Mini Div isn't taking players anymore." };
@@ -43,12 +46,14 @@ export async function joinMinidiv(id: string, userId: string): Promise<Result> {
   return { ok: true };
 }
 
+/** Leave a lobby (the host can't leave; they cancel instead). */
 export async function leaveMinidiv(id: string, userId: string) {
   const [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
   if (!md || md.status !== "lobby" || md.hostId === userId) return;
   await db.delete(minidivPlayers).where(and(eq(minidivPlayers.minidivId, id), eq(minidivPlayers.userId, userId)));
 }
 
+/** The host cancels before the start. */
 export async function cancelMinidiv(id: string, userId: string) {
   await db
     .update(minidivs)
@@ -81,7 +86,7 @@ async function startIfDue(md: Minidiv) {
         lte(problems.rating, Math.min(3500, center + 300)),
         notInArray(problems.key, solvedByAny),
         md.tag ? sql`${md.tag} = any(${problems.tags})` : undefined,
-        sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`,
+        normalProblem,
       ),
     )
     .orderBy(sql`random()`)
@@ -214,6 +219,7 @@ async function standingsOf(md: Minidiv) {
 
 export type MinidivView = NonNullable<Awaited<ReturnType<typeof minidivView>>>;
 
+/** Everything the Mini Div page shows; problems and submissions stay hidden until the start. */
 export async function minidivView(id: string, viewerId?: string) {
   let [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
   if (!md) return null;
@@ -248,6 +254,7 @@ export async function minidivView(id: string, viewerId?: string) {
   };
 }
 
+/** The 30 most recent Mini Divs with host, player count and winner. */
 export async function listMinidivs() {
   const rows = await db.select().from(minidivs).orderBy(desc(minidivs.createdAt)).limit(30);
   const counts = await db

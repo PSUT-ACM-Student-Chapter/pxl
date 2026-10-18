@@ -4,10 +4,9 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { abandon, type ActionResult, reroll, roll, solvedIt } from "@/app/quest-actions";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
-import { ABANDON_COOLDOWN_SEC, comboMultiplier, isDoubleWeek, questGp } from "@/lib/scoring";
+import { ABANDON_COOLDOWN_SEC, comboMultiplier, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
-
-const RATINGS = Array.from({ length: 28 }, (_, i) => 800 + i * 100);
+import { hms } from "./format";
 
 export type QuestProps = {
   problemKey: string;
@@ -23,11 +22,6 @@ export type QuestProps = {
 function problemHref(key: string) {
   const [c, i] = key.split("-");
   return `https://codeforces.com/problemset/problem/${c}/${i}`;
-}
-
-function hms(sec: number) {
-  const s = Math.max(0, Math.floor(sec));
-  return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
 /** GIT GUD: roll a quest, solve it on Codeforces, cash in Gud Points. */
@@ -91,7 +85,7 @@ export function GitGud({
           <div>
             <label className="label block" htmlFor="gg-rating">Rating</label>
             <select id="gg-rating" value={rating} onChange={(e) => setRating(Number(e.target.value))} className="field mt-1 w-auto">
-              {RATINGS.map((r) => (
+              {PROBLEM_RATINGS.map((r) => (
                 <option key={r} value={r}>{r}</option>
               ))}
             </select>

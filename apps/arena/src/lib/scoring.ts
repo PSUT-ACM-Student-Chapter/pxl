@@ -10,6 +10,9 @@ export const TIME_ZONE = "Asia/Amman";
 
 export const UNRATED_BASE = 800;
 
+/** Every Codeforces problem rating: 800, 900, …, 3500 (the rating dropdowns). */
+export const PROBLEM_RATINGS = Array.from({ length: 28 }, (_, i) => 800 + i * 100);
+
 export function solvePoints(problemRating: number | null | undefined, memberRating: number | null | undefined) {
   const you = Math.max(memberRating || 0, UNRATED_BASE);
   // Brand-new or gym problems have no rating yet: a flat, modest value.
@@ -70,6 +73,7 @@ function addDays(key: string, n: number) {
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 }
 
+/** Sunday 00:00 Amman of the week containing `now` (weekly boards reset here). */
 export function weekStart(now = new Date()) {
   const key = dayKey(now);
   const [y, m, d] = key.split("-").map(Number);
@@ -77,6 +81,7 @@ export function weekStart(now = new Date()) {
   return ammanMidnight(addDays(key, -weekday));
 }
 
+/** The 1st of the month 00:00 Amman (monthly boards reset here). */
 export function monthStart(now = new Date()) {
   return ammanMidnight(`${dayKey(now).slice(0, 7)}-01`);
 }
@@ -97,6 +102,7 @@ export function currentStreak(days: Iterable<string>, now = new Date()) {
   return n;
 }
 
+/** Longest run of consecutive days in `days` ("YYYY-MM-DD" keys, any order). */
 export function longestStreak(days: Iterable<string>) {
   const sorted = [...new Set(days)].sort();
   let best = 0;
@@ -106,6 +112,28 @@ export function longestStreak(days: Iterable<string>) {
     run = prev && addDays(prev, 1) === d ? run + 1 : 1;
     best = Math.max(best, run);
     prev = d;
+  }
+  return best;
+}
+
+/**
+ * Longest run of consecutive weekends (Friday/Saturday, the Jordanian weekend)
+ * with at least one solve. `days` are "YYYY-MM-DD" keys.
+ */
+export function longestWeekendRun(days: Iterable<string>) {
+  // Each weekend is identified by its Friday.
+  const fridays = new Set<string>();
+  for (const key of new Set(days)) {
+    const weekday = new Date(`${key}T00:00:00Z`).getUTCDay();
+    if (weekday === 5 || weekday === 6) fridays.add(addDays(key, 5 - weekday));
+  }
+  let run = 0;
+  let best = 0;
+  let prev = "";
+  for (const friday of [...fridays].sort()) {
+    run = prev && addDays(prev, 7) === friday ? run + 1 : 1;
+    best = Math.max(best, run);
+    prev = friday;
   }
   return best;
 }
@@ -125,6 +153,7 @@ export function isFreeVerdict(verdict: string | undefined) {
 
 export type Side = { solvedAt: Date | null; wrong: number };
 
+/** One duel side's ICPC score in seconds (time to AC + penalties), or null if unsolved. */
 export function sideScore(side: Side, start: Date) {
   if (!side.solvedAt) return null;
   return Math.max(0, Math.floor((side.solvedAt.getTime() - start.getTime()) / 1000)) + side.wrong * PENALTY_SEC;
@@ -163,12 +192,6 @@ export function elo(ra: number, rb: number, score: number, k = 32) {
   const expected = 1 / (1 + 10 ** ((rb - ra) / 400));
   const delta = Math.round(k * (score - expected));
   return { a: delta, b: -delta };
-}
-
-export function formatPenaltyTime(seconds: number) {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -241,11 +264,6 @@ export function dailyWindow(now = new Date()) {
 /** "PXL DAILY #12": days since the first Daily Gud, counting from 1. */
 export function dailyNumber(day: string) {
   return Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${DAILY_EPOCH}T00:00:00Z`)) / 86400_000) + 1;
-}
-
-/** Longest run of consecutive day keys. */
-export function longestDayRun(days: Iterable<string>) {
-  return longestStreak(days);
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +359,7 @@ export function rollingRating(sorted: TrendQuest[], size = 5) {
   });
 }
 
+/** Compare the last N solved quests with the N before them and name the trend. */
 export function gitgudTrend(quests: TrendQuest[], now = Date.now()): GitGudTrend {
   const sorted = [...quests].sort((a, b) => a.solvedAt - b.solvedAt);
   const n = Math.min(10, Math.floor(sorted.length / 2));

@@ -12,6 +12,7 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const COOKIE = "arena_oauth";
 const TTL_SEC = 10 * 60;
 
+/** True when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set. */
 export function googleConfigured() {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }
@@ -20,6 +21,7 @@ function redirectUri(base: string) {
   return `${base}/auth/google/callback`;
 }
 
+/** Store state + PKCE verifier in a short-lived signed cookie and return Google's sign-in URL. */
 export async function startGoogleLogin(base: string) {
   const state = randomBytes(16).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");

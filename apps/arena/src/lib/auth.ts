@@ -22,6 +22,7 @@ function sign(id: string, version: number, expires: number) {
   return `${id}.${version}.${expires}.${hmac(`session:${id}:${version}:${expires}`)}`;
 }
 
+/** The signed-in user, or null (bad/expired cookie, banned, or logged out everywhere). */
 export async function currentUser() {
   const value = (await cookies()).get(COOKIE)?.value;
   if (!value) return null;
@@ -52,12 +53,14 @@ export async function requireMember() {
   return user as User & { cfHandle: string };
 }
 
+/** A signed-in admin; anyone else is sent home. Call in admin pages AND admin actions. */
 export async function requireAdmin() {
   const user = await requireUser();
   if (!user.isAdmin) redirect("/");
   return user;
 }
 
+/** Set the 30-day session cookie. */
 export async function startSession(user: { id: string; sessionVersion: number }) {
   const expires = Date.now() + MAX_AGE * 1000;
   (await cookies()).set(COOKIE, sign(user.id, user.sessionVersion, expires), {
@@ -69,6 +72,7 @@ export async function startSession(user: { id: string; sessionVersion: number })
   });
 }
 
+/** Delete the session cookie on this browser. */
 export async function endSession() {
   (await cookies()).delete(COOKIE);
 }

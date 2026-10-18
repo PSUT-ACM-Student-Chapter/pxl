@@ -2,7 +2,8 @@ import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, quests, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
-import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
+import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
+import { visibleMember } from "./filters";
 
 export const BOARDS = [
   { id: "gg-week", name: "Weekly gitgudders", blurb: "GIT GUD points this week. Speed, no rerolls and combos multiply them." },
@@ -33,8 +34,11 @@ export type Row = {
 
 export const SLEEP_AFTER_DAYS = 7;
 
-// Only verified, visible members appear anywhere public.
-const visible = and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false));
+/** Whole days since the member's last solve, or since they joined if they never solved (null if neither). */
+function daysAsleep(lastSolve: Date | string | null, joined: Date | null, now = Date.now()) {
+  const since = lastSolve ? new Date(lastSolve) : joined;
+  return since ? Math.floor((now - since.getTime()) / 86400_000) : null;
+}
 
 const base = {
   id: users.id,
@@ -75,7 +79,7 @@ async function solveDaysByUser(since: Date) {
 
 async function streaks(): Promise<Row[]> {
   const days = await solveDaysByUser(new Date(Date.now() - 400 * 86400_000));
-  const members = await db.select(base).from(users).where(visible);
+  const members = await db.select(base).from(users).where(visibleMember);
   return members
     .map((m) => {
       const d = days.get(m.id) ?? [];
@@ -98,7 +102,7 @@ async function improved(): Promise<Row[]> {
     // A first-ever contest starts from 0 on Codeforces; use its result as the baseline instead.
     span.set(c.userId, s ? { ...s, to: c.newRating, n: s.n + 1 } : { from: c.oldRating || c.newRating, to: c.newRating, n: 1 });
   }
-  const members = await db.select(base).from(users).where(visible);
+  const members = await db.select(base).from(users).where(visibleMember);
   return members
     .filter((m) => span.has(m.id))
     .map((m) => {
@@ -112,7 +116,7 @@ async function duelBoard(): Promise<Row[]> {
   const rows = await db
     .select({ ...base, value: users.duelRating, w: users.duelWins, l: users.duelLosses, d: users.duelDraws })
     .from(users)
-    .where(and(visible, sql`${users.duelWins} + ${users.duelLosses} + ${users.duelDraws} > 0`))
+    .where(and(visibleMember, sql`${users.duelWins} + ${users.duelLosses} + ${users.duelDraws} > 0`))
     .orderBy(desc(users.duelRating));
   return rows.map(({ w, l, d, ...r }) => ({ ...r, detail: `${w}W ${l}L${d ? ` ${d}D` : ""}` }));
 }
@@ -124,6 +128,7 @@ export const SLEEP_TIERS = [
   { days: 7, name: "dozing" },
 ] as const;
 
+/** Fun name for how long a member has been asleep ("dozing" … "fossil"). */
 export function sleepTier(days: number) {
   return SLEEP_TIERS.find((t) => days >= t.days)?.name ?? null;
 }
@@ -133,7 +138,7 @@ async function belowPace(): Promise<Row[]> {
   const now = Date.now();
   const since = new Date(now - 11 * 7 * 86400_000);
   const recent = await db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since));
-  const members = await db.select(base).from(users).where(visible);
+  const members = await db.select(base).from(users).where(visibleMember);
   const out: { row: Row; z: number }[] = [];
   for (const m of members) {
     const weeks = Array.from({ length: 11 }, () => 0);
@@ -151,23 +156,22 @@ async function belowPace(): Promise<Row[]> {
   return out.sort((a, b) => a.z - b.z).map((o) => o.row);
 }
 
-/** Days since each member's last solve (or since joining, if they never solved). 7+ only. */
+/** The ZZZ board: members with no solve (or no solve since joining) for SLEEP_AFTER_DAYS+ days. */
 async function sleeping(): Promise<Row[]> {
   const rows = await db
     .select({ ...base, last: sql<Date | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
     .from(users)
     .leftJoin(solves, eq(solves.userId, users.id))
-    .where(visible)
+    .where(visibleMember)
     .groupBy(users.id);
   const now = Date.now();
   return rows
     .map(({ last, joined, ...r }) => {
-      const since = last ? new Date(last) : joined;
-      const value = since ? Math.floor((now - since.getTime()) / 86400_000) : 0;
+      const value = daysAsleep(last, joined, now) ?? 0;
       const when = last ? `last solve ${new Date(last).toLocaleDateString("en-GB", { timeZone: TIME_ZONE, day: "numeric", month: "short", year: "numeric" })}` : "no solves yet";
       return { ...r, value, detail: `${sleepTier(value) ?? ""} · ${when}` };
     })
-    .filter((r) => r.value >= 7)
+    .filter((r) => r.value >= SLEEP_AFTER_DAYS)
     .sort((a, b) => b.value - a.value);
 }
 
@@ -210,7 +214,7 @@ export async function gitGudBoard(start?: Date, before?: Date): Promise<Row[]> {
     .innerJoin(users, eq(users.id, quests.userId))
     .where(
       and(
-        visible,
+        visibleMember,
         eq(quests.status, "solved"),
         start ? gte(quests.solvedAt, start) : undefined,
         before ? lt(quests.solvedAt, before) : undefined,
@@ -225,30 +229,27 @@ async function ratingBoard(): Promise<Row[]> {
   const rows = await db
     .select({ ...base, max: users.cfMaxRating, rank: users.cfRank })
     .from(users)
-    .where(and(visible, isNotNull(users.cfRating)))
+    .where(and(visibleMember, isNotNull(users.cfRating)))
     .orderBy(desc(users.cfRating));
   return rows.map(({ max, rank, ...r }) => ({ ...r, value: r.rating ?? 0, detail: `${rank ?? "unrated"} · max ${max ?? "-"}` }));
 }
 
+/** How each board's rows are computed (all sorted best first). */
+const BOARD_ROWS: Record<BoardId, () => Promise<Row[]>> = {
+  "gg-week": () => gitGudBoard(weekStart()),
+  "gg-month": () => gitGudBoard(monthStart()),
+  "gg-all": () => gitGudBoard(),
+  streak: streaks,
+  improved,
+  duel: duelBoard,
+  rating: ratingBoard,
+  pace: belowPace,
+  zzz: sleeping,
+};
+
+/** One leaderboard, optionally limited to a batch, with sleepers tagged. */
 export async function board(id: BoardId, filters: { batch?: number } = {}) {
-  const rows =
-    id === "gg-week"
-      ? await gitGudBoard(weekStart())
-      : id === "gg-month"
-        ? await gitGudBoard(monthStart())
-        : id === "gg-all"
-          ? await gitGudBoard()
-          : id === "streak"
-          ? await streaks()
-          : id === "improved"
-            ? await improved()
-            : id === "duel"
-              ? await duelBoard()
-              : id === "zzz"
-                ? await sleeping()
-                : id === "pace"
-                  ? await belowPace()
-                  : await ratingBoard();
+  const rows = await BOARD_ROWS[id]();
   // The ZZZ board is all sleepers already; no need to tag each row there.
   const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
   return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
@@ -266,10 +267,8 @@ async function sleepDaysByUser(ids: string[]) {
     .groupBy(users.id);
   const now = Date.now();
   for (const r of rows) {
-    const since = r.last ? new Date(r.last) : r.joined;
-    if (!since) continue;
-    const days = Math.floor((now - since.getTime()) / 86400_000);
-    if (days >= SLEEP_AFTER_DAYS) out.set(r.id, days);
+    const days = daysAsleep(r.last, r.joined, now);
+    if (days != null && days >= SLEEP_AFTER_DAYS) out.set(r.id, days);
   }
   return out;
 }
@@ -294,19 +293,16 @@ export async function ranksAtStartOfToday(id: BoardId, filters: { batch?: number
 /** When the weekly/monthly board starts over. */
 export function resetsAt(id: BoardId) {
   if (id === "gg-week") return new Date(weekStart().getTime() + 7 * 86400_000);
-  if (id === "gg-month") {
-    const [y, m] = dayKey(new Date()).split("-").map(Number);
-    const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
-    return ammanMidnight(next);
-  }
+  if (id === "gg-month") return nextMonthStart();
   return null;
 }
 
+/** Batch years that have visible members, newest first (for the scope picker). */
 export async function batches() {
   const rows = await db
     .selectDistinct({ batch: users.batch })
     .from(users)
-    .where(and(visible, isNotNull(users.batch)))
+    .where(and(visibleMember, isNotNull(users.batch)))
     .orderBy(desc(users.batch));
   return rows.map((r) => r.batch!);
 }
@@ -325,13 +321,14 @@ export async function recentSolves(limit = 12) {
     })
     .from(solves)
     .innerJoin(users, eq(users.id, solves.userId))
-    .where(and(visible, eq(solves.private, false), gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
+    .where(and(visibleMember, eq(solves.private, false), gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
     .orderBy(desc(solves.solvedAt))
     .limit(limit);
 }
 
+/** Number of visible (verified, not hidden or banned) members. */
 export async function memberCount() {
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visible);
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visibleMember);
   return n;
 }
 
@@ -339,6 +336,7 @@ export async function memberCount() {
 // Profiles
 // ---------------------------------------------------------------------------
 
+/** Everything the profile page /u/<handle> shows. Hidden members are visible only to themselves. */
 export async function profile(handle: string, viewerId?: string) {
   const [member] = await db
     .select()
@@ -431,6 +429,7 @@ export async function profile(handle: string, viewerId?: string) {
   };
 }
 
+/** "Synced with Codeforces 3 min ago." for page footers. */
 export async function lastSyncedLabel() {
   const last = await lastSyncAt();
   if (!last) return "Not synced with Codeforces yet.";

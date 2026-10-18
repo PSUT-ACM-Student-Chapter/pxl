@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { hms } from "@/components/format";
 import type { LiveView } from "@/lib/live";
 
 const SHORT: Record<string, string> = {
@@ -14,11 +15,6 @@ const SHORT: Record<string, string> = {
   CHALLENGED: "HACKED",
   SKIPPED: "SKIPPED",
 };
-
-function hms(sec: number) {
-  const s = Math.max(0, Math.floor(sec));
-  return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":");
-}
 
 function until(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));

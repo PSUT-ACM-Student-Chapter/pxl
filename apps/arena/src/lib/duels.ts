@@ -3,8 +3,9 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from 
 import { db, duelEvents, duels, problems, users } from "@/db";
 import * as cf from "./cf";
 import { evaluateBadges } from "./badges";
-import { decideDuel, elo, isFreeVerdict } from "./scoring";
+import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
 import { syncProblems } from "./sync";
+import { normalProblem } from "./filters";
 
 export const DURATIONS = [30, 45, 60, 90] as const;
 export const PENDING_MINUTES = 15;
@@ -38,6 +39,7 @@ async function activeDuelOf(userId: string) {
   return d?.id ?? null;
 }
 
+/** Challenge another member. Rated duels fall back to unrated past the weekly per-pair limit. */
 export async function createChallenge(
   challengerId: string,
   input: { opponentHandle: string; targetRating: number; durationMin: number; rated: boolean; problemKey?: string },
@@ -104,6 +106,7 @@ export async function createChallenge(
   return { ok: true, id: duel.id, note };
 }
 
+/** The opponent declines, or the challenger cancels, a challenge that is still pending. */
 export async function respond(duelId: string, userId: string, action: "decline" | "cancel") {
   const isDecline = action === "decline";
   await db
@@ -127,6 +130,10 @@ async function attempted(handles: string[]) {
   return keys;
 }
 
+/**
+ * The opponent accepts: refuse while an official round is running (slow judge),
+ * pick a problem neither player has ever submitted to, and start the countdown.
+ */
 export async function accept(duelId: string, userId: string): Promise<Result> {
   await expireStale();
   const [duel] = await db.select().from(duels).where(eq(duels.id, duelId));
@@ -164,7 +171,7 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
         eq(problems.rating, duel.targetRating),
         notFinished.length ? notInArray(problems.contestId, notFinished) : undefined,
         // Interactive / special problems make poor duels.
-        sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`,
+        normalProblem,
       ),
     )
     .orderBy(sql`random()`)
@@ -279,20 +286,15 @@ export async function pollDuel(duelId: string) {
   const events = await db.select().from(duelEvents).where(eq(duelEvents.duelId, duelId));
   const a = sideFrom(events.filter((e) => e.userId === duel.challengerId));
   const b = sideFrom(events.filter((e) => e.userId === duel.opponentId));
-  const graceOver = now.getTime() > duel.endsAt.getTime() + JUDGING_GRACE_MIN * 60_000;
-  // A submission still being judged could change the result: wait for it.
-  if ((a.judging || b.judging) && !graceOver) {
-    await db
-      .update(duels)
-      .set({ challengerSolvedAt: a.solvedAt, challengerWrong: a.wrong, opponentSolvedAt: b.solvedAt, opponentWrong: b.wrong })
-      .where(eq(duels.id, duelId));
-    return;
-  }
-  const outcome = decideDuel(a, b, duel.startsAt, duel.endsAt, now);
   await db
     .update(duels)
     .set({ challengerSolvedAt: a.solvedAt, challengerWrong: a.wrong, opponentSolvedAt: b.solvedAt, opponentWrong: b.wrong })
     .where(eq(duels.id, duelId));
+
+  const graceOver = now.getTime() > duel.endsAt.getTime() + JUDGING_GRACE_MIN * 60_000;
+  // A submission still being judged could change the result: wait for it.
+  if ((a.judging || b.judging) && !graceOver) return;
+  const outcome = decideDuel(a, b, duel.startsAt, duel.endsAt, now);
   if (outcome.decided) {
     const winnerId = outcome.winner === "a" ? duel.challengerId : outcome.winner === "b" ? duel.opponentId : null;
     await finish(duelId, winnerId, null);
@@ -338,6 +340,7 @@ async function duelBadges(duelId: string) {
   await evaluateBadges([d.a, d.b]).catch((e) => console.error("[duels] badges failed", e));
 }
 
+/** Give up: the other player wins (or the duel is cancelled if the problem isn't revealed yet). */
 export async function resign(duelId: string, userId: string) {
   const [duel] = await db.select().from(duels).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
   if (!duel || (duel.challengerId !== userId && duel.opponentId !== userId)) return;
@@ -365,6 +368,7 @@ export async function pollAbandoned() {
   }
 }
 
+/** A member's latest duels (any status), newest first. */
 export async function duelsFor(userId: string, limit = 20) {
   return db.select().from(duels).where(involves(userId)).orderBy(desc(duels.createdAt)).limit(limit);
 }
@@ -375,6 +379,7 @@ export async function duelsFor(userId: string, limit = 20) {
 
 export type DuelView = NonNullable<Awaited<ReturnType<typeof duelView>>>;
 
+/** Everything the duel page shows; the problem stays hidden until the countdown ends. */
 export async function duelView(duelId: string) {
   const [duel] = await db.select().from(duels).where(eq(duels.id, duelId));
   if (!duel) return null;
@@ -397,13 +402,14 @@ export async function duelView(duelId: string) {
   const sec = (d: Date | null) => (d && duel.startsAt ? Math.floor((d.getTime() - duel.startsAt.getTime()) / 1000) : null);
   const score = (solvedAt: Date | null, wrong: number) => {
     const s = sec(solvedAt);
-    return s == null ? null : s + wrong * 20 * 60;
+    return s == null ? null : s + wrong * PENALTY_SEC;
   };
-  const pending = duel.status === "pending" && duel.createdAt.getTime() + PENDING_MINUTES * 60_000 < now.getTime();
+  // Shown as expired right away, even before expireStale() has updated the row.
+  const expired = duel.status === "pending" && duel.createdAt.getTime() + PENDING_MINUTES * 60_000 < now.getTime();
 
   return {
     id: duel.id,
-    status: pending ? ("expired" as const) : duel.status,
+    status: expired ? ("expired" as const) : duel.status,
     rated: duel.rated,
     targetRating: duel.targetRating,
     durationMin: duel.durationMin,

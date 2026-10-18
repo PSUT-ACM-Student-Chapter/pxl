@@ -6,6 +6,9 @@ import { createHash, randomBytes } from "node:crypto";
 // server instance queue up behind each other.
 
 const BASE = "https://codeforces.com/api";
+
+/** What a Codeforces handle can look like (checked before calling the API). */
+export const HANDLE_RE = /^[A-Za-z0-9_.\-]{3,24}$/;
 const GAP_MS = 2100;
 
 export type CfUser = {
@@ -128,31 +131,38 @@ export function missingHandle(err: unknown) {
   return m?.[1] ?? null;
 }
 
+/** Profiles for many handles in one call (Codeforces accepts a few hundred). */
 export async function userInfo(handles: string[]) {
   if (!handles.length) return [];
   return call<CfUser[]>("user.info", { handles: handles.join(";") });
 }
 
+/** A member's submissions, newest first. Signed with their API key when given (private groups/gyms). */
 export async function userStatus(handle: string, from = 1, count?: number, auth?: ApiKey) {
   return call<CfSubmission[]>("user.status", count ? { handle, from, count } : { handle }, auth);
 }
 
+/** Every rated contest the handle took part in, oldest first. */
 export async function userRating(handle: string) {
   return call<CfRatingChange[]>("user.rating", { handle });
 }
 
+/** The whole Codeforces problemset (a few MB; fetched by the daily sync). */
 export async function problemset() {
   return call<{ problems: CfProblem[] }>("problemset.problems");
 }
 
+/** All Codeforces contests (not gyms), any phase. */
 export async function contestList() {
   return call<CfContest[]>("contest.list", { gym: false });
 }
 
+/** Our id for a problem: "<contestId>-<index>", e.g. "1950-A". */
 export function problemKey(p: { contestId?: number; index: string }) {
   return `${p.contestId ?? 0}-${p.index}`;
 }
 
+/** Problem link from a problemKey; contest ids ≥ 100000 are gyms. */
 export function problemUrl(key: string) {
   const [contestId, index] = key.split("-");
   return Number(contestId) >= 100000

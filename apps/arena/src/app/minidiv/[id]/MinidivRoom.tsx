@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CopyButtonInline } from "./CopyInline";
 import { SubmitButton } from "@/components/SubmitButton";
+import { hms } from "@/components/format";
 import { Window } from "@/components/Window";
 import type { MinidivView } from "@/lib/minidiv";
 import { rankColor } from "@/lib/scoring";
@@ -11,11 +12,6 @@ import { rankColor } from "@/lib/scoring";
 type Action = (form: FormData) => Promise<void>;
 
 const SHORT: Record<string, string> = { WRONG_ANSWER: "WA", TIME_LIMIT_EXCEEDED: "TLE", MEMORY_LIMIT_EXCEEDED: "MLE", RUNTIME_ERROR: "RE", COMPILATION_ERROR: "CE (free)", TESTING: "judging…", OK: "ACCEPTED" };
-
-function hms(sec: number) {
-  const s = Math.max(0, Math.floor(sec));
-  return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":");
-}
 
 function problemHref(key: string) {
   const [c, i] = key.split("-");

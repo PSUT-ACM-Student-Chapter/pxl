@@ -3,10 +3,9 @@ import { QuestThis } from "@/components/QuestThis";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
 import { allTags, DIVISIONS, type DivisionId, gimme, retryList, upsolveList } from "@/lib/practice";
+import { PROBLEM_RATINGS } from "@/lib/scoring";
 
 // The TLE bot's ;gimme, ;upsolve and ;retry, as tabs of the GIT GUD page.
-
-const RATINGS = Array.from({ length: 28 }, (_, i) => 800 + i * 100);
 
 function list(v: string | string[] | undefined) {
   return (Array.isArray(v) ? v : v ? [v] : []).filter(Boolean);
@@ -36,13 +35,13 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             <div>
               <label className="label block" htmlFor="from">Rating from</label>
               <select id="from" name="from" defaultValue={from} className="field mt-1 w-auto">
-                {RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
+                {PROBLEM_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
               </select>
             </div>
             <div>
               <label className="label block" htmlFor="to">to</label>
               <select id="to" name="to" defaultValue={to} className="field mt-1 w-auto">
-                {RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
+                {PROBLEM_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
               </select>
             </div>
             <div>
