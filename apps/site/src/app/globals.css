@@ -16,7 +16,6 @@
   --color-beige-dark: #a8956a;
   --color-crt: #0f2a1a;
   --color-phosphor: #3ddc5f;
-  --color-grape: #5b4b9a;
   --color-signal: #d7263d;
   --color-amber: #f2b134;
 
@@ -139,30 +138,6 @@ body {
 .btn-ghost:hover {
   background: var(--color-beige);
 }
-.btn-danger {
-  background: var(--color-signal);
-}
-
-.field {
-  width: 100%;
-  background: white;
-  border: 3px solid var(--color-ink);
-  padding: 0.6rem 0.75rem;
-  font-family: var(--font-sans);
-  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.08);
-}
-.field:focus {
-  outline: 3px solid var(--color-amber);
-  outline-offset: 2px;
-}
-
-.label {
-  font-family: var(--font-pixel);
-  font-size: 0.68rem;
-  line-height: 1.6;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
 
 .blink {
   animation: blink 1s steps(1) infinite;
@@ -197,43 +172,7 @@ body {
   }
 }
 
-.blink-slow {
-  animation: blink 1.6s steps(1) infinite;
-}
-
-/* New line in the live terminal. */
-.live-flash {
-  animation: live-flash 2.4s ease-out;
-}
-@keyframes live-flash {
-  0%,
-  30% {
-    background: color-mix(in srgb, var(--color-phosphor) 35%, transparent);
-  }
-  100% {
-    background: transparent;
-  }
-}
-
-/* PXL sleeping. */
-.zzz {
-  animation: zzz 2.4s steps(3) infinite;
-}
-@keyframes zzz {
-  0% {
-    opacity: 0.2;
-    transform: translateY(4px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(-6px);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .blink-slow,
-  .live-flash,
-  .zzz,
   .blink,
   .pxl-eyes,
   .pxl-bob {
