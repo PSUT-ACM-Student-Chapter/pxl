@@ -1,0 +1,49 @@
+# Checks every branch and pull request, and deploys main to production.
+#
+#   push to any branch (PRs show it)  ->  check (lint, types)
+#   merge or push to main             ->  check, then deploy
+#
+# Vercel's Hobby plan can't auto-deploy private repos owned by a GitHub
+# organization, so this workflow uploads the code with the Vercel CLI instead.
+# Vercel still builds it with the environment variables set in its dashboard.
+# If the build fails on Vercel, the site keeps serving the previous version.
+#
+# Repository secrets: VERCEL_TOKEN (a Vercel token for the team)
+name: CI
+
+on:
+  push:
+  workflow_dispatch: # "Run workflow" button to redeploy main by hand
+
+# Never run two deploys at once; a newer check on the same branch replaces an older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
+          VERCEL_PROJECT_ID: prj_sZskr9F8CoiaIk3C2lEQuYRfqG2z
+        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
