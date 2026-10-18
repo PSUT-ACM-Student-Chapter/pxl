@@ -2,6 +2,8 @@ import "server-only";
 import { and, count, desc, eq, like, or, type SQL } from "drizzle-orm";
 import { auditLog, db, type AuditEntry } from "@/db";
 
+// Filter groups for the activity log; an action belongs to the group named
+// before its dot ("lecture.close" → lecture).
 export const CATEGORIES = {
   lecture: "Lectures",
   comment: "Comments & moderation",
@@ -52,6 +54,7 @@ export function describe(e: AuditEntry): string {
 /** Actions where something important changed — highlighted in the log. */
 export const IMPORTANT = new Set(["lecture.delete", "trainer.delete", "trainer.revoke", "admin.remove", "lecture.attendance", "comment.keep_hidden", "comment.hide", "review.delete"]);
 
+/** One page of the activity log, newest first, optionally filtered by trainer, actor or category. */
 export async function activity(opts: { trainerId?: string; actorId?: string; category?: Category; page?: number; pageSize?: number }) {
   const pageSize = opts.pageSize ?? 50;
   const page = Math.max(1, opts.page ?? 1);

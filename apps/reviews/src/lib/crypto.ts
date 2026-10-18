@@ -6,23 +6,33 @@ function secret() {
   return s;
 }
 
+/**
+ * Keyed SHA-256 of `value` with APP_SECRET. Used to sign cookies and to store
+ * tokens and browser ids without keeping the original value. Always prefix the
+ * input with what it is for (`"invite:"`, `"pass:"`…) so one kind of hash can
+ * never be passed off as another.
+ */
 export function hmac(value: string) {
   return createHmac("sha256", secret()).update(value).digest("base64url");
 }
 
+/** Constant-time string comparison, so response timing doesn't leak how much of a signature matched. */
 export function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-// No 0/O/1/I so codes are easy to read off a projector.
-const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/** Letters used for lecture and live codes. No 0/O/1/I so codes are easy to read off a projector. */
+export const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** A random permanent lecture code (the one in /r/<code> links). */
 export function lectureCode(length = 6) {
   const bytes = randomBytes(length);
-  return Array.from(bytes, (b) => ALPHABET[b % ALPHABET.length]).join("");
+  return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
 
+/** A random, unguessable id for invite links and the anonymous browser cookie. */
 export function randomId() {
   return randomBytes(24).toString("base64url");
 }

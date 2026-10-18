@@ -8,13 +8,12 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
+import { ammanDateTime } from "@/lib/dates";
 import { ROTATE_SECONDS } from "@/lib/live-code";
 import { fmt, heldCommentCount, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
 import { AttendanceForm } from "./AttendanceForm";
 import { CommentCard } from "./CommentCard";
 import { LiveCode } from "./LiveCode";
-
-const when = (d: Date) => d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Amman" });
 
 /** Call only after the caller's access to `lecture` has been checked. */
 export async function LectureDetail({ lecture, portal }: { lecture: Lecture; portal: Portal }) {
@@ -89,7 +88,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
           <p className="text-sm">
             {open
               ? lecture.closesAt
-                ? <>Accepting reviews until <strong>{when(lecture.closesAt)}</strong>.</>
+                ? <>Accepting reviews until <strong>{ammanDateTime(lecture.closesAt)}</strong>.</>
                 : <>Accepting reviews (no auto-close).</>
               : <>Reviews are <strong>closed</strong>.</>}
           </p>

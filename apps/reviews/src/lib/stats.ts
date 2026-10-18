@@ -5,6 +5,8 @@ import { CRITERIA, type CriterionKey } from "./criteria";
 
 export type Averages = Record<CriterionKey, number | null>;
 
+// avg(clarity), avg(pace)… as SQL columns, rounded to 2 decimals. Postgres
+// returns numerics as strings, so toAverages() turns them back into numbers.
 const avgColumns = Object.fromEntries(
   CRITERIA.map((c) => [c.key, sql<string | null>`round(avg(${reviews[c.key]}), 2)`]),
 ) as Record<CriterionKey, ReturnType<typeof sql<string | null>>>;
@@ -15,6 +17,7 @@ function toAverages(row: Record<string, unknown>): Averages {
   ) as Averages;
 }
 
+/** One row per trainer for the admin dashboard: lecture and review counts plus average ratings. */
 export async function trainerOverview() {
   const rows = await db
     .select({
@@ -56,6 +59,7 @@ export async function flaggedLectures() {
     .having(sql`count(${reviews.id}) > ${lectures.attendance} or ${lectures.blockedReviews} > 0`);
 }
 
+/** Every lecture of one trainer, newest first, with review counts, difficulty split and averages. */
 export async function lectureStats(trainerId: string) {
   const rows = await db
     .select({
@@ -81,6 +85,7 @@ export async function lectureStats(trainerId: string) {
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
 }
 
+// Reviews with at least one written comment (ratings-only reviews have nothing to moderate).
 const hasComment = sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`;
 
 /** Admins see every comment with its status; trainers only see visible ones. */
@@ -132,6 +137,7 @@ export async function moderationQueue() {
     .orderBy(lectures.heldOn, sql`random()`);
 }
 
+/** Size of the moderation inbox, for the red badge in the admin nav. */
 export async function moderationCount() {
   const [{ n }] = await db.select({ n: count() }).from(reviews).where(and(hasComment, eq(reviews.commentStatus, "held")));
   return n;
@@ -142,10 +148,12 @@ export function overAttendance(l: { reviews: number; attendance: number | null }
   return l.attendance != null && l.reviews > l.attendance;
 }
 
+/** Reviews as a share of attendance, e.g. "80%". */
 export function responseRate(l: { reviews: number; attendance: number | null }) {
   return l.attendance ? `${Math.round((l.reviews / l.attendance) * 100)}%` : "—";
 }
 
+/** An average for display: 2 decimals, or "—" when there are no reviews. */
 export function fmt(n: number | null | undefined) {
   return n == null ? "—" : n.toFixed(2);
 }

@@ -23,10 +23,10 @@ export const LEVEL_LABELS: Record<Level, string> = {
   level_2: "Level 2",
 };
 
-
 // Reviews close automatically this long after a lecture is created (or reopened).
 export const REVIEW_WINDOW_MINUTES = 30;
 
+/** Open and not past its auto-close time. */
 export function acceptingReviews(lecture: { isOpen: boolean; closesAt: Date | null }, now = new Date()) {
   return lecture.isOpen && (lecture.closesAt == null || lecture.closesAt > now);
 }
