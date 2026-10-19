@@ -11,7 +11,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/` | `page.tsx` | optional | Home: GIT GUD teaser, weekly leaders, solve ticker, badge unlocks. Triggers a background sync if data is 15+ min old |
 | `/leaderboard` | `leaderboard/page.tsx` | optional | All boards (`?board=<id>`, `?scope=batch:<year>`) |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
-| `/gitgud` | `gitgud/page.tsx` | required | Sections quest, daily, training, gimme, upsolve, retry (`practice-tabs.tsx`), listed in the site menu (phones: `SectionGrid`), plus a YOUR STATS strip; `?tab=` picks the section |
+| `/gitgud` | `gitgud/page.tsx` | required | Sections quest, daily, training, gimme, upsolve, retry (`practice-tabs.tsx`), in a `SectionPanel` (PLAY beside PRACTICE, RECORDS beside YOUR STATS); `?tab=` picks the section |
 | `/daily` | `daily/page.tsx` | optional | Daily Gud calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
 | `/duels` | `duels/page.tsx` | required | Challenge form (`ChallengeForm.tsx`), challenges, history |
 | `/duels/<id>` | `duels/[id]/page.tsx` | required | Live duel (`LiveDuel.tsx` polls `/api/duels/<id>`) |

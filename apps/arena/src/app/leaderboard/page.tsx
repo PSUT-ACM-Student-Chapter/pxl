@@ -4,7 +4,7 @@ import { formatValue, unitLabel } from "@/components/format";
 import { Podium } from "@/components/Podium";
 import { Pxl } from "@/components/Pxl";
 import { ScopeSelect } from "@/components/ScopeSelect";
-import { SectionGrid } from "@/components/SectionGrid";
+import { SectionPanel } from "@/components/SectionPanel";
 import { SCOREBOARDS } from "@/components/site-nav";
 import { currentUser } from "@/lib/auth";
 import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
@@ -85,7 +85,17 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </div>
       </div>
 
-      <SectionGrid label="Scoreboards" items={SCOREBOARDS} current={id} href={(b) => href({ board: b })} />
+      <SectionPanel
+        label="Scoreboards"
+        columns="sm:grid-cols-3"
+        current={id}
+        href={(b) => href({ board: b })}
+        groups={[
+          { title: "GIT GUD POINTS", items: SCOREBOARDS.slice(0, 3) },
+          { title: "CLASSIC", items: SCOREBOARDS.slice(3, 5) },
+          { title: "HABITS", items: SCOREBOARDS.slice(5) },
+        ]}
+      />
 
       <div>
         <section className="window" aria-labelledby="board-title">

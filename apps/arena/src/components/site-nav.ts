@@ -1,5 +1,6 @@
 // What the site menu (SiteNav) lists, in one place so every page stays consistent.
 // `icon` is a glyph on a small colored square, like the scoreboard cards.
+// GIT_GUD_SECTIONS and SCOREBOARDS are the sub-sections each page shows in its SectionPanel.
 
 export type BadgeKey = "incoming" | "live" | "quest" | "daily" | "training";
 
@@ -13,8 +14,6 @@ export type NavItem = {
   color: string;
   badge?: BadgeKey;
   external?: boolean;
-  /** Sub-sections shown under the item while you're on its page, picked by `?param=`. */
-  sub?: { param: string; fallback: string; items: SubItem[]; keep?: string[] };
 };
 
 export type NavGroup = { title: string; items: NavItem[] };
@@ -50,7 +49,6 @@ export const NAV: NavGroup[] = [
         hint: "quests, dailies, training",
         icon: "▶",
         color: "bg-signal text-white",
-        sub: { param: "tab", fallback: "quest", items: GIT_GUD_SECTIONS },
       },
       { href: "/duels", label: "DUELS", hint: "1v1 on a Codeforces problem", icon: "⚔", color: "bg-beige", badge: "incoming" },
       { href: "/minidiv", label: "MINI DIV", hint: "a timed round with friends", icon: "◷", color: "bg-sky" },
@@ -65,8 +63,6 @@ export const NAV: NavGroup[] = [
         hint: "who's on top",
         icon: "★",
         color: "bg-amber",
-        // The batch filter stays when switching boards.
-        sub: { param: "board", fallback: "gg-week", items: SCOREBOARDS, keep: ["scope"] },
       },
       { href: "/live", label: "LIVE", hint: "Codeforces rounds right now", icon: "●", color: "bg-signal text-white", badge: "live" },
       { href: "/contests", label: "CONTESTS", hint: "upcoming rounds", icon: "▦", color: "bg-acm text-white" },

@@ -1,21 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { Avatar } from "./Avatar";
-import { type BadgeKey, NAV, type NavGroup, type NavItem, type SubItem } from "./site-nav";
+import { type BadgeKey, NAV, type NavGroup, type NavItem } from "./site-nav";
 
 export type NavUser = { handle: string | null; isAdmin: boolean } | null;
 export type NavBadges = Partial<Record<BadgeKey, string>>;
 
 /**
  * The site menu: every section down the left of the page (or in the MENU
- * panel on phones). The section you're on is highlighted, and if it has
- * sub-sections (GIT GUD tabs, scoreboards) they open underneath it.
+ * panel on phones). The section you're on is highlighted; its own
+ * sub-sections (GIT GUD tabs, scoreboards, admin tools) are a SectionPanel at
+ * the top of the page, so this menu stays short.
  */
 export function SiteNav({ user, badges, reviewsUrl }: { user: NavUser; badges: NavBadges; reviewsUrl: string }) {
   const pathname = usePathname();
-  const search = useSearchParams();
 
   const you: NavGroup = {
     title: "YOU",
@@ -47,7 +47,6 @@ export function SiteNav({ user, badges, reviewsUrl }: { user: NavUser; badges: N
               return (
                 <li key={item.label}>
                   <ItemLink item={item} current={current} badge={item.badge && badges[item.badge]} handle={item.label === "MY PROFILE" ? user?.handle : null} />
-                  {current && item.sub && <SubList item={item} items={item.sub.items} search={search} badges={badges} />}
                 </li>
               );
             })}
@@ -58,9 +57,9 @@ export function SiteNav({ user, badges, reviewsUrl }: { user: NavUser; badges: N
   );
 }
 
-function Icon({ icon, color, small = false }: { icon: string; color: string; small?: boolean }) {
+function Icon({ icon, color }: { icon: string; color: string }) {
   return (
-    <span aria-hidden className={`grid shrink-0 place-items-center border-2 border-ink font-sans font-bold leading-none ${small ? "h-5 w-5 text-[11px]" : "h-7 w-7 text-sm"} ${color}`}>
+    <span aria-hidden className={`grid shrink-0 place-items-center border-2 border-ink h-7 w-7 font-sans text-sm leading-none font-bold ${color}`}>
       {icon}
     </span>
   );
@@ -88,45 +87,5 @@ function ItemLink({ item, current, badge, handle }: { item: NavItem; current: bo
     <Link href={item.href} aria-current={current ? "page" : undefined} className={className}>
       {body}
     </Link>
-  );
-}
-
-function SubList({ item, items, search, badges }: { item: NavItem; items: SubItem[]; search: URLSearchParams; badges: NavBadges }) {
-  const { param, fallback, keep = [] } = item.sub!;
-  const active = search.get(param) ?? fallback;
-  const hrefFor = (id: string) => {
-    const q = new URLSearchParams({ [param]: id });
-    for (const k of keep) {
-      const v = search.get(k);
-      if (v) q.set(k, v);
-    }
-    return `${item.href}?${q}`;
-  };
-  return (
-    <ul aria-label={`${item.label} sections`} className="mt-1.5 ml-3 space-y-1 border-l-[3px] border-ink/25 pl-2">
-      {items.map((s) => {
-        const current = s.id === active;
-        const badge = s.badge && badges[s.badge];
-        return (
-          <li key={s.id}>
-            <Link
-              href={hrefFor(s.id)}
-              aria-current={current ? "page" : undefined}
-              title={s.hint}
-              className={`flex min-h-9 items-center gap-2 border-2 px-1.5 py-1 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
-                current ? "border-ink bg-navy text-paper" : "border-transparent hover:border-ink hover:bg-paper"
-              }`}
-            >
-              <Icon icon={s.icon} color={s.color} small />
-              <span className="min-w-0 flex-1 truncate font-pixel text-[8px] leading-relaxed">
-                {current && <span aria-hidden>▶ </span>}
-                {s.label}
-              </span>
-              {badge && <span className="shrink-0 bg-amber px-1 font-pixel text-[7px] leading-relaxed text-ink">{badge}</span>}
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
   );
 }

@@ -8,7 +8,7 @@ import { Window } from "@/components/Window";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
-import { SectionGrid } from "@/components/SectionGrid";
+import { type PanelGroup, SectionPanel } from "@/components/SectionPanel";
 import { GIT_GUD_SECTIONS } from "@/components/site-nav";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
@@ -25,6 +25,18 @@ export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 // The tabs (labels, hints, icons) are defined with the site menu, which lists them on wide screens.
 const TABS = GIT_GUD_SECTIONS;
 type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry";
+
+const PANEL: PanelGroup[] = [
+  { title: "PLAY", items: TABS.slice(0, 3) },
+  { title: "PRACTICE", items: TABS.slice(3) },
+  {
+    title: "RECORDS",
+    items: [
+      { id: "daily-calendar", label: "DAILY CALENDAR", hint: "every round's first bloods", icon: "▤", color: "bg-phosphor", href: "/daily" },
+      { id: "wrapup", label: "WEEKLY WRAP-UP", hint: "the story of every week", icon: "≡", color: "bg-beige-dark text-white", href: "/wrapup" },
+    ],
+  },
+];
 
 const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
 
@@ -54,8 +66,10 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
         </div>
       </div>
 
-      <SectionGrid label="Git gud sections" items={TABS} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges} />
-      {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
+      {/* PLAY beside PRACTICE, then RECORDS beside your stats. */}
+      <SectionPanel label="Git gud sections" groups={PANEL} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges}>
+        {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
+      </SectionPanel>
 
       <section aria-labelledby="gg-section" className="min-w-0 space-y-6">
           <h2 id="gg-section" className="sr-only">
@@ -93,26 +107,29 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
     { label: "this week", value: `${week.gp} GP`, detail: `${week.n} quest${week.n === 1 ? "" : "s"}` },
   ];
   return (
-    <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-ink bg-white px-3 py-2 shadow-[3px_3px_0_0_var(--color-ink)]">
-      <h2 className="font-pixel text-[8px] tracking-widest text-ink/70">YOUR STATS</h2>
-      <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-        {stats.map((s) => (
-          <div key={s.label} title={s.hint} className="flex items-baseline gap-2">
-            <dt className="font-term text-lg text-ink/75">{s.label}</dt>
-            <dd>
-              <span className="font-pixel text-[10px] text-navy">{s.value}</span> <span className="font-term text-base text-ink/70">· {s.detail}</span>
-            </dd>
-          </div>
-        ))}
-      </dl>
-      {doubleWeek && (
-        <span className="bg-signal px-2 py-1 font-pixel text-[8px] leading-relaxed text-white" title="Last 7 days of the month: every quest pays double">
-          ×2 DOUBLE GP WEEK
-        </span>
-      )}
-      <Link href="/leaderboard" className="btn btn-ghost ml-auto !px-3 !py-1.5 !text-[8px]">
-        SCOREBOARDS ▶
-      </Link>
+    <div className="min-w-0">
+      <h2 className="mb-1.5 font-pixel text-[8px] tracking-widest text-ink/70">YOUR STATS</h2>
+      <div className="border-[3px] border-ink bg-white p-2.5 shadow-[3px_3px_0_0_var(--color-ink)]">
+        <dl className="space-y-1">
+          {stats.map((s) => (
+            <div key={s.label} title={s.hint} className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <dt className="font-term text-lg text-ink/75">{s.label}</dt>
+              <dd>
+                <span className="font-pixel text-[10px] text-navy">{s.value}</span>{" "}
+                <span className="font-term text-base text-ink/70">· {s.detail}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {doubleWeek && (
+          <p className="mt-1.5 bg-signal px-2 py-1 text-center font-pixel text-[8px] leading-relaxed text-white" title="Last 7 days of the month: every quest pays double">
+            ×2 DOUBLE GP WEEK
+          </p>
+        )}
+        <Link href="/leaderboard" className="chip mt-2 w-full justify-center">
+          SCOREBOARDS ▶
+        </Link>
+      </div>
     </div>
   );
 }

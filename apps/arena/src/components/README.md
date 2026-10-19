@@ -5,9 +5,9 @@ Everything is styled with Tailwind classes and the theme tokens in `src/app/glob
 
 | Component | What | Client component? |
 | --- | --- | --- |
-| `SiteNav.tsx`, `site-nav.ts` | The site menu down the left (every page): groups PLAY / COMPETE / RECORDS / YOU; the current section opens its sub-sections (GIT GUD tabs, scoreboards). Edit `site-nav.ts` to add a page | yes |
+| `SiteNav.tsx`, `site-nav.ts` | The site menu down the left (every page): groups PLAY / COMPETE / RECORDS / YOU, current page highlighted. Edit `site-nav.ts` to add a page | yes |
 | `MobileMenu.tsx` | Phones: the ☰ MENU button that opens `SiteNav` as a panel and closes on navigation | yes |
-| `SectionGrid.tsx` | Phones: a page's sub-sections as a grid of buttons (the site menu lists them on wide screens) | no |
+| `SectionPanel.tsx` | A page's sub-sections (GIT GUD tabs, scoreboards, admin tools) as titled columns of buttons above the content, two per row on phones | no |
 | `Window.tsx` | The pixel "window" frame with a title bar used around almost every section | no |
 | `Pxl.tsx` | PXL, the chapter mascot, drawn as pixel art in several moods | no |
 | `Avatar.tsx` | Deterministic pixel "space invader" avatar from a handle | no |
