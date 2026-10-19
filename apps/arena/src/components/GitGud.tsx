@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { abandon, type ActionResult, reroll, roll, solvedIt } from "@/app/quest-actions";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
-import { ABANDON_COOLDOWN_SEC, comboMultiplier, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
+import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
 
@@ -28,13 +28,11 @@ function problemHref(key: string) {
 export function GitGud({
   quest,
   combo,
-  weekGp,
   defaultRating,
   serverNow,
 }: {
   quest: QuestProps | null;
   combo: number;
-  weekGp: { gp: number; n: number };
   defaultRating: number;
   serverNow: number;
 }) {
@@ -58,29 +56,9 @@ export function GitGud({
       setShowTags(false);
     });
 
-  const status = (
-    <div className="flex flex-wrap gap-2 font-pixel text-[9px]">
-      <span className={`border-2 border-ink px-2 py-1 ${combo ? "bg-amber" : "bg-white"}`} title="Quests finished in a row. Abandoning one resets it.">
-        COMBO ×{comboMultiplier(combo)} · {combo} IN A ROW
-      </span>
-      <span className="border-2 border-ink bg-white px-2 py-1">
-        THIS WEEK: {weekGp.gp} GP · {weekGp.n} QUEST{weekGp.n === 1 ? "" : "S"}
-      </span>
-      {doubleWeek && (
-        <span className="blink-slow border-2 border-ink bg-signal px-2 py-1 text-white" title="Last 7 days of the month: every quest pays double">
-          DOUBLE GP WEEK ×2
-        </span>
-      )}
-      <Link href="/leaderboard" className="border-2 border-ink bg-navy px-2 py-1 text-paper hover:bg-acm-dark">
-        GITGUDDER SCOREBOARD ▶
-      </Link>
-    </div>
-  );
-
   if (!quest) {
     return (
       <div className="space-y-4">
-        {status}
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label className="label block" htmlFor="gg-rating">Rating</label>
@@ -120,11 +98,18 @@ export function GitGud({
           {result?.ok && result.message && <Flash kind="ok">{result.message} Roll another one?</Flash>}
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
-        <p className="text-xs text-ink/75">
-          Your problem becomes a quest: solve it on Codeforces, then press ✔. GP = points × 1.5, ×1.5 if solved within an
-          hour (×1.25 within a day), ×1.25 with no reroll, × your combo (up to ×2), and ×2 in the last 7 days of each
-          month. You can only abandon after thinking for 2 hours. Quests expire after 7 days.
-        </p>
+        <p className="font-term text-lg text-acm-dark">&gt; PXL picks a problem you&apos;ve never solved. solve it on Codeforces, then press ✔ I SOLVED IT.</p>
+        <details className="border-2 border-ink/20 bg-white/60 px-3 py-2">
+          <summary className="cursor-pointer font-pixel text-[9px] text-navy">HOW GP WORKS</summary>
+          <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-ink/80">
+            <li>Base: the problem&apos;s points × 1.5</li>
+            <li>Speed: ×1.5 if solved within an hour, ×1.25 within a day</li>
+            <li>No reroll: ×1.25 (the first reroll is free but loses this)</li>
+            <li>Combo: up to ×2 for quests finished in a row (abandoning resets it)</li>
+            <li>Double week: ×2 in the last 7 days of each month</li>
+            <li>You can abandon only after 2 hours of thinking; quests expire after 7 days</li>
+          </ul>
+        </details>
       </div>
     );
   }
@@ -137,7 +122,6 @@ export function GitGud({
 
   return (
     <div className="space-y-4">
-      {status}
       <div className="crt px-4 py-3 text-xl">
         <p className="flex flex-wrap justify-between gap-2">
           <span>&gt; ACTIVE QUEST</span>

@@ -196,6 +196,15 @@ export async function dailyMonth(month: string): Promise<DailyMonth> {
   return byDay;
 }
 
+/** How many of today's Daily Gud problems the member has solved (for the GIT GUD side menu). */
+export async function dailySolvedToday(userId: string) {
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(dailySolves)
+    .where(and(eq(dailySolves.userId, userId), eq(dailySolves.day, dailyWindow().day)));
+  return n;
+}
+
 /** Days (keys) on which the member solved at least one Daily Gud, plus first-blood count. */
 export async function dailyStats(userId: string) {
   const mine = await db.select().from(dailySolves).where(eq(dailySolves.userId, userId));
