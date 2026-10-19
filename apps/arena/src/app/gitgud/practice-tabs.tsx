@@ -26,7 +26,39 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
   if (pick) again.set("skip", pick.key);
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[3fr_2fr] [&>*]:min-w-0">
+    <div className="space-y-6">
+      {/* The pick goes first: after pressing GIMME the page reloads at the top. */}
+      {asked && (
+        <Window title="SUGGESTION.TXT">
+          {!pick ? (
+            <p className="font-term text-xl text-signal">&gt; nothing unsolved matches those filters. loosen them up!</p>
+          ) : (
+            <div className="space-y-3">
+              <div className="crt px-4 py-3 text-xl">
+                <a href={problemUrl(pick.key)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
+                  {pick.key.replace("-", "")} · {pick.name} ↗
+                </a>
+                <p className="text-lg opacity-80">{pick.contest}</p>
+                <div className="text-lg">
+                  rating:{" "}
+                  {from === to ? (
+                    <span className="text-amber">{pick.rating}</span>
+                  ) : (
+                    <details className="inline">
+                      <summary className="inline cursor-pointer underline">reveal (spoiler)</summary> <span className="text-amber">{pick.rating}</span>
+                    </details>
+                  )}
+                </div>
+                {want.length > 0 && <p className="text-lg opacity-80">matched: {want.join(", ")}</p>}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <QuestThis problemKey={pick.key} />
+                <Link href={`/gitgud?${again}`} className="btn btn-ghost">↻ ANOTHER</Link>
+              </div>
+            </div>
+          )}
+        </Window>
+      )}
       <Window title="GIMME.EXE">
         <form method="get" action="/gitgud" className="space-y-4">
           <input type="hidden" name="tab" value="gimme" />
@@ -78,37 +110,6 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
         </form>
       </Window>
 
-      <Window title="SUGGESTION.TXT">
-        {!asked ? (
-          <p className="font-term text-xl text-ink/70">&gt; set your filters and press GIMME.</p>
-        ) : !pick ? (
-          <p className="font-term text-xl text-signal">&gt; nothing unsolved matches those filters. loosen them up!</p>
-        ) : (
-          <div className="space-y-3">
-            <div className="crt px-4 py-3 text-xl">
-              <a href={problemUrl(pick.key)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
-                {pick.key.replace("-", "")} · {pick.name} ↗
-              </a>
-              <p className="text-lg opacity-80">{pick.contest}</p>
-              <p className="text-lg">
-                rating:{" "}
-                {from === to ? (
-                  <span className="text-amber">{pick.rating}</span>
-                ) : (
-                  <details className="inline">
-                    <summary className="inline cursor-pointer underline">reveal (spoiler)</summary> <span className="text-amber">{pick.rating}</span>
-                  </details>
-                )}
-              </p>
-              {want.length > 0 && <p className="text-lg opacity-80">matched: {want.join(", ")}</p>}
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <QuestThis problemKey={pick.key} />
-              <Link href={`/gitgud?${again}`} className="btn btn-ghost">↻ ANOTHER</Link>
-            </div>
-          </div>
-        )}
-      </Window>
     </div>
   );
 }
