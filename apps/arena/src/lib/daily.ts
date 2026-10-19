@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, like, notInArray, sql } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { DAILY_TIERS, dailyNumber, dailyWindow } from "./scoring";
@@ -138,6 +138,62 @@ export async function dailyView(viewerId?: string, day?: string) {
       };
     }),
   };
+}
+
+/** One problem of a past or current round, as the /daily calendar shows it. */
+export type DailyRoundTier = {
+  tier: number;
+  problemKey: string;
+  problemName: string;
+  solvers: number;
+  first: { handle: string; rating: number | null; seconds: number } | null;
+};
+export type DailyMonth = Map<string, DailyRoundTier[]>;
+
+/**
+ * Every Daily Gud round in a month ("YYYY-MM") for the /daily calendar: each
+ * day's four problems with their first blood and number of solvers.
+ */
+export async function dailyMonth(month: string): Promise<DailyMonth> {
+  const inMonth = (day: typeof dailyProblems.day | typeof dailySolves.day) => like(day, `${month}-%`);
+  const [list, firsts, counts] = await Promise.all([
+    db.select().from(dailyProblems).where(inMonth(dailyProblems.day)),
+    // Fastest visible solver per day and tier (same ranking as dailyView).
+    db
+      .selectDistinctOn([dailySolves.day, dailySolves.tier], {
+        day: dailySolves.day,
+        tier: dailySolves.tier,
+        handle: users.cfHandle,
+        rating: users.cfRating,
+        seconds: dailySolves.seconds,
+      })
+      .from(dailySolves)
+      .innerJoin(users, eq(users.id, dailySolves.userId))
+      .where(and(inMonth(dailySolves.day), visible))
+      .orderBy(dailySolves.day, dailySolves.tier, asc(dailySolves.seconds)),
+    db
+      .select({ day: dailySolves.day, tier: dailySolves.tier, n: count() })
+      .from(dailySolves)
+      .innerJoin(users, eq(users.id, dailySolves.userId))
+      .where(and(inMonth(dailySolves.day), visible))
+      .groupBy(dailySolves.day, dailySolves.tier),
+  ]);
+
+  const byDay: DailyMonth = new Map();
+  for (const p of sortTiers(list)) {
+    const first = firsts.find((f) => f.day === p.day && f.tier === p.tier);
+    const solvers = counts.find((c) => c.day === p.day && c.tier === p.tier)?.n ?? 0;
+    const tiers = byDay.get(p.day) ?? [];
+    tiers.push({
+      tier: p.tier,
+      problemKey: p.problemKey,
+      problemName: p.problemName,
+      solvers,
+      first: first ? { handle: first.handle!, rating: first.rating, seconds: first.seconds } : null,
+    });
+    byDay.set(p.day, tiers);
+  }
+  return byDay;
 }
 
 /** Days (keys) on which the member solved at least one Daily Gud, plus first-blood count. */

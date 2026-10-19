@@ -31,7 +31,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
 | `/gitgud` | Tabs: **Quest**, **Daily Gud**, **Training**, and the practice tools **Gimme / Upsolve / Retry** |
-| `/daily` | Full Daily Gud results and the last rounds |
+| `/daily` | Daily Gud calendar: every round with its four first bloods; click a day for its full results |
 | `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
 | `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a calendar feed |

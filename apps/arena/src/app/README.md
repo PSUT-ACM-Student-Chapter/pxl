@@ -12,7 +12,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/leaderboard` | `leaderboard/page.tsx` | optional | All boards (`?board=<id>`, `?scope=batch:<year>`) |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
 | `/gitgud` | `gitgud/page.tsx` | required | Tabs: quest, daily, training, gimme/upsolve/retry (`practice-tabs.tsx`) |
-| `/daily` | `daily/page.tsx` | optional | Daily Gud results, `?day=YYYY-MM-DD` for past rounds |
+| `/daily` | `daily/page.tsx` | optional | Daily Gud calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
 | `/duels` | `duels/page.tsx` | required | Challenge form (`ChallengeForm.tsx`), challenges, history |
 | `/duels/<id>` | `duels/[id]/page.tsx` | required | Live duel (`LiveDuel.tsx` polls `/api/duels/<id>`) |
 | `/minidiv` | `minidiv/page.tsx` | required | List + create (`CreateForm.tsx`) |
