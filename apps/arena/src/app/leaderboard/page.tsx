@@ -86,6 +86,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       </div>
 
       <WithSideMenu
+        // Points and classic boards on the left, the habit boards on the right.
         menu={
           <SideMenu
             label="Scoreboards"
@@ -94,10 +95,10 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             groups={[
               { title: "GIT GUD POINTS", items: SCOREBOARDS.slice(0, 3) },
               { title: "CLASSIC", items: SCOREBOARDS.slice(3, 5) },
-              { title: "HABITS", items: SCOREBOARDS.slice(5) },
             ]}
           />
         }
+        right={<SideMenu label="Habit scoreboards" current={id} href={(b) => href({ board: b })} groups={[{ title: "HABITS", items: SCOREBOARDS.slice(5) }]} />}
       >
         <div>
           <section className="window" aria-labelledby="board-title">

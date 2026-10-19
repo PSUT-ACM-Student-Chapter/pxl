@@ -51,12 +51,25 @@ export function SideMenu({ label, groups, current, href, badges = {} }: { label:
   );
 }
 
-/** Page layout with a SideMenu (plus anything under it, e.g. stats) on the left and the content on the right. */
-export function WithSideMenu({ menu, children }: { menu: React.ReactNode; children: React.ReactNode }) {
+/**
+ * Page layout with a SideMenu (plus anything under it, e.g. stats) on the
+ * left and the content on the right. With `right`, a second menu sits on the
+ * other side of the content (wide screens); on phones both menus come first.
+ */
+export function WithSideMenu({ menu, right, children }: { menu: React.ReactNode; right?: React.ReactNode; children: React.ReactNode }) {
+  if (!right) {
+    return (
+      <div className="grid gap-6 lg:grid-cols-[16rem_minmax(0,1fr)] lg:items-start">
+        <aside className="space-y-5 lg:sticky lg:top-4">{menu}</aside>
+        <div className="min-w-0 space-y-6">{children}</div>
+      </div>
+    );
+  }
   return (
-    <div className="grid gap-6 lg:grid-cols-[16rem_minmax(0,1fr)] lg:items-start">
-      <aside className="space-y-5 lg:sticky lg:top-4">{menu}</aside>
-      <div className="min-w-0 space-y-6">{children}</div>
+    <div className="grid gap-6 lg:grid-cols-[13.5rem_minmax(0,1fr)_13.5rem] lg:items-start">
+      <aside className="order-1 space-y-5 lg:sticky lg:top-4">{menu}</aside>
+      <div className="order-3 min-w-0 space-y-6 lg:order-2">{children}</div>
+      <aside className="order-2 space-y-5 lg:sticky lg:top-4 lg:order-3">{right}</aside>
     </div>
   );
 }
