@@ -17,6 +17,8 @@ Everything is styled with Tailwind classes and the theme tokens in `src/app/glob
 | `GitGudProgress.tsx` | "Is this member improving?" chart and verdict | yes |
 | `Badges.tsx` | The badge cabinet (progress, rarity, pinning) | no |
 | `GitGud.tsx`, `DailyGud.tsx`, `Training.tsx` | The three main GIT GUD tabs (call the actions in `src/app/quest-actions.ts`) | yes |
+| `DailyCalendar.tsx` | Month calendar of Daily Gud rounds for `/daily`: each day shows its four first bloods and links to the full results | no |
+| `RouteDialog.tsx` | Modal whose open state lives in the URL (`?day=…`); closing it (✕, Esc, backdrop) navigates to `closeHref` | yes |
 | `QuestThis.tsx` | "Make it my quest" button for suggested problems | yes |
 | `ProfileRefresher.tsx` | Refreshes a stale profile in the background, then re-renders | yes |
 | `ScopeSelect.tsx` | "Everyone / batch" picker for boards | yes |
