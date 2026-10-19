@@ -57,6 +57,13 @@
       "when": 1791839905805,
       "tag": "0007_cf_api_key",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1792445175780,
+      "tag": "0008_admin_tools",
+      "breakpoints": true
     }
   ]
 }

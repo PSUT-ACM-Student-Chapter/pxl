@@ -1,7 +1,7 @@
 import { and, eq, or } from "drizzle-orm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { db, duels, quests } from "@/db";
+import { db, duels, memberKinds, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { type BadgeData, Badges, Showcase } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
@@ -110,7 +110,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             <p className="text-sm">
               {member.name}
               {member.batch ? ` · batch ${member.batch}` : ""}
-              {member.kind !== "student" && <span className="text-grape"> · {member.kind}</span>}
+              {member.kind !== "student" && <KindLabel slug={member.kind} />}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {p.weekRank && (
@@ -263,4 +263,10 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       </div>
     </div>
   );
+}
+
+/** The member type's display name (admins can rename types and create new ones). */
+async function KindLabel({ slug }: { slug: string }) {
+  const [k] = await db.select({ label: memberKinds.label }).from(memberKinds).where(eq(memberKinds.slug, slug));
+  return <span className="text-grape"> · {k?.label ?? slug}</span>;
 }

@@ -7,6 +7,7 @@ import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
 const ERRORS: Record<string, string> = {
   domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee to add your email.`,
   banned: "This account has been suspended. Contact the PSUT ACM committee.",
+  expired: "Your guest access has ended. Ask the committee to extend it.",
   google: "Google sign-in didn't finish. Try again.",
   setup: "Google sign-in isn't configured on this server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
 };

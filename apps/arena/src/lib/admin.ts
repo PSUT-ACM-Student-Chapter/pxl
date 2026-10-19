@@ -1,0 +1,151 @@
+import "server-only";
+import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
+import { getKv, setKv } from "./sync";
+import { weekStart } from "./scoring";
+
+// Helpers for the admin panel (/admin): the activity log, the overview
+// numbers, member search and the site announcement.
+
+type Admin = { id: string; cfHandle: string | null; email: string };
+
+/** Record an admin action. `target` is who/what it was done to, `detail` anything extra. */
+export async function logAdmin(admin: Admin, action: string, target?: string | null, detail?: string | null) {
+  await db.insert(adminLog).values({ adminId: admin.id, adminLabel: admin.cfHandle ?? admin.email, action, target: target ?? null, detail: detail ?? null });
+}
+
+export async function recentAdminLog({ limit = 100, action }: { limit?: number; action?: string } = {}) {
+  return db
+    .select()
+    .from(adminLog)
+    .where(action ? eq(adminLog.action, action) : undefined)
+    .orderBy(desc(adminLog.at))
+    .limit(limit);
+}
+
+/** Distinct action names in the log, for its filter. */
+export async function adminLogActions() {
+  const rows = await db.selectDistinct({ action: adminLog.action }).from(adminLog).orderBy(asc(adminLog.action));
+  return rows.map((r) => r.action);
+}
+
+/** Member types, built-in first, with how many members and allowlist entries use each. */
+export async function memberKindsWithUsage() {
+  const [kinds, members, allowed] = await Promise.all([
+    db.select().from(memberKinds).orderBy(desc(memberKinds.builtIn), asc(memberKinds.label)),
+    db.select({ kind: users.kind, n: count() }).from(users).groupBy(users.kind),
+    db.select({ kind: allowlist.kind, n: count() }).from(allowlist).groupBy(allowlist.kind),
+  ]);
+  return kinds.map((k) => ({
+    ...k,
+    members: members.find((m) => m.kind === k.slug)?.n ?? 0,
+    allowlisted: allowed.find((a) => a.kind === k.slug)?.n ?? 0,
+  }));
+}
+
+/** The numbers on the admin overview. */
+export async function overviewStats() {
+  const week = weekStart();
+  const [[totals], [active], [joined], [allowedN], [checks], [duelsN], [divs]] = await Promise.all([
+    db
+      .select({
+        members: count(),
+        verified: sql<number>`count(*) filter (where ${users.cfHandle} is not null)::int`,
+        banned: sql<number>`count(*) filter (where ${users.banned})::int`,
+        hidden: sql<number>`count(*) filter (where ${users.hidden})::int`,
+        admins: sql<number>`count(*) filter (where ${users.isAdmin})::int`,
+      })
+      .from(users),
+    db.select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() }).from(solves).where(gte(solves.solvedAt, week)),
+    db.select({ n: count() }).from(users).where(gte(users.createdAt, week)),
+    db
+      .select({ n: count(), expired: sql<number>`count(*) filter (where ${allowlist.expiresAt} <= now())::int` })
+      .from(allowlist),
+    db.select({ n: count() }).from(handleChecks),
+    db.select({ n: count() }).from(duels).where(or(eq(duels.status, "pending"), eq(duels.status, "active"))),
+    db.select({ n: count() }).from(minidivs).where(or(eq(minidivs.status, "lobby"), eq(minidivs.status, "running"))),
+  ]);
+  return {
+    ...totals,
+    unlinked: totals.members - totals.verified,
+    activeThisWeek: active.n,
+    solvesThisWeek: active.solves,
+    joinedThisWeek: joined.n,
+    allowlisted: allowedN.n,
+    allowlistExpired: allowedN.expired,
+    pendingChecks: checks.n,
+    openDuels: duelsN.n,
+    openMinidivs: divs.n,
+  };
+}
+
+export const MEMBER_STATUSES = ["all", "visible", "hidden", "banned", "admins", "unlinked"] as const;
+export type MemberStatus = (typeof MEMBER_STATUSES)[number];
+export const MEMBERS_PER_PAGE = 50;
+
+/** Members matching a search (handle, name or email), type and status, one page at a time. */
+export async function searchMembers({ q, kind, status, page }: { q: string; kind: string; status: MemberStatus; page: number }) {
+  const where: (SQL | undefined)[] = [];
+  if (q) {
+    const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+    where.push(or(ilike(users.cfHandle, like), ilike(users.name, like), ilike(users.email, like)));
+  }
+  if (kind) where.push(eq(users.kind, kind));
+  if (status === "visible") where.push(and(eq(users.hidden, false), eq(users.banned, false)));
+  if (status === "hidden") where.push(eq(users.hidden, true));
+  if (status === "banned") where.push(eq(users.banned, true));
+  if (status === "admins") where.push(eq(users.isAdmin, true));
+  if (status === "unlinked") where.push(isNull(users.cfHandle));
+  const filter = and(...where);
+  const [rows, [{ n }]] = await Promise.all([
+    db
+      .select()
+      .from(users)
+      .where(filter)
+      .orderBy(desc(users.isAdmin), sql`${users.cfHandleLower} asc nulls last`, asc(users.email))
+      .limit(MEMBERS_PER_PAGE)
+      .offset((page - 1) * MEMBERS_PER_PAGE),
+    db.select({ n: count() }).from(users).where(filter),
+  ]);
+  return { rows, total: n, pages: Math.max(1, Math.ceil(n / MEMBERS_PER_PAGE)) };
+}
+
+/** Allowlist entries, with whether that person has signed in yet. */
+export async function allowlistEntries() {
+  return db
+    .select({
+      email: allowlist.email,
+      kind: allowlist.kind,
+      note: allowlist.note,
+      expiresAt: allowlist.expiresAt,
+      createdAt: allowlist.createdAt,
+      joinedHandle: users.cfHandle,
+      joined: isNotNull(users.id).mapWith(Boolean),
+    })
+    .from(allowlist)
+    .leftJoin(users, eq(users.email, allowlist.email))
+    .orderBy(asc(allowlist.email));
+}
+
+// ---------------------------------------------------------------------------
+// Site announcement: one banner at the top of every page, set from /admin.
+// ---------------------------------------------------------------------------
+
+export type Announcement = { text: string; tone: "info" | "warning" | "celebrate"; until: string | null; link: string | null };
+const ANNOUNCEMENT_KEY = "site:announcement";
+
+export async function getAnnouncement(): Promise<Announcement | null> {
+  const raw = await getKv(ANNOUNCEMENT_KEY);
+  if (!raw) return null;
+  try {
+    const a = JSON.parse(raw) as Announcement;
+    if (!a.text || (a.until && new Date(a.until) <= new Date())) return null;
+    return a;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAnnouncement(a: Announcement | null) {
+  await setKv(ANNOUNCEMENT_KEY, a ? JSON.stringify(a) : "");
+}

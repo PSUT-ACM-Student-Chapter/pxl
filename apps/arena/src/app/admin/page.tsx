@@ -1,145 +1,86 @@
-import { asc, desc, eq, like } from "drizzle-orm";
-import { allowlist, clubBadges, db, userBadges, users } from "@/db";
-import { Handle } from "@/components/Handle";
-import { Window } from "@/components/Window";
+import type { Metadata } from "next";
+import { SectionPanel, type PanelGroup } from "@/components/SectionPanel";
+import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
-import { lastSyncedLabel, seasonStart } from "@/lib/boards";
-import { dayKey } from "@/lib/scoring";
-import { deleteClubBadge, removeFromAllowlist, revokeClubBadge, updateMember } from "./actions";
-import { AllowForm, AwardForm, ClubBadgeForm, SeasonForm, SyncForm } from "./forms";
+import { Access, Kinds } from "./sections/Access";
+import { Announce, Badges, Games } from "./sections/Club";
+import { Data } from "./sections/Data";
+import { Log } from "./sections/Log";
+import { Members } from "./sections/Members";
+import { Overview } from "./sections/Overview";
 
-export default async function AdminPage() {
+export const metadata: Metadata = { title: "Admin · PXL Arena" };
+
+// The admin panel, one tool at a time: ?section= picks it (overview by default).
+const GROUPS: PanelGroup[] = [
+  {
+    title: "PEOPLE",
+    items: [
+      { id: "members", label: "MEMBERS", hint: "search, edit, ban, delete", icon: "☺", color: "bg-sky" },
+      { id: "access", label: "ALLOWLIST", hint: "let non-PSUT people sign in", icon: "✓", color: "bg-phosphor" },
+      { id: "kinds", label: "MEMBER TYPES", hint: "alumni, trainers, your own", icon: "#", color: "bg-amber" },
+    ],
+  },
+  {
+    title: "CLUB",
+    items: [
+      { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
+      { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
+      { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
+    ],
+  },
+  {
+    title: "SYSTEM",
+    items: [
+      { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
+      { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
+      { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-paper" },
+    ],
+  },
+];
+const SECTIONS = GROUPS.flatMap((g) => g.items);
+
+export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   const me = await requireAdmin();
-  const [members, allowed, season, synced, clubs, awarded] = await Promise.all([
-    db.select().from(users).orderBy(desc(users.isAdmin), asc(users.cfHandleLower), asc(users.email)),
-    db.select().from(allowlist).orderBy(asc(allowlist.email)),
-    seasonStart(),
-    lastSyncedLabel(),
-    db.select().from(clubBadges).orderBy(asc(clubBadges.createdAt)),
-    db
-      .select({ badgeId: userBadges.badgeId, userId: users.id, handle: users.cfHandle, email: users.email })
-      .from(userBadges)
-      .innerJoin(users, eq(users.id, userBadges.userId))
-      .where(like(userBadges.badgeId, "club:%")),
-  ]);
-
-  const btn = (id: string, action: string, label: string, danger = false) => (
-    <form action={updateMember} className="inline">
-      <input type="hidden" name="id" value={id} />
-      <input type="hidden" name="action" value={action} />
-      <button className={`chip ${danger ? "chip-danger" : ""}`}>{label.toUpperCase()}</button>
-    </form>
-  );
+  const sp = await searchParams;
+  const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
+  const section = SECTIONS.find((s) => s.id === sp.section)?.id ?? "overview";
+  const current = SECTIONS.find((s) => s.id === section)!;
+  const status = (MEMBER_STATUSES as readonly string[]).includes(str(sp.status)) ? (str(sp.status) as MemberStatus) : "all";
 
   return (
     <div className="space-y-6">
-      <h1 className="font-pixel text-lg text-navy">ADMIN PANEL</h1>
-
-      <div className="grid gap-6 md:grid-cols-2">
-        <Window title="SYNC.EXE">
-          <p className="mb-3 font-term text-xl">&gt; {synced}</p>
-          <SyncForm />
-        </Window>
-        <Window title="SEASON.CFG">
-          <p className="mb-3 text-sm">&quot;Most improved&quot; counts rating gained since this date. Clear it to use the automatic semester start.</p>
-          <SeasonForm current={dayKey(season)} />
-        </Window>
+      <div>
+        <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">ADMIN PANEL</h1>
+        <p className="font-term text-xl text-acm-dark">&gt; signed in as {me.cfHandle ?? me.email}. everything you do here is logged.</p>
       </div>
 
-      <Window title="CLUB_BADGES">
-        <p className="mb-3 text-sm">
-          Badges the committee hands out for real chapter events. Members see them on their profile and can pin them.
-        </p>
-        {clubs.length > 0 && <AwardForm badges={clubs} />}
-        <ul className="mt-4 divide-y-2 divide-ink/10 text-sm">
-          {clubs.map((c) => {
-            const holders = awarded.filter((a) => a.badgeId === `club:${c.slug}`);
-            return (
-              <li key={c.slug} className="flex flex-wrap items-start gap-3 py-2">
-                <span className="grid h-8 w-8 shrink-0 place-items-center border-2 border-ink bg-grape font-pixel text-[10px] text-white" aria-hidden>
-                  {c.icon}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="font-pixel text-[9px]">{c.name}</div>
-                  <div className="text-xs text-ink/75">{c.description}</div>
-                  <div className="mt-1 flex flex-wrap gap-2">
-                    {holders.length === 0 && <span className="text-xs text-ink/70">nobody yet</span>}
-                    {holders.map((h) => (
-                      <form key={h.userId} action={revokeClubBadge} className="inline-flex items-center gap-1 border border-ink/30 bg-white px-1.5 text-xs">
-                        <input type="hidden" name="slug" value={c.slug} />
-                        <input type="hidden" name="userId" value={h.userId} />
-                        {h.handle ?? h.email}
-                        <button className="text-signal" aria-label={`Revoke from ${h.handle ?? h.email}`} title="Revoke">✕</button>
-                      </form>
-                    ))}
-                  </div>
-                </div>
-                <details className="text-xs">
-                  <summary className="chip chip-danger">DELETE…</summary>
-                  <form action={deleteClubBadge} className="mt-1">
-                    <input type="hidden" name="slug" value={c.slug} />
-                    <button className="border-2 border-ink bg-signal px-2 py-0.5 text-white">delete for everyone</button>
-                  </form>
-                </details>
-              </li>
-            );
-          })}
-        </ul>
-        <details className="mt-4">
-          <summary className="chip">+ NEW CLUB BADGE</summary>
-          <div className="mt-3">
-            <ClubBadgeForm />
-          </div>
-        </details>
-      </Window>
+      <SectionPanel label="Admin tools" groups={GROUPS} current={section} href={(id) => `/admin?section=${id}`} columns="sm:grid-cols-3" />
 
-      <Window title="ALLOWLIST (non-@std emails)">
-        <p className="mb-3 text-sm">Graduates and trainers whose university email no longer works can sign in with the email you add here.</p>
-        <AllowForm />
-        {allowed.length > 0 && (
-          <ul className="mt-4 divide-y-2 divide-ink/10 text-sm">
-            {allowed.map((a) => (
-              <li key={a.email} className="flex items-center gap-3 py-1.5">
-                <span className="flex-1 truncate">{a.email} · {a.kind}{a.note ? ` · ${a.note}` : ""}</span>
-                <form action={removeFromAllowlist}>
-                  <input type="hidden" name="email" value={a.email} />
-                  <button className="chip chip-danger">REMOVE</button>
-                </form>
-              </li>
-            ))}
-          </ul>
+      <section aria-labelledby="admin-section" className="space-y-6">
+        <h2 id="admin-section" className="font-pixel text-[11px] text-navy">
+          {current.label} <span className="font-term text-lg text-ink/75">· {current.hint}</span>
+        </h2>
+        {section === "members" ? (
+          <Members me={me} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={Math.max(1, Number(sp.page) || 1)} />
+        ) : section === "access" ? (
+          <Access kind={str(sp.kind)} />
+        ) : section === "kinds" ? (
+          <Kinds />
+        ) : section === "badges" ? (
+          <Badges />
+        ) : section === "announce" ? (
+          <Announce />
+        ) : section === "games" ? (
+          <Games />
+        ) : section === "data" ? (
+          <Data />
+        ) : section === "log" ? (
+          <Log action={str(sp.action)} />
+        ) : (
+          <Overview />
         )}
-      </Window>
-
-      <Window title={`MEMBERS (${members.length})`} bodyClassName="overflow-x-auto p-0">
-        <table className="w-full min-w-[720px] text-left text-sm">
-          <thead className="bg-beige font-pixel text-[8px] uppercase">
-            <tr>
-              <th className="p-2">Handle</th>
-              <th className="p-2">Name / email</th>
-              <th className="p-2">Kind</th>
-              <th className="p-2">Status</th>
-              <th className="p-2">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y-2 divide-ink/10">
-            {members.map((m) => (
-              <tr key={m.id}>
-                <td className="p-2">{m.cfHandle ? <Handle handle={m.cfHandle} rating={m.cfRating} /> : <span className="text-ink/70">—</span>}</td>
-                <td className="p-2">{m.name}<div className="text-xs text-ink/75">{m.email}</div></td>
-                <td className="p-2">{m.kind}{m.isAdmin ? " · admin" : ""}</td>
-                <td className="p-2">{m.banned ? "banned" : m.hidden ? "hidden" : "visible"}</td>
-                <td className="space-x-2 p-2">
-                  {m.banned ? btn(m.id, "unban", "unban") : m.id !== me.id && btn(m.id, "ban", "ban", true)}
-                  {m.hidden ? btn(m.id, "unhide", "unhide") : btn(m.id, "hide", "hide")}
-                  {m.isAdmin ? m.id !== me.id && btn(m.id, "remove-admin", "-admin") : btn(m.id, "make-admin", "+admin")}
-                  {m.cfHandle && btn(m.id, "unlink", "unlink", true)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Window>
+      </section>
     </div>
   );
 }
