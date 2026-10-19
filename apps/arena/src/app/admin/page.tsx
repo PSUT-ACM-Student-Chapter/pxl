@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { SectionPanel, type PanelGroup } from "@/components/SectionPanel";
+import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
 import { Access, Kinds } from "./sections/Access";
@@ -12,7 +12,7 @@ import { Overview } from "./sections/Overview";
 export const metadata: Metadata = { title: "Admin · PXL Arena" };
 
 // The admin panel, one tool at a time: ?section= picks it (overview by default).
-const GROUPS: PanelGroup[] = [
+const GROUPS: MenuGroup[] = [
   {
     title: "PEOPLE",
     items: [
@@ -55,32 +55,32 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
         <p className="font-term text-xl text-acm-dark">&gt; signed in as {me.cfHandle ?? me.email}. everything you do here is logged.</p>
       </div>
 
-      <SectionPanel label="Admin tools" groups={GROUPS} current={section} href={(id) => `/admin?section=${id}`} columns="sm:grid-cols-3" />
-
-      <section aria-labelledby="admin-section" className="space-y-6">
-        <h2 id="admin-section" className="font-pixel text-[11px] text-navy">
-          {current.label} <span className="font-term text-lg text-ink/75">· {current.hint}</span>
-        </h2>
-        {section === "members" ? (
-          <Members me={me} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={Math.max(1, Number(sp.page) || 1)} />
-        ) : section === "access" ? (
-          <Access kind={str(sp.kind)} />
-        ) : section === "kinds" ? (
-          <Kinds />
-        ) : section === "badges" ? (
-          <Badges />
-        ) : section === "announce" ? (
-          <Announce />
-        ) : section === "games" ? (
-          <Games />
-        ) : section === "data" ? (
-          <Data />
-        ) : section === "log" ? (
-          <Log action={str(sp.action)} />
-        ) : (
-          <Overview />
-        )}
-      </section>
+      <WithSideMenu menu={<SideMenu label="Admin tools" groups={GROUPS} current={section} href={(id) => `/admin?section=${id}`} />}>
+        <section aria-labelledby="admin-section" className="space-y-6">
+          <h2 id="admin-section" className="font-pixel text-[11px] text-navy">
+            {current.label} <span className="font-term text-lg text-ink/75">· {current.hint}</span>
+          </h2>
+          {section === "members" ? (
+            <Members me={me} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={Math.max(1, Number(sp.page) || 1)} />
+          ) : section === "access" ? (
+            <Access kind={str(sp.kind)} />
+          ) : section === "kinds" ? (
+            <Kinds />
+          ) : section === "badges" ? (
+            <Badges />
+          ) : section === "announce" ? (
+            <Announce />
+          ) : section === "games" ? (
+            <Games />
+          ) : section === "data" ? (
+            <Data />
+          ) : section === "log" ? (
+            <Log action={str(sp.action)} />
+          ) : (
+            <Overview />
+          )}
+        </section>
+      </WithSideMenu>
     </div>
   );
 }

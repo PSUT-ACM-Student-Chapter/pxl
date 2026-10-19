@@ -8,8 +8,8 @@ import { Window } from "@/components/Window";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
-import { type PanelGroup, SectionPanel } from "@/components/SectionPanel";
-import { GIT_GUD_SECTIONS } from "@/components/site-nav";
+import { GIT_GUD_SECTIONS } from "@/components/sections";
+import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
@@ -22,20 +22,13 @@ import { Gimme, Retry, Upsolve } from "./practice-tabs";
 
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
-// The tabs (labels, hints, icons) are defined with the site menu, which lists them on wide screens.
+// The tabs (labels, hints, icons) live in components/sections.ts.
 const TABS = GIT_GUD_SECTIONS;
 type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry";
 
-const PANEL: PanelGroup[] = [
+const MENU: MenuGroup[] = [
   { title: "PLAY", items: TABS.slice(0, 3) },
   { title: "PRACTICE", items: TABS.slice(3) },
-  {
-    title: "RECORDS",
-    items: [
-      { id: "daily-calendar", label: "DAILY CALENDAR", hint: "every round's first bloods", icon: "▤", color: "bg-phosphor", href: "/daily" },
-      { id: "wrapup", label: "WEEKLY WRAP-UP", hint: "the story of every week", icon: "≡", color: "bg-beige-dark text-white", href: "/wrapup" },
-    ],
-  },
 ];
 
 const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
@@ -58,43 +51,58 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
-        <Pxl mood="wow" size={56} />
-        <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">GIT GUD</h1>
-          <p className="font-term text-xl text-acm-dark">&gt; quests, the daily race, training and practice tools.</p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <Pxl mood="wow" size={56} />
+          <div>
+            <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">GIT GUD</h1>
+            <p className="font-term text-xl text-acm-dark">&gt; quests, the daily race, training and practice tools.</p>
+          </div>
+        </div>
+        {/* The records live on their own pages: plain buttons, not menu items. */}
+        <div className="flex flex-wrap gap-3">
+          <Link href="/daily" className="btn btn-ghost">
+            DAILY CALENDAR ▶
+          </Link>
+          <Link href="/wrapup" className="btn btn-ghost">
+            WEEKLY WRAP-UP ▶
+          </Link>
         </div>
       </div>
 
-      {/* PLAY beside PRACTICE, then RECORDS beside your stats. */}
-      <SectionPanel label="Git gud sections" groups={PANEL} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges}>
-        {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
-      </SectionPanel>
-
-      <section aria-labelledby="gg-section" className="min-w-0 space-y-6">
-          <h2 id="gg-section" className="sr-only">
-            {current.label}: {current.hint}
-          </h2>
-          {!me.cfHandle && tab !== "daily" ? (
-            <Window title="NO_HANDLE.ERR">
-              <p className="flex flex-wrap items-center gap-3">
-                <Link href="/me" className="btn">LINK YOUR HANDLE ▶</Link> to play.
-              </p>
-            </Window>
-          ) : tab === "quest" ? (
-            <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={myRating} />
-          ) : tab === "daily" ? (
-            <DailyTab userId={me.id} signedIn={Boolean(me.cfHandle)} />
-          ) : tab === "training" ? (
-            <TrainingTab run={training} defaultRating={myRating} mode={sp.mode} />
-          ) : tab === "gimme" ? (
-            <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
-          ) : tab === "upsolve" ? (
-            <Upsolve userId={me.id} />
-          ) : (
-            <Retry userId={me.id} handle={me.cfHandle!} />
-          )}
-      </section>
+      <WithSideMenu
+        menu={
+          <>
+            <SideMenu label="Git gud sections" groups={MENU} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges} />
+            {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
+          </>
+        }
+      >
+        <section aria-labelledby="gg-section" className="min-w-0 space-y-6">
+            <h2 id="gg-section" className="sr-only">
+              {current.label}: {current.hint}
+            </h2>
+            {!me.cfHandle && tab !== "daily" ? (
+              <Window title="NO_HANDLE.ERR">
+                <p className="flex flex-wrap items-center gap-3">
+                  <Link href="/me" className="btn">LINK YOUR HANDLE ▶</Link> to play.
+                </p>
+              </Window>
+            ) : tab === "quest" ? (
+              <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={myRating} />
+            ) : tab === "daily" ? (
+              <DailyTab userId={me.id} signedIn={Boolean(me.cfHandle)} />
+            ) : tab === "training" ? (
+              <TrainingTab run={training} defaultRating={myRating} mode={sp.mode} />
+            ) : tab === "gimme" ? (
+              <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
+            ) : tab === "upsolve" ? (
+              <Upsolve userId={me.id} />
+            ) : (
+              <Retry userId={me.id} handle={me.cfHandle!} />
+            )}
+        </section>
+      </WithSideMenu>
     </div>
   );
 }

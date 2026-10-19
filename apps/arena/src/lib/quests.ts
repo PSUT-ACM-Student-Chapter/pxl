@@ -33,16 +33,6 @@ export async function pickProblem(userId: string, rating: number, tag: string | 
   return problem ?? null;
 }
 
-/** Whether the member has a quest running (read-only, for the site menu badge). */
-export async function hasActiveQuest(userId: string) {
-  const [q] = await db
-    .select({ id: quests.id })
-    .from(quests)
-    .where(and(eq(quests.userId, userId), eq(quests.status, "active"), sql`${quests.rolledAt} > now() - make_interval(days => ${QUEST_EXPIRY_DAYS})`))
-    .limit(1);
-  return Boolean(q);
-}
-
 /** The member's active quest, expiring it first if it's older than 7 days. */
 export async function activeQuest(userId: string) {
   const [q] = await db.select().from(quests).where(and(eq(quests.userId, userId), eq(quests.status, "active")));
