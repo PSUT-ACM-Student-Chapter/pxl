@@ -38,8 +38,8 @@ export default async function MinidivPage() {
               </p>
             </>
           ) : (
-            <p>
-              <Link href="/me" className="underline">Link your Codeforces handle</Link> to host or join.
+            <p className="flex flex-wrap items-center gap-3">
+              <Link href="/me" className="btn">LINK YOUR HANDLE ▶</Link> to host or join.
             </p>
           )}
         </Window>
@@ -60,7 +60,7 @@ export default async function MinidivPage() {
                       {r.winner ? ` · 🏆 ${r.winner}` : ""}
                     </div>
                   </div>
-                  <Link href={`/minidiv/${r.id}`} className="font-term text-lg text-acm-dark underline">open ▶</Link>
+                  <Link href={`/minidiv/${r.id}`} className="chip">OPEN ▶</Link>
                 </li>
               ))}
             </ul>

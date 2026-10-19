@@ -27,7 +27,7 @@ export default async function MePage() {
             {user.email} · {user.kind}
             {user.isAdmin && (
               <>
-                {" "}· <Link href="/admin" className="underline">admin</Link>
+                {" "}<Link href="/admin" className="chip ml-1 align-middle">ADMIN PANEL ▶</Link>
               </>
             )}
           </p>
@@ -41,7 +41,7 @@ export default async function MePage() {
               Linked to <Handle handle={user.cfHandle} rating={user.cfRating} /> on Codeforces. ✓
             </p>
             <details>
-              <summary className="cursor-pointer text-sm underline">Use a different handle</summary>
+              <summary className="chip">USE A DIFFERENT HANDLE</summary>
               <div className="mt-3 space-y-2">
                 <p className="text-sm">Your solves and rating history will be replaced by the new handle&apos;s.</p>
                 <StartCheckForm />
@@ -74,7 +74,7 @@ export default async function MePage() {
             <p className="text-xs text-ink/70">A compilation error doesn&apos;t affect your Codeforces rating or stats.</p>
             <ConfirmCheckForm />
             <form action={cancelCheck}>
-              <button className="text-sm underline">cancel</button>
+              <button className="chip chip-danger">CANCEL</button>
             </form>
           </div>
         ) : (

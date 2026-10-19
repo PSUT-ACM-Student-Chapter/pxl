@@ -110,7 +110,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
       </section>
 
       <details>
-        <summary className="cursor-pointer font-term text-lg text-acm-dark underline">view as table</summary>
+        <summary className="chip">VIEW AS TABLE</summary>
         <div className="mt-2 max-h-72 overflow-auto border-2 border-ink bg-white">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Completed GIT GUD quests</caption>

@@ -11,7 +11,7 @@ export function QuestThis({ problemKey, compact = false }: { problemKey: string;
   if (state?.ok) {
     return (
       <span className="font-term text-lg text-acm-dark">
-        ✓ quest started · <Link href="/gitgud" className="underline">track it ▶</Link>
+        ✓ quest started <Link href="/gitgud" className="chip ml-1 align-middle">TRACK IT ▶</Link>
       </span>
     );
   }

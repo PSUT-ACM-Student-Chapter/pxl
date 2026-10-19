@@ -8,6 +8,8 @@ import { Window } from "@/components/Window";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
+import { SectionGrid } from "@/components/SectionGrid";
+import { GIT_GUD_SECTIONS } from "@/components/site-nav";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
@@ -17,19 +19,12 @@ import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
 import { comboMultiplier, DAILY_TIERS, isDoubleWeek, rankColor, TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
 import { activeTraining, trainingHighscores } from "@/lib/training";
 import { Gimme, Retry, Upsolve } from "./practice-tabs";
-import { type MenuGroup, SideMenu } from "./SideMenu";
 
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
-const TABS = [
-  { id: "quest", group: "PLAY", label: "QUEST", hint: "roll, solve, earn GP" },
-  { id: "daily", group: "PLAY", label: "DAILY GUD", hint: "same 4 problems for everyone" },
-  { id: "training", group: "PLAY", label: "TRAINING", hint: "the adaptive ladder" },
-  { id: "gimme", group: "PRACTICE", label: "GIMME", hint: "a problem that fits your filters" },
-  { id: "upsolve", group: "PRACTICE", label: "UPSOLVE", hint: "leftovers from your contests" },
-  { id: "retry", group: "PRACTICE", label: "RETRY", hint: "tried, never accepted" },
-] as const;
-type Tab = (typeof TABS)[number]["id"];
+// The tabs (labels, hints, icons) are defined with the site menu, which lists them on wide screens.
+const TABS = GIT_GUD_SECTIONS;
+type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry";
 
 const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
 
@@ -42,24 +37,11 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
   const [quest, gp, training, dailySolved] = me.cfHandle
     ? await Promise.all([activeQuest(me.id), weekGp(me.id), activeTraining(me.id), dailySolvedToday(me.id)])
     : [null, { gp: 0, n: 0 }, null, 0];
-  const badges: Partial<Record<Tab, string>> = {
+  const badges = {
     quest: quest ? "ACTIVE" : undefined,
     daily: `${dailySolved}/${DAILY_TIERS.length}`,
     training: training ? "RUN ON" : undefined,
   };
-  const groups: MenuGroup[] = [
-    ...["PLAY", "PRACTICE"].map((title) => ({
-      title,
-      items: TABS.filter((t) => t.group === title).map((t) => ({ id: t.id, label: t.label, hint: t.hint, badge: badges[t.id] })),
-    })),
-    {
-      title: "RECORDS",
-      items: [
-        { id: "daily-calendar", label: "DAILY CALENDAR", hint: "every round's first bloods", href: "/daily" },
-        { id: "wrapup", label: "WEEKLY WRAP-UP", hint: "the story of every week", href: "/wrapup" },
-      ],
-    },
-  ];
   const current = TABS.find((t) => t.id === tab)!;
 
   return (
@@ -72,20 +54,17 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[14rem_minmax(0,1fr)] lg:items-start">
-        <aside className="space-y-4 lg:sticky lg:top-4">
-          <SideMenu groups={groups} current={tab} />
-          {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
-        </aside>
+      <SectionGrid label="Git gud sections" items={TABS} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges} />
+      {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
 
-        <section aria-labelledby="gg-section" className="min-w-0 space-y-6">
+      <section aria-labelledby="gg-section" className="min-w-0 space-y-6">
           <h2 id="gg-section" className="sr-only">
             {current.label}: {current.hint}
           </h2>
           {!me.cfHandle && tab !== "daily" ? (
             <Window title="NO_HANDLE.ERR">
-              <p>
-                <Link href="/me" className="underline">Link your Codeforces handle</Link> to play.
+              <p className="flex flex-wrap items-center gap-3">
+                <Link href="/me" className="btn">LINK YOUR HANDLE ▶</Link> to play.
               </p>
             </Window>
           ) : tab === "quest" ? (
@@ -101,8 +80,7 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
           ) : (
             <Retry userId={me.id} handle={me.cfHandle!} />
           )}
-        </section>
-      </div>
+      </section>
     </div>
   );
 }
@@ -115,25 +93,24 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
     { label: "this week", value: `${week.gp} GP`, detail: `${week.n} quest${week.n === 1 ? "" : "s"}` },
   ];
   return (
-    <div className="border-[3px] border-ink bg-white p-3 shadow-[3px_3px_0_0_var(--color-ink)]">
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-ink bg-white px-3 py-2 shadow-[3px_3px_0_0_var(--color-ink)]">
       <h2 className="font-pixel text-[8px] tracking-widest text-ink/70">YOUR STATS</h2>
-      <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 lg:grid-cols-1">
+      <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
         {stats.map((s) => (
-          <div key={s.label} title={s.hint} className="flex items-baseline justify-between gap-2">
+          <div key={s.label} title={s.hint} className="flex items-baseline gap-2">
             <dt className="font-term text-lg text-ink/75">{s.label}</dt>
-            <dd className="text-right">
-              <span className="font-pixel text-[10px] text-navy">{s.value}</span>
-              <span className="block font-term text-base leading-tight text-ink/70">{s.detail}</span>
+            <dd>
+              <span className="font-pixel text-[10px] text-navy">{s.value}</span> <span className="font-term text-base text-ink/70">· {s.detail}</span>
             </dd>
           </div>
         ))}
       </dl>
       {doubleWeek && (
-        <p className="mt-2 bg-signal px-2 py-1 text-center font-pixel text-[8px] leading-relaxed text-white" title="Last 7 days of the month: every quest pays double">
+        <span className="bg-signal px-2 py-1 font-pixel text-[8px] leading-relaxed text-white" title="Last 7 days of the month: every quest pays double">
           ×2 DOUBLE GP WEEK
-        </p>
+        </span>
       )}
-      <Link href="/leaderboard" className="btn btn-ghost mt-3 w-full justify-center !px-2 !py-2 !text-[8px]">
+      <Link href="/leaderboard" className="btn btn-ghost ml-auto !px-3 !py-1.5 !text-[8px]">
         SCOREBOARDS ▶
       </Link>
     </div>

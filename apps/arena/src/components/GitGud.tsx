@@ -99,8 +99,8 @@ export function GitGud({
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
         <p className="font-term text-lg text-acm-dark">&gt; PXL picks a problem you&apos;ve never solved. solve it on Codeforces, then press ✔ I SOLVED IT.</p>
-        <details className="border-2 border-ink/20 bg-white/60 px-3 py-2">
-          <summary className="cursor-pointer font-pixel text-[9px] text-navy">HOW GP WORKS</summary>
+        <details>
+          <summary className="chip">HOW GP WORKS</summary>
           <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-ink/80">
             <li>Base: the problem&apos;s points × 1.5</li>
             <li>Speed: ×1.5 if solved within an hour, ×1.25 within a day</li>
@@ -153,8 +153,8 @@ export function GitGud({
           {showTags ? (
             <span className="opacity-80">tags: {quest.tags.filter((t) => t !== "*special").join(", ") || "none"}</span>
           ) : (
-            <button type="button" onClick={() => setShowTags(true)} className="underline opacity-80 hover:opacity-100">
-              show tags (spoiler)
+            <button type="button" onClick={() => setShowTags(true)} className="chip chip-dark">
+              SHOW TAGS (SPOILER)
             </button>
           )}
         </p>

@@ -137,9 +137,9 @@ export function RatingChart({ history }: { history: Point[] }) {
           aria-expanded={showTable}
           aria-controls={tableId}
           onClick={() => setShowTable((v) => !v)}
-          className="font-term text-lg text-acm-dark underline"
+          className="chip"
         >
-          {showTable ? "hide table" : "view as table"}
+          {showTable ? "HIDE TABLE" : "VIEW AS TABLE"}
         </button>
       </div>
 

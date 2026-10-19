@@ -110,7 +110,7 @@ export function Heatmap({ perDay }: { perDay: Map<string, number> }) {
           ))}
         </div>
         <details className="text-sm">
-          <summary className="cursor-pointer font-term text-lg text-acm-dark underline">view as table</summary>
+          <summary className="chip">VIEW AS TABLE</summary>
           <table className="mt-2 border-2 border-ink bg-white text-left">
             <caption className="sr-only">Solves per month</caption>
             <thead className="bg-beige font-pixel text-[8px] uppercase">

@@ -45,7 +45,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
                     <span className="text-amber">{pick.rating}</span>
                   ) : (
                     <details className="inline">
-                      <summary className="inline cursor-pointer underline">reveal (spoiler)</summary> <span className="text-amber">{pick.rating}</span>
+                      <summary className="chip chip-dark">REVEAL (SPOILER)</summary> <span className="text-amber">{pick.rating}</span>
                     </details>
                   )}
                 </div>
@@ -96,7 +96,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             </div>
           </fieldset>
           <details open={ban.length > 0}>
-            <summary className="label cursor-pointer">Exclude tags (~)</summary>
+            <summary className="chip">EXCLUDE TAGS (~)</summary>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
                 <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-white px-2 py-0.5 text-sm has-[:checked]:bg-signal has-[:checked]:text-white">
