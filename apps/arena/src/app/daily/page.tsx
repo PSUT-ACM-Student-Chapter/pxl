@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { DailyCalendar } from "@/components/DailyCalendar";
 import { DailyGud } from "@/components/DailyGud";
+import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { RouteDialog } from "@/components/RouteDialog";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
@@ -9,13 +10,6 @@ import { dailyMonth, dailyView, ensureDaily } from "@/lib/daily";
 import { dailyNumber, dailyWindow, DAILY_EPOCH } from "@/lib/scoring";
 
 export const metadata: Metadata = { title: "Daily Gud · PXL Arena" };
-
-/** "2026-10" → "2026-09" or "2026-11". */
-function shiftMonth(month: string, by: number) {
-  const [y, m] = month.split("-").map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + by, 1));
-  return d.toISOString().slice(0, 7);
-}
 
 /**
  * Every Daily Gud round as a month calendar (each day shows its four first
@@ -37,37 +31,23 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
   const monthHref = (m: string) => (m === thisMonth ? "/daily" : `/daily?month=${m}`);
 
   const [rounds, view] = await Promise.all([dailyMonth(shown), chosen ? dailyView(user?.id, chosen) : null]);
-  const monthName = new Date(`${shown}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
-  const prev = shiftMonth(shown, -1);
-  const next = shiftMonth(shown, 1);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">DAILY GUD</h1>
-        <Link href={`/daily?day=${today}`} scroll={false} className="btn">
-          ▶ TODAY · #{dailyNumber(today)}
-        </Link>
+        <div className="flex flex-wrap gap-3">
+          <Link href="/wrapup" className="btn btn-ghost">
+            WEEKLY WRAP-UP ▶
+          </Link>
+          <Link href={`/daily?day=${today}`} scroll={false} className="btn">
+            ▶ TODAY · #{dailyNumber(today)}
+          </Link>
+        </div>
       </div>
 
-      <Window title="DAILY_GUD.CAL" bodyClassName="space-y-4 p-3 sm:p-4">
-        <nav aria-label="Month" className="flex items-center justify-between gap-2 font-pixel text-[9px]">
-          {prev >= firstMonth ? (
-            <Link href={monthHref(prev)} scroll={false} className="border-2 border-ink bg-paper px-2 py-1 hover:bg-beige">
-              ◀ PREV
-            </Link>
-          ) : (
-            <span />
-          )}
-          <span className="text-navy">{monthName.toUpperCase()}</span>
-          {next <= thisMonth ? (
-            <Link href={monthHref(next)} scroll={false} className="border-2 border-ink bg-paper px-2 py-1 hover:bg-beige">
-              NEXT ▶
-            </Link>
-          ) : (
-            <span />
-          )}
-        </nav>
+      <Window title={`DAILY_GUD.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4">
+        <MonthNav month={shown} first={firstMonth} last={thisMonth} path="/daily" />
         <DailyCalendar month={shown} rounds={rounds} today={today} />
         <p className="font-term text-lg text-ink/75">&gt; each day shows who took FIRST BLOOD on the 800 · 1200 · 1600 · 2000 problems. open a day for the full results.</p>
       </Window>

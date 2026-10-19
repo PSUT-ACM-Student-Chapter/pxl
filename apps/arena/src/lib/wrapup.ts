@@ -3,6 +3,7 @@ import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { dailySolves, db, duels, minidivs, ratingChanges, solves, users } from "@/db";
 import { gitGudBoard } from "./boards";
 import { visibleMember } from "./filters";
+import { dayKey, weekStart } from "./scoring";
 
 // TLE's weekly wrap-up: the story of one PSUT week (Sunday → Saturday, Amman).
 
@@ -79,4 +80,24 @@ export async function wrapup(start: Date) {
     minidivs: mds,
     totals: totals[0] ?? { solves: 0, active: 0 },
   };
+}
+
+/** Sunday keys ("YYYY-MM-DD") of the weeks that start in `month` ("YYYY-MM"), up to the current week. */
+export function weeksInMonth(month: string) {
+  const current = dayKey(weekStart());
+  const [y, m] = month.split("-").map(Number);
+  const firstSunday = 1 + ((7 - new Date(Date.UTC(y, m - 1, 1)).getUTCDay()) % 7);
+  const keys: string[] = [];
+  for (let d = firstSunday; ; d += 7) {
+    const key = new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
+    if (!key.startsWith(month) || key > current) break;
+    keys.push(key);
+  }
+  return keys;
+}
+
+/** The month the first member joined: the wrap-up calendar goes back to here. */
+export async function firstWrapupMonth() {
+  const [row] = await db.select({ at: sql<string | null>`min(${users.createdAt})` }).from(users);
+  return dayKey(row?.at ? new Date(row.at) : new Date()).slice(0, 7);
 }

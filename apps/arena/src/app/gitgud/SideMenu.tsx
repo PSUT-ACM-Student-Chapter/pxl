@@ -1,12 +1,13 @@
 import Link from "next/link";
 
-export type MenuItem = { id: string; label: string; hint: string; badge?: string };
+export type MenuItem = { id: string; label: string; hint: string; badge?: string; href?: string };
 export type MenuGroup = { title: string; items: MenuItem[] };
 
 /**
  * The GIT GUD section menu. On wide screens it is a vertical list down the
- * left, grouped into PLAY and PRACTICE with each section's one-line hint; on
- * phones it collapses to a 3 × 2 grid of buttons above the content.
+ * left, grouped (PLAY, PRACTICE, RECORDS) with each section's one-line hint; on
+ * phones it collapses to a grid of buttons, 3 per row, above the content.
+ * Items with an `href` lead to their own page instead of a GIT GUD tab.
  */
 export function SideMenu({ groups, current }: { groups: MenuGroup[]; current: string }) {
   return (
@@ -20,7 +21,7 @@ export function SideMenu({ groups, current }: { groups: MenuGroup[]; current: st
               return (
                 <li key={item.id} className="contents lg:block">
                   <Link
-                    href={`/gitgud?tab=${item.id}`}
+                    href={item.href ?? `/gitgud?tab=${item.id}`}
                     aria-current={active ? "page" : undefined}
                     className={`flex min-h-11 flex-col justify-center border-[3px] border-ink px-2.5 py-2 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                       active ? "bg-navy text-paper shadow-[3px_3px_0_0_var(--color-acm)]" : "bg-paper shadow-[3px_3px_0_0_var(--color-ink)] hover:bg-beige"
