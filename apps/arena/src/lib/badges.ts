@@ -6,14 +6,14 @@ import { gitGudBoard, seasonStart } from "./boards";
 import { completeDailyFromSolves, dailyStats } from "./daily";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
 import { bestTraining } from "./training";
-import { dayKey, isDoubleWeek, longestStreak, monthStart, weekStart } from "./scoring";
+import { dayKey, isDoubleWeek, longestStreak, longestWeekendRun, monthStart, PENALTY_SEC, weekStart } from "./scoring";
 import { getKv, setKv } from "./sync";
+import { visibleMember } from "./filters";
 
 // Badge engine: measure each family for a member, store every tier reached.
 // Runs after syncs (changed members; everyone daily), after duels and imports,
 // and when a profile is opened.
 
-const visible = and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false));
 // Codeforces boosts a new account's first 6 rated rounds; ignore them for delta-based badges.
 const BOOSTED_ROUNDS = 6;
 
@@ -67,6 +67,11 @@ async function sharedContext() {
 
 type Ctx = Awaited<ReturnType<typeof sharedContext>>;
 
+/**
+ * Measure every badge family for one member: values[familyId] is the number its
+ * tiers are compared against (see badge-catalog.ts), details[familyId] is an
+ * optional caption (e.g. "vs tourist" for RIVALRY).
+ */
 async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; details: Details } | null> {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
   if (!u?.cfHandle) return null;
@@ -101,25 +106,7 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
     return c && s.solvedAt.getTime() > c.startsAt.getTime() + c.durationSec * 1000;
   }).length;
   v["streak"] = longestStreak(days);
-  const fridays = new Set<string>();
-  for (const key of new Set(days)) {
-    const wd = new Date(`${key}T00:00:00Z`).getUTCDay();
-    if (wd === 5 || wd === 6) {
-      const fri = new Date(`${key}T00:00:00Z`);
-      fri.setUTCDate(fri.getUTCDate() - (wd - 5));
-      fridays.add(fri.toISOString().slice(0, 10));
-    }
-  }
-  let run = 0;
-  let bestRun = 0;
-  let prev = "";
-  for (const f of [...fridays].sort()) {
-    const expected = prev ? new Date(new Date(`${prev}T00:00:00Z`).getTime() + 7 * 86400_000).toISOString().slice(0, 10) : "";
-    run = prev && f === expected ? run + 1 : 1;
-    bestRun = Math.max(bestRun, run);
-    prev = f;
-  }
-  v["weekend-warrior"] = bestRun;
+  v["weekend-warrior"] = longestWeekendRun(days);
   const tagCount = new Map<string, number>();
   for (const s of mine) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
   v["well-rounded"] = [...tagCount.values()].filter((n) => n >= 5).length;
@@ -167,7 +154,7 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
     return isA ? { at: x.challengerSolvedAt, wrong: x.challengerWrong } : { at: x.opponentSolvedAt, wrong: x.opponentWrong };
   };
   const score = (s: { at: Date | null; wrong: number }, start: Date | null) =>
-    s.at && start ? (s.at.getTime() - start.getTime()) / 1000 + s.wrong * 1200 : null;
+    s.at && start ? (s.at.getTime() - start.getTime()) / 1000 + s.wrong * PENALTY_SEC : null;
   v["duelist"] = u.duelWins;
   v["clean-kill"] = wins.some((x) => !x.resignedBy && side(x, true).wrong === 0 && side(x, true).at) ? 1 : 0;
   v["photo-finish"] = wins.some((x) => {
@@ -335,18 +322,19 @@ export async function afterSync(refreshed: string[], everyone: boolean) {
 // Reading
 // ---------------------------------------------------------------------------
 
-/** Share of visible members holding each badge id. */
+/** Share of visibleMember members holding each badge id. */
 export async function rarity() {
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visible);
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visibleMember);
   const rows = await db
     .select({ badgeId: userBadges.badgeId, holders: sql<number>`count(*)::int` })
     .from(userBadges)
     .innerJoin(users, eq(users.id, userBadges.userId))
-    .where(visible)
+    .where(visibleMember)
     .groupBy(userBadges.badgeId);
   return { members: n, holders: new Map(rows.map((r) => [r.badgeId, r.holders])) };
 }
 
+/** All club badges, oldest first. */
 export async function clubCatalog() {
   return db.select().from(clubBadges).orderBy(clubBadges.createdAt);
 }
@@ -367,13 +355,14 @@ export async function recentUnlocks(limit = 8) {
     .select({ handle: users.cfHandle, badgeId: userBadges.badgeId, at: userBadges.earnedAt })
     .from(userBadges)
     .innerJoin(users, eq(users.id, userBadges.userId))
-    .where(and(visible, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
+    .where(and(visibleMember, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
     .orderBy(desc(userBadges.earnedAt))
     .limit(limit);
   const clubs = await clubCatalog();
   return rows.map((r) => ({ handle: r.handle!, label: badgeLabel(r.badgeId, clubs), at: r.at }));
 }
 
+/** Every badge row a member holds (automatic and club). */
 export async function earnedBadges(userId: string) {
   return db.select().from(userBadges).where(eq(userBadges.userId, userId));
 }

@@ -21,11 +21,13 @@ const STALE_AFTER_MS = 6 * 3600_000;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
 
+/** Read a value from the small `kv` table (null if unset). */
 export async function getKv(key: string) {
   const [row] = await db.select().from(kv).where(eq(kv.key, key));
   return row?.value ?? null;
 }
 
+/** Write a value to the `kv` table (insert or overwrite). */
 export async function setKv(key: string, value: string) {
   await db
     .insert(kv)
@@ -48,6 +50,7 @@ export async function tryLock(name: string, ms = LOCK_MS) {
   return rows.length > 0;
 }
 
+/** Release a lock taken with tryLock (it also expires on its own). */
 export async function unlock(name: string) {
   await db.update(kv).set({ value: "0" }).where(eq(kv.key, `lock:${name}`));
 }
@@ -233,6 +236,7 @@ async function infoForAll(handles: string[]) {
   return out;
 }
 
+/** Refresh the problemset and finished-contest list, then re-score recent solves that just got a rating. */
 export async function syncProblems() {
   const { problems: list } = await cf.problemset();
   const rows = list
@@ -284,6 +288,10 @@ export async function syncProblems() {
 
 export type SyncReport = { skipped?: string; members?: number; refreshed?: number; problems?: number; errors?: string[] };
 
+/**
+ * The main sync (cron, scheduler, admin "Sync now" and page views). Holds the
+ * "sync" lock, stops starting new members after `budgetMs`, and reports what it did.
+ */
 export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promise<SyncReport> {
   if (!(await tryLock("sync"))) return { skipped: "another sync is running" };
   const started = Date.now();
@@ -366,6 +374,7 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
   }
 }
 
+/** When the last finished sync ended, or null if it never ran. */
 export async function lastSyncAt() {
   const v = await getKv("sync:last");
   return v ? new Date(Number(v)) : null;

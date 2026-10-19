@@ -6,25 +6,16 @@ function secret() {
   return s;
 }
 
+/** HMAC-SHA256 of `value` keyed with APP_SECRET (signs session and OAuth cookies). */
 export function hmac(value: string) {
   return createHmac("sha256", secret()).update(value).digest("base64url");
 }
 
+/** Constant-time string comparison, so signature checks don't leak timing. */
 export function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
-}
-
-// No 0/O/1/I so codes are easy to read off a projector.
-const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-export function lectureCode(length = 6) {
-  const bytes = randomBytes(length);
-  return Array.from(bytes, (b) => ALPHABET[b % ALPHABET.length]).join("");
-}
-
-export function randomId() {
-  return randomBytes(24).toString("base64url");
 }
 
 // AES-256-GCM for small secrets at rest (members' Codeforces API keys).
@@ -33,6 +24,7 @@ function aesKey() {
   return createHash("sha256").update(`pxl-arena:secrets:${secret()}`).digest();
 }
 
+/** Encrypt to "iv.tag.ciphertext" (base64url parts). */
 export function encrypt(plain: string) {
   const iv = randomBytes(12);
   const c = createCipheriv("aes-256-gcm", aesKey(), iv);
@@ -40,6 +32,7 @@ export function encrypt(plain: string) {
   return [iv, c.getAuthTag(), data].map((b) => b.toString("base64url")).join(".");
 }
 
+/** Reverse of encrypt(); throws if the box was tampered with or APP_SECRET changed. */
 export function decrypt(box: string) {
   const [iv, tag, data] = box.split(".").map((p) => Buffer.from(p, "base64url"));
   const d = createDecipheriv("aes-256-gcm", aesKey(), iv);

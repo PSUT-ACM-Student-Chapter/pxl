@@ -11,6 +11,7 @@ import { TRAINING_MODES, type TrainingMode, trainingStep } from "./scoring";
 export type Training = typeof trainings.$inferSelect;
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
+/** The member's running training, if any. */
 export async function activeTraining(userId: string) {
   const [t] = await db.select().from(trainings).where(and(eq(trainings.userId, userId), eq(trainings.active, true)));
   return t ?? null;
@@ -26,6 +27,7 @@ async function nextProblem(userId: string, rating: number, seen: string[]) {
   return null;
 }
 
+/** Start a ladder run in `mode` at `rating`. One run at a time. */
 export async function startTraining(userId: string, mode: TrainingMode, rating: number): Promise<Result> {
   if (await activeTraining(userId)) return { ok: false, error: "You already have a training running. End it first." };
   const p = await nextProblem(userId, rating, []);
@@ -99,6 +101,7 @@ export async function trainingSolved(user: { id: string; cfHandle: string }): Pr
   return { ok: true, message: r.alive ? msg : `${msg} Game over — final score ${r.score}.` };
 }
 
+/** Skip the current problem: −100 and (except infinite) a life. */
 export async function trainingSkip(userId: string): Promise<Result<{ message: string }>> {
   const t = await activeTraining(userId);
   if (!t) return { ok: false, error: "No training running." };
@@ -106,6 +109,7 @@ export async function trainingSkip(userId: string): Promise<Result<{ message: st
   return { ok: true, message: r.alive ? "Skipped. Next one is 100 easier." : `Out of lives. Final score ${r.score}.` };
 }
 
+/** Stop the running training (the score still counts). */
 export async function endTraining(userId: string) {
   await db.update(trainings).set({ active: false, endedAt: new Date() }).where(and(eq(trainings.userId, userId), eq(trainings.active, true)));
 }
@@ -127,6 +131,7 @@ export async function trainingHighscores(mode: TrainingMode, limit = 10) {
     .limit(limit);
 }
 
+/** A member's best score per mode (for badges). */
 export async function bestTraining(userId: string) {
   const rows = await db
     .select({ mode: trainings.mode, score: sql<number>`max(${trainings.score})::int` })

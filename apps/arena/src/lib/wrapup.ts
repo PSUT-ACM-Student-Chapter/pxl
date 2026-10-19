@@ -2,12 +2,13 @@ import "server-only";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { dailySolves, db, duels, minidivs, ratingChanges, solves, users } from "@/db";
 import { gitGudBoard } from "./boards";
+import { visibleMember } from "./filters";
 
 // TLE's weekly wrap-up: the story of one PSUT week (Sunday → Saturday, Amman).
 
-const visible = and(eq(users.hidden, false), eq(users.banned, false), sql`${users.cfHandle} is not null`);
 const who = { handle: sql<string>`${users.cfHandle}`, rating: users.cfRating };
 
+/** The week starting at `start` (a Sunday 00:00 Amman): leaders, totals, duels, dailies, Mini Divs. */
 export async function wrapup(start: Date) {
   const end = new Date(start.getTime() + 7 * 86400_000);
   const inWeek = (col: Parameters<typeof gte>[0]) => and(gte(col, start), lt(col, end));
@@ -18,7 +19,7 @@ export async function wrapup(start: Date) {
       .select({ ...who, n: sql<number>`count(*)::int` })
       .from(solves)
       .innerJoin(users, eq(users.id, solves.userId))
-      .where(and(visible, inWeek(solves.solvedAt)))
+      .where(and(visibleMember, inWeek(solves.solvedAt)))
       .groupBy(users.id)
       .orderBy(desc(sql`count(*)`))
       .limit(3),
@@ -26,14 +27,14 @@ export async function wrapup(start: Date) {
       .select({ ...who, key: solves.problemKey, name: solves.problemName, problemRating: solves.problemRating })
       .from(solves)
       .innerJoin(users, eq(users.id, solves.userId))
-      .where(and(visible, inWeek(solves.solvedAt), sql`${solves.problemRating} is not null`))
+      .where(and(visibleMember, inWeek(solves.solvedAt), sql`${solves.problemRating} is not null`))
       .orderBy(desc(solves.problemRating))
       .limit(1),
     db
       .select({ ...who, delta: sql<number>`sum(${ratingChanges.newRating} - ${ratingChanges.oldRating})::int`, n: sql<number>`count(*)::int` })
       .from(ratingChanges)
       .innerJoin(users, eq(users.id, ratingChanges.userId))
-      .where(and(visible, inWeek(ratingChanges.at)))
+      .where(and(visibleMember, inWeek(ratingChanges.at)))
       .groupBy(users.id)
       .orderBy(desc(sql`sum(${ratingChanges.newRating} - ${ratingChanges.oldRating})`))
       .limit(3),
@@ -56,7 +57,7 @@ export async function wrapup(start: Date) {
       .select({ solves: sql<number>`count(*)::int`, active: sql<number>`count(distinct ${solves.userId})::int` })
       .from(solves)
       .innerJoin(users, eq(users.id, solves.userId))
-      .where(and(visible, inWeek(solves.solvedAt))),
+      .where(and(visibleMember, inWeek(solves.solvedAt))),
   ]);
 
   const wins = new Map<string, number>();

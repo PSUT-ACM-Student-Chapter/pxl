@@ -9,13 +9,13 @@ import { handleTaken, syncProblems } from "./sync";
 // that fails to compile to it within 10 minutes, we see it via user.status.
 
 export const CHECK_MINUTES = 10;
-const HANDLE_RE = /^[A-Za-z0-9_.\-]{3,24}$/;
 
 export type CheckResult = { ok: true } | { ok: false; error: string };
 
+/** Step 1 of linking a handle: pick an 800 problem the member must submit a compile error to. */
 export async function startHandleCheck(userId: string, rawHandle: string): Promise<CheckResult> {
   const handle = rawHandle.trim();
-  if (!HANDLE_RE.test(handle)) return { ok: false, error: "That doesn't look like a Codeforces handle." };
+  if (!cf.HANDLE_RE.test(handle)) return { ok: false, error: "That doesn't look like a Codeforces handle." };
 
   let info: cf.CfUser;
   try {
@@ -52,6 +52,7 @@ export async function startHandleCheck(userId: string, rawHandle: string): Promi
   return { ok: true };
 }
 
+/** Step 2: look for that compile error; on success link the handle and wipe the old handle's data. */
 export async function confirmHandleCheck(userId: string): Promise<CheckResult> {
   const [check] = await db.select().from(handleChecks).where(eq(handleChecks.userId, userId));
   if (!check) return { ok: false, error: "No check in progress. Start again." };

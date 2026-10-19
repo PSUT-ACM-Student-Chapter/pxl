@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
 import { contests, db, problems, ratingChanges, solves } from "@/db";
 import * as cf from "./cf";
+import { normalProblem } from "./filters";
 
 // Practice tools from the PSUT TLE bot, on the web: ;gimme, ;upsolve, ;retry.
 
@@ -18,8 +19,6 @@ export type DivisionId = (typeof DIVISIONS)[number]["id"];
 function textArray(list: string[]) {
   return sql`array[${sql.join(list.map((t) => sql`${t}`), sql`, `)}]::text[]`;
 }
-
-const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`;
 
 export type GimmeFilters = { from: number; to: number; tags: string[]; ban: string[]; div?: DivisionId; skip?: string };
 

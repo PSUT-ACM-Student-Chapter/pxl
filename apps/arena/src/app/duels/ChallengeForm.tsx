@@ -3,9 +3,8 @@
 import { useActionState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { PROBLEM_RATINGS } from "@/lib/scoring";
 import { challenge, type ChallengeState } from "./actions";
-
-const RATINGS = Array.from({ length: 28 }, (_, i) => 800 + i * 100);
 
 export function ChallengeForm({
   members,
@@ -44,7 +43,7 @@ export function ChallengeForm({
         <div className={fixedProblem ? "hidden" : ""}>
           <label className="label block" htmlFor="rating">Problem rating</label>
           <select id="rating" name={fixedProblem ? undefined : "rating"} defaultValue={defaultRating} className="field mt-1">
-            {RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
+            {PROBLEM_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </div>
         <div>

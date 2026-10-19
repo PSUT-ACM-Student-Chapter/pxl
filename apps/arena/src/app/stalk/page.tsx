@@ -14,7 +14,6 @@ export const metadata: Metadata = { title: "Stalk · PXL Arena" };
 
 type Solve = { key: string; name: string; rating: number | null; tags: string[]; at: Date };
 const PAGE = 50;
-const HANDLE_RE = /^[A-Za-z0-9_.\-]{3,24}$/;
 
 function ago(d: Date) {
   const days = Math.floor((Date.now() - d.getTime()) / 86400_000);
@@ -55,7 +54,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
   const to = Number(sp.to) || 4000;
   const tag = typeof sp.tag === "string" ? sp.tag : "";
   const page = Math.max(1, Number(sp.page) || 1);
-  const data = handle && HANDLE_RE.test(handle) ? await load(handle) : null;
+  const data = handle && cf.HANDLE_RE.test(handle) ? await load(handle) : null;
 
   let rows: Solve[] = [];
   let tags: string[] = [];

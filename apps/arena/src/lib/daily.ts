@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { DAILY_TIERS, dailyNumber, dailyWindow } from "./scoring";
+import { normalProblem } from "./filters";
 
 // Daily Gud: every day at 08:00 Amman, one problem per tier (800 · 1200 · 1600 ·
 // 2000), the same for all of PSUT, picked from problems no member has solved
@@ -30,7 +31,7 @@ export async function ensureDaily(now = new Date()) {
           eq(problems.rating, tier),
           notInArray(problems.key, solvedByAnyone),
           notInArray(problems.key, recentDailies),
-          sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`,
+          normalProblem,
         ),
       )
       .orderBy(sql`random()`)

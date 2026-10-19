@@ -1,0 +1,59 @@
+# `src/lib/` — business logic
+
+Everything the Arena *does* lives here; pages and actions only call into it. Modules marked **pure** have no
+database or network access and are safe to import from client components and unit tests.
+
+## Codeforces & data in
+
+| Module | What |
+| --- | --- |
+| `cf.ts` | Thin Codeforces API client. Queues calls 2.1 s apart (Codeforces' limit), retries once on 503, signs requests with a member's own API key when they connected one. Also `problemKey` / `problemUrl` / `HANDLE_RE` |
+| `sync.ts` | Getting Codeforces data into the DB: light sync (one `user.info` for everyone, then new submissions only for recently-online members), daily problemset refresh, one-member refresh/import, plus the `kv` helpers and `tryLock` / `unlock` used everywhere |
+| `atcoder.ts` / `atcoder-parse.ts` | Upcoming AtCoder contests, scraped from atcoder.jp at most every 3 h (no API exists). The parser is pure and tested against `__fixtures__/atcoder-contests.html` |
+| `live.ts` | `/live`: cached contest list, polling members during an official round (a few per tick, only while someone watches), post-round sweep, the PSUT feed and unofficial standings |
+| `verify.ts` | Linking a handle: "submit a compile error to this problem within 10 minutes" |
+
+## Rules & features
+
+| Module | What |
+| --- | --- |
+| `scoring.ts` | **Pure.** All rules and constants: solve points, Amman calendar (weeks start Sunday), streaks, duel scoring and Elo, GIT GUD points, Daily Gud window, training ladder, below-pace math, GIT GUD trend. Tested in `scoring.test.ts` |
+| `boards.ts` | Every leaderboard, season start, sleeper detection, profile data, home ticker |
+| `duels.ts` | Challenge → accept (problem pick) → live polling → finish (Elo) → resign; the duel page view |
+| `quests.ts` | GIT GUD quests: roll, reroll, abandon, "I solved it", completion after syncs |
+| `daily.ts` | Daily Gud: picks the four problems once per day, records solves, results view |
+| `training.ts` | The adaptive training ladder (uses `trainingStep` from `scoring.ts`) |
+| `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and the tag list |
+| `minidiv.ts` | Mini Div contests: lobby, problem pick at the start, polling, ICPC standings, finish |
+| `wrapup.ts` | The weekly wrap-up numbers |
+| `badge-catalog.ts` | **Pure data.** Every badge family, its tiers and display helpers |
+| `badges.ts` | The badge engine: `measure()` computes each family's value per member, stores reached tiers, weekly winners, rarity |
+| `gitgud.ts` | **Pure.** Topics offered by the GIT GUD picker |
+| `ical.ts` | **Pure.** Minimal iCalendar writer for `/api/contests.ics` |
+
+## Platform
+
+| Module | What |
+| --- | --- |
+| `auth.ts` | Sessions (signed cookie, checked against the DB each request), `requireUser` / `requireMember` / `requireAdmin`, `admit()` (who may sign in) |
+| `google.ts` | Google OAuth with PKCE, hand-rolled |
+| `crypto.ts` | HMAC signing with `APP_SECRET`, constant-time compare, AES-256-GCM for stored API keys |
+| `filters.ts` | Shared query conditions: `visibleMember` (who may appear publicly) and `normalProblem` (no interactive/special problems) |
+| `origin.ts` | `sameOrigin()` CSRF check for POST route handlers |
+| `base-url.ts` | The site's origin for redirects and absolute links |
+| `clock.ts` | `serverNow()` for client countdowns |
+
+## Tests
+
+`npm test` runs every `*.test.ts` here with Node's test runner (`scoring.test.ts`, `crypto.test.ts`,
+`atcoder.test.ts`). Rule changes in `scoring.ts` should come with a test.
+
+## Conventions
+
+- Functions that can fail for a user-facing reason return `{ ok: true, … } | { ok: false, error }` with a message
+  ready to show, instead of throwing.
+- Anything that talks to Codeforces must tolerate it being slow or down: catch, show "Codeforces didn't answer", let
+  the next sync retry.
+- Work that might run on several Vercel instances at once (syncs, polling) takes a lock or uses a conditional
+  `UPDATE … WHERE` so it happens once.
+- Some modules import each other lazily (`await import("./badges")`) to avoid circular imports.

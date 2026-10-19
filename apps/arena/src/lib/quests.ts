@@ -3,6 +3,7 @@ import { and, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
+import { normalProblem } from "./filters";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -24,7 +25,7 @@ export async function pickProblem(userId: string, rating: number, tag: string | 
         skip.length ? notInArray(problems.key, skip) : undefined,
         tag ? sql`${tag} = any(${problems.tags})` : undefined,
         // Interactive / joke problems make poor practice picks.
-        sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`,
+        normalProblem,
       ),
     )
     .orderBy(sql`random()`)
@@ -55,6 +56,7 @@ async function endQuest(q: Quest, status: "abandoned" | "expired" | "void") {
   });
 }
 
+/** Start a quest: a random unsolved problem at `rating` (and `tag`), or a specific one. */
 export async function rollQuest(
   user: { id: string; cfRating: number | null; questCombo: number },
   rating: number,
@@ -92,6 +94,7 @@ export async function rollQuest(
   return { ok: true };
 }
 
+/** Swap the active quest's problem for another with the same rating and topic. */
 export async function rerollQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
   if (!q) return { ok: false, error: "No active quest to reroll." };
@@ -201,6 +204,7 @@ export async function expireOldQuests() {
   for (const q of old) await endQuest(q, "expired");
 }
 
+/** A member's last finished quests, newest first. */
 export async function recentQuests(userId: string, limit = 5) {
   return db
     .select()
@@ -210,6 +214,7 @@ export async function recentQuests(userId: string, limit = 5) {
     .limit(limit);
 }
 
+/** GP and quests solved this week (Amman), for the quest card. */
 export async function weekGp(userId: string) {
   const [r] = await db
     .select({ gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int`, n: sql<number>`count(*)::int` })

@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, liveEvents, users } from "@/db";
 import * as cf from "./cf";
 import { getKv, recordLiveEvents, setKv, tryLock, unlock } from "./sync";
+import { visibleMember } from "./filters";
 
 // Live contest mode. While an official Codeforces round runs, /live polls
 // members' own submissions (user.status — the only per-member data Codeforces
@@ -80,7 +81,7 @@ async function candidates(live: ContestInfo[]): Promise<{ members: Member[]; act
   const all = await db
     .select({ id: users.id, handle: users.cfHandle })
     .from(users)
-    .where(and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false)));
+    .where(visibleMember);
   const members = all.map((m) => ({ id: m.id, handle: m.handle! }));
   const active = (
     await db

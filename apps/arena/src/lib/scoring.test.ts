@@ -7,6 +7,7 @@ import {
   decideDuel,
   elo,
   longestStreak,
+  longestWeekendRun,
   monthStart,
   PENALTY_SEC,
   sideScore,
@@ -200,4 +201,15 @@ test("git gud trend: harder problems, faster solves, or neither", () => {
   assert.equal(gitgudTrend(make([1200, 1300, 1200, 1250, 1200, 1250], []), now).verdict, "steady");
   assert.equal(gitgudTrend(make([1200, 1200, 1200, 1400, 1400, 1400], []), now + 30 * day).verdict, "quiet");
   assert.deepEqual(rollingRating(make([1000, 1200, 1400], []), 2), [1000, 1100, 1300]);
+});
+
+test("weekend warrior: consecutive Friday/Saturday weekends with a solve", () => {
+  // 2026-10-16 is a Friday.
+  assert.equal(longestWeekendRun([]), 0);
+  assert.equal(longestWeekendRun(["2026-10-14"]), 0); // a Wednesday
+  // Friday and the Saturday after it are the same weekend.
+  assert.equal(longestWeekendRun(["2026-10-16", "2026-10-17"]), 1);
+  assert.equal(longestWeekendRun(["2026-10-17", "2026-10-23", "2026-10-31"]), 3);
+  // Skipping a weekend restarts the run.
+  assert.equal(longestWeekendRun(["2026-10-16", "2026-10-30", "2026-11-06"]), 2);
 });

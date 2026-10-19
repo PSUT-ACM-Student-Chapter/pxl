@@ -6,13 +6,9 @@ import { type ActionResult, solvedDaily } from "@/app/quest-actions";
 import type { DailyView } from "@/lib/daily";
 import { rankColor } from "@/lib/scoring";
 import { Flash } from "./Flash";
+import { hms } from "./format";
 
 const TIER_NAMES: Record<number, string> = { 800: "WARM-UP", 1200: "EASY", 1600: "MEDIUM", 2000: "HARD" };
-
-function hms(sec: number) {
-  const s = Math.max(0, Math.floor(sec));
-  return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":");
-}
 
 function problemHref(key: string) {
   const [c, i] = key.split("-");

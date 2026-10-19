@@ -1,0 +1,49 @@
+# `src/app/` — pages, actions and routes
+
+Next.js App Router: a folder is a URL segment, `page.tsx` renders it, `[param]` is a dynamic segment.
+Pages are Server Components that load data from `src/lib` and render. Interactive parts are client components
+next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) or in `src/components`.
+
+## Route map
+
+| URL | File | Sign-in | What |
+| --- | --- | --- | --- |
+| `/` | `page.tsx` | optional | Home: GIT GUD teaser, weekly leaders, solve ticker, badge unlocks. Triggers a background sync if data is 15+ min old |
+| `/leaderboard` | `leaderboard/page.tsx` | optional | All boards (`?board=<id>`, `?scope=batch:<year>`) |
+| `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
+| `/gitgud` | `gitgud/page.tsx` | required | Tabs: quest, daily, training, gimme/upsolve/retry (`practice-tabs.tsx`) |
+| `/daily` | `daily/page.tsx` | optional | Daily Gud results, `?day=YYYY-MM-DD` for past rounds |
+| `/duels` | `duels/page.tsx` | required | Challenge form (`ChallengeForm.tsx`), challenges, history |
+| `/duels/<id>` | `duels/[id]/page.tsx` | required | Live duel (`LiveDuel.tsx` polls `/api/duels/<id>`) |
+| `/minidiv` | `minidiv/page.tsx` | required | List + create (`CreateForm.tsx`) |
+| `/minidiv/<id>` | `minidiv/[id]/page.tsx` | optional | Lobby / live round (`MinidivRoom.tsx` polls `/api/minidiv/<id>`) |
+| `/live` | `live/page.tsx` | no | Live Codeforces round view (`LiveTerminal.tsx` polls `/api/live`) |
+| `/contests` | `contests/page.tsx` | no | Upcoming Codeforces / AtCoder / Mini Div contests + calendar links |
+| `/wrapup` | `wrapup/page.tsx` | no | Weekly wrap-up (`?week=`) |
+| `/stalk` | `stalk/page.tsx` | no | Solved list for a handle |
+| `/me` | `me/page.tsx` | required | Handle verification, settings, API key, log out everywhere (`actions.ts`, `forms.tsx`) |
+| `/login` | `login/page.tsx` | no | Google button (and dev login when `DEV_LOGIN=1`) |
+| `/admin` | [`admin/`](admin/README.md) | admin | Admin panel |
+| `/privacy` | `privacy/page.tsx` | no | Privacy statement |
+| `/practice` | `practice/page.tsx` | — | Old URL: redirects to `/gitgud` keeping the query |
+| `/api/*` | [`api/`](api/README.md) | varies | JSON, calendar and cron endpoints |
+| `/auth/*` | [`auth/`](auth/README.md) | — | Sign-in / sign-out |
+
+"Required" pages call `requireUser()` (or `requireMember()` inside, for features that need a verified handle) and
+redirect to `/login` otherwise.
+
+## Other files here
+
+| File | What |
+| --- | --- |
+| `layout.tsx` | Shell for every page: fonts, nav (with LIVE indicator and incoming-challenge count), footer |
+| `globals.css` | Tailwind v4 theme: colors (`--color-acm`, `navy`, `phosphor`…), fonts, `.btn`, `.window`, CRT effects |
+| `quest-actions.ts` | Server actions shared by the GIT GUD, Daily Gud and Training components (used from several pages) |
+| `error.tsx`, `not-found.tsx` | Friendly error and 404 pages with PXL |
+| `icon.svg`, `favicon.ico`, `apple-icon.png` | Tab and home-screen icons (PXL face) |
+
+## Rules for server actions (`actions.ts`)
+
+Server actions are public POST endpoints: anyone can call them directly. Every action must start with
+`requireUser()` / `requireMember()` / `requireAdmin()` and validate its input (zod or explicit checks) — never rely on
+the page having checked. Call `revalidatePath()` after writes so the page re-renders with fresh data.
