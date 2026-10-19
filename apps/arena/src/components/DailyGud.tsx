@@ -109,8 +109,8 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
           </button>
         )}
         {!full && (
-          <Link href="/daily" className="font-term text-xl text-acm-dark underline">
-            full results ▶
+          <Link href="/daily" className="btn btn-ghost">
+            DAILY CALENDAR ▶
           </Link>
         )}
       </div>

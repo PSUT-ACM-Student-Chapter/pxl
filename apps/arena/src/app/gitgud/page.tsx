@@ -47,10 +47,19 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
     daily: `${dailySolved}/${DAILY_TIERS.length}`,
     training: training ? "RUN ON" : undefined,
   };
-  const groups: MenuGroup[] = ["PLAY", "PRACTICE"].map((title) => ({
-    title,
-    items: TABS.filter((t) => t.group === title).map((t) => ({ id: t.id, label: t.label, hint: t.hint, badge: badges[t.id] })),
-  }));
+  const groups: MenuGroup[] = [
+    ...["PLAY", "PRACTICE"].map((title) => ({
+      title,
+      items: TABS.filter((t) => t.group === title).map((t) => ({ id: t.id, label: t.label, hint: t.hint, badge: badges[t.id] })),
+    })),
+    {
+      title: "RECORDS",
+      items: [
+        { id: "daily-calendar", label: "DAILY CALENDAR", hint: "every round's first bloods", href: "/daily" },
+        { id: "wrapup", label: "WEEKLY WRAP-UP", hint: "the story of every week", href: "/wrapup" },
+      ],
+    },
+  ];
   const current = TABS.find((t) => t.id === tab)!;
 
   return (
@@ -124,8 +133,8 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
           ×2 DOUBLE GP WEEK
         </p>
       )}
-      <Link href="/leaderboard" className="mt-2 block font-term text-lg text-acm-dark underline">
-        gitgudder scoreboards ▶
+      <Link href="/leaderboard" className="btn btn-ghost mt-3 w-full justify-center !px-2 !py-2 !text-[8px]">
+        SCOREBOARDS ▶
       </Link>
     </div>
   );

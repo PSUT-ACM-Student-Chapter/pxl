@@ -35,7 +35,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
 | `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a calendar feed |
-| `/wrapup` | The week's story: top gitgudders, most solves, rating gains, hardest solve, duels, dailies |
+| `/wrapup` | Every week's story as a calendar of weeks; click one for its podiums, hardest solve, daily first bloods, duels and Mini Divs |
 | `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |
 | `/me` | Link and verify your Codeforces handle, batch year, hide yourself, API key, log out everywhere |
 | `/admin` | Sync now, season start, allowlist (alumni/trainers), members (ban/hide/admin/unlink), club badges |

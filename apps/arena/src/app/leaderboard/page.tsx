@@ -83,16 +83,18 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">
-            HIGH SCORES{" "}
-            <Link href="/wrapup" className="ml-2 align-middle font-term text-lg text-acm-dark underline">last week&apos;s wrap-up ▶</Link>
-          </h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HIGH SCORES</h1>
           <p className="font-term text-xl text-acm-dark">
             &gt; {meta.blurb}
             {reset && <span className="text-signal"> resets in {countdown(reset)}.</span>}
           </p>
         </div>
-        {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
+        <div className="flex flex-wrap items-end gap-3">
+          <Link href="/wrapup" className="btn btn-ghost">
+            WEEKLY WRAP-UP ▶
+          </Link>
+          {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
+        </div>
       </div>
 
       <div>
