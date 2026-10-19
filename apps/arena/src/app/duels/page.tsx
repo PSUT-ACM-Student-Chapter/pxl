@@ -66,7 +66,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
       {active && (
         <Flash kind="info">
           ⚔ You&apos;re in a duel vs {other(active)?.handle}.{" "}
-          <Link href={`/duels/${active.id}`} className="underline">Go to the arena ▶</Link>
+          <Link href={`/duels/${active.id}`} className="chip ml-1 align-middle">GO TO THE DUEL ▶</Link>
         </Flash>
       )}
 
@@ -123,10 +123,10 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                       <span className="flex-1">
                         vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />} · {d.targetRating} · {d.durationMin} min
                       </span>
-                      <Link href={`/duels/${d.id}`} className="text-sm underline">open</Link>
+                      <Link href={`/duels/${d.id}`} className="chip">OPEN ▶</Link>
                       <form action={cancelDuel}>
                         <input type="hidden" name="id" value={d.id} />
-                        <button className="text-sm underline">cancel</button>
+                        <button className="chip chip-danger">CANCEL</button>
                       </form>
                     </li>
                   );
@@ -153,7 +153,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                         vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />} · {d.problemRating ?? d.targetRating}
                       </span>
                       {d.rated && delta != null && <span className="font-term text-lg">{delta > 0 ? `+${delta}` : delta}</span>}
-                      <Link href={`/duels/${d.id}`} className="underline">replay</Link>
+                      <Link href={`/duels/${d.id}`} className="chip">REPLAY ▶</Link>
                     </li>
                   );
                 })}

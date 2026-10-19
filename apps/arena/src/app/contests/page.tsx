@@ -64,10 +64,10 @@ export default async function ContestsPage() {
           <a href={google} target="_blank" rel="noreferrer" className="btn btn-ghost">GOOGLE CALENDAR ↗</a>
           <CopyButton text={feed} label="COPY FEED URL" />
         </div>
-        <p className="mt-3 font-term text-lg">
-          only want one site?{" "}
-          <a href={only("codeforces")} className="text-acm-dark underline">Codeforces only</a> ·{" "}
-          <a href={only("atcoder")} className="text-acm-dark underline">AtCoder only</a>
+        <p className="mt-3 flex flex-wrap items-center gap-2 font-term text-lg">
+          only want one site?
+          <a href={only("codeforces")} className="chip">CODEFORCES ONLY</a>
+          <a href={only("atcoder")} className="chip">ATCODER ONLY</a>
         </p>
       </Window>
 
@@ -138,7 +138,7 @@ export default async function ContestsPage() {
       <Window title="PSUT_MINI_DIVS">
         {divs.length === 0 ? (
           <p className="font-term text-xl text-ink/70">
-            &gt; no Mini Divs scheduled. <Link href="/minidiv" className="text-acm-dark underline">host one ▶</Link>
+            &gt; no Mini Divs scheduled. <Link href="/minidiv" className="chip ml-1 align-middle">HOST ONE ▶</Link>
           </p>
         ) : (
           <ul className="divide-y-2 divide-ink/10">

@@ -203,8 +203,8 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="RECENT_SOLVES.LOG">
-          <Link href={`/stalk?handle=${encodeURIComponent(member.cfHandle!)}`} className="mb-2 inline-block font-term text-lg text-acm-dark underline">
-            stalk all {p.totalSolved} solves ▶
+          <Link href={`/stalk?handle=${encodeURIComponent(member.cfHandle!)}`} className="chip mb-3">
+            ALL {p.totalSolved} SOLVES ▶
           </Link>
           {p.recent.length === 0 ? (
             <p className="font-term text-xl text-ink/70">&gt; nothing yet<span className="blink">_</span></p>
@@ -254,7 +254,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
                       {d.delta}
                     </span>
                   )}
-                  <Link href={`/duels/${d.id}`} className="underline">replay</Link>
+                  <Link href={`/duels/${d.id}`} className="chip">REPLAY ▶</Link>
                 </li>
               ))}
             </ul>

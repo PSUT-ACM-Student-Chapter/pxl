@@ -142,6 +142,64 @@ body {
 .btn-danger {
   background: var(--color-signal);
 }
+.btn:focus-visible,
+.chip:focus-visible {
+  outline: 3px solid var(--color-amber);
+  outline-offset: 2px;
+}
+
+/* Small secondary action ("open", "replay", "cancel", "view as table"…):
+   a pixel chip instead of an underlined word, so it reads as pressable.
+   Same family as .btn, just smaller. Works on <a>, <button> and <summary>. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.6rem;
+  font-family: var(--font-pixel);
+  font-size: 0.55rem;
+  line-height: 1.4;
+  letter-spacing: 0.03em;
+  color: var(--color-ink);
+  background: var(--color-paper);
+  border: 2px solid var(--color-ink);
+  box-shadow: var(--shadow-pixel-sm);
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 60ms, box-shadow 60ms;
+}
+.chip:hover {
+  background: var(--color-beige);
+}
+.chip:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+summary.chip {
+  list-style: none;
+}
+summary.chip::-webkit-details-marker {
+  display: none;
+}
+.chip-danger {
+  color: var(--color-signal);
+}
+/* On the dark (navy / CRT) panels. */
+.chip-dark {
+  color: var(--color-phosphor);
+  background: transparent;
+  border-color: var(--color-phosphor);
+  box-shadow: none;
+}
+.chip-dark:hover {
+  background: color-mix(in srgb, var(--color-phosphor) 18%, transparent);
+}
 
 .field {
   width: 100%;

@@ -27,7 +27,7 @@ export default async function AdminPage() {
     <form action={updateMember} className="inline">
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="action" value={action} />
-      <button className={`underline ${danger ? "text-signal" : ""}`}>{label}</button>
+      <button className={`chip ${danger ? "chip-danger" : ""}`}>{label.toUpperCase()}</button>
     </form>
   );
 
@@ -75,7 +75,7 @@ export default async function AdminPage() {
                   </div>
                 </div>
                 <details className="text-xs">
-                  <summary className="cursor-pointer text-signal underline">delete…</summary>
+                  <summary className="chip chip-danger">DELETE…</summary>
                   <form action={deleteClubBadge} className="mt-1">
                     <input type="hidden" name="slug" value={c.slug} />
                     <button className="border-2 border-ink bg-signal px-2 py-0.5 text-white">delete for everyone</button>
@@ -86,7 +86,7 @@ export default async function AdminPage() {
           })}
         </ul>
         <details className="mt-4">
-          <summary className="cursor-pointer font-term text-lg text-acm-dark underline">+ new club badge</summary>
+          <summary className="chip">+ NEW CLUB BADGE</summary>
           <div className="mt-3">
             <ClubBadgeForm />
           </div>
@@ -103,7 +103,7 @@ export default async function AdminPage() {
                 <span className="flex-1 truncate">{a.email} · {a.kind}{a.note ? ` · ${a.note}` : ""}</span>
                 <form action={removeFromAllowlist}>
                   <input type="hidden" name="email" value={a.email} />
-                  <button className="text-signal underline">remove</button>
+                  <button className="chip chip-danger">REMOVE</button>
                 </form>
               </li>
             ))}

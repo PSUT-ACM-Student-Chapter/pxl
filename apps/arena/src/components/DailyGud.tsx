@@ -91,8 +91,8 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
                 <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/10 pt-2 font-term text-lg">
                   <span>{t.solvers.length} solved</span>
                   {t.mine && (
-                    <button type="button" onClick={() => share(t.tier, t.mine!.rank, t.mine!.seconds)} className="text-acm-dark underline" aria-label={`Copy your result for the ${t.tier} problem`}>
-                      {copied === t.tier ? "copied ✓" : `you #${t.mine.rank} · share`}
+                    <button type="button" onClick={() => share(t.tier, t.mine!.rank, t.mine!.seconds)} className="chip" aria-label={`Copy your result for the ${t.tier} problem`}>
+                      {copied === t.tier ? "COPIED ✓" : `YOU #${t.mine.rank} · SHARE`}
                     </button>
                   )}
                 </div>

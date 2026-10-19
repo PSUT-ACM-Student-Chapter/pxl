@@ -122,7 +122,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
             &gt; <span className="font-semibold" style={{ color: rankColor(data.rating) }}>{data.handle}</span> · {rows.length} of {data.solves.length} solved problems
             {data.member ? (
               <>
-                {" "}· <Link href={`/u/${data.handle}`} className="text-acm-dark underline">arena profile</Link>
+                {" "}<Link href={`/u/${data.handle}`} className="chip ml-1 align-middle">ARENA PROFILE ▶</Link>
               </>
             ) : (
               " · not in the arena (live from Codeforces)"
@@ -144,10 +144,10 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
             </ul>
           )}
           {pages > 1 && (
-            <nav aria-label="Pages" className="mt-4 flex flex-wrap items-center gap-2 font-term text-xl">
-              {page > 1 && <Link href={link(page - 1)} className="underline">◀ prev</Link>}
+            <nav aria-label="Pages" className="mt-4 flex flex-wrap items-center gap-3 font-term text-xl">
+              {page > 1 && <Link href={link(page - 1)} className="chip">◀ PREV</Link>}
               <span>page {page}/{pages}</span>
-              {page < pages && <Link href={link(page + 1)} className="underline">next ▶</Link>}
+              {page < pages && <Link href={link(page + 1)} className="chip">NEXT ▶</Link>}
             </nav>
           )}
         </Window>
