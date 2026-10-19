@@ -7,6 +7,7 @@ import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { MobileMenu } from "@/components/MobileMenu";
 import { type NavBadges, SiteNav } from "@/components/SiteNav";
+import { getAnnouncement } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { dailySolvedToday } from "@/lib/daily";
 import { PENDING_MINUTES } from "@/lib/duels";
@@ -42,6 +43,8 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
+const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
+
 /** Small counters shown on the site menu (incoming duels, live rounds, GIT GUD progress). */
 async function menuBadges(user: Awaited<ReturnType<typeof currentUser>>, liveCount: number): Promise<NavBadges> {
   const badges: NavBadges = { live: liveCount ? "LIVE" : undefined };
@@ -63,7 +66,7 @@ async function menuBadges(user: Awaited<ReturnType<typeof currentUser>>, liveCou
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
-  const live = await cachedLiveContests();
+  const [live, announcement] = await Promise.all([cachedLiveContests(), getAnnouncement()]);
   const badges = await menuBadges(user, live.length);
   const navUser = user ? { handle: user.cfHandle, isAdmin: user.isAdmin } : null;
   const nav = <SiteNav user={navUser} badges={badges} reviewsUrl={REVIEWS_URL} />;
@@ -111,6 +114,20 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         </header>
         <div className="checker" aria-hidden />
+        {announcement && (
+          // Set by admins in /admin → ANNOUNCEMENT.
+          <aside aria-label="Announcement" className={`border-b-[3px] border-ink ${ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky"}`}>
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
+              <span aria-hidden>📣</span>
+              <span className="min-w-0 flex-1">{announcement.text}</span>
+              {announcement.link && (
+                <a href={announcement.link} rel="noopener noreferrer" className="chip">
+                  OPEN ↗
+                </a>
+              )}
+            </p>
+          </aside>
+        )}
         <div className="mx-auto flex w-full max-w-6xl flex-1 gap-8 px-4 py-8">
           <aside className="hidden w-60 shrink-0 lg:block">
             <div className="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto pr-1 pb-2">

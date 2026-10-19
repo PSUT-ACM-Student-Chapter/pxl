@@ -1,46 +1,176 @@
 "use server";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { allowlist, clubBadges, db, kv, ratingChanges, solves, userBadges, users } from "@/db";
+import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, solves, userBadges, users } from "@/db";
+import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
 import { clearAutoBadges } from "@/lib/badges";
-import { syncAll } from "@/lib/sync";
+import { ensureDaily } from "@/lib/daily";
+import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
+import { refreshMember, syncAll } from "@/lib/sync";
+
+// Every admin action: checks the caller is an admin, does one thing, writes
+// it to the activity log, and refreshes /admin. Forms that show a message
+// return AdminState; plain buttons return nothing.
 
 export type AdminState = { error?: string; ok?: string } | undefined;
 
-const allowSchema = z.object({
-  email: z.string().trim().toLowerCase().email("Enter a valid email."),
-  kind: z.enum(["alumni", "trainer"]),
-  note: z.string().trim().max(200),
-});
+const done = () => revalidatePath("/admin");
+const uuid = z.string().uuid();
+const emailList = (raw: FormDataEntryValue | null) =>
+  String(raw ?? "")
+    .split(/[\s,;]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
 
+/** "YYYY-MM-DD" from a date input → end of that day in Amman, or null if empty. */
+function endOfDay(raw: FormDataEntryValue | null) {
+  const v = String(raw ?? "");
+  if (!v) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Pick a valid date.");
+  return new Date(`${v}T23:59:59+03:00`);
+}
+
+async function kindExists(slug: string) {
+  const [k] = await db.select({ slug: memberKinds.slug }).from(memberKinds).where(eq(memberKinds.slug, slug));
+  return Boolean(k);
+}
+
+// ---------------------------------------------------------------------------
+// Allowlist: people without a @std.psut.edu.jo email
+// ---------------------------------------------------------------------------
+
+const emailSchema = z.string().email();
+
+/** Add one or many emails (pasted, separated by spaces, commas or new lines). Existing entries are updated. */
 export async function addToAllowlist(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
-  const parsed = allowSchema.safeParse({ email: form.get("email"), kind: form.get("kind"), note: form.get("note") ?? "" });
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  const emails = [...new Set(emailList(form.get("emails")))];
+  const kind = String(form.get("kind") ?? "");
+  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
+  if (!emails.length) return { error: "Enter at least one email." };
+  const bad = emails.filter((e) => !emailSchema.safeParse(e).success);
+  if (bad.length) return { error: `Not valid emails: ${bad.join(", ")}` };
+  if (emails.length > 200) return { error: "At most 200 emails at once." };
+  if (!(await kindExists(kind))) return { error: "Pick a member type." };
+  let expiresAt: Date | null;
+  try {
+    expiresAt = endOfDay(form.get("expires"));
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  if (expiresAt && expiresAt <= new Date()) return { error: "The end date is already in the past." };
   await db
     .insert(allowlist)
-    .values({ ...parsed.data, note: parsed.data.note || null, addedBy: admin.id })
-    .onConflictDoUpdate({ target: allowlist.email, set: { kind: parsed.data.kind, note: parsed.data.note || null } });
-  revalidatePath("/admin");
-  return { ok: `${parsed.data.email} can now sign in.` };
+    .values(emails.map((email) => ({ email, kind, note, expiresAt, addedBy: admin.id })))
+    .onConflictDoUpdate({ target: allowlist.email, set: { kind, note, expiresAt } });
+  await logAdmin(admin, "allowlist.add", emails.join(", "), `${kind}${expiresAt ? ` until ${String(form.get("expires"))}` : ""}${note ? ` · ${note}` : ""}`);
+  done();
+  return { ok: `${emails.length === 1 ? emails[0] : `${emails.length} people`} can now sign in as ${kind}.` };
 }
 
+/** Change an entry's type, note or end date. */
+export async function updateAllowlist(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const email = String(form.get("email") ?? "").toLowerCase();
+  const kind = String(form.get("kind") ?? "");
+  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
+  if (!(await kindExists(kind))) return { error: "Pick a member type." };
+  let expiresAt: Date | null;
+  try {
+    expiresAt = endOfDay(form.get("expires"));
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  await db.update(allowlist).set({ kind, note, expiresAt }).where(eq(allowlist.email, email));
+  // Keep a member who already joined on the same type.
+  await db.update(users).set({ kind }).where(and(eq(users.email, email), sql`${users.kind} <> 'student'`));
+  await logAdmin(admin, "allowlist.edit", email, `${kind}${expiresAt ? ` until ${String(form.get("expires"))}` : " · no end date"}`);
+  done();
+  return { ok: `Saved ${email}.` };
+}
+
+/** Remove access. If they already joined, they are signed out everywhere and can't sign back in. */
 export async function removeFromAllowlist(form: FormData) {
-  await requireAdmin();
-  await db.delete(allowlist).where(eq(allowlist.email, String(form.get("email"))));
-  revalidatePath("/admin");
+  const admin = await requireAdmin();
+  const email = String(form.get("email") ?? "").toLowerCase();
+  await db.delete(allowlist).where(eq(allowlist.email, email));
+  await db
+    .update(users)
+    .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(and(eq(users.email, email), eq(users.isAdmin, false)));
+  await logAdmin(admin, "allowlist.remove", email);
+  done();
 }
 
-const memberAction = z.enum(["ban", "unban", "hide", "unhide", "make-admin", "remove-admin", "unlink"]);
+// ---------------------------------------------------------------------------
+// Member types
+// ---------------------------------------------------------------------------
+
+const kindSchema = z.object({
+  label: z.string().trim().min(2, "Give the type a name (2+ characters).").max(30),
+  description: z.string().trim().max(140),
+});
+
+export async function createKind(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const parsed = kindSchema.safeParse({ label: form.get("label"), description: form.get("description") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  const slug = parsed.data.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
+  if (!slug) return { error: "Use some letters or numbers in the name." };
+  if (await kindExists(slug)) return { error: `There is already a "${slug}" type.` };
+  await db.insert(memberKinds).values({ slug, label: parsed.data.label, description: parsed.data.description || null });
+  await logAdmin(admin, "kind.create", slug, parsed.data.label);
+  done();
+  return { ok: `Type "${parsed.data.label}" created. Pick it when allowlisting someone.` };
+}
+
+export async function updateKind(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const slug = String(form.get("slug") ?? "");
+  const parsed = kindSchema.safeParse({ label: form.get("label"), description: form.get("description") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  await db.update(memberKinds).set({ label: parsed.data.label, description: parsed.data.description || null }).where(eq(memberKinds.slug, slug));
+  await logAdmin(admin, "kind.edit", slug, parsed.data.label);
+  done();
+  return { ok: "Saved." };
+}
+
+/** Delete a custom type nobody uses (built-in types can't be deleted). */
+export async function deleteKind(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const slug = String(form.get("slug") ?? "");
+  const [k] = await db.select().from(memberKinds).where(eq(memberKinds.slug, slug));
+  if (!k) return { error: "That type no longer exists." };
+  if (k.builtIn) return { error: "Built-in types can't be deleted (you can rename them)." };
+  const [[m], [a]] = await Promise.all([
+    db.select({ n: count() }).from(users).where(eq(users.kind, slug)),
+    db.select({ n: count() }).from(allowlist).where(eq(allowlist.kind, slug)),
+  ]);
+  if (m.n || a.n) return { error: `Still used by ${m.n} member(s) and ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}. Move them to another type first.` };
+  await db.delete(memberKinds).where(eq(memberKinds.slug, slug));
+  await logAdmin(admin, "kind.delete", slug);
+  done();
+  return { ok: `Deleted "${k.label}".` };
+}
+
+// ---------------------------------------------------------------------------
+// Members
+// ---------------------------------------------------------------------------
+
+const memberAction = z.enum(["ban", "unban", "hide", "unhide", "make-admin", "remove-admin", "unlink", "sign-out", "resync"]);
 
 export async function updateMember(form: FormData) {
   const admin = await requireAdmin();
-  const id = z.string().uuid().parse(form.get("id"));
+  const id = uuid.parse(form.get("id"));
   const action = memberAction.parse(form.get("action"));
   if (id === admin.id && (action === "ban" || action === "remove-admin")) return;
+  const [m] = await db.select({ handle: users.cfHandle, email: users.email }).from(users).where(eq(users.id, id));
+  if (!m) return;
+  const label = m.handle ?? m.email;
+
   if (action === "unlink") {
     await db.transaction(async (tx) => {
       await tx
@@ -51,47 +181,176 @@ export async function updateMember(form: FormData) {
       await tx.delete(ratingChanges).where(eq(ratingChanges.userId, id));
     });
     await clearAutoBadges(id);
+  } else if (action === "resync") {
+    try {
+      await refreshMember(id, 0);
+    } catch (e) {
+      await logAdmin(admin, "member.resync-failed", label, (e as Error).message);
+      done();
+      return;
+    }
   } else {
+    const bump = { sessionVersion: sql`${users.sessionVersion} + 1` };
     const patch = {
-      ban: { banned: true },
+      // Banning also ends their open sessions.
+      ban: { banned: true, ...bump },
       unban: { banned: false },
       hide: { hidden: true },
       unhide: { hidden: false },
       "make-admin": { isAdmin: true },
       "remove-admin": { isAdmin: false },
+      "sign-out": bump,
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
   }
-  revalidatePath("/admin");
+  await logAdmin(admin, `member.${action}`, label);
+  done();
 }
 
+export async function setMemberKind(form: FormData) {
+  const admin = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const kind = String(form.get("kind") ?? "");
+  if (!(await kindExists(kind))) return;
+  const [m] = await db.update(users).set({ kind }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
+  if (m) await logAdmin(admin, "member.kind", m.handle ?? m.email, kind);
+  done();
+}
+
+export async function setMemberBatch(form: FormData) {
+  const admin = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const raw = String(form.get("batch") ?? "");
+  const year = new Date().getFullYear();
+  const batch = raw ? Number(raw) : null;
+  if (batch !== null && (!Number.isInteger(batch) || batch < 2000 || batch > year)) return;
+  const [m] = await db.update(users).set({ batch }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
+  if (m) await logAdmin(admin, "member.batch", m.handle ?? m.email, batch ? String(batch) : "cleared");
+  done();
+}
+
+/** Delete an account and everything tied to it (for privacy requests). The admin types the email to confirm. */
+export async function deleteMember(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const [m] = await db.select().from(users).where(eq(users.id, id));
+  if (!m) return { error: "That account no longer exists." };
+  if (m.id === admin.id) return { error: "You can't delete your own account here." };
+  if (String(form.get("confirm") ?? "").trim().toLowerCase() !== m.email) return { error: `Type ${m.email} to confirm.` };
+  await db.delete(users).where(eq(users.id, id));
+  await logAdmin(admin, "member.delete", m.cfHandle ?? m.email, m.email);
+  done();
+  return { ok: `Deleted ${m.cfHandle ?? m.email} and all their data.` };
+}
+
+// ---------------------------------------------------------------------------
+// Sync, season, announcement
+// ---------------------------------------------------------------------------
+
 export async function setSeasonStart(_prev: AdminState, form: FormData): Promise<AdminState> {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const raw = String(form.get("date") ?? "");
   if (!raw) {
     await db.delete(kv).where(eq(kv.key, "season:start"));
+    await logAdmin(admin, "season.reset");
     revalidatePath("/", "layout");
     return { ok: "Season start reset to the automatic semester date." };
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { error: "Pick a date." };
   const value = new Date(`${raw}T00:00:00+03:00`).toISOString();
   await db.insert(kv).values({ key: "season:start", value }).onConflictDoUpdate({ target: kv.key, set: { value, updatedAt: new Date() } });
+  await logAdmin(admin, "season.set", raw);
   revalidatePath("/", "layout");
   return { ok: `Season now starts ${raw}.` };
 }
 
 export async function syncNow(): Promise<AdminState> {
-  await requireAdmin();
+  const admin = await requireAdmin();
   try {
     const r = await syncAll({ daily: true });
     revalidatePath("/", "layout");
     if (r.skipped) return { error: `Skipped: ${r.skipped}.` };
+    await logAdmin(admin, "sync.run", null, `${r.refreshed}/${r.members} members`);
     return {
       ok: `Synced ${r.refreshed}/${r.members} members${r.problems ? `, ${r.problems} problems` : ""}.${r.errors?.length ? ` Errors: ${r.errors.join("; ")}` : ""}`,
     };
   } catch (e) {
     return { error: `Sync failed: ${(e as Error).message}` };
   }
+}
+
+const announcementSchema = z.object({
+  text: z.string().trim().min(3, "Write the announcement.").max(280),
+  tone: z.enum(["info", "warning", "celebrate"]),
+  link: z.union([z.literal(""), z.string().trim().url("The link must be a full URL (https://…).").startsWith("https://", "Use an https:// link.")]),
+});
+
+export async function setAnnouncement(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  if (form.get("clear") === "1") {
+    await saveAnnouncement(null);
+    await logAdmin(admin, "announcement.clear");
+    revalidatePath("/", "layout");
+    return { ok: "Announcement removed." };
+  }
+  const parsed = announcementSchema.safeParse({ text: form.get("text"), tone: form.get("tone"), link: form.get("link") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  let until: Date | null;
+  try {
+    until = endOfDay(form.get("until"));
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  await saveAnnouncement({ ...parsed.data, link: parsed.data.link || null, until: until?.toISOString() ?? null });
+  await logAdmin(admin, "announcement.set", null, parsed.data.text);
+  revalidatePath("/", "layout");
+  return { ok: "Announcement is live on every page." };
+}
+
+// ---------------------------------------------------------------------------
+// Games: Daily Gud, duels, Mini Divs
+// ---------------------------------------------------------------------------
+
+/** Replace today's problem for one tier (e.g. a broken or leaked problem). Its solves so far are removed. */
+export async function rerollDaily(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const tier = Number(form.get("tier"));
+  if (!(DAILY_TIERS as readonly number[]).includes(tier)) return { error: "Pick a tier." };
+  const { day } = dailyWindow();
+  const [old] = await db.select().from(dailyProblems).where(and(eq(dailyProblems.day, day), eq(dailyProblems.tier, tier)));
+  await db.delete(dailySolves).where(and(eq(dailySolves.day, day), eq(dailySolves.tier, tier)));
+  await db.delete(dailyProblems).where(and(eq(dailyProblems.day, day), eq(dailyProblems.tier, tier)));
+  const { problems } = await ensureDaily();
+  const fresh = problems.find((p) => p.tier === tier);
+  await logAdmin(admin, "daily.reroll", `${day} · ${tier}`, `${old?.problemKey ?? "none"} → ${fresh?.problemKey ?? "none"}`);
+  revalidatePath("/", "layout");
+  return fresh ? { ok: `Today's ${tier} is now ${fresh.problemKey.replace("-", "")} · ${fresh.problemName}.` } : { error: "No fresh problem found for that tier." };
+}
+
+/** Stop a pending or running duel without a result (no rating change). */
+export async function cancelDuelAsAdmin(form: FormData) {
+  const admin = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const [d] = await db
+    .update(duels)
+    .set({ status: "cancelled" })
+    .where(and(eq(duels.id, id), inArray(duels.status, ["pending", "active"])))
+    .returning({ id: duels.id });
+  if (d) await logAdmin(admin, "duel.cancel", id);
+  revalidatePath("/", "layout");
+}
+
+/** Stop a Mini Div in its lobby or while running. */
+export async function cancelMinidivAsAdmin(form: FormData) {
+  const admin = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const [m] = await db
+    .update(minidivs)
+    .set({ status: "cancelled" })
+    .where(and(eq(minidivs.id, id), inArray(minidivs.status, ["lobby", "running"])))
+    .returning({ title: minidivs.title });
+  if (m) await logAdmin(admin, "minidiv.cancel", m.title);
+  revalidatePath("/", "layout");
 }
 
 // ---------------------------------------------------------------------------
@@ -104,8 +363,9 @@ const clubSchema = z.object({
   description: z.string().trim().min(3, "Say what it's for.").max(140),
 });
 
+/** Create a badge, or update the icon and description of the one with that name. */
 export async function createClubBadge(_prev: AdminState, form: FormData): Promise<AdminState> {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const parsed = clubSchema.safeParse({ name: form.get("name"), icon: form.get("icon"), description: form.get("description") });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
   const slug = parsed.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -114,7 +374,8 @@ export async function createClubBadge(_prev: AdminState, form: FormData): Promis
     .insert(clubBadges)
     .values({ slug, ...parsed.data, name: parsed.data.name.toUpperCase() })
     .onConflictDoUpdate({ target: clubBadges.slug, set: { icon: parsed.data.icon, description: parsed.data.description } });
-  revalidatePath("/admin");
+  await logAdmin(admin, "badge.save", parsed.data.name.toUpperCase());
+  done();
   return { ok: `Badge "${parsed.data.name.toUpperCase()}" is ready to award.` };
 }
 
@@ -136,25 +397,28 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
       .insert(userBadges)
       .values(found.map((f) => ({ userId: f.id, badgeId: `club:${slug}`, awardedBy: admin.id })))
       .onConflictDoNothing();
+    await logAdmin(admin, "badge.award", found.map((f) => f.handle).join(", "), slug);
   }
-  revalidatePath("/admin");
+  done();
   return found.length
     ? { ok: `Awarded to ${found.map((f) => f.handle).join(", ")}.${missing.length ? ` Not found: ${missing.join(", ")}.` : ""}` }
     : { error: `No Arena members with those handles: ${missing.join(", ")}.` };
 }
 
 export async function revokeClubBadge(form: FormData) {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const slug = z.string().min(1).parse(form.get("slug"));
-  const userId = z.string().uuid().parse(form.get("userId"));
+  const userId = uuid.parse(form.get("userId"));
   await db.delete(userBadges).where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, `club:${slug}`)));
-  revalidatePath("/admin");
+  await logAdmin(admin, "badge.revoke", userId, slug);
+  done();
 }
 
 export async function deleteClubBadge(form: FormData) {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const slug = z.string().min(1).parse(form.get("slug"));
   await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
   await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
-  revalidatePath("/admin");
+  await logAdmin(admin, "badge.delete", slug);
+  done();
 }

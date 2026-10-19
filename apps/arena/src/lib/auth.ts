@@ -86,16 +86,19 @@ function adminEmails() {
 
 /**
  * Who may sign in: any @std.psut.edu.jo student, anyone on the admin allowlist
- * (alumni, trainers), and the bootstrap admins in ADMIN_EMAILS.
+ * (alumni, trainers, guests… until its expiry date, if any), and the bootstrap
+ * admins in ADMIN_EMAILS.
  * Returns the account to sign in as, or why not.
  */
 export async function admit(emailRaw: string, name: string) {
   const email = emailRaw.trim().toLowerCase();
   const isBootstrapAdmin = adminEmails().includes(email);
   const isStudent = email.endsWith(`@${STUDENT_DOMAIN}`);
-  const [allowed] = isStudent ? [] : await db.select().from(allowlist).where(eq(allowlist.email, email));
+  const [entry] = isStudent ? [] : await db.select().from(allowlist).where(eq(allowlist.email, email));
+  const expired = Boolean(entry?.expiresAt && entry.expiresAt <= new Date());
+  const allowed = expired ? undefined : entry;
 
-  if (!isStudent && !allowed && !isBootstrapAdmin) return { ok: false as const, reason: "domain" as const };
+  if (!isStudent && !allowed && !isBootstrapAdmin) return { ok: false as const, reason: expired ? ("expired" as const) : ("domain" as const) };
 
   const [existing] = await db.select().from(users).where(eq(users.email, email));
   if (existing) {

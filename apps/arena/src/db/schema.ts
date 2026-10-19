@@ -15,7 +15,18 @@ import {
 
 // student: signed in with an @std.psut.edu.jo account. alumni / trainer: let in
 // through the admin allowlist with another email (e.g. a graduate's Gmail).
-export const memberKindEnum = pgEnum("member_kind", ["student", "alumni", "trainer"]);
+/**
+ * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
+ * "guest" or "other-uni"). Shown on profiles and picked when allowlisting.
+ */
+export const memberKinds = pgTable("member_kinds", {
+  slug: text("slug").primaryKey(),
+  label: text("label").notNull(),
+  description: text("description"),
+  // The three original kinds; they can be renamed but not deleted.
+  builtIn: boolean("built_in").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const users = pgTable(
   "users",
@@ -23,7 +34,10 @@ export const users = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     email: text("email").notNull().unique(),
     name: text("name").notNull(),
-    kind: memberKindEnum("kind").notNull().default("student"),
+    kind: text("kind")
+      .notNull()
+      .default("student")
+      .references(() => memberKinds.slug, { onUpdate: "cascade" }),
     isAdmin: boolean("is_admin").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
@@ -70,8 +84,13 @@ export const users = pgTable(
 /** Non-student emails an admin has let in (alumni, trainers, other admins). */
 export const allowlist = pgTable("allowlist", {
   email: text("email").primaryKey(),
-  kind: memberKindEnum("kind").notNull().default("alumni"),
+  kind: text("kind")
+    .notNull()
+    .default("alumni")
+    .references(() => memberKinds.slug, { onUpdate: "cascade" }),
   note: text("note"),
+  // Optional: access ends after this (guests, visiting trainers). Null = no end.
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
   addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -212,6 +231,22 @@ export const duelEvents = pgTable(
 );
 
 /** Small key/value store: sync bookkeeping and admin settings. */
+/** What admins did, newest first in /admin (who, what, to whom). */
+export const adminLog = pgTable(
+  "admin_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    adminId: uuid("admin_id").references(() => users.id, { onDelete: "set null" }),
+    // Who it was at the time, in case the account is deleted later.
+    adminLabel: text("admin_label").notNull(),
+    action: text("action").notNull(),
+    target: text("target"),
+    detail: text("detail"),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("admin_log_at_idx").on(t.at)],
+);
+
 export const kv = pgTable("kv", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),

@@ -38,7 +38,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/wrapup` | Every week's story as a calendar of weeks; click one for its podiums, hardest solve, daily first bloods, duels and Mini Divs |
 | `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |
 | `/me` | Link and verify your Codeforces handle, batch year, hide yourself, API key, log out everywhere |
-| `/admin` | Sync now, season start, allowlist (alumni/trainers), members (ban/hide/admin/unlink), club badges |
+| `/admin` | Admin panel: members (search, type, batch, ban, delete…), allowlist with custom member types and end dates, club badges, site announcement, Daily Gud/duel/Mini Div tools, sync and season, CSV export, activity log |
 | `/privacy` | What the Arena stores and what it never does |
 
 ### Points
@@ -336,10 +336,10 @@ Checklist each year:
 
 ## Common tasks
 
-**Add an admin.** If they've signed in once: `/admin` → Members → **make admin**. To make someone admin on their
+**Add an admin.** If they've signed in once: `/admin` → Members → **+ADMIN**. To make someone admin on their
 first sign-in, add their email to `ADMIN_EMAILS` in Vercel and redeploy.
 
-**Let in a non-student** (graduate, trainer): `/admin` → Allowlist → add their email (alumni or trainer).
+**Let in a non-student** (graduate, trainer, guest from another university…): `/admin` → Allowlist → add their email(s) with a type and, for guests, an end date. Need a new type? `/admin` → Member types.
 
 **Add a club badge** (e.g. "PCPC 2026 team"): `/admin` → Club badges → create, then award by handles. No code needed.
 

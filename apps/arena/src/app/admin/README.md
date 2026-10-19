@@ -1,17 +1,31 @@
 # `src/app/admin/` — admin panel (`/admin`)
 
-Only admins (`users.is_admin`) can open it; the page **and** every action call `requireAdmin()`.
+Only admins (`users.is_admin`) can open it; the page, the CSV export **and** every action call `requireAdmin()`.
+Every action is written to the activity log (`admin_log` table), shown under **ACTIVITY LOG**.
+
+The panel shows one tool at a time, picked with `?section=` from the panel at the top (default: overview):
+
+| Group | Section (`?section=`) | What it does | File |
+| --- | --- | --- | --- |
+| PEOPLE | `members` | Search by handle/name/email, filter by type and status (`?q=&kind=&status=&page=`). Per member: set type and batch, hide, re-sync from Codeforces, sign out everywhere, make/remove admin, ban (also signs them out), unlink handle, delete account (type the email to confirm; for data-deletion requests) | `sections/Members.tsx` |
+| PEOPLE | `access` | The allowlist: let people without a `@std.psut.edu.jo` email sign in. Add one or many emails with a **type**, an optional **end date** and a note; edit or remove (removing signs them out). Shows who has joined and who expired | `sections/Access.tsx` |
+| PEOPLE | `kinds` | Member types (`member_kinds` table): rename the built-in student/alumni/trainer, create your own (guest, other university, mentor…), delete unused ones | `sections/Access.tsx` |
+| CLUB | `badges` | Club badges: create/update, award by handles, revoke, delete | `sections/Club.tsx` |
+| CLUB | `announce` | A banner on top of every page (text, style, optional link and end date), stored in `kv` (`site:announcement`) | `sections/Club.tsx` |
+| CLUB | `games` | Replace today's Daily Gud problem for a tier; stop pending/running duels and Mini Divs | `sections/Club.tsx` |
+| SYSTEM | `overview` | Numbers at a glance, things that need attention, latest admin actions | `sections/Overview.tsx` |
+| SYSTEM | `data` | Sync with Codeforces now, season start, link to monthly backups, members CSV | `sections/Data.tsx` |
+| SYSTEM | `log` | The activity log, filterable by action | `sections/Log.tsx` |
+
+Other files:
 
 | File | What |
 | --- | --- |
-| `page.tsx` | Panel: sync status, season start, allowlist, members table, club badges |
-| `actions.ts` | Server actions (all zod-validated): |
-| | `syncNow` — full sync now (problemset + everyone) |
-| | `setSeasonStart` — the date "most improved" counts from (empty = automatic semester start) |
-| | `addToAllowlist` / `removeFromAllowlist` — let non-student emails sign in (alumni, trainers) |
-| | `updateMember` — ban/unban, hide/unhide, make/remove admin, **unlink** (removes handle, solves, rating history and automatic badges). You can't ban or demote yourself |
-| | `createClubBadge` / `awardClubBadge` / `revokeClubBadge` / `deleteClubBadge` — committee-awarded badges |
-| `forms.tsx` | Client forms for the actions above (show success/error messages) |
+| `page.tsx` | The section panel and routing between sections |
+| `actions.ts` | All server actions (zod-validated, logged). You can't ban, demote or delete yourself |
+| `forms.tsx` | Client forms that report success/errors, and `ConfirmButton` for destructive actions |
+| `export/route.ts` | `GET /admin/export` — members as CSV (same filters as the search); cells that look like spreadsheet formulas are escaped |
+| `src/lib/admin.ts` | Queries behind the panel: overview numbers, member search, allowlist, types, log, announcement |
 
 How someone becomes admin: their email is in the `ADMIN_EMAILS` env var (applied when they sign in), or an
-existing admin presses **make admin** on them here.
+existing admin presses **+ADMIN** on them under Members.
