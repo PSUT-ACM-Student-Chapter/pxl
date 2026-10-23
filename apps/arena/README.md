@@ -81,6 +81,13 @@ rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per rer
 | `/stalk` | `;stalk` | Filterable solved list for members (database) or any Codeforces handle (live). |
 | Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
 
+### Store (GIT GUD → STORE)
+Members spend GIT GUD points on **cosmetics and perks only**: avatar frames, avatar skins, name glows, titles, an extra pinned-badge
+slot and a gold **Gold Gitgudder** Discord role. Nothing in it changes scores, rerolls or abandons. The **wallet** is all GP earned
+minus GP spent; the scoreboards keep counting earned GP, so buying never lowers a rank. One of each item per member; cosmetics show
+on the profile, scoreboards, podium, top bar and the bot's `/rank` / `/profile`. Items live in `src/lib/store-catalog.ts`; admins
+change prices, hide items and refund purchases in `/admin` → STORE. In Discord, `/store` shows your wallet.
+
 ### Daily Gud
 Every day at **00:00 Amman** (midnight; the first rounds, before 2026-10-24, started at 08:00) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time

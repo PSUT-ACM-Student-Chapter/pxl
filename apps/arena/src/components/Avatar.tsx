@@ -1,6 +1,9 @@
 // Generated pixel-art avatar: a symmetric 8×8 "space invader" in the chapter's
 // palette, derived from the handle so each member always gets the same one.
 // (Codeforces userpics are often rate-limited, and this matches the theme.)
+// Store cosmetics: an equipped skin recolors it, an equipped frame adds a ring.
+
+import { type Equipped, equippedItem } from "@/lib/store-catalog";
 
 const INKS = ["var(--color-acm)", "var(--color-navy)", "var(--color-grape)", "var(--color-signal)", "var(--color-acm-dark)", "var(--color-crt)"];
 const PAPERS = ["var(--color-paper)", "var(--color-sky)", "var(--color-beige)", "var(--color-amber)", "var(--color-phosphor)"];
@@ -45,9 +48,15 @@ function sprite(seed: string) {
   return { ink, paper, cells: cells.filter(([x, y]) => !isEye(x, y)), eyes };
 }
 
-export function Avatar({ seed, size = 32, label }: { seed: string; size?: number; label?: string }) {
-  const { ink, paper, cells, eyes } = sprite(seed);
-  return (
+export function Avatar({ seed, size = 32, label, equipped }: { seed: string; size?: number; label?: string; equipped?: Equipped | null }) {
+  const sprited = sprite(seed);
+  const skin = equippedItem(equipped, "skin");
+  const frame = equippedItem(equipped, "frame");
+  const ink = skin?.ink ?? sprited.ink;
+  const paper = skin?.paper ?? sprited.paper;
+  const eyeFill = skin?.eyes ?? "var(--color-paper)";
+  const { cells, eyes } = sprited;
+  const svg = (
     <svg
       viewBox="-1 -1 10 10"
       width={size}
@@ -63,8 +72,15 @@ export function Avatar({ seed, size = 32, label }: { seed: string; size?: number
         <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={ink} />
       ))}
       {eyes.map(([x, y]) => (
-        <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} fill="var(--color-paper)" />
+        <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} fill={eyeFill} />
       ))}
     </svg>
+  );
+  if (!frame) return svg;
+  const ring = Math.max(2, Math.round(size / 16));
+  return (
+    <span className="inline-flex shrink-0" style={{ padding: ring, background: frame.ring, boxShadow: frame.glow }} title={frame.name}>
+      {svg}
+    </span>
   );
 }

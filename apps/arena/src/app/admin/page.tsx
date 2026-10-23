@@ -9,6 +9,7 @@ import { Discord } from "./sections/Discord";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Overview } from "./sections/Overview";
+import { Store } from "./sections/Store";
 
 export const metadata: Metadata = { title: "Admin · PXL Arena" };
 
@@ -29,6 +30,7 @@ const GROUPS: MenuGroup[] = [
       { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
       { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
       { id: "discord", label: "DISCORD", hint: "the PXL bot and channels", icon: "◆", color: "bg-acm text-white" },
+      { id: "store", label: "STORE", hint: "prices, sales, refunds", icon: "$", color: "bg-amber" },
     ],
   },
   {
@@ -75,8 +77,10 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
           ) : section === "games" ? (
             <Games />
           ) : section === "discord" ? (
-          <Discord />
-        ) : section === "data" ? (
+            <Discord />
+          ) : section === "store" ? (
+            <Store />
+          ) : section === "data" ? (
             <Data />
           ) : section === "log" ? (
             <Log action={str(sp.action)} />

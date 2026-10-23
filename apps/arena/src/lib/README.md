@@ -12,6 +12,7 @@ database or network access and are safe to import from client components and uni
 | `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, the replies, and the pinned guide and welcome |
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons (same gitgud and duel functions as the website) |
 | `tag-colors.ts`, `graph-kinds.ts` | A fixed color per Codeforces topic (site and Discord charts), and the charts `/api/graph` can draw |
+| `store-catalog.ts`, `store.ts` | The GIT GUD store: the items (cosmetics and perks), wallet (earned minus spent GP), buying, equipping, refunds and the Discord role it sells |
 | `sync.ts` | Getting Codeforces data into the DB: light sync (one `user.info` for everyone, then new submissions only for recently-online members), daily problemset refresh, one-member refresh/import, plus the `kv` helpers and `tryLock` / `unlock` used everywhere |
 | `atcoder.ts` / `atcoder-parse.ts` | Upcoming AtCoder contests, scraped from atcoder.jp at most every 3 h (no API exists). The parser is pure and tested against `__fixtures__/atcoder-contests.html` |
 | `live.ts` | `/live`: cached contest list, polling members during an official round (a few per tick, only while someone watches), post-round sweep, the PSUT feed and unofficial standings |

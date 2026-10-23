@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db, duels, memberKinds, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
+import { effectClass, TitleChip } from "@/components/Cosmetics";
 import { type BadgeData, Badges, Showcase } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
@@ -100,14 +101,15 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       {/* Header card */}
       <section className="window">
         <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center">
-          <Avatar seed={member.cfHandle!} size={96} label={`${member.cfHandle}'s avatar`} />
+          <Avatar seed={member.cfHandle!} size={96} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
           <div className="min-w-0 flex-1 space-y-1">
             <p className="font-term text-lg capitalize" style={{ color: rankColor(member.cfRating) }}>
               {member.cfRank ?? "unrated"}
             </p>
-            <h1 className="truncate font-pixel text-lg leading-relaxed sm:text-xl" style={{ color: rankColor(member.cfRating) }}>
+            <h1 className={`truncate font-pixel text-lg leading-relaxed sm:text-xl ${effectClass(member.equipped)}`} style={{ color: rankColor(member.cfRating) }}>
               {member.cfHandle}
             </h1>
+            <TitleChip equipped={member.equipped} className="inline-block" />
             <p className="text-sm">
               {member.name}
               {member.batch ? ` · batch ${member.batch}` : ""}
@@ -127,7 +129,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               </div>
             )}
             {isMe && badgeData.showcase.length === 0 && earned > 0 && (
-              <p className="pt-1 text-xs text-ink/75">Tip: pin up to 3 badges with ☆ in your badge cabinet below.</p>
+              <p className="pt-1 text-xs text-ink/75">Tip: pin up to 3 badges (4 with the store&apos;s extra slot) with ☆ in your badge cabinet below.</p>
             )}
             {member.hidden && <p className="text-sm text-signal">Hidden: only you can see this page.</p>}
           </div>

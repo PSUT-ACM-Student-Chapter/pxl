@@ -4,6 +4,7 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -13,8 +14,6 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-// student: signed in with an @std.psut.edu.jo account. alumni / trainer: let in
-// through the admin allowlist with another email (e.g. a graduate's Gmail).
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
  * "guest" or "other-uni"). Shown on profiles and picked when allowlisting.
@@ -71,6 +70,9 @@ export const users = pgTable(
     // The member's Discord account, linked with /link in the club server (PXL bot).
     discordId: text("discord_id").unique(),
     discordLinkedAt: timestamp("discord_linked_at", { withTimezone: true }),
+
+    // Store cosmetics the member has on (frame, avatar skin, name effect, title): item ids from src/lib/store-catalog.ts.
+    equipped: jsonb("equipped").$type<Partial<Record<"frame" | "skin" | "effect" | "title", string>>>().notNull().default({}),
 
     // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
     questCombo: integer("quest_combo").notNull().default(0),
@@ -235,6 +237,25 @@ export const duelEvents = pgTable(
 );
 
 /** Small key/value store: sync bookkeeping and admin settings. */
+/**
+ * Store purchases (cosmetics and perks bought with GIT GUD points). A member's
+ * wallet is the GP they earned minus what they spent here; leaderboards keep
+ * counting earned GP, so buying never lowers anyone's rank.
+ */
+export const purchases = pgTable(
+  "purchases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull(),
+    price: integer("price").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
+);
+
 /** What admins did, newest first in /admin (who, what, to whom). */
 export const adminLog = pgTable(
   "admin_log",

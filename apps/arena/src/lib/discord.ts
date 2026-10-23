@@ -50,6 +50,8 @@ export type DiscordConfig = {
   guideChannelId: string | null;
   guideMessageIds: string[];
   welcomeMessageId: string | null;
+  // Roles sold in the store (item id → Discord role id), created on first use.
+  storeRoles: Record<string, string>;
   events: Record<DiscordEvent, boolean>;
   pings: Record<DiscordPing, boolean>;
 };
@@ -63,6 +65,7 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guideChannelId: null,
   guideMessageIds: [],
   welcomeMessageId: null,
+  storeRoles: {},
   events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true },
   pings: { announcements: true, daily: true, results: true },
 };

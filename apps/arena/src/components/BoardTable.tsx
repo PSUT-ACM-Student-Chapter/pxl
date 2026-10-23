@@ -1,4 +1,5 @@
 import { Avatar } from "./Avatar";
+import { effectClass, TitleChip } from "./Cosmetics";
 import { formatValue, unitLabel } from "./format";
 import { Handle } from "./Handle";
 import type { Row } from "@/lib/boards";
@@ -66,10 +67,11 @@ export function BoardTable({
                 <Move now={rank} before={moves.get(r.id)} />
               </span>
             )}
-            <Avatar seed={r.handle} size={32} />
+            <Avatar seed={r.handle} size={32} equipped={r.equipped} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2">
-                <Handle handle={r.handle} rating={r.rating} />
+                <Handle handle={r.handle} rating={r.rating} className={effectClass(r.equipped)} />
+                <TitleChip equipped={r.equipped} />
                 {r.kind !== "student" && <span className="font-term text-base text-grape">[{r.kind}]</span>}
                 {r.sleepDays != null && <SleepChip days={r.sleepDays} />}
               </div>

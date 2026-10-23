@@ -92,7 +92,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   className="flex items-center gap-2 text-sky"
                   label={user.cfHandle ? `Your profile (${user.cfHandle})` : "Link your Codeforces handle"}
                 >
-                  {user.cfHandle && <Avatar seed={user.cfHandle} size={26} />}
+                  {user.cfHandle && <Avatar seed={user.cfHandle} size={26} equipped={user.equipped} />}
                   <span>{user.cfHandle ?? "link handle"} ▶</span>
                 </HeaderLink>
               ) : (
