@@ -40,6 +40,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/me` | Link and verify your Codeforces handle, batch year, hide yourself, API key, log out everywhere |
 | `/admin` | Admin panel: members (search, type, batch, ban, delete…), allowlist with custom member types and end dates, club badges, site announcement, Daily Gud/duel/Mini Div tools, sync and season, CSV export, activity log |
 | `/privacy` | What the Arena stores and what it never does |
+| `/help` | **help ?** in the top bar (and the footer): suggest an add-on or report a bug (the page you came from is filled in), and see the status and the committee's reply on yours. 5 a day per member. Admins answer in `/admin` → FEEDBACK |
 
 ### Points
 A problem at **your own rating is worth 10**; every 300 above it doubles, every 300 below halves (1–40).

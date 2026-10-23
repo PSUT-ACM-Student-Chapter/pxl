@@ -290,6 +290,28 @@ export const problemSamples = pgTable("problem_samples", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** Ideas and bug reports sent from /help. The committee sets the status and can reply. */
+export const feedback = pgTable(
+  "feedback",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"idea" | "bug">().notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    // The page they were on when they opened Help (a path like /ide/…), if any.
+    page: text("page"),
+    status: text("status").$type<"new" | "planned" | "done" | "declined">().notNull().default("new"),
+    // A note from the committee, shown to the sender.
+    reply: text("reply"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("feedback_created_idx").on(t.createdAt), index("feedback_user_idx").on(t.userId)],
+);
+
 /** One row per PXL IDE run, for the per-member run limits and the admin stats. */
 export const codeRuns = pgTable(
   "code_runs",

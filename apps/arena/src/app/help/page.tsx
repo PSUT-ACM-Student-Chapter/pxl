@@ -1,0 +1,61 @@
+import type { Metadata } from "next";
+import { Pxl } from "@/components/Pxl";
+import { Window } from "@/components/Window";
+import { requireUser } from "@/lib/auth";
+import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, myFeedback } from "@/lib/feedback";
+import { HelpForm } from "./HelpForm";
+
+export const metadata: Metadata = { title: "Help · PXL Arena" };
+
+const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
+const STATUS_COLOR = { new: "bg-sky", planned: "bg-amber", done: "bg-phosphor", declined: "bg-beige" } as const;
+
+/** Help: suggest an add-on or report a bug, and follow what happened to yours. */
+export default async function Help({ searchParams }: PageProps<"/help">) {
+  const me = await requireUser();
+  const sp = await searchParams;
+  const from = typeof sp.from === "string" && sp.from.startsWith("/") && !sp.from.startsWith("/help") ? sp.from.slice(0, 200) : "";
+  const mine = await myFeedback(me.id);
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-4">
+        <Pxl mood="happy" size={56} />
+        <div>
+          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HELP</h1>
+          <p className="font-term text-xl text-acm-dark">&gt; got an idea for the arena, or found something broken? tell the committee.</p>
+        </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">
+        <Window title="SEND.EXE">
+          <HelpForm initialKind={sp.kind === "bug" ? "bug" : "idea"} page={from} limits={FEEDBACK_LIMITS} />
+        </Window>
+
+        <Window title={`YOUR_REPORTS (${mine.length})`}>
+          {mine.length === 0 ? (
+            <p className="font-term text-xl text-ink/70">&gt; nothing sent yet. the committee sees who sent each report, so they can follow up.</p>
+          ) : (
+            <ul className="space-y-3">
+              {mine.map((f) => (
+                <li key={f.id} className="border-2 border-ink bg-white p-3 text-sm">
+                  <p className="flex flex-wrap items-center gap-2">
+                    <span className={`border-2 border-ink px-1.5 font-pixel text-[7px] leading-relaxed ${STATUS_COLOR[f.status]}`}>{FEEDBACK_STATUSES[f.status]}</span>
+                    <span className="font-term text-base text-ink/70">
+                      {FEEDBACK_KINDS[f.kind]} · {when.format(f.createdAt)}
+                    </span>
+                  </p>
+                  <p className="mt-1 font-semibold">{f.title}</p>
+                  {f.reply && (
+                    <p className="mt-2 border-l-4 border-acm bg-sky/30 px-2 py-1">
+                      <span className="font-pixel text-[7px]">COMMITTEE:</span> {f.reply}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Window>
+      </div>
+    </div>
+  );
+}

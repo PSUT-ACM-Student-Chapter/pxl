@@ -27,6 +27,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/login` | `login/page.tsx` | no | Google button (and dev login when `DEV_LOGIN=1`) |
 | `/admin` | [`admin/`](admin/README.md) | admin | Admin panel |
 | `/privacy` | `privacy/page.tsx` | no | Privacy statement |
+| `/help` | `help/` | required | Suggest an add-on or report a bug (`HelpForm.tsx`, `actions.ts`), and your reports with their status and replies; opened from `HelpLink` in the top bar and footer (`?from=` is the page you were on) |
 | `/practice` | `practice/page.tsx` | — | Old URL: redirects to `/gitgud` keeping the query |
 | `/api/*` | [`api/`](api/README.md) | varies | JSON, calendar and cron endpoints |
 | `/auth/*` | [`auth/`](auth/README.md) | — | Sign-in / sign-out |

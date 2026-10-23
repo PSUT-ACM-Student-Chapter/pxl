@@ -2,11 +2,12 @@ import Link from "next/link";
 import { Window } from "@/components/Window";
 import { overviewStats, recentAdminLog } from "@/lib/admin";
 import { lastSyncedLabel } from "@/lib/boards";
+import { newFeedbackCount } from "@/lib/feedback";
 import { LogList } from "./Log";
 
 /** Numbers at a glance, things that need attention, and the latest admin actions. */
 export async function Overview() {
-  const [s, synced, log] = await Promise.all([overviewStats(), lastSyncedLabel(), recentAdminLog({ limit: 8 })]);
+  const [s, synced, log, newFeedback] = await Promise.all([overviewStats(), lastSyncedLabel(), recentAdminLog({ limit: 8 }), newFeedbackCount()]);
 
   const tiles: { label: string; value: number; hint: string; href?: string }[] = [
     { label: "MEMBERS", value: s.members, hint: `${s.verified} with a verified handle`, href: "/admin?section=members" },
@@ -19,6 +20,7 @@ export async function Overview() {
 
   // Things an admin may want to act on.
   const attention = [
+    newFeedback > 0 && { text: `${newFeedback} new help report${newFeedback === 1 ? "" : "s"} (ideas and bugs)`, href: "/admin?section=feedback&status=new" },
     s.allowlistExpired > 0 && { text: `${s.allowlistExpired} allowlist entr${s.allowlistExpired === 1 ? "y has" : "ies have"} expired`, href: "/admin?section=access" },
     s.unlinked > 0 && { text: `${s.unlinked} member${s.unlinked === 1 ? " hasn't" : "s haven't"} linked a Codeforces handle`, href: "/admin?section=members&status=unlinked" },
     s.banned > 0 && { text: `${s.banned} banned member${s.banned === 1 ? "" : "s"}`, href: "/admin?section=members&status=banned" },

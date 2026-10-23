@@ -7,6 +7,7 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
+import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedback";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { refund, saveItemSettings } from "@/lib/store";
@@ -527,6 +528,18 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
 // ---------------------------------------------------------------------------
 
 /** Change an item's price, or hide it from the store (members who own it keep it). */
+/** Set a help report's status and the reply its sender sees. */
+export async function saveFeedback(form: FormData) {
+  const me = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const status = form.get("status");
+  if (!isFeedbackStatus(status)) return;
+  const reply = String(form.get("reply") ?? "").trim().slice(0, FEEDBACK_LIMITS.reply) || null;
+  const row = await updateFeedback(id, status, reply);
+  if (row) await logAdmin(me, "feedback.update", row.title.slice(0, 80), `${status}${reply ? `: ${reply.slice(0, 120)}` : ""}`);
+  done();
+}
+
 export async function saveStoreItem(form: FormData) {
   const admin = await requireAdmin();
   const itemId = z.string().min(1).max(60).parse(form.get("item"));
