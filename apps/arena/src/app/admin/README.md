@@ -10,6 +10,7 @@ The panel shows one tool at a time, picked with `?section=` from the panel at th
 | PEOPLE | `members` | Search by handle/name/email, filter by type and status (`?q=&kind=&status=&page=`). Per member: set type and batch, hide, re-sync from Codeforces, sign out everywhere, make/remove admin, ban (also signs them out), unlink handle, delete account (type the email to confirm; for data-deletion requests) | `sections/Members.tsx` |
 | PEOPLE | `access` | The allowlist: let people without a `@std.psut.edu.jo` email sign in. Add one or many emails with a **type**, an optional **end date** and a note; edit or remove (removing signs them out). Shows who has joined and who expired | `sections/Access.tsx` |
 | PEOPLE | `kinds` | Member types (`member_kinds` table): rename the built-in student/alumni/trainer, create your own (guest, other university, mentor…), delete unused ones | `sections/Access.tsx` |
+| PEOPLE | `feedback` | Add-on ideas and bug reports from `/help` (`feedback` table): filter by status and kind, set NEW / PLANNED / DONE / WON'T DO and reply (the sender sees both); new ones show in the overview's to-dos | `sections/Feedback.tsx` |
 | CLUB | `badges` | Club badges: create/update, award by handles, revoke, delete | `sections/Club.tsx` |
 | CLUB | `announce` | A banner on top of every page (text, style, optional link and end date), stored in `kv` (`site:announcement`) | `sections/Club.tsx` |
 | CLUB | `games` | Replace today's Daily Gud problem for a tier; stop pending/running duels and Mini Divs | `sections/Club.tsx` |

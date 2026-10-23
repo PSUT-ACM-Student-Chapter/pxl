@@ -5,6 +5,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { HeaderLink } from "@/components/HeaderLink";
+import { HelpLink } from "@/components/HelpLink";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { PENDING_MINUTES } from "@/lib/duels";
@@ -87,6 +88,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   </span>
                 )}
               </HeaderLink>
+              <HelpLink className="border-b-[3px] border-transparent pb-0.5 hover:text-phosphor">help ?</HelpLink>
               {user ? (
                 <HeaderLink
                   href={user.cfHandle ? `/u/${user.cfHandle}` : "/me"}
@@ -129,7 +131,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </p>
           <p>
             &gt; arena knows your handle. reviews doesn&apos;t know you exist. they don&apos;t talk.
-            <span className="blink">_</span> <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
+            <span className="blink">_</span> <Link href="/privacy" className="underline hover:text-paper">privacy</Link> ·{" "}
+            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
           </p>
         </footer>
       </body>

@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
+import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus } from "@/lib/feedback";
 import { requireAdmin } from "@/lib/auth";
 import { Access, Kinds } from "./sections/Access";
 import { Announce, Badges, Games } from "./sections/Club";
 import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
+import { Feedback } from "./sections/Feedback";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Ide } from "./sections/Ide";
@@ -24,6 +26,7 @@ const GROUPS: MenuGroup[] = [
       { id: "members", label: "MEMBERS", hint: "search, edit, ban, delete", icon: "☺", color: "bg-sky" },
       { id: "access", label: "ALLOWLIST", hint: "let non-PSUT people sign in", icon: "✓", color: "bg-phosphor" },
       { id: "kinds", label: "MEMBER TYPES", hint: "alumni, trainers, your own", icon: "#", color: "bg-amber" },
+      { id: "feedback", label: "FEEDBACK", hint: "add-on ideas and bug reports", icon: "?", color: "bg-phosphor" },
     ],
   },
   {
@@ -88,6 +91,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Ide />
           ) : section === "data" ? (
             <Data />
+          ) : section === "feedback" ? (
+            <Feedback status={isFeedbackStatus(str(sp.status)) ? (str(sp.status) as FeedbackStatus) : undefined} kind={str(sp.kind) in FEEDBACK_KINDS ? (str(sp.kind) as FeedbackKind) : undefined} />
           ) : section === "log" ? (
             <Log action={str(sp.action)} />
           ) : (

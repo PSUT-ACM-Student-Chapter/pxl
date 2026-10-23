@@ -17,6 +17,10 @@ export default function PrivacyPage() {
             Code you save in the <strong>PXL IDE</strong>, with its input and tests. It&apos;s private unless you turn on a share link, which anyone with the link
             can read. Your code runs in an isolated machine with no internet and is not kept there after it finishes.
           </li>
+          <li>
+            What you send from <strong>Help</strong> (add-on ideas and bug reports, and the page you were on), linked to your account so the committee can
+            follow up. Only admins see them; you see their status and any reply.
+          </li>
           <li>A login cookie for this site only.</li>
         </ul>
       </Window>
