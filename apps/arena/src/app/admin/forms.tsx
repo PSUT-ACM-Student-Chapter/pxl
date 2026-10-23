@@ -11,6 +11,8 @@ import {
   createKind,
   deleteKind,
   deleteMember,
+  postPingsButton,
+  registerDiscordCommands,
   rerollDaily,
   saveDiscordEvents,
   sendDiscordTest,
@@ -394,5 +396,26 @@ export function DiscordTestForm() {
       </div>
       <Result state={state} />
     </form>
+  );
+}
+
+export function DiscordCommandsForm() {
+  const [state, action] = useActionState<AdminState, FormData>(registerDiscordCommands, undefined);
+  const [btnState, postButton] = useActionState<AdminState, FormData>(postPingsButton, undefined);
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-3">
+        <form action={action}>
+          <SubmitButton pendingText="REGISTERING…">▶ REGISTER SLASH COMMANDS</SubmitButton>
+        </form>
+        <form action={postButton}>
+          <SubmitButton className="btn btn-ghost" pendingText="POSTING…">
+            🔔 POST THE @ARENA BUTTON IN #ARENA
+          </SubmitButton>
+        </form>
+      </div>
+      <Result state={state} />
+      <Result state={btnState} />
+    </div>
   );
 }

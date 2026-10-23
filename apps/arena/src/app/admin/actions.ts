@@ -7,6 +7,7 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
+import { registerCommands } from "@/lib/discord-bot";
 import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
@@ -480,4 +481,33 @@ export async function sendDiscordTest(_prev: AdminState, form: FormData): Promis
   const where = form.get("where") === "announce" ? "announce" : "arena";
   const ok = await postToDiscord(where, { embeds: [{ title: "✅ PXL is connected", description: `Test message from the Arena admin panel, sent by ${md(admin.cfHandle ?? "an admin")}.`, color: 0x3ddc5f }] });
   return ok ? { ok: `Sent to #${where === "arena" ? "arena" : "arena-announcements"}.` } : { error: "Couldn't post. Create the channels first, and check the bot's permissions." };
+}
+
+/** Register (or update) the bot's slash commands on the club server. */
+export async function registerDiscordCommands(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  try {
+    const n = await registerCommands();
+    await logAdmin(admin, "discord.commands", null, `${n} commands`);
+    return { ok: `${n} slash commands are live on the server. Type / in Discord to see them.` };
+  } catch (e) {
+    return { error: `Discord said: ${(e as Error).message}` };
+  }
+}
+
+/** Post a message with an "Arena pings" button in #arena, so members can opt in with one click. */
+export async function postPingsButton(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const ok = await postToDiscord("arena", {
+    embeds: [
+      {
+        title: "🔔 Want Arena pings?",
+        description: "Get pinged for the **Daily Gud** every morning (so you don't slack), the **weekly winners** and **Arena announcements**.\nPress the button to turn them on, and again to turn them off. You can also type **/pings**.",
+        color: 0x0085ca,
+      },
+    ],
+    components: [{ type: 1, components: [{ type: 2, style: 1, label: "Arena pings on / off", emoji: { name: "🔔" }, custom_id: "pings" }] }],
+  });
+  if (ok) await logAdmin(admin, "discord.pings-button");
+  return ok ? { ok: "Posted in #arena. Pin it so new members find it." } : { error: "Couldn't post. Is the bot set up (steps 1–4)?" };
 }

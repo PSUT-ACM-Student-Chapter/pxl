@@ -10,6 +10,7 @@ import { problemUrl } from "@/lib/cf";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
 import { ApiKeyForm, ConfirmCheckForm, SettingsForm, StartCheckForm } from "./forms";
+import { unlinkDiscord } from "../link/discord/actions";
 
 export default async function MePage() {
   const user = await requireUser();
@@ -128,6 +129,25 @@ export default async function MePage() {
 
       <Window title="SETTINGS.CFG">
         <SettingsForm batch={user.batch} hidden={user.hidden} />
+      </Window>
+
+      <Window title="DISCORD.LNK">
+        {user.discordId ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="flex-1">
+              ✓ Your Discord account is connected
+              {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
+              bot knows you for /rank and /profile.
+            </p>
+            <form action={unlinkDiscord}>
+              <button className="chip chip-danger">DISCONNECT</button>
+            </form>
+          </div>
+        ) : (
+          <p>
+            Not connected. In the PSUT ACM Discord server, type <code className="bg-white px-1">/link</code> and open the private link PXL sends you.
+          </p>
+        )}
       </Window>
 
       <div className="flex flex-wrap gap-3">

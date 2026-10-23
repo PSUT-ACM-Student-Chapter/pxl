@@ -68,6 +68,10 @@ export const users = pgTable(
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
     badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
 
+    // The member's Discord account, linked with /link in the club server (PXL bot).
+    discordId: text("discord_id").unique(),
+    discordLinkedAt: timestamp("discord_linked_at", { withTimezone: true }),
+
     // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
     questCombo: integer("quest_combo").notNull().default(0),
 
