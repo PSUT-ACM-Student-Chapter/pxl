@@ -15,6 +15,7 @@ import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges"
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { comboMultiplier, rankColor } from "@/lib/scoring";
+import { tagColor } from "@/lib/tag-colors";
 import { toggleShowcase } from "./actions";
 
 function agoShort(d: Date) {
@@ -187,7 +188,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
                 <li key={tag} className="grid grid-cols-[minmax(0,8rem)_1fr_2.5rem] items-center gap-2 text-sm">
                   <span className="truncate" title={tag}>{tag}</span>
                   <span className="h-3 bg-ink/10">
-                    <span className="block h-full rounded-r-[4px] bg-acm" style={{ width: `${(n / maxTag) * 100}%` }} />
+                    <span className="block h-full rounded-r-[4px]" style={{ width: `${(n / maxTag) * 100}%`, backgroundColor: tagColor(tag) }} />
                   </span>
                   <span className="text-right font-term text-lg" style={{ fontVariantNumeric: "tabular-nums" }}>{n}</span>
                 </li>

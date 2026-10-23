@@ -1,5 +1,8 @@
-// Solves per problem rating (800, 900, … 3500): one series, one hue. Each column
-// is focusable and shows its value on hover/focus; the busiest rating is labelled.
+// Solves per problem rating (800, 900, … 3500), each column in the Codeforces
+// rank color of its rating (legend underneath). Each column is focusable and
+// shows its value on hover/focus; the busiest rating is labelled.
+
+import { RANKS, rankColor } from "@/lib/scoring";
 
 const H = 150;
 
@@ -30,8 +33,8 @@ export function DifficultyChart({ buckets, unrated }: { buckets: Map<number, num
               <span
                 tabIndex={0}
                 aria-label={`${r}: ${n} solved`}
-                className="block w-full max-w-6 rounded-t-[4px] bg-acm outline-none group-hover:bg-acm-dark focus-visible:outline-3 focus-visible:outline-amber"
-                style={{ height: h || 2, opacity: n ? 1 : 0.15 }}
+                className="block w-full max-w-6 rounded-t-[4px] outline-none group-hover:brightness-90 focus-visible:outline-3 focus-visible:outline-amber"
+                style={{ height: h || 2, opacity: n ? 1 : 0.15, backgroundColor: rankColor(r) }}
               />
               <span className="pointer-events-none absolute bottom-full z-10 mb-1 hidden whitespace-nowrap border-2 border-ink bg-paper px-2 py-1 text-xs shadow-[2px_2px_0_0_var(--color-ink)] group-focus-within:block group-hover:block">
                 <strong className="font-pixel text-[10px] text-navy">{n}</strong> solved at {r}
@@ -47,6 +50,14 @@ export function DifficultyChart({ buckets, unrated }: { buckets: Map<number, num
           </span>
         ))}
       </div>
+      <ul aria-label="Colors: Codeforces rank of the problem rating" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink/80">
+        {RANKS.filter((k) => k.min <= hi && (k.min >= lo - 400 || k.min === 0)).map((k) => (
+          <li key={k.name} className="flex items-center gap-1">
+            <span aria-hidden className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ backgroundColor: k.color }} />
+            {k.name}
+          </li>
+        ))}
+      </ul>
       {unrated > 0 && <p className="text-xs text-ink/75">+ {unrated} solved problems without a rating yet (not shown).</p>}
     </div>
   );
