@@ -9,6 +9,10 @@ export default function PrivacyPage() {
           <li>From Google: your <strong>name and university email</strong>. Nothing else (no contacts, no Drive, no password).</li>
           <li>From Codeforces: your <strong>public</strong> profile, rating history and accepted problems — the same things anyone can see on codeforces.com.</li>
           <li>Your duels and their results, plus your batch year if you enter one.</li>
+          <li>
+            Only if you run <strong>/link</strong> in the club Discord: your <strong>Discord user ID</strong>, so the PXL bot knows which Arena account is yours. Not
+            your messages, servers or friends.
+          </li>
           <li>A login cookie for this site only.</li>
         </ul>
       </Window>
@@ -16,6 +20,7 @@ export default function PrivacyPage() {
         <ul className="list-disc space-y-2 pl-5">
           <li>Your source code (Codeforces doesn&apos;t share it).</li>
           <li>IP addresses, attendance, or anything about lectures.</li>
+          <li>Your Discord messages: the bot only sees the commands you send it.</li>
           <li>
             <strong>Anything from PXL Reviews.</strong> The Arena and Reviews are separate apps with separate databases
             and logins. Your Arena login is never sent to Reviews, and Reviews never learns who you are.
@@ -25,6 +30,7 @@ export default function PrivacyPage() {
       <Window title="YOUR_CONTROLS.TXT">
         <ul className="list-disc space-y-2 pl-5">
           <li>Hide yourself from public scoreboards and profiles any time in your settings.</li>
+          <li>Disconnect your Discord account any time in your settings.</li>
           <li>Ask the committee to delete your account and everything linked to it.</li>
         </ul>
       </Window>

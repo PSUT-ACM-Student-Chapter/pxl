@@ -20,7 +20,7 @@ import { dailyNumber, dailyWindow } from "./scoring";
 
 // DISCORD_API_BASE only exists for local testing against a fake Discord.
 const API = process.env.DISCORD_API_BASE ?? "https://discord.com/api/v10";
-const SITE = process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com";
+export const SITE = process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com";
 const CONFIG_KEY = "discord:config";
 
 export const DISCORD_EVENTS = {
@@ -92,7 +92,7 @@ export class DiscordError extends Error {
 }
 
 /** One Discord REST call as the bot. */
-async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) throw new DiscordError("DISCORD_BOT_TOKEN is not set.", 0);
   const res = await fetch(`${API}${path}`, {
@@ -250,9 +250,9 @@ export async function setupChannels(guildId: string) {
 // Posting
 // ---------------------------------------------------------------------------
 
-const COLOR = { acm: 0x0085ca, signal: 0xd7263d, amber: 0xf2b134, phosphor: 0x3ddc5f, navy: 0x0b1f4b };
+export const COLOR = { acm: 0x0085ca, signal: 0xd7263d, amber: 0xf2b134, phosphor: 0x3ddc5f, navy: 0x0b1f4b };
 
-type Embed = { title: string; description?: string; url?: string; color?: number; fields?: { name: string; value: string; inline?: boolean }[]; footer?: { text: string } };
+export type Embed = { title: string; description?: string; url?: string; color?: number; fields?: { name: string; value: string; inline?: boolean }[]; footer?: { text: string } };
 
 /** Escape Discord markdown in names and handles (a_b_c would turn italic). */
 export function md(text: string) {
@@ -264,7 +264,7 @@ export function md(text: string) {
  * @Arena (if that ping is switched on in /admin). Nothing else can ever be
  * pinged: no @everyone, no users, no other roles, whatever the text says.
  */
-export async function postToDiscord(where: "arena" | "announce", message: { content?: string; embeds?: Embed[] }, ping?: DiscordPing) {
+export async function postToDiscord(where: "arena" | "announce", message: { content?: string; embeds?: Embed[]; components?: unknown[] }, ping?: DiscordPing) {
   if (!discordConfigured()) return false;
   const config = await getDiscordConfig();
   const channel = where === "arena" ? config.arenaChannelId : config.announceChannelId;

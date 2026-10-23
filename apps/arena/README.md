@@ -395,6 +395,13 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   Members join it through Discord's *Channels & Roles* (Community servers) or an admin gives it.
 - **Safety:** nothing can ever ping @everyone, users or other roles (`allowed_mentions` only ever contains @Arena), names are markdown-escaped, and Discord
   failing never breaks the Arena.
+- **Slash commands** (code: `src/lib/discord-bot.ts`, endpoint `src/app/api/discord/interactions/route.ts`): `/rank`, `/board`, `/daily`, `/profile`,
+  `/contests`, `/wrapup`, `/link`, `/pings`. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
+  Endpoint URL*); unsigned or forged requests are refused. Commands that read data answer "thinking…" first and edit in the reply. After changing
+  `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.
+- **Linking:** `/link` sends a private one-time link (15 minutes, HMAC-signed with `APP_SECRET`); opening it while signed in stores the Discord user ID in
+  `users.discord_id` (`/link/discord`). Members disconnect in `/me`. `/pings` (or the button posted from `/admin`) toggles their @Arena role.
+- **`DISCORD_PUBLIC_KEY`** (optional) overrides the app's public key in `discord-bot.ts`; it's public by design and only verifies Discord's signatures.
 - **Ownership:** the Discord application should belong to a club account or a Discord developer team, not one person. If the token leaks: Developer Portal →
   Bot → Reset Token, then update `DISCORD_BOT_TOKEN` in Vercel and redeploy.
 

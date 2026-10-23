@@ -1,6 +1,7 @@
 import { Window } from "@/components/Window";
 import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl } from "@/lib/discord";
-import { DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
+import { COMMANDS } from "@/lib/discord-bot";
+import { DiscordCommandsForm, DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
 
 function Step({ n, title, done, children }: { n: number; title: string; done: boolean; children: React.ReactNode }) {
   return (
@@ -107,8 +108,7 @@ export async function Discord() {
         </div>
         <p className="text-xs text-ink/75">
           Server admins and moderators keep their usual powers in both channels. Only the bot can mention @Arena (the role isn&apos;t mentionable, so it can&apos;t be
-          spammed). Members join it through Discord&apos;s <strong>Channels &amp; Roles</strong> (Community servers), or an admin gives it; self-service buttons come with
-          the bot&apos;s commands.
+          spammed). Members join it through Discord&apos;s <strong>Channels &amp; Roles</strong> (Community servers),, with /pings, or with the button from step 7.
         </p>
         {config.guildId ? <DiscordSetupForm ready={Boolean(config.arenaChannelId)} /> : <p className="font-term text-xl text-ink/70">&gt; pick the server first.</p>}
         {config.arenaChannelId && (
@@ -133,6 +133,21 @@ export async function Discord() {
 
       <Step n={6} title="TEST" done={false}>
         {config.arenaChannelId ? <DiscordTestForm /> : <p className="font-term text-xl text-ink/70">&gt; create the channels first.</p>}
+      </Step>
+      <Step n={7} title="SLASH COMMANDS" done={false}>
+        <ol className="list-decimal space-y-2 pl-5 text-sm">
+          <li>
+            Developer Portal → your app → <strong>General Information</strong> → <strong>Interactions Endpoint URL</strong>: paste{" "}
+            <code className="break-all bg-white px-1">https://arena.psutacm.com/api/discord/interactions</code> and <strong>Save</strong>. Discord tests it on the spot;
+            it should save without errors.
+          </li>
+          <li>Register the commands on the server (press again after any bot update):</li>
+        </ol>
+        {config.guildId ? <DiscordCommandsForm /> : <p className="font-term text-xl text-ink/70">&gt; pick the server first.</p>}
+        <p className="text-xs text-ink/75">
+          Commands: {COMMANDS.map((c) => `/${c.name}`).join(", ")}. Members connect their Arena account with /link (needed for /rank about themselves) and turn
+          @Arena pings on or off with /pings or the button.
+        </p>
       </Step>
     </div>
   );

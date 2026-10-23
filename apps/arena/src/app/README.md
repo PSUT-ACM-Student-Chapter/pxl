@@ -19,6 +19,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/minidiv/<id>` | `minidiv/[id]/page.tsx` | optional | Lobby / live round (`MinidivRoom.tsx` polls `/api/minidiv/<id>`) |
 | `/live` | `live/page.tsx` | no | Live Codeforces round view (`LiveTerminal.tsx` polls `/api/live`) |
 | `/contests` | `contests/page.tsx` | no | Upcoming Codeforces / AtCoder / Mini Div contests + calendar links |
+| `/link/discord` | `link/discord/page.tsx` | required | Opened from the PXL bot's private `/link` message: connects the Discord account to the signed-in member |
 | `/wrapup` | `wrapup/page.tsx` + `Report.tsx` | no | Every weekly wrap-up as a month of weeks with their headlines; `?month=YYYY-MM` picks the month (back to the first member's join), `?week=YYYY-MM-DD` opens that week's full wrap-up in a dialog |
 | `/stalk` | `stalk/page.tsx` | no | Solved list for a handle |
 | `/me` | `me/page.tsx` | required | Handle verification, settings, API key, log out everywhere (`actions.ts`, `forms.tsx`) |
