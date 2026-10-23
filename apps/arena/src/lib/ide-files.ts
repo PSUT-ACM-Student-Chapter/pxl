@@ -42,8 +42,8 @@ export async function createFile(userId: string, input: { title: string; languag
   return f.id;
 }
 
-/** The member's file for a Codeforces problem (made on first open, titled after the problem). */
-export async function fileForProblem(userId: string, problemKey: string, language: Language) {
+/** The member's file for a Codeforces problem (made on first open, titled after the problem unless a title is given). */
+export async function fileForProblem(userId: string, problemKey: string, language: Language, title?: string) {
   const [existing] = await db
     .select({ id: codeFiles.id })
     .from(codeFiles)
@@ -52,7 +52,7 @@ export async function fileForProblem(userId: string, problemKey: string, languag
     .limit(1);
   if (existing) return existing.id;
   const [[p], tests] = await Promise.all([db.select({ name: problems.name }).from(problems).where(eq(problems.key, problemKey)), samplesFor(problemKey)]);
-  return createFile(userId, { title: `${problemKey.replace("-", "")}${p ? ` · ${p.name}` : ""}`, language, problemKey, tests: tests ?? [] });
+  return createFile(userId, { title: title || `${problemKey.replace("-", "")}${p ? ` · ${p.name}` : ""}`, language, problemKey, tests: tests ?? [] });
 }
 
 export async function saveFile(id: string, userId: string, data: { title: string; language: Language; code: string; stdin: string; tests: Test[] }) {

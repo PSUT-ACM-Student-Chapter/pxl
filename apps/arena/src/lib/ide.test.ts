@@ -13,3 +13,14 @@ test("Java downloads are named after the public class", () => {
   assert.equal(downloadName("x", "java", "import java.util.*;\npublic final class Solver {\n}"), "Solver.java");
   assert.equal(downloadName("x", "java", "class A {}"), "Main.java");
 });
+
+test("problem keys from Codeforces links", async () => {
+  const { problemFromLink } = await import("./ide");
+  assert.equal(problemFromLink("https://codeforces.com/problemset/problem/1754/A"), "1754-A");
+  assert.equal(problemFromLink("codeforces.com/contest/2275/problem/d"), "2275-D");
+  assert.equal(problemFromLink("https://m1.codeforces.com/contest/1900/problem/F2?locale=en"), "1900-F2");
+  assert.equal(problemFromLink(" 1754A "), "1754-A");
+  assert.equal(problemFromLink("https://codeforces.com/contest/1754"), null);
+  assert.equal(problemFromLink("https://example.com/problem/1/A"), null);
+  assert.equal(problemFromLink(""), null);
+});

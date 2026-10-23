@@ -93,3 +93,15 @@ export function downloadName(title: string, language: Language, code: string) {
     .slice(0, 60);
   return `${base || "main"}.${language === "cpp" ? "cpp" : "py"}`;
 }
+
+/**
+ * The problem key (`1754-A`) in a Codeforces problem link, or null. Accepts
+ * problemset and contest links (any codeforces.com mirror), with or without
+ * https://, and a bare "1754A" too.
+ */
+export function problemFromLink(link: string) {
+  const s = link.trim();
+  const url =
+    /codeforces\.com\/(?:problemset\/problem|contest)\/(\d{1,6})\/(?:problem\/)?([A-Za-z]\d?)\b/i.exec(s) ?? /^(\d{1,6})\s*-?\s*([A-Za-z]\d?)$/.exec(s);
+  return url ? `${url[1]}-${url[2].toUpperCase()}` : null;
+}
