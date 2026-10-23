@@ -48,7 +48,7 @@ async function questView(m: Member, note?: string): Promise<Reply> {
     return {
       content: `${note ? `${note}\n` : ""}No active quest. Roll one at your level, or use **/quest rating: topic:** to pick.`,
       embeds: [],
-      components: [row(button(`Roll a ${level}`, `quest:roll:${m.id}:${level}`, 1, "🎲"), linkButton("GIT GUD on the Arena", `${SITE}/gitgud`))],
+      components: [row(button(`Roll a ${level}`, `quest:roll:${m.id}:${level}`, 1, "🎲"), linkButton("GIT GUD", `${SITE}/gitgud`))],
     };
   }
   const elapsed = (Date.now() - q.rolledAt.getTime()) / 1000;
