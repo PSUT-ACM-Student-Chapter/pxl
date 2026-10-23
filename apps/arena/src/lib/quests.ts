@@ -3,7 +3,7 @@ import { and, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
-import { normalProblem } from "./filters";
+import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -15,7 +15,7 @@ type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 /** Random problem at `rating` (optionally with `tag`) the member has never solved. */
 export async function pickProblem(userId: string, rating: number, tag: string | null, skip: string[] = []) {
   const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
-  const [problem] = await db
+  const newest = await db
     .select()
     .from(problems)
     .where(
@@ -28,9 +28,10 @@ export async function pickProblem(userId: string, rating: number, tag: string | 
         normalProblem,
       ),
     )
-    .orderBy(sql`random()`)
-    .limit(1);
-  return problem ?? null;
+    // Newer problems first: a random one of the newest matches.
+    .orderBy(desc(problems.contestId))
+    .limit(NEWEST_POOL);
+  return pickRandom(newest);
 }
 
 /** The member's active quest, expiring it first if it's older than 7 days. */

@@ -1,9 +1,9 @@
 import "server-only";
-import { and, asc, count, eq, inArray, like, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, like, notInArray, sql } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { DAILY_TIERS, dailyNumber, dailyWindow } from "./scoring";
-import { normalProblem } from "./filters";
+import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
 
 // Daily Gud: every day at 00:00 Amman, one problem per tier (800 · 1200 · 1600 ·
 // 2000), the same for all of PSUT, picked from problems no member has solved
@@ -23,19 +23,22 @@ export async function ensureDaily(now = new Date()) {
   const recentDailies = db.select({ k: dailyProblems.problemKey }).from(dailyProblems);
   for (const tier of DAILY_TIERS) {
     if (existing.some((e) => e.tier === tier)) continue;
-    const [p] = await db
-      .select()
-      .from(problems)
-      .where(
-        and(
-          eq(problems.rating, tier),
-          notInArray(problems.key, solvedByAnyone),
-          notInArray(problems.key, recentDailies),
-          normalProblem,
-        ),
-      )
-      .orderBy(sql`random()`)
-      .limit(1);
+    // Newer problems first: a random one of the newest matches.
+    const p = pickRandom(
+      await db
+        .select()
+        .from(problems)
+        .where(
+          and(
+            eq(problems.rating, tier),
+            notInArray(problems.key, solvedByAnyone),
+            notInArray(problems.key, recentDailies),
+            normalProblem,
+          ),
+        )
+        .orderBy(desc(problems.contestId))
+        .limit(NEWEST_POOL),
+    );
     if (!p) continue;
     await db
       .insert(dailyProblems)

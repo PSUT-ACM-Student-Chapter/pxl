@@ -151,7 +151,7 @@ const num = (i: Interaction, name: string) => {
 };
 
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gitgud", "gimme"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 const UNITS: Record<string, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "", duel: "", rating: "", zzz: "days", pace: "this week" };
 
@@ -332,7 +332,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. Anything about **you** (gitguds, links, pings) is private: only you see the reply.
+Type these in <#${arena}>. Your **/gimme** picks, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
@@ -359,15 +359,23 @@ In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **
   ];
 }
 
-/** Post (or update in place) the commands guide in #arena-commands and pin it. */
+/**
+ * Post the commands guide in #arena-commands and pin it. If all of its
+ * messages are still there they're edited in place; if any was deleted, the
+ * leftovers are removed and the whole guide is posted fresh, in order.
+ */
 export async function publishGuide() {
   let config = await getDiscordConfig();
   if (!config.guildId) throw new Error("Pick the server first.");
   if (!config.guideChannelId) config = await setupChannels(config.guildId);
   const channel = config.guideChannelId!;
-  const ids: string[] = [];
   const messages = guideMessages(config.arenaChannelId!);
-  for (const [n, content] of messages.entries()) ids.push(await postOrEdit(channel, config.guideMessageIds[n] ?? null, { content }));
+  const old = config.guideMessageIds;
+  const exists = await Promise.all(old.map((id) => api(`/channels/${channel}/messages/${id}`).then(() => true, () => false)));
+  const inPlace = old.length === messages.length && exists.every(Boolean);
+  if (!inPlace) await Promise.all(old.filter((_, n) => exists[n]).map((id) => api(`/channels/${channel}/messages/${id}`, { method: "DELETE" }).catch(() => {})));
+  const ids: string[] = [];
+  for (const [n, content] of messages.entries()) ids.push(await postOrEdit(channel, inPlace ? old[n] : null, { content }));
   await saveDiscordConfig({ guideMessageIds: ids });
   const pinned = await pinMessage(channel, ids[0]);
   return { pinned, channel };
