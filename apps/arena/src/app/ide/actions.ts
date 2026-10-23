@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { isLanguage, LIMITS } from "@/lib/ide";
-import { createFile, deleteFile, saveFile, setSharing, sharedFile } from "@/lib/ide-files";
+import { createFile, deleteFile, getFile, saveFile, saveSamples, setSharing, sharedFile } from "@/lib/ide-files";
 
 const fileData = z.object({
   title: z.string().max(80),
@@ -34,6 +34,15 @@ export async function deleteFileAction(form: FormData) {
   const me = await requireMember();
   await deleteFile(z.string().uuid().parse(form.get("id")), me.id);
   redirect("/ide");
+}
+
+/** After importing a problem's samples into a file: share them for that problem. */
+export async function shareSamplesAction(id: string, tests: z.infer<typeof fileData>["tests"]) {
+  const me = await requireMember();
+  const file = await getFile(z.string().uuid().parse(id), me.id);
+  const parsed = fileData.shape.tests.safeParse(tests);
+  if (!file?.problemKey || !parsed.success) return false;
+  return saveSamples(file.problemKey, me.id, parsed.data);
 }
 
 export async function shareAction(id: string, on: boolean) {

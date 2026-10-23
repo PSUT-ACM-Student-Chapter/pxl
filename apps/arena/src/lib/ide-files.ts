@@ -1,11 +1,12 @@
 import "server-only";
 import { and, count, desc, eq, gte, sql } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
-import { codeFiles, codeRuns, db, problems, users } from "@/db";
+import { codeFiles, codeRuns, db, problemSamples, problems, users } from "@/db";
 import { type Language, LIMITS, TEMPLATES } from "./ide";
 
 // PXL IDE files: each belongs to one member. A file can be shared as a
-// read-only link (/ide/s/<token>), which anyone signed in can copy.
+// read-only link (/ide/s/<token>), which anyone signed in can copy. A
+// problem's sample tests, once one member imports them, fill everyone's file.
 
 export type CodeFile = typeof codeFiles.$inferSelect;
 export type Test = { input: string; expected: string };
@@ -50,8 +51,8 @@ export async function fileForProblem(userId: string, problemKey: string, languag
     .orderBy(desc(codeFiles.updatedAt))
     .limit(1);
   if (existing) return existing.id;
-  const [p] = await db.select({ name: problems.name }).from(problems).where(eq(problems.key, problemKey));
-  return createFile(userId, { title: `${problemKey.replace("-", "")}${p ? ` · ${p.name}` : ""}`, language, problemKey });
+  const [[p], tests] = await Promise.all([db.select({ name: problems.name }).from(problems).where(eq(problems.key, problemKey)), samplesFor(problemKey)]);
+  return createFile(userId, { title: `${problemKey.replace("-", "")}${p ? ` · ${p.name}` : ""}`, language, problemKey, tests: tests ?? [] });
 }
 
 export async function saveFile(id: string, userId: string, data: { title: string; language: Language; code: string; stdin: string; tests: Test[] }) {
@@ -92,6 +93,33 @@ export async function sharedFile(token: string) {
     .innerJoin(users, eq(users.id, codeFiles.userId))
     .where(eq(codeFiles.shareToken, token));
   return f ?? null;
+}
+
+/** The shared sample tests for a problem, if someone imported them. */
+export async function samplesFor(problemKey: string) {
+  const [row] = await db.select({ tests: problemSamples.tests }).from(problemSamples).where(eq(problemSamples.problemKey, problemKey));
+  return row?.tests ?? null;
+}
+
+/** Share imported samples for a problem in the problemset (the latest import wins). */
+export async function saveSamples(problemKey: string, userId: string, tests: Test[]) {
+  const [known] = await db.select({ key: problems.key }).from(problems).where(eq(problems.key, problemKey));
+  if (!known || !tests.length) return false;
+  const row = { tests: tests.slice(0, LIMITS.tests), addedBy: userId, updatedAt: new Date() };
+  await db
+    .insert(problemSamples)
+    .values({ problemKey, ...row })
+    .onConflictDoUpdate({ target: problemSamples.problemKey, set: row });
+  return true;
+}
+
+/** A problem file with no tests yet gets the shared samples (when there are some). */
+export async function withSamples(file: CodeFile) {
+  if (!file.problemKey || file.tests.length) return file;
+  const tests = await samplesFor(file.problemKey);
+  if (!tests?.length) return file;
+  await db.update(codeFiles).set({ tests }).where(eq(codeFiles.id, file.id));
+  return { ...file, tests };
 }
 
 /** Runs in the last day and 30 days, by language, and how many files exist (admin stats). */

@@ -78,3 +78,18 @@ export function sameOutput(a: string, b: string) {
       .trimEnd();
   return norm(a) === norm(b);
 }
+
+/**
+ * The name for downloading a file. C++ and Python are named after the file's
+ * title; Java must be named after its public class, or it won't compile.
+ */
+export function downloadName(title: string, language: Language, code: string) {
+  if (language === "java") return `${/\bpublic\s+(?:final\s+)?class\s+([A-Za-z_$][\w$]*)/.exec(code)?.[1] ?? "Main"}.java`;
+  const base = title
+    .normalize("NFKD")
+    .replace(/[^\w\s-]/g, " ")
+    .trim()
+    .replace(/\s+/g, "_")
+    .slice(0, 60);
+  return `${base || "main"}.${language === "cpp" ? "cpp" : "py"}`;
+}

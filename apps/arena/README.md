@@ -91,12 +91,18 @@ change prices, hide items and refund purchases in `/admin` → STORE. In Discord
 ### PXL IDE (`/ide`)
 Write, run and test **C++ 20, Java 21 and Python 3** in the browser, then submit on Codeforces. Files are saved per member
 (autosave), with stdin, a Tests panel (paste a problem's samples: each test shows passed / wrong answer / runtime error / time limit)
-and read-only share links (`/ide/s/<token>`, copyable). **Open in PXL IDE** on gitguds, the Daily Gud and Gimme (and **Code it** in
-Discord) opens your file for that problem. Codeforces blocks automated page fetches, so samples are pasted, not scraped.
+read-only share links (`/ide/s/<token>`, copyable) and **⇩ DOWNLOAD** to save the code as a `.cpp` / `.py` named after the title, or a `.java` named after its public class. **Open in PXL IDE** on gitguds, the Daily Gud and Gimme (and **Code it** in
+Discord) opens your file for that problem. Codeforces blocks automated page fetches, so samples can't be scraped; instead
+**⇩ IMPORT FROM CODEFORCES** asks you to copy the problem page (Ctrl/⌘+A, Ctrl/⌘+C) and paste it, and `src/lib/ide-samples.ts`
+reads the samples out of it. They're then shared in `problem_samples`, so everyone who opens that problem later starts with
+the tests already filled in (the latest import wins).
 
 Code runs in a **Vercel Sandbox** (`src/lib/ide-runner.ts`): one persistent microVM, `pxl-ide-runner`, with g++/Java/Python
 installed once from `/admin` → PXL IDE → *Prepare the IDE runner*. It sleeps when idle and resumes on the next run. Each run gets
-a throwaway Linux user, no network (`deny-all`), CPU/memory/process/output limits, 20 s to compile and 5 s per test. Members can
+a throwaway Linux user, no network (`deny-all`), CPU/memory/process/output limits, 20 s to compile and 5 s per test. C++ compiles with
+`-Wall -Wextra -Wshadow`. `src/lib/ide-diagnostics.ts` reads line numbers out of g++ / javac messages, Python tracebacks and
+Java stack traces: the editor underlines those lines (hover for the message, a mark in the gutter) and a PROBLEMS list under
+the output jumps to each one. Members can
 run 60 times an hour and 300 a day (`code_runs`). On the free plan (5 h sandbox CPU, 5,000 starts a month) the IDE pauses
 until next month if that runs out, with no charge. Auth is the project's OIDC token (automatic on Vercel). Locally,
 `IDE_LOCAL_RUNNER=1` runs code on your own machine instead (development only, never in production).

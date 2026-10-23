@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
-import { saveFileAction, shareAction } from "./actions";
-import { Editor } from "./Editor";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
+import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
+import { parseSamples } from "@/lib/ide-samples";
+import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
+import { Editor, type Jump } from "./Editor";
 
 type Test = { input: string; expected: string };
 type File = { id: string; title: string; language: Language; code: string; stdin: string; tests: Test[]; problemKey: string | null; shareToken: string | null };
@@ -32,7 +34,10 @@ export function Workspace({ file }: { file: File }) {
   const [tests, setTests] = useState<Test[]>(file.tests);
   const [saved, setSaved] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
   const [running, setRunning] = useState<"run" | "tests" | null>(null);
-  const [result, setResult] = useState<{ mode: "run" | "tests"; data: RunResult } | null>(null);
+  const [result, setResult] = useState<{ mode: "run" | "tests"; language: Language; data: RunResult } | null>(null);
+  const [jump, setJump] = useState<Jump | null>(null);
+  const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
+  const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const [share, setShare] = useState(file.shareToken);
   const first = useRef(true);
 
@@ -67,15 +72,25 @@ export function Workspace({ file }: { file: File }) {
       try {
         const res = await fetch("/api/ide/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ language, code, inputs }) });
         const data = (await res.json().catch(() => ({ ok: false, error: "The runner didn't answer. Try again." }))) as RunResult;
-        setResult({ mode, data });
+        setResult({ mode, language, data });
       } catch {
-        setResult({ mode, data: { ok: false, error: "Couldn't reach the runner. Check your connection." } });
+        setResult({ mode, language, data: { ok: false, error: "Couldn't reach the runner. Check your connection." } });
       } finally {
         setRunning(null);
       }
     },
     [running, stdin, tests, language, code],
   );
+
+  // Save the code as a .cpp / .java / .py file on the member's computer.
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/plain;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = downloadName(title, language, code);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const toggleShare = async () => setShare(await shareAction(file.id, !share));
   const shareUrl = share ? `${process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com"}/ide/s/${share}` : null;
@@ -116,6 +131,9 @@ export function Workspace({ file }: { file: File }) {
               PROBLEM {file.problemKey.replace("-", "")} ↗
             </a>
           )}
+          <button type="button" onClick={download} className="chip" title={`Save as ${downloadName(title, language, code)}`}>
+            ⇩ DOWNLOAD .{language === "cpp" ? "CPP" : language === "java" ? "JAVA" : "PY"}
+          </button>
           <button type="button" onClick={toggleShare} className="chip">
             {share ? "STOP SHARING" : "🔗 SHARE (READ-ONLY)"}
           </button>
@@ -135,7 +153,7 @@ export function Workspace({ file }: { file: File }) {
       )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" />
+        <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" diagnostics={diagnostics} jump={jump} />
 
         <div className="space-y-4">
           <div>
@@ -144,16 +162,16 @@ export function Workspace({ file }: { file: File }) {
             </label>
             <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={6} spellCheck={false} className="field mt-1 font-mono text-sm" />
           </div>
-          <Output result={result} />
+          <Output result={result} diagnostics={diagnostics} onPick={goTo} />
         </div>
       </div>
 
-      <Tests tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
+      <Tests fileId={file.id} problemKey={file.problemKey} tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
     </div>
   );
 }
 
-function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult } | null }) {
+function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "tests"; data: RunResult } | null; diagnostics: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
   if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/60">&gt; output appears here</div>;
   const d = result.data;
   if (!d.ok) return <p role="alert" className="border-[3px] border-ink bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
@@ -167,6 +185,7 @@ function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult }
             <span className={`border-2 border-ink px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>
             {first.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{first.ms} ms · exit {first.exitCode}</span>}
           </p>
+          <Problems list={diagnostics} onPick={onPick} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
           {first.verdict !== "compile-error" && <Pane title={`Output${first.truncated ? " (cut)" : ""}`} text={first.stdout || "(nothing printed)"} />}
           {first.stderr && <Pane title="Errors (stderr)" text={first.stderr} />}
@@ -176,9 +195,85 @@ function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult }
           <p className="font-pixel text-[9px]">
             {d.runs.filter((r) => r.verdict === "accepted").length}/{d.runs.length} TESTS PASSED
           </p>
+          <Problems list={diagnostics} onPick={onPick} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Codeforces blocks automated fetches, so the member copies the problem page
+ * in their own browser and pastes it here; the samples are read from that.
+ */
+function ImportSamples({ problemKey, onImport }: { problemKey: string | null; onImport: (tests: Test[]) => void }) {
+  const [message, setMessage] = useState<string | null>(null);
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault();
+    const found = parseSamples({ html: e.clipboardData.getData("text/html"), text: e.clipboardData.getData("text/plain") });
+    if (found.length) onImport(found);
+    else setMessage("No sample tests found in that. Copy the whole problem page (Ctrl/⌘ + A first), then paste again.");
+  };
+  return (
+    <div className="space-y-2 border-[3px] border-ink bg-sky/40 p-3 text-sm">
+      <ol className="list-decimal space-y-1 pl-5">
+        <li>
+          {problemKey ? (
+            <a href={problemUrl(problemKey)} target="_blank" rel="noreferrer" className="font-semibold underline">
+              Open the problem on Codeforces ↗
+            </a>
+          ) : (
+            "Open the problem on Codeforces."
+          )}
+        </li>
+        <li>
+          Press <kbd>Ctrl/⌘ + A</kbd>, then <kbd>Ctrl/⌘ + C</kbd> to copy the whole page.
+        </li>
+        <li>
+          Come back, click the box below and press <kbd>Ctrl/⌘ + V</kbd>. The samples replace this file&apos;s tests
+          {problemKey ? ", and everyone who opens this problem in PXL IDE gets them too" : ""}.
+        </li>
+      </ol>
+      <label htmlFor="ide-import" className="sr-only">
+        Paste the problem page here
+      </label>
+      <textarea id="ide-import" onPaste={onPaste} rows={2} value="" onChange={() => {}} placeholder="Paste the problem page here" className="field font-mono text-xs" />
+      {message && (
+        <p role="alert" className="font-semibold text-signal">
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The errors and warnings found in the last run; each one jumps to its line in the editor. */
+function Problems({ list, onPick }: { list: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
+  if (!list.length) return null;
+  const errors = list.filter((d) => d.severity === "error").length;
+  return (
+    <div>
+      <p className="label">
+        Problems: {errors} error{errors === 1 ? "" : "s"}, {list.length - errors} warning{list.length - errors === 1 ? "" : "s"}
+      </p>
+      <ul className="mt-1 max-h-48 space-y-1 overflow-auto">
+        {list.map((d, i) => (
+          <li key={i}>
+            <button
+              type="button"
+              onClick={() => onPick(d)}
+              className={`w-full border-2 px-2 py-1 text-left font-mono text-xs hover:bg-white ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
+            >
+              <span className="font-bold">
+                {d.severity === "error" ? "✖" : "⚠"} line {d.line}
+                {d.col ? `:${d.col}` : ""}
+              </span>{" "}
+              {d.message}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -192,19 +287,47 @@ function Pane({ title, text }: { title: string; text: string }) {
   );
 }
 
-function Tests({ tests, setTests, results }: { tests: Test[]; setTests: (t: Test[]) => void; results: (RunResult & { ok: true })["runs"] | null }) {
+function Tests({
+  fileId,
+  problemKey,
+  tests,
+  setTests,
+  results,
+}: {
+  fileId: string;
+  problemKey: string | null;
+  tests: Test[];
+  setTests: (t: Test[]) => void;
+  results: (RunResult & { ok: true })["runs"] | null;
+}) {
   const update = (n: number, patch: Partial<Test>) => setTests(tests.map((t, i) => (i === n ? { ...t, ...patch } : t)));
+  const [importing, setImporting] = useState(false);
   return (
     <section aria-labelledby="ide-tests" className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <h2 id="ide-tests" className="font-pixel text-[10px] text-navy">
           TESTS
         </h2>
-        <p className="text-sm text-ink/75">Paste the problem&apos;s sample input and output, then press ✔ RUN TESTS.</p>
-        <button type="button" disabled={tests.length >= LIMITS.tests} onClick={() => setTests([...tests, { input: "", expected: "" }])} className="chip ml-auto">
-          + ADD TEST
-        </button>
+        <p className="text-sm text-ink/75">Import the problem&apos;s samples (or add tests by hand), then press ✔ RUN TESTS.</p>
+        <span className="ml-auto flex flex-wrap gap-2">
+          <button type="button" onClick={() => setImporting(!importing)} aria-expanded={importing} className="chip">
+            ⇩ IMPORT {problemKey ? "FROM CODEFORCES" : "SAMPLES"}
+          </button>
+          <button type="button" disabled={tests.length >= LIMITS.tests} onClick={() => setTests([...tests, { input: "", expected: "" }])} className="chip">
+            + ADD TEST
+          </button>
+        </span>
       </div>
+      {importing && (
+        <ImportSamples
+          problemKey={problemKey}
+          onImport={(found) => {
+            setTests(found);
+            setImporting(false);
+            if (problemKey) shareSamplesAction(fileId, found).catch(() => {});
+          }}
+        />
+      )}
       {tests.length === 0 && <p className="font-term text-lg text-ink/60">&gt; no tests yet.</p>}
       <ol className="space-y-3">
         {tests.map((t, n) => {

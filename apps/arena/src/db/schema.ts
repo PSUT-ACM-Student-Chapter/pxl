@@ -279,6 +279,17 @@ export const codeFiles = pgTable(
   (t) => [index("code_files_user_idx").on(t.userId, t.updatedAt)],
 );
 
+/**
+ * A Codeforces problem's sample tests, imported by a member pasting the problem
+ * page into the PXL IDE. Shared: later files for the problem start with them.
+ */
+export const problemSamples = pgTable("problem_samples", {
+  problemKey: text("problem_key").primaryKey(), // `${contestId}-${index}`, like problems.key
+  tests: jsonb("tests").$type<{ input: string; expected: string }[]>().notNull(),
+  addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 /** One row per PXL IDE run, for the per-member run limits and the admin stats. */
 export const codeRuns = pgTable(
   "code_runs",
