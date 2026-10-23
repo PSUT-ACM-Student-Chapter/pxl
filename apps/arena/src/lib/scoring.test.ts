@@ -119,7 +119,7 @@ test("quest GP: slow and rerolled a lot", () => {
   assert.equal(questGp({ problemRating: 1500, ratingAtRoll: 1500, elapsedSec: 7200, rerolls: 1, comboBefore: 0 }).rerollPenalty, 1);
 });
 
-test("daily window releases at 08:00 Amman", () => {
+test("daily window: the first rounds released at 08:00 Amman", () => {
   // 07:30 Amman (04:30 UTC) on the 14th still belongs to the 13th's daily.
   assert.equal(dailyWindow(new Date("2026-10-14T04:30:00Z")).day, "2026-10-13");
   // 08:00 Amman (05:00 UTC) starts the 14th's.
@@ -129,6 +129,22 @@ test("daily window releases at 08:00 Amman", () => {
   assert.equal(w.end.toISOString(), "2026-10-15T05:00:00.000Z");
   assert.equal(dailyNumber("2026-10-12"), 1);
   assert.equal(dailyNumber("2026-10-23"), 12);
+});
+
+test("daily window: from 2026-10-24 rounds start at 00:00 Amman", () => {
+  // The last 08:00 round (the 23rd) ends at midnight, when the 24th's starts.
+  const last = dailyWindow(new Date("2026-10-23T12:00:00Z"));
+  assert.equal(last.day, "2026-10-23");
+  assert.equal(last.start.toISOString(), "2026-10-23T05:00:00.000Z");
+  assert.equal(last.end.toISOString(), "2026-10-23T21:00:00.000Z");
+  // 23:59 Amman on the 23rd is still the 23rd's; 00:00 Amman (21:00 UTC) starts the 24th's.
+  assert.equal(dailyWindow(new Date("2026-10-23T20:59:00Z")).day, "2026-10-23");
+  const first = dailyWindow(new Date("2026-10-23T21:00:00Z"));
+  assert.equal(first.day, "2026-10-24");
+  assert.equal(first.start.toISOString(), "2026-10-23T21:00:00.000Z");
+  assert.equal(first.end.toISOString(), "2026-10-24T21:00:00.000Z");
+  // 03:00 Amman on the 25th belongs to the 25th (no more early-morning carry-over).
+  assert.equal(dailyWindow(new Date("2026-10-25T00:00:00Z")).day, "2026-10-25");
 });
 
 import { isDoubleWeek, nextMonthStart } from "./scoring";

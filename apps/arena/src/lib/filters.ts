@@ -8,5 +8,17 @@ import { problems, users } from "@/db";
 /** Members who may appear anywhere public: verified handle, not hidden, not banned. */
 export const visibleMember = and(isNotNull(users.cfHandle), eq(users.hidden, false), eq(users.banned, false));
 
+/**
+ * Newer problems first: gitguds, Gimme and the Daily Gud pick at random among
+ * the NEWEST_POOL newest problems that match (Codeforces contest ids grow over
+ * time), so picks are fresh but not the same for everyone at once.
+ */
+export const NEWEST_POOL = 25;
+
+/** A random element of `rows` (null when empty). */
+export function pickRandom<T>(rows: T[]): T | null {
+  return rows.length ? rows[Math.floor(Math.random() * rows.length)] : null;
+}
+
 /** Problems fit for quests, duels, dailies and practice: not interactive, not "*special" (joke/unusual rules). */
 export const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`;

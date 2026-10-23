@@ -3,7 +3,7 @@ import { and, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
-import { normalProblem } from "./filters";
+import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -15,7 +15,7 @@ type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 /** Random problem at `rating` (optionally with `tag`) the member has never solved. */
 export async function pickProblem(userId: string, rating: number, tag: string | null, skip: string[] = []) {
   const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
-  const [problem] = await db
+  const newest = await db
     .select()
     .from(problems)
     .where(
@@ -28,9 +28,10 @@ export async function pickProblem(userId: string, rating: number, tag: string | 
         normalProblem,
       ),
     )
-    .orderBy(sql`random()`)
-    .limit(1);
-  return problem ?? null;
+    // Newer problems first: a random one of the newest matches.
+    .orderBy(desc(problems.contestId))
+    .limit(NEWEST_POOL);
+  return pickRandom(newest);
 }
 
 /** The member's active quest, expiring it first if it's older than 7 days. */
@@ -64,11 +65,11 @@ export async function rollQuest(
   /** A specific problem (from Gimme / Upsolve) instead of a random one. */
   fixedKey?: string,
 ): Promise<Result> {
-  if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current quest first." };
+  if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current gitgud first." };
   let problem: typeof problems.$inferSelect | null;
   if (fixedKey) {
     [problem] = await db.select().from(problems).where(eq(problems.key, fixedKey));
-    if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a quest." };
+    if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a gitgud." };
     const [already] = await db.select().from(solves).where(and(eq(solves.userId, user.id), eq(solves.problemKey, fixedKey)));
     if (already) return { ok: false, error: "You've already solved that one." };
     rating = problem.rating;
@@ -89,7 +90,7 @@ export async function rollQuest(
       comboBefore: user.questCombo,
     });
   } catch {
-    return { ok: false, error: "You already have an active quest." };
+    return { ok: false, error: "You already have an active gitgud." };
   }
   return { ok: true };
 }
@@ -97,7 +98,7 @@ export async function rollQuest(
 /** Swap the active quest's problem for another with the same rating and topic. */
 export async function rerollQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
-  if (!q) return { ok: false, error: "No active quest to reroll." };
+  if (!q) return { ok: false, error: "No active gitgud to reroll." };
   const problem = await pickProblem(userId, q.chosenRating, q.chosenTag, [q.problemKey]);
   if (!problem) return { ok: false, error: "No other unsolved problem with that rating and topic." };
   await db
@@ -117,7 +118,7 @@ export async function rerollQuest(userId: string): Promise<Result> {
 /** Give up (TLE's ;nogud): only after thinking for 2 hours. Breaks the combo. */
 export async function abandonQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
-  if (!q) return { ok: false, error: "No active quest." };
+  if (!q) return { ok: false, error: "No active gitgud." };
   const wait = ABANDON_COOLDOWN_SEC - (Date.now() - q.rolledAt.getTime()) / 1000;
   if (wait > 0) {
     // Round up to whole minutes first, so it never says "1h 60m".
@@ -162,7 +163,7 @@ export type CheckResult = { ok: true; gp: number } | { ok: false; error: string;
 /** "I SOLVED IT": look at the member's latest Codeforces submissions right now. */
 export async function checkQuest(user: { id: string; cfHandle: string }): Promise<CheckResult> {
   const q = await activeQuest(user.id);
-  if (!q) return { ok: false, error: "No active quest." };
+  if (!q) return { ok: false, error: "No active gitgud." };
   let subs: cf.CfSubmission[];
   try {
     subs = await cf.userStatus(user.cfHandle, 1, 30);

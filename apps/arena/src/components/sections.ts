@@ -7,7 +7,7 @@ export type BadgeKey = "quest" | "daily" | "training";
 export type SubItem = { id: string; label: string; hint: string; icon: string; color: string; badge?: BadgeKey };
 
 export const GIT_GUD_SECTIONS: SubItem[] = [
-  { id: "quest", label: "QUEST", hint: "roll, solve, earn GP", icon: "!", color: "bg-signal text-white", badge: "quest" },
+  { id: "quest", label: "GITGUD", hint: "roll, solve, earn GP", icon: "!", color: "bg-signal text-white", badge: "quest" },
   { id: "daily", label: "DAILY GUD", hint: "same 4 problems for everyone", icon: "◷", color: "bg-amber", badge: "daily" },
   { id: "training", label: "TRAINING", hint: "the adaptive ladder", icon: "▲", color: "bg-phosphor", badge: "training" },
   { id: "gimme", label: "GIMME", hint: "a problem that fits your filters", icon: "?", color: "bg-sky" },

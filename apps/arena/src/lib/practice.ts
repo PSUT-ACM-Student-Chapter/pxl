@@ -1,8 +1,8 @@
 import "server-only";
-import { and, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
 import { contests, db, problems, ratingChanges, solves } from "@/db";
 import * as cf from "./cf";
-import { normalProblem } from "./filters";
+import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
 
 // Practice tools from the PSUT TLE bot, on the web: ;gimme, ;upsolve, ;retry.
 
@@ -24,8 +24,8 @@ export type GimmeFilters = { from: number; to: number; tags: string[]; ban: stri
 
 /**
  * ;gimme — a random unsolved problem in the rating range, with all `tags`, none
- * of `ban`, optionally from one division. Like TLE, it leans towards newer
- * problems (best of 3 random picks over the list ordered by contest date).
+ * of `ban`, optionally from one division. Newer problems first: a random one
+ * of the newest matches (by contest date).
  */
 export async function gimme(userId: string, f: GimmeFilters) {
   const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
@@ -46,12 +46,9 @@ export async function gimme(userId: string, f: GimmeFilters) {
         normalProblem,
       ),
     )
-    .orderBy(sql`random()`)
-    .limit(300);
-  if (!rows.length) return null;
-  rows.sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
-  const pick = Math.max(...[0, 1, 2].map(() => Math.floor(Math.random() * rows.length)));
-  return rows[pick];
+    .orderBy(desc(contests.startsAt))
+    .limit(NEWEST_POOL);
+  return pickRandom(rows);
 }
 
 /** ;upsolve — problems from rated contests you entered that you still haven't solved, easiest first. */

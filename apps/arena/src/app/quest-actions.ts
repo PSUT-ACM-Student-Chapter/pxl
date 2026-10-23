@@ -19,7 +19,7 @@ async function member() {
   return user?.cfHandle ? (user as typeof user & { cfHandle: string }) : null;
 }
 
-/** "Make it my quest" from Gimme / Upsolve / Retry. */
+/** "Make it my gitgud" from Gimme / Upsolve / Retry. */
 export async function questThis(form: FormData): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Link your Codeforces handle first." };
@@ -27,7 +27,7 @@ export async function questThis(form: FormData): Promise<ActionResult> {
   if (!key.success) return { ok: false, error: "Unknown problem." };
   const res = await rollQuest(me, 800, null, key.data);
   revalidatePath("/gitgud");
-  return res.ok ? { ok: true, message: "It's your quest now. The clock is running!" } : res;
+  return res.ok ? { ok: true, message: "It's your gitgud now. The clock is running!" } : res;
 }
 
 const rollInput = z.object({

@@ -54,7 +54,7 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
 
       <p className="text-xs text-ink/75">
         Problems are picked from ones no PSUT member had solved, so nobody starts ahead. Solves count only within the 24
-        hours after the 08:00 release; they&apos;re picked up automatically by the sync, or instantly with the ✔ button.
+        hours after the midnight release (Amman time); they&apos;re picked up automatically by the sync, or instantly with the ✔ button.
       </p>
 
       {view && (

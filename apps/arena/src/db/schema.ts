@@ -373,7 +373,7 @@ export const quests = pgTable(
   ],
 );
 
-/** Daily Gud: one problem per tier, the same for all of PSUT, released 08:00 Amman. */
+/** Daily Gud: one problem per tier, the same for all of PSUT, released at 00:00 Amman (08:00 before 2026-10-24). */
 export const dailyProblems = pgTable(
   "daily_problems",
   {

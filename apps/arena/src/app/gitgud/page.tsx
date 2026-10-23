@@ -56,7 +56,7 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
           <Pxl mood="wow" size={56} />
           <div>
             <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">GIT GUD</h1>
-            <p className="font-term text-xl text-acm-dark">&gt; quests, the daily race, training and practice tools.</p>
+            <p className="font-term text-xl text-acm-dark">&gt; gitguds, the daily race, training and practice tools.</p>
           </div>
         </div>
         {/* The records live on their own pages: plain buttons, not menu items. */}
@@ -111,8 +111,8 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
 function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: number } }) {
   const doubleWeek = isDoubleWeek();
   const stats = [
-    { label: "combo", value: `×${comboMultiplier(combo)}`, detail: `${combo} in a row`, hint: "Quests finished in a row. Abandoning one resets it." },
-    { label: "this week", value: `${week.gp} GP`, detail: `${week.n} quest${week.n === 1 ? "" : "s"}` },
+    { label: "combo", value: `×${comboMultiplier(combo)}`, detail: `${combo} in a row`, hint: "Gitguds solved in a row. Abandoning one resets it." },
+    { label: "this week", value: `${week.gp} GP`, detail: `${week.n} gitgud${week.n === 1 ? "" : "s"}` },
   ];
   return (
     <div className="min-w-0">
@@ -130,7 +130,7 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
           ))}
         </dl>
         {doubleWeek && (
-          <p className="mt-1.5 bg-signal px-2 py-1 text-center font-pixel text-[8px] leading-relaxed text-white" title="Last 7 days of the month: every quest pays double">
+          <p className="mt-1.5 bg-signal px-2 py-1 text-center font-pixel text-[8px] leading-relaxed text-white" title="Last 7 days of the month: every gitgud pays double">
             ×2 DOUBLE GP WEEK
           </p>
         )}
@@ -199,9 +199,9 @@ async function QuestTab({
           serverNow={now}
         />
       </Window>
-      <Window title="QUEST_LOG.TXT">
+      <Window title="GITGUD_LOG.TXT">
         {recent.length === 0 ? (
-          <p className="font-term text-xl text-ink/70">&gt; no finished quests yet.</p>
+          <p className="font-term text-xl text-ink/70">&gt; no finished gitguds yet.</p>
         ) : (
           <ul className="divide-y-2 divide-ink/10">
             {recent.map((q) => (

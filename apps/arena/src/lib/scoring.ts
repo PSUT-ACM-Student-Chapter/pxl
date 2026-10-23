@@ -261,20 +261,30 @@ export function questGp(opts: {
 }
 
 // ---------------------------------------------------------------------------
-// Daily Gud: releases at 08:00 Amman (not midnight, so nobody races at 3 AM)
+// Daily Gud: a new round every day at 00:00 Amman. The first rounds started
+// at 08:00; DAILY_MIDNIGHT_FROM is the first round that starts at midnight
+// (older rounds keep their 08:00 start, so their results stay the same).
 // ---------------------------------------------------------------------------
 
 export const DAILY_TIERS = [800, 1200, 1600, 2000] as const;
-export const DAILY_RELEASE_HOUR = 8;
 export const DAILY_EPOCH = "2026-10-12";
+export const DAILY_MIDNIGHT_FROM = "2026-10-24";
+const OLD_RELEASE_HOUR = 8;
 
-/** The Daily Gud running at `now`: its day key and [start, end) window. */
+/** When the round of `day` starts. */
+function dailyRelease(day: string) {
+  const midnight = ammanMidnight(day);
+  return day >= DAILY_MIDNIGHT_FROM ? midnight : new Date(midnight.getTime() + OLD_RELEASE_HOUR * 3600_000);
+}
+
+/**
+ * The Daily Gud running at `now`: its day key and [start, end) window. A round
+ * ends when the next one starts (so the last 08:00 round ended at midnight).
+ */
 export function dailyWindow(now = new Date()) {
   const today = dayKey(now);
-  const todayRelease = new Date(ammanMidnight(today).getTime() + DAILY_RELEASE_HOUR * 3600_000);
-  const day = now >= todayRelease ? today : addDays(today, -1);
-  const start = new Date(ammanMidnight(day).getTime() + DAILY_RELEASE_HOUR * 3600_000);
-  return { day, start, end: new Date(start.getTime() + 86400_000) };
+  const day = now >= dailyRelease(today) ? today : addDays(today, -1);
+  return { day, start: dailyRelease(day), end: dailyRelease(addDays(day, 1)) };
 }
 
 /** "PXL DAILY #12": days since the first Daily Gud, counting from 1. */

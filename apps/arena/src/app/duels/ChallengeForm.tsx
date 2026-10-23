@@ -35,7 +35,7 @@ export function ChallengeForm({
         <div className="border-2 border-ink bg-amber/40 p-3 text-sm">
           <input type="hidden" name="problem" value={fixedProblem.key} />
           <input type="hidden" name="rating" value={fixedProblem.rating} />
-          <strong>Your quest problem:</strong> {fixedProblem.key.replace("-", "")} · {fixedProblem.name} ({fixedProblem.rating}). You&apos;ve
+          <strong>Your gitgud problem:</strong> {fixedProblem.key.replace("-", "")} · {fixedProblem.name} ({fixedProblem.rating}). You&apos;ve
           already seen it, so this duel is <strong>unrated</strong>. It only starts if neither of you has submitted to it.
         </div>
       )}
