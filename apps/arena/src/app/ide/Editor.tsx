@@ -1,5 +1,7 @@
 "use client";
 
+import { acceptCompletion } from "@codemirror/autocomplete";
+import { indentLess, indentMore, temporarilySetTabFocusMode } from "@codemirror/commands";
 import { cpp } from "@codemirror/lang-cpp";
 import { java } from "@codemirror/lang-java";
 import { python } from "@codemirror/lang-python";
@@ -16,6 +18,35 @@ import type { Diagnostic } from "@/lib/ide-diagnostics";
 // eval or extra scripts, so it fits the site's Content-Security-Policy.
 
 const LANG = { cpp: () => cpp(), java: () => java(), python: () => python() } satisfies Record<Language, () => unknown>;
+
+/**
+ * Tab accepts an open suggestion, or types spaces up to the next 4-column stop
+ * (no tab characters, so Python stays consistent); with text selected it indents
+ * the lines. Shift+Tab un-indents. Keyboard users leave the editor with Esc, then
+ * Tab (Esc turns on CodeMirror's tab focus mode for 2 seconds).
+ */
+const tabKeys = keymap.of([
+  {
+    key: "Tab",
+    preventDefault: true,
+    run: (view) => {
+      if (acceptCompletion(view)) return true;
+      const { state } = view;
+      if (state.selection.ranges.some((r) => !r.empty)) return indentMore(view);
+      view.dispatch(
+        state.changeByRange((r) => {
+          const col = r.head - state.doc.lineAt(r.head).from;
+          const spaces = " ".repeat(4 - (col % 4));
+          return { changes: { from: r.head, insert: spaces }, range: EditorSelection.cursor(r.head + spaces.length) };
+        }),
+        { scrollIntoView: true, userEvent: "input" },
+      );
+      return true;
+    },
+    shift: indentLess,
+  },
+  { key: "Escape", run: temporarilySetTabFocusMode },
+]);
 
 const theme = EditorView.theme({
   "&": { fontSize: "14px", backgroundColor: "#fffdf7", height: "100%" },
@@ -77,6 +108,7 @@ export function Editor({
           // Ctrl/Cmd+Enter runs the code (before basicSetup's own Mod-Enter binding).
           keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
           basicSetup,
+          tabKeys,
           lintGutter(),
           indentUnit.of("    "),
           lang.current.of(LANG[language]() as never),

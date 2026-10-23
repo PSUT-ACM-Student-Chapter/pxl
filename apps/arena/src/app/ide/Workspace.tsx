@@ -124,7 +124,7 @@ export function Workspace({ file }: { file: File }) {
         <button type="button" onClick={() => run("tests")} disabled={Boolean(running) || tests.length === 0} className="btn btn-ghost" aria-busy={running === "tests"}>
           {running === "tests" ? "TESTING…" : `✔ RUN TESTS (${tests.length})`}
         </button>
-        <span className="font-term text-base text-ink/70">Ctrl/⌘ + Enter runs</span>
+        <span className="font-term text-base text-ink/70">Ctrl/⌘ + Enter runs · Tab indents · Esc then Tab leaves the editor</span>
         <span className="ml-auto flex flex-wrap gap-2">
           {file.problemKey && (
             <a href={problemUrl(file.problemKey)} target="_blank" rel="noreferrer" className="chip">
