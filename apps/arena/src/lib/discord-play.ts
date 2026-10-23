@@ -25,6 +25,7 @@ const problemUrl = (key: string) => {
   const [c, i] = key.split("-");
   return `https://codeforces.com/problemset/problem/${c}/${i}`;
 };
+// Button emoji must be real emoji (Discord rejects the whole message otherwise), e.g. 🚩 not ⚑.
 const button = (label: string, custom_id: string, style = 2, emoji?: string) => ({ type: 2, style, label, custom_id, ...(emoji ? { emoji: { name: emoji } } : {}) });
 const linkButton = (label: string, url: string) => ({ type: 2, style: 5, label, url });
 const row = (...components: unknown[]) => ({ type: 1, components });
@@ -91,6 +92,12 @@ export async function questCommand(discordId: string, rating?: number, topic?: s
 // /gimme
 // ---------------------------------------------------------------------------
 
+/** The "Another" button's id; Discord allows 100 characters, so the skipped problem is dropped if it wouldn't fit. */
+function again(memberId: string, from: number, to: number, topic: string, skip: string) {
+  const id = `gimme:again:${memberId}:${from}:${to}:${topic}:${skip}`;
+  return id.length <= 100 ? id : `gimme:again:${memberId}:${from}:${to}:${topic}:`;
+}
+
 async function gimmeView(m: Member, from: number, to: number, topic: string, skip?: string): Promise<Reply> {
   const pick = await gimme(m.id, { from, to, tags: topic ? [topic] : [], ban: [], skip });
   if (!pick) return { content: "Nothing unsolved matches. Try another rating or topic.", embeds: [], components: [] };
@@ -106,8 +113,8 @@ async function gimmeView(m: Member, from: number, to: number, topic: string, ski
     ],
     components: [
       row(
-        button("Make it my quest", `gimme:quest:${m.id}:${pick.key}`, 1, "⚑"),
-        button("Another", `gimme:again:${m.id}:${from}:${to}:${topic}:${pick.key}`, 2, "🔁"),
+        button("Make it my quest", `gimme:quest:${m.id}:${pick.key}`, 1, "🚩"),
+        button("Another", again(m.id, from, to, topic, pick.key), 2, "🔁"),
         linkButton("Open problem", problemUrl(pick.key)),
       ),
     ],

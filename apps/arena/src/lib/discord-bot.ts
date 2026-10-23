@@ -8,6 +8,7 @@ import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
+import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
 import { weekStart } from "./scoring";
 import { wrapup } from "./wrapup";
@@ -57,6 +58,15 @@ export const COMMANDS = [
     description: "An Arena profile card",
     options: [
       { type: USER, name: "member", description: "A Discord member who linked their account", required: false },
+      { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
+    ],
+  },
+  {
+    name: "graph",
+    description: "Plot a chart: rating history, solved by difficulty, top topics or solves per week",
+    options: [
+      { type: STRING, name: "chart", description: "Which chart", required: true, choices: GRAPH_KINDS.map((k) => ({ name: k.label, value: k.id })) },
+      { type: USER, name: "member", description: "Someone else (leave empty for you)", required: false },
       { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
     ],
   },
@@ -183,6 +193,31 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "quest") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
+
+  if (name === "graph") {
+    const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
+    if (!chart) return { content: "Unknown chart." };
+    let handle = opt(i, "handle")?.trim() ?? null;
+    if (!handle) {
+      const target = await memberByDiscord(opt(i, "member") ?? self.id);
+      if (!target?.cfHandle) return { content: opt(i, "member") ? "That member hasn't linked their Arena account yet." : linkHint };
+      handle = target.cfHandle;
+    }
+    const [m] = await db.select({ handle: users.cfHandle, hidden: users.hidden }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
+    if (!m?.handle || m.hidden) return { content: `No Arena member with the handle **${md(handle)}**.` };
+    // The version changes every 10 minutes, so Discord doesn't keep showing an old picture.
+    const v = Math.floor(Date.now() / 600_000);
+    return {
+      embeds: [
+        {
+          title: `${m.handle} · ${chart.label.toLowerCase()}`,
+          url: `${SITE}/u/${encodeURIComponent(m.handle)}`,
+          color: COLOR.acm,
+          image: { url: `${SITE}/api/graph/${chart.id}?handle=${encodeURIComponent(m.handle)}&v=${v}` },
+        },
+      ],
+    };
+  }
 
   if (name === "rank" || name === "profile") {
     const handleOpt = opt(i, "handle");

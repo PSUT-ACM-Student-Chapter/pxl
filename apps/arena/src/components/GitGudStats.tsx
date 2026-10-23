@@ -1,6 +1,6 @@
 import { Columns } from "./Columns";
 import { GitGudProgress } from "./GitGudProgress";
-import { dayKey, gitgudTrend, weekStart } from "@/lib/scoring";
+import { dayKey, gitgudTrend, rankColor, weekStart } from "@/lib/scoring";
 
 // TLE's ;gitgudplot on the profile: GP per week, quests by problem rating, and
 // time to solve per rating (each quest a dot, the average a diamond).
@@ -42,7 +42,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
   for (let r = lo; r <= hi; r += 100) span.push(r);
   const byRating = span.map((r) => {
     const n = quests.filter((q) => q.problemRating === r).length;
-    return { key: String(r), label: String(r), value: n, tip: `${r}: ${n} quest${n === 1 ? "" : "s"}`, tick: span.length <= 8 || r % 200 === 0 };
+    return { key: String(r), label: String(r), value: n, tip: `${r}: ${n} quest${n === 1 ? "" : "s"}`, tick: span.length <= 8 || r % 200 === 0, color: rankColor(r) };
   });
 
   // 3. Time to solve per rating.

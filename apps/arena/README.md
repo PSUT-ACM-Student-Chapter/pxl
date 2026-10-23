@@ -398,8 +398,8 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   failing never breaks the Arena.
 - **Slash commands** (code: `src/lib/discord-bot.ts` and, for the interactive ones, `src/lib/discord-play.ts`; endpoint
   `src/app/api/discord/interactions/route.ts`): `/quest` (roll / ✔ solved / reroll / abandon buttons), `/gimme` (make it my quest / another), `/duel`
-  (accept / decline / cancel, pings the opponent), `/rank`, `/board`, `/daily`, `/profile`, `/contests`, `/wrapup`, `/link`, `/pings`. Replies about yourself
-  are private; buttons check who presses them. They use the same functions as the website, so a quest or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
+  (accept / decline / cancel, pings the opponent), `/graph` (rating history, solved by difficulty, top topics or solves per week, drawn as a PNG by `/api/graph/<chart>?handle=`), `/rank`, `/board`, `/daily`, `/profile`, `/contests`, `/wrapup`, `/link`, `/pings`. Replies about yourself
+  are private; buttons check who presses them. Replies are sent directly when ready within ~2 s; slower ones (e.g. Codeforces lag) say "thinking…" and are edited in. They use the same functions as the website, so a quest or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
   Endpoint URL*); unsigned or forged requests are refused. Commands that read data answer "thinking…" first and edit in the reply. After changing
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.
 - **Linking:** `/link` sends a private one-time link (15 minutes, HMAC-signed with `APP_SECRET`); opening it while signed in stores the Discord user ID in

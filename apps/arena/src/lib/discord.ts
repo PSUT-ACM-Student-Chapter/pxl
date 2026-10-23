@@ -267,7 +267,15 @@ export async function setupChannels(guildId: string) {
 
 export const COLOR = { acm: 0x0085ca, signal: 0xd7263d, amber: 0xf2b134, phosphor: 0x3ddc5f, navy: 0x0b1f4b };
 
-export type Embed = { title: string; description?: string; url?: string; color?: number; fields?: { name: string; value: string; inline?: boolean }[]; footer?: { text: string } };
+export type Embed = {
+  title: string;
+  description?: string;
+  url?: string;
+  color?: number;
+  fields?: { name: string; value: string; inline?: boolean }[];
+  footer?: { text: string };
+  image?: { url: string };
+};
 
 type Component = { type: number; style?: number; url?: string; components?: Component[] };
 

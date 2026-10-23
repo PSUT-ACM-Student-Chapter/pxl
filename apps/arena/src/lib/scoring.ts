@@ -22,6 +22,17 @@ export function solvePoints(problemRating: number | null | undefined, memberRati
 }
 
 // Codeforces rank colors, for handles.
+/** Codeforces ranks by rating, with their colors (for chart legends). */
+export const RANKS = [
+  { name: "Newbie", min: 0, color: "#808080" },
+  { name: "Pupil", min: 1200, color: "#008000" },
+  { name: "Specialist", min: 1400, color: "#03a89e" },
+  { name: "Expert", min: 1600, color: "#0000ff" },
+  { name: "Candidate master", min: 1900, color: "#aa00aa" },
+  { name: "Master", min: 2100, color: "#ff8c00" },
+  { name: "Grandmaster", min: 2400, color: "#ff0000" },
+] as const;
+
 export function rankColor(rating: number | null | undefined) {
   const r = rating ?? 0;
   if (!r) return "#000000";
@@ -66,6 +77,11 @@ export function ammanMidnight(key: string) {
   const [y, m, d] = key.split("-").map(Number);
   const guess = new Date(Date.UTC(y, m - 1, d));
   return new Date(guess.getTime() - ammanOffsetMin(guess) * 60000);
+}
+
+/** "YYYY-MM-DD" moved by `n` days. */
+export function addDaysKey(key: string, n: number) {
+  return addDays(key, n);
 }
 
 function addDays(key: string, n: number) {
