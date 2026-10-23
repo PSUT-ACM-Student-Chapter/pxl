@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, solves, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
+import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
 import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
@@ -304,6 +305,15 @@ export async function setAnnouncement(_prev: AdminState, form: FormData): Promis
   await saveAnnouncement({ ...parsed.data, link: parsed.data.link || null, until: until?.toISOString() ?? null });
   await logAdmin(admin, "announcement.set", null, parsed.data.text);
   revalidatePath("/", "layout");
+  if (form.get("discord") === "1") {
+    const color = { info: 0x0085ca, celebrate: 0x3ddc5f, warning: 0xf2b134 }[parsed.data.tone];
+    const posted = await postToDiscord(
+      "announce",
+      { embeds: [{ title: "📣 PXL Arena", description: md(parsed.data.text), url: parsed.data.link || undefined, color }] },
+      form.get("ping") === "1" ? "announcements" : undefined,
+    );
+    return posted ? { ok: "Announcement is live on every page and posted in #arena-announcements." } : { error: "Live on the site, but posting to Discord failed (is it set up under DISCORD?)." };
+  }
   return { ok: "Announcement is live on every page." };
 }
 
@@ -421,4 +431,53 @@ export async function deleteClubBadge(form: FormData) {
   await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
   await logAdmin(admin, "badge.delete", slug);
   done();
+}
+
+// ---------------------------------------------------------------------------
+// Discord (the PXL bot)
+// ---------------------------------------------------------------------------
+
+/** Pick the server the bot posts in (from the servers it has been invited to). */
+export async function setDiscordGuild(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
+  const id = String(form.get("guild") ?? "");
+  const guild = (await botGuilds().catch(() => [])).find((g) => g.id === id);
+  if (!guild) return { error: "The bot isn't in that server. Invite it first." };
+  await saveDiscordConfig({ guildId: guild.id, guildName: guild.name });
+  await logAdmin(admin, "discord.server", guild.name);
+  done();
+  return { ok: `Using ${guild.name}. Now create the channels.` };
+}
+
+/** Create or repair the PXL ARENA channels and their permissions. */
+export async function setupDiscordChannels(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const config = await getDiscordConfig();
+  if (!config.guildId) return { error: "Pick the server first." };
+  try {
+    const c = await setupChannels(config.guildId);
+    await logAdmin(admin, "discord.channels", config.guildName, `#arena ${c.arenaChannelId} · #arena-announcements ${c.announceChannelId}`);
+    done();
+    return { ok: "The @Arena role, #arena and #arena-announcements are ready, with their permissions set." };
+  } catch (e) {
+    return { error: `Discord said: ${(e as Error).message}. Check that the bot was invited with the permissions from the invite link.` };
+  }
+}
+
+export async function saveDiscordEvents(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const events = Object.fromEntries((Object.keys(DISCORD_EVENTS) as DiscordEvent[]).map((k) => [k, form.get(k) === "on"])) as Record<DiscordEvent, boolean>;
+  const pings = Object.fromEntries((Object.keys(DISCORD_PINGS) as DiscordPing[]).map((k) => [k, form.get(`ping-${k}`) === "on"])) as Record<DiscordPing, boolean>;
+  await saveDiscordConfig({ events, pings });
+  await logAdmin(admin, "discord.events", null, Object.entries(events).filter(([, v]) => v).map(([k]) => k).join(", ") || "none");
+  done();
+  return { ok: "Saved." };
+}
+
+export async function sendDiscordTest(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const where = form.get("where") === "announce" ? "announce" : "arena";
+  const ok = await postToDiscord(where, { embeds: [{ title: "✅ PXL is connected", description: `Test message from the Arena admin panel, sent by ${md(admin.cfHandle ?? "an admin")}.`, color: 0x3ddc5f }] });
+  return ok ? { ok: `Sent to #${where === "arena" ? "arena" : "arena-announcements"}.` } : { error: "Couldn't post. Create the channels first, and check the bot's permissions." };
 }

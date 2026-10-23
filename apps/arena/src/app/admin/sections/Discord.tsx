@@ -1,0 +1,139 @@
+import { Window } from "@/components/Window";
+import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl } from "@/lib/discord";
+import { DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
+
+function Step({ n, title, done, children }: { n: number; title: string; done: boolean; children: React.ReactNode }) {
+  return (
+    <Window title={`STEP ${n} · ${title}${done ? " ✓" : ""}`}>
+      <div className="space-y-3">{children}</div>
+    </Window>
+  );
+}
+
+/** Connect the PXL Discord bot: token, invite, server, channels, events, test. */
+export async function Discord() {
+  const config = await getDiscordConfig();
+  const hasToken = discordConfigured();
+  const bot = hasToken ? await botIdentity().catch((e: Error) => ({ error: e.message })) : null;
+  const ok = bot && !("error" in bot) ? bot : null;
+  const guilds = ok ? await botGuilds().catch(() => []) : [];
+  const channelLink = (id: string | null) => (config.guildId && id ? `https://discord.com/channels/${config.guildId}/${id}` : null);
+
+  return (
+    <div className="space-y-6">
+      <p className="text-sm">
+        The Arena posts to the club&apos;s Discord through the <strong>PXL</strong> bot: admin announcements in <strong>#arena-announcements</strong>, and Daily Gud
+        drops, first bloods, winners, duels and Mini Divs in <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
+      </p>
+
+      <Step n={1} title="BOT TOKEN" done={Boolean(ok)}>
+        {ok ? (
+          <p className="font-term text-xl">
+            &gt; connected as <strong>{ok.username}</strong> (app &quot;{ok.appName}&quot;).
+          </p>
+        ) : (
+          <>
+            {bot && "error" in bot && <p className="font-term text-xl text-signal">&gt; the token didn&apos;t work: {bot.error}</p>}
+            <ol className="list-decimal space-y-1 pl-5 text-sm">
+              <li>
+                Open the{" "}
+                <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer" className="chip align-middle">
+                  DEVELOPER PORTAL ↗
+                </a>{" "}
+                → your app → <strong>Bot</strong> → <strong>Reset Token</strong>, and copy it. Never paste it in a chat.
+              </li>
+              <li>
+                In a terminal, in the <code>pxl-arena</code> folder: <code className="bg-white px-1">vercel env add DISCORD_BOT_TOKEN production</code>, paste the token, and
+                choose <strong>sensitive</strong>.
+              </li>
+              <li>Redeploy (merge anything, or Actions → CI → Run workflow), then reload this page.</li>
+            </ol>
+          </>
+        )}
+      </Step>
+
+      <Step n={2} title="INVITE THE BOT" done={guilds.length > 0}>
+        {ok ? (
+          <>
+            <p className="text-sm">
+              Opens Discord to add PXL to a server you manage. It asks for exactly what it needs: create the two channels and set their permissions, post messages and
+              embeds, and (later) slash commands. You can take <strong>Manage Channels</strong> and <strong>Manage Roles</strong> away again after step 4.
+            </p>
+            <a href={inviteUrl(ok.appId)} target="_blank" rel="noreferrer" className="btn">
+              ▶ INVITE PXL TO DISCORD ↗
+            </a>
+            {guilds.length > 0 && <p className="font-term text-lg">&gt; PXL is in: {guilds.map((g) => g.name).join(", ")}</p>}
+          </>
+        ) : (
+          <p className="font-term text-xl text-ink/70">&gt; finish step 1 first.</p>
+        )}
+      </Step>
+
+      <Step n={3} title="PICK THE SERVER" done={Boolean(config.guildId)}>
+        {guilds.length ? (
+          <DiscordGuildForm guilds={guilds} current={config.guildId} />
+        ) : (
+          <p className="font-term text-xl text-ink/70">&gt; invite the bot first (step 2), then reload.</p>
+        )}
+      </Step>
+
+      <Step n={4} title="CREATE THE CHANNELS" done={Boolean(config.arenaChannelId && config.announceChannelId)}>
+        <p className="text-sm">
+          Creates the <strong>@Arena</strong> role (for people who want Arena pings) and a <strong>PXL ARENA</strong> category with two channels, or repairs them if
+          they exist, with these permissions:
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead className="bg-beige font-pixel text-[8px]">
+              <tr>
+                <th className="p-2">CHANNEL</th>
+                <th className="p-2">MEMBERS</th>
+                <th className="p-2">PXL BOT</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y-2 divide-ink/10 bg-white">
+              <tr>
+                <td className="p-2 font-semibold">#arena-announcements</td>
+                <td className="p-2">read and react only (no posting, no threads, no @everyone)</td>
+                <td className="p-2">posts official announcements (also published to following servers if it&apos;s an announcement channel)</td>
+              </tr>
+              <tr>
+                <td className="p-2 font-semibold">#arena</td>
+                <td className="p-2">read, react, discuss in each post&apos;s thread, use slash commands; no direct posts or @everyone, so the feed stays clean</td>
+                <td className="p-2">posts the live feed</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p className="text-xs text-ink/75">
+          Server admins and moderators keep their usual powers in both channels. Only the bot can mention @Arena (the role isn&apos;t mentionable, so it can&apos;t be
+          spammed). Members join it through Discord&apos;s <strong>Channels &amp; Roles</strong> (Community servers), or an admin gives it; self-service buttons come with
+          the bot&apos;s commands.
+        </p>
+        {config.guildId ? <DiscordSetupForm ready={Boolean(config.arenaChannelId)} /> : <p className="font-term text-xl text-ink/70">&gt; pick the server first.</p>}
+        {config.arenaChannelId && (
+          <p className="flex flex-wrap gap-2">
+            <a href={channelLink(config.arenaChannelId)!} target="_blank" rel="noreferrer" className="chip">
+              OPEN #ARENA ↗
+            </a>
+            <a href={channelLink(config.announceChannelId)!} target="_blank" rel="noreferrer" className="chip">
+              OPEN #ARENA-ANNOUNCEMENTS ↗
+            </a>
+          </p>
+        )}
+      </Step>
+
+      <Step n={5} title="WHAT TO POST, WHO TO PING" done={Boolean(config.arenaChannelId)}>
+        <DiscordEventsForm events={config.events} labels={DISCORD_EVENTS} pings={config.pings} pingLabels={DISCORD_PINGS} />
+        <p className="text-xs text-ink/75">
+          Posts go out with the sync every 30 minutes (first bloods right away when someone presses ✔). Announcements are posted from ANNOUNCEMENT with &quot;Also post in
+          #arena-announcements&quot;.
+        </p>
+      </Step>
+
+      <Step n={6} title="TEST" done={false}>
+        {config.arenaChannelId ? <DiscordTestForm /> : <p className="font-term text-xl text-ink/70">&gt; create the channels first.</p>}
+      </Step>
+    </div>
+  );
+}

@@ -1,10 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { currentUser } from "@/lib/auth";
 import { evaluateBadges } from "@/lib/badges";
 import { checkDaily } from "@/lib/daily";
+import { discordTick } from "@/lib/discord";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
 import { abandonQuest, checkQuest, rerollQuest, rollQuest } from "@/lib/quests";
 import { TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
@@ -77,6 +79,8 @@ export async function solvedDaily(): Promise<ActionResult> {
   revalidatePath("/daily");
   if (!res.ok) return res;
   await evaluateBadges([me.id]).catch(() => {});
+  // A first blood shows up in Discord right away instead of at the next sync.
+  after(() => discordTick().catch(() => {}));
   return { ok: true, message: `Recorded: ${res.tiers.join(", ")}.` };
 }
 

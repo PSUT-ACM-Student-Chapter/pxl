@@ -12,7 +12,11 @@ import {
   deleteKind,
   deleteMember,
   rerollDaily,
+  saveDiscordEvents,
+  sendDiscordTest,
   setAnnouncement,
+  setDiscordGuild,
+  setupDiscordChannels,
   setSeasonStart,
   syncNow,
   updateAllowlist,
@@ -224,6 +228,17 @@ export function AnnouncementForm({ current }: { current: { text: string; tone: s
           <input id="ann-until" name="until" type="date" defaultValue={current?.until} className="field" />
         </Field>
       </div>
+      <fieldset className="space-y-1.5">
+        <legend className="sr-only">Discord</legend>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="discord" value="1" className="h-5 w-5 accent-[var(--color-acm)]" />
+          Also post in #arena-announcements on Discord
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="ping" value="1" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" />
+          …and ping @Arena
+        </label>
+      </fieldset>
       <div className="flex flex-wrap gap-3">
         <SubmitButton>{current ? "UPDATE" : "▶ PUBLISH"}</SubmitButton>
         {current && (
@@ -290,6 +305,93 @@ export function AwardForm({ badges }: { badges: { slug: string; name: string }[]
         </Field>
       </div>
       <SubmitButton>★ AWARD</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordGuildForm({ guilds, current }: { guilds: { id: string; name: string }[]; current: string | null }) {
+  const [state, action] = useActionState<AdminState, FormData>(setDiscordGuild, undefined);
+  return (
+    <form action={action} className="flex flex-wrap items-end gap-3">
+      <Field label="Server" htmlFor="discord-guild">
+        <select id="discord-guild" name="guild" defaultValue={current ?? guilds[0]?.id} className="field w-auto">
+          {guilds.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <SubmitButton>USE THIS SERVER</SubmitButton>
+      <div className="w-full">
+        <Result state={state} />
+      </div>
+    </form>
+  );
+}
+
+export function DiscordSetupForm({ ready }: { ready: boolean }) {
+  const [state, action] = useActionState<AdminState, FormData>(setupDiscordChannels, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <SubmitButton pendingText="SETTING UP…">{ready ? "↻ REPAIR CHANNELS & PERMISSIONS" : "▶ CREATE THE CHANNELS"}</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordEventsForm({
+  events,
+  labels,
+  pings,
+  pingLabels,
+}: {
+  events: Record<string, boolean>;
+  labels: Record<string, string>;
+  pings: Record<string, boolean>;
+  pingLabels: Record<string, string>;
+}) {
+  const [state, action] = useActionState<AdminState, FormData>(saveDiscordEvents, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <fieldset className="space-y-2">
+        <legend className="sr-only">Events posted in #arena</legend>
+        {Object.entries(labels).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name={key} defaultChecked={events[key]} className="h-5 w-5 accent-[var(--color-acm)]" />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="label mb-1">Ping @Arena for</legend>
+        {Object.entries(pingLabels).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name={`ping-${key}`} defaultChecked={pings[key]} className="h-5 w-5 accent-[var(--color-acm)]" />
+            {label}
+          </label>
+        ))}
+        <p className="text-xs text-ink/70">First bloods, duels and Mini Divs never ping. Nothing ever pings @everyone.</p>
+      </fieldset>
+      <SubmitButton>SAVE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordTestForm() {
+  const [state, action] = useActionState<AdminState, FormData>(sendDiscordTest, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="flex flex-wrap gap-3">
+        <button name="where" value="arena" className="btn btn-ghost">
+          SEND A TEST TO #ARENA
+        </button>
+        <button name="where" value="announce" className="btn btn-ghost">
+          SEND A TEST TO #ARENA-ANNOUNCEMENTS
+        </button>
+      </div>
       <Result state={state} />
     </form>
   );
