@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
-import { saveFileAction, shareAction } from "./actions";
+import { parseSamples } from "@/lib/ide-samples";
+import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
 import { Editor } from "./Editor";
 
 type Test = { input: string; expected: string };
@@ -148,7 +149,7 @@ export function Workspace({ file }: { file: File }) {
         </div>
       </div>
 
-      <Tests tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
+      <Tests fileId={file.id} problemKey={file.problemKey} tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
     </div>
   );
 }
@@ -183,6 +184,51 @@ function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult }
   );
 }
 
+/**
+ * Codeforces blocks automated fetches, so the member copies the problem page
+ * in their own browser and pastes it here; the samples are read from that.
+ */
+function ImportSamples({ problemKey, onImport }: { problemKey: string | null; onImport: (tests: Test[]) => void }) {
+  const [message, setMessage] = useState<string | null>(null);
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault();
+    const found = parseSamples({ html: e.clipboardData.getData("text/html"), text: e.clipboardData.getData("text/plain") });
+    if (found.length) onImport(found);
+    else setMessage("No sample tests found in that. Copy the whole problem page (Ctrl/⌘ + A first), then paste again.");
+  };
+  return (
+    <div className="space-y-2 border-[3px] border-ink bg-sky/40 p-3 text-sm">
+      <ol className="list-decimal space-y-1 pl-5">
+        <li>
+          {problemKey ? (
+            <a href={problemUrl(problemKey)} target="_blank" rel="noreferrer" className="font-semibold underline">
+              Open the problem on Codeforces ↗
+            </a>
+          ) : (
+            "Open the problem on Codeforces."
+          )}
+        </li>
+        <li>
+          Press <kbd>Ctrl/⌘ + A</kbd>, then <kbd>Ctrl/⌘ + C</kbd> to copy the whole page.
+        </li>
+        <li>
+          Come back, click the box below and press <kbd>Ctrl/⌘ + V</kbd>. The samples replace this file&apos;s tests
+          {problemKey ? ", and everyone who opens this problem in PXL IDE gets them too" : ""}.
+        </li>
+      </ol>
+      <label htmlFor="ide-import" className="sr-only">
+        Paste the problem page here
+      </label>
+      <textarea id="ide-import" onPaste={onPaste} rows={2} value="" onChange={() => {}} placeholder="Paste the problem page here" className="field font-mono text-xs" />
+      {message && (
+        <p role="alert" className="font-semibold text-signal">
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Pane({ title, text }: { title: string; text: string }) {
   return (
     <div>
@@ -192,19 +238,47 @@ function Pane({ title, text }: { title: string; text: string }) {
   );
 }
 
-function Tests({ tests, setTests, results }: { tests: Test[]; setTests: (t: Test[]) => void; results: (RunResult & { ok: true })["runs"] | null }) {
+function Tests({
+  fileId,
+  problemKey,
+  tests,
+  setTests,
+  results,
+}: {
+  fileId: string;
+  problemKey: string | null;
+  tests: Test[];
+  setTests: (t: Test[]) => void;
+  results: (RunResult & { ok: true })["runs"] | null;
+}) {
   const update = (n: number, patch: Partial<Test>) => setTests(tests.map((t, i) => (i === n ? { ...t, ...patch } : t)));
+  const [importing, setImporting] = useState(false);
   return (
     <section aria-labelledby="ide-tests" className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <h2 id="ide-tests" className="font-pixel text-[10px] text-navy">
           TESTS
         </h2>
-        <p className="text-sm text-ink/75">Paste the problem&apos;s sample input and output, then press ✔ RUN TESTS.</p>
-        <button type="button" disabled={tests.length >= LIMITS.tests} onClick={() => setTests([...tests, { input: "", expected: "" }])} className="chip ml-auto">
-          + ADD TEST
-        </button>
+        <p className="text-sm text-ink/75">Import the problem&apos;s samples (or add tests by hand), then press ✔ RUN TESTS.</p>
+        <span className="ml-auto flex flex-wrap gap-2">
+          <button type="button" onClick={() => setImporting(!importing)} aria-expanded={importing} className="chip">
+            ⇩ IMPORT {problemKey ? "FROM CODEFORCES" : "SAMPLES"}
+          </button>
+          <button type="button" disabled={tests.length >= LIMITS.tests} onClick={() => setTests([...tests, { input: "", expected: "" }])} className="chip">
+            + ADD TEST
+          </button>
+        </span>
       </div>
+      {importing && (
+        <ImportSamples
+          problemKey={problemKey}
+          onImport={(found) => {
+            setTests(found);
+            setImporting(false);
+            if (problemKey) shareSamplesAction(fileId, found).catch(() => {});
+          }}
+        />
+      )}
       {tests.length === 0 && <p className="font-term text-lg text-ink/60">&gt; no tests yet.</p>}
       <ol className="space-y-3">
         {tests.map((t, n) => {
