@@ -11,7 +11,8 @@ import {
   createKind,
   deleteKind,
   deleteMember,
-  postPingsButton,
+  publishDiscordGuide,
+  publishDiscordWelcome,
   registerDiscordCommands,
   rerollDaily,
   saveDiscordEvents,
@@ -401,21 +402,28 @@ export function DiscordTestForm() {
 
 export function DiscordCommandsForm() {
   const [state, action] = useActionState<AdminState, FormData>(registerDiscordCommands, undefined);
-  const [btnState, postButton] = useActionState<AdminState, FormData>(postPingsButton, undefined);
+  const [guideState, postGuide] = useActionState<AdminState, FormData>(publishDiscordGuide, undefined);
+  const [welcomeState, postWelcome] = useActionState<AdminState, FormData>(publishDiscordWelcome, undefined);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-3">
         <form action={action}>
           <SubmitButton pendingText="REGISTERING…">▶ REGISTER SLASH COMMANDS</SubmitButton>
         </form>
-        <form action={postButton}>
+        <form action={postGuide}>
           <SubmitButton className="btn btn-ghost" pendingText="POSTING…">
-            🔔 POST THE @ARENA BUTTON IN #ARENA
+            📖 PUBLISH THE COMMANDS GUIDE
+          </SubmitButton>
+        </form>
+        <form action={postWelcome}>
+          <SubmitButton className="btn btn-ghost" pendingText="POSTING…">
+            🔔 POST THE WELCOME + PINGS BUTTON
           </SubmitButton>
         </form>
       </div>
       <Result state={state} />
-      <Result state={btnState} />
+      <Result state={guideState} />
+      <Result state={welcomeState} />
     </div>
   );
 }

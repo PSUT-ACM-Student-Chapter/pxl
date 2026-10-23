@@ -46,6 +46,10 @@ export type DiscordConfig = {
   arenaChannelId: string | null;
   announceChannelId: string | null;
   arenaRoleId: string | null;
+  // #arena-commands, where the pinned commands guide lives (its message ids, to edit them later).
+  guideChannelId: string | null;
+  guideMessageIds: string[];
+  welcomeMessageId: string | null;
   events: Record<DiscordEvent, boolean>;
   pings: Record<DiscordPing, boolean>;
 };
@@ -56,6 +60,9 @@ const DEFAULT_CONFIG: DiscordConfig = {
   arenaChannelId: null,
   announceChannelId: null,
   arenaRoleId: null,
+  guideChannelId: null,
+  guideMessageIds: [],
+  welcomeMessageId: null,
   events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true },
   pings: { announcements: true, daily: true, results: true },
 };
@@ -161,7 +168,7 @@ type Channel = { id: string; name: string; type: number; parent_id?: string | nu
 
 /**
  * Create (or repair) the @Arena role and the PXL ARENA category with
- * #arena-announcements and #arena, and set their permissions:
+ * #arena-announcements, #arena and #arena-commands, and set their permissions:
  *  - everyone can read and react in both, but only the bot (and server
  *    admins) can post, so the feeds stay clean;
  *  - in #arena people discuss a post in its thread and (later) use the
@@ -243,7 +250,15 @@ export async function setupChannels(guildId: string) {
     arenaOverwrites,
     false,
   );
-  return saveDiscordConfig({ announceChannelId, arenaChannelId, arenaRoleId: role.id });
+  const guideChannelId = await upsert(
+    config.guideChannelId,
+    "arena-commands",
+    "Every PXL command and what it does. Use the commands in #arena.",
+    // Read-only like the announcements: just the pinned guide.
+    announceOverwrites,
+    false,
+  );
+  return saveDiscordConfig({ announceChannelId, arenaChannelId, guideChannelId, arenaRoleId: role.id });
 }
 
 // ---------------------------------------------------------------------------
@@ -284,6 +299,33 @@ export async function postToDiscord(where: "arena" | "announce", message: { cont
     console.error("[discord] post failed", (e as Error).message);
     return false;
   }
+}
+
+/** Pin a message (Discord's newer pins endpoint first, then the older one). False if the bot isn't allowed. */
+export async function pinMessage(channelId: string, messageId: string) {
+  for (const path of [`/channels/${channelId}/messages/pins/${messageId}`, `/channels/${channelId}/pins/${messageId}`]) {
+    try {
+      await api(path, { method: "PUT" });
+      return true;
+    } catch (e) {
+      if (!(e instanceof DiscordError) || e.status !== 404) return false;
+    }
+  }
+  return false;
+}
+
+/** Post a message, or edit it in place if `messageId` still exists. Returns the message id. */
+export async function postOrEdit(channelId: string, messageId: string | null, message: { content?: string; embeds?: Embed[]; components?: unknown[] }) {
+  const body = { ...message, allowed_mentions: { parse: [] } };
+  if (messageId) {
+    try {
+      await api(`/channels/${channelId}/messages/${messageId}`, { method: "PATCH", body });
+      return messageId;
+    } catch (e) {
+      if (!(e instanceof DiscordError) || e.status !== 404) throw e;
+    }
+  }
+  return (await api<{ id: string }>(`/channels/${channelId}/messages`, { method: "POST", body })).id;
 }
 
 // ---------------------------------------------------------------------------
