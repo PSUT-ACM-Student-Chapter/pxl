@@ -30,7 +30,10 @@ type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry" | "sto
 
 const MENU: MenuGroup[] = [
   { title: "PLAY", items: GIT_GUD_SECTIONS.slice(0, 3) },
-  { title: "PRACTICE", items: GIT_GUD_SECTIONS.slice(3) },
+  {
+    title: "PRACTICE",
+    items: [...GIT_GUD_SECTIONS.slice(3), { id: "ide", label: "PXL IDE", hint: "write, run and test code", icon: "⌨", color: "bg-crt text-phosphor", href: "/ide" }],
+  },
   { title: "REWARDS", items: [STORE_SECTION] },
 ];
 

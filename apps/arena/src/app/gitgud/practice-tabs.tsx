@@ -53,6 +53,9 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <QuestThis problemKey={pick.key} />
+                <a href={`/ide/open?problem=${encodeURIComponent(pick.key)}`} className="btn btn-ghost">
+                  ⌨ OPEN IN PXL IDE
+                </a>
                 <Link href={`/gitgud?${again}`} className="btn btn-ghost">↻ ANOTHER</Link>
               </div>
             </div>

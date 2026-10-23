@@ -88,6 +88,19 @@ minus GP spent; the scoreboards keep counting earned GP, so buying never lowers 
 on the profile, scoreboards, podium, top bar and the bot's `/rank` / `/profile`. Items live in `src/lib/store-catalog.ts`; admins
 change prices, hide items and refund purchases in `/admin` → STORE. In Discord, `/store` shows your wallet.
 
+### PXL IDE (`/ide`)
+Write, run and test **C++ 20, Java 21 and Python 3** in the browser, then submit on Codeforces. Files are saved per member
+(autosave), with stdin, a Tests panel (paste a problem's samples: each test shows passed / wrong answer / runtime error / time limit)
+and read-only share links (`/ide/s/<token>`, copyable). **Open in PXL IDE** on gitguds, the Daily Gud and Gimme (and **Code it** in
+Discord) opens your file for that problem. Codeforces blocks automated page fetches, so samples are pasted, not scraped.
+
+Code runs in a **Vercel Sandbox** (`src/lib/ide-runner.ts`): one persistent microVM, `pxl-ide-runner`, with g++/Java/Python
+installed once from `/admin` → PXL IDE → *Prepare the IDE runner*. It sleeps when idle and resumes on the next run. Each run gets
+a throwaway Linux user, no network (`deny-all`), CPU/memory/process/output limits, 20 s to compile and 5 s per test. Members can
+run 60 times an hour and 300 a day (`code_runs`). On the free plan (5 h sandbox CPU, 5,000 starts a month) the IDE pauses
+until next month if that runs out, with no charge. Auth is the project's OIDC token (automatic on Vercel). Locally,
+`IDE_LOCAL_RUNNER=1` runs code on your own machine instead (development only, never in production).
+
 ### Daily Gud
 Every day at **00:00 Amman** (midnight; the first rounds, before 2026-10-24, started at 08:00) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time

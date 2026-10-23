@@ -74,6 +74,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               </HeaderLink>
               <HeaderLink href="/minidiv">mini div</HeaderLink>
               <HeaderLink href="/contests">contests</HeaderLink>
+              <HeaderLink href="/ide">ide</HeaderLink>
               {/* Sister app. noreferrer: Reviews never learns which Arena page (or profile) you came from. */}
               <a href={REVIEWS_URL} rel="noreferrer noopener" className="hover:text-phosphor" title="PXL Reviews: anonymous lecture reviews">
                 reviews ↗

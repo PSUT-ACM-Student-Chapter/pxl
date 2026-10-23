@@ -17,6 +17,7 @@ The panel shows one tool at a time, picked with `?section=` from the panel at th
 | CLUB | `store` | The GIT GUD store: change prices, hide items, see sales, refund purchases (GP goes back, the item comes off) | `sections/Store.tsx` |
 | SYSTEM | `overview` | Numbers at a glance, things that need attention, latest admin actions | `sections/Overview.tsx` |
 | SYSTEM | `data` | Sync with Codeforces now, season start, link to monthly backups, members CSV | `sections/Data.tsx` |
+| SYSTEM | `ide` | PXL IDE: prepare / repair the code runner (installs compilers in the sandbox), runs and files stats | `sections/Ide.tsx` |
 | SYSTEM | `log` | The activity log, filterable by action | `sections/Log.tsx` |
 
 Other files:
