@@ -1,5 +1,5 @@
 import { after } from "next/server";
-import { api } from "@/lib/discord";
+import { api, withArenaButton } from "@/lib/discord";
 import { type Interaction, PRIVATE_COMMANDS, quickReply, type Reply, slowReply, verifyInteraction } from "@/lib/discord-bot";
 import { pressButton } from "@/lib/discord-play";
 
@@ -33,10 +33,10 @@ export async function POST(request: Request) {
 
   try {
     const quick = await quickReply(interaction);
-    if (quick) return Response.json({ type: MESSAGE, data: quick });
+    if (quick) return Response.json({ type: MESSAGE, data: withArenaButton(quick) });
   } catch (e) {
     console.error("[discord] quick reply failed", (e as Error).message);
-    return Response.json({ type: MESSAGE, data: { flags: PRIVATE, content: "Something went wrong. Try again in a minute." } });
+    return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: "Something went wrong. Try again in a minute." }) });
   }
 
   const presser = interaction.member?.user ?? interaction.user;
@@ -48,13 +48,13 @@ export async function POST(request: Request) {
         console.error("[discord] button failed", interaction.data?.custom_id, e.message);
         return { whisper: "Something went wrong. Try again in a minute." };
       });
-      if ("edit" in result && result.edit) await api(hook(interaction), { method: "PATCH", body: { allowed_mentions: { parse: [] }, ...result.edit } }).catch(() => {});
-      if (result.whisper) await api(hook(interaction, ""), { method: "POST", body: { content: result.whisper, flags: PRIVATE, ...noPings } }).catch(() => {});
+      if ("edit" in result && result.edit) await api(hook(interaction), { method: "PATCH", body: withArenaButton({ allowed_mentions: { parse: [] }, ...result.edit }) }).catch(() => {});
+      if (result.whisper) await api(hook(interaction, ""), { method: "POST", body: withArenaButton({ content: result.whisper, flags: PRIVATE, ...noPings }) }).catch(() => {});
     });
     return Response.json({ type: UPDATING });
   }
 
-  if (interaction.type !== 2) return Response.json({ type: MESSAGE, data: { flags: PRIVATE, content: "That doesn't do anything anymore." } });
+  if (interaction.type !== 2) return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: "That doesn't do anything anymore." }) });
 
   const isPrivate = PRIVATE_COMMANDS.has(interaction.data?.name ?? "");
   after(async () => {
@@ -68,11 +68,11 @@ export async function POST(request: Request) {
     // A public command that ended in an error (e.g. a /duel that can't start): show it to the sender only.
     if (!isPrivate && reply.flags === PRIVATE) {
       await api(hook(interaction), { method: "DELETE" }).catch(() => {});
-      await api(hook(interaction, ""), { method: "POST", body: { ...reply, ...noPings } }).catch(() => {});
+      await api(hook(interaction, ""), { method: "POST", body: withArenaButton({ ...reply, ...noPings }) }).catch(() => {});
       return;
     }
     // Whether it's private was decided when deferring; an edit can't change it.
-    const edit = { ...noPings, ...reply, flags: undefined };
+    const edit = withArenaButton({ ...noPings, ...reply, flags: undefined });
     await api(hook(interaction), { method: "PATCH", body: edit }).catch((e) => console.error("[discord] edit failed", (e as Error).message));
   });
   return Response.json({ type: THINKING, data: isPrivate ? { flags: PRIVATE } : {} });

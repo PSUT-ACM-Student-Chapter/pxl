@@ -269,6 +269,27 @@ export const COLOR = { acm: 0x0085ca, signal: 0xd7263d, amber: 0xf2b134, phospho
 
 export type Embed = { title: string; description?: string; url?: string; color?: number; fields?: { name: string; value: string; inline?: boolean }[]; footer?: { text: string } };
 
+type Component = { type: number; style?: number; url?: string; components?: Component[] };
+
+/**
+ * Every message the bot sends ends with an "Open PXL Arena" link button: at
+ * the end of its last row of buttons if there's room (5 per row), otherwise
+ * in a row of its own. Skipped if the message already links to the Arena's home.
+ */
+export function withArenaButton<T extends object>(message: T & { components?: unknown[] }): T {
+  const rows = [...((message.components ?? []) as Component[])];
+  const hasIt = rows.some((r) => r.components?.some((c) => c.url === SITE || c.url === `${SITE}/`));
+  if (hasIt) return message;
+  const button = { type: 2, style: 5, label: "Open PXL Arena", url: SITE, emoji: { name: "👾" } };
+  const last = rows.at(-1);
+  if (last?.type === 1 && (last.components?.length ?? 0) < 5 && last.components?.every((c) => c.type === 2)) {
+    rows[rows.length - 1] = { ...last, components: [...last.components!, button] };
+  } else if (rows.length < 5) {
+    rows.push({ type: 1, components: [button] });
+  }
+  return { ...message, components: rows };
+}
+
 /** Escape Discord markdown in names and handles (a_b_c would turn italic). */
 export function md(text: string) {
   return text.replace(/([\\*_~`|>#\-[\]()])/g, "\\$1");
@@ -285,11 +306,11 @@ export async function postToDiscord(where: "arena" | "announce", message: { cont
   const channel = where === "arena" ? config.arenaChannelId : config.announceChannelId;
   if (!channel) return false;
   const role = ping && config.pings[ping] ? config.arenaRoleId : null;
-  const body = {
+  const body = withArenaButton({
     ...message,
     content: role ? `<@&${role}>${message.content ? ` ${message.content}` : ""}` : message.content,
     allowed_mentions: { parse: [], roles: role ? [role] : [] },
-  };
+  });
   try {
     const msg = await api<{ id: string }>(`/channels/${channel}/messages`, { method: "POST", body });
     // In an announcement channel, publish it to servers that follow the channel (ignored otherwise).
@@ -316,7 +337,7 @@ export async function pinMessage(channelId: string, messageId: string) {
 
 /** Post a message, or edit it in place if `messageId` still exists. Returns the message id. */
 export async function postOrEdit(channelId: string, messageId: string | null, message: { content?: string; embeds?: Embed[]; components?: unknown[] }) {
-  const body = { ...message, allowed_mentions: { parse: [] } };
+  const body = withArenaButton({ ...message, allowed_mentions: { parse: [] } });
   if (messageId) {
     try {
       await api(`/channels/${channelId}/messages/${messageId}`, { method: "PATCH", body });
