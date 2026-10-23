@@ -13,6 +13,10 @@ export default function PrivacyPage() {
             Only if you run <strong>/link</strong> in the club Discord: your <strong>Discord user ID</strong>, so the PXL bot knows which Arena account is yours. Not
             your messages, servers or friends.
           </li>
+          <li>
+            Code you save in the <strong>PXL IDE</strong>, with its input and tests. It&apos;s private unless you turn on a share link, which anyone with the link
+            can read. Your code runs in an isolated machine with no internet and is not kept there after it finishes.
+          </li>
           <li>A login cookie for this site only.</li>
         </ul>
       </Window>

@@ -78,6 +78,13 @@
       "when": 1792760235560,
       "tag": "0010_store",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1792773273554,
+      "tag": "0011_pxl_ide",
+      "breakpoints": true
     }
   ]
 }

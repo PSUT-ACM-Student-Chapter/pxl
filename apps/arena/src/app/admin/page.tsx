@@ -8,10 +8,13 @@ import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
+import { Ide } from "./sections/Ide";
 import { Overview } from "./sections/Overview";
 import { Store } from "./sections/Store";
 
 export const metadata: Metadata = { title: "Admin · PXL Arena" };
+// Preparing the IDE runner installs compilers in a sandbox (a minute or two).
+export const maxDuration = 300;
 
 // The admin panel, one tool at a time: ?section= picks it (overview by default).
 const GROUPS: MenuGroup[] = [
@@ -38,6 +41,7 @@ const GROUPS: MenuGroup[] = [
     items: [
       { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
       { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
+      { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
       { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-paper" },
     ],
   },
@@ -80,6 +84,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Discord />
           ) : section === "store" ? (
             <Store />
+          ) : section === "ide" ? (
+            <Ide />
           ) : section === "data" ? (
             <Data />
           ) : section === "log" ? (

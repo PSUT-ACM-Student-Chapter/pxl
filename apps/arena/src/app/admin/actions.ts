@@ -8,6 +8,7 @@ import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
+import { prepareRunner } from "@/lib/ide-runner";
 import { refund, saveItemSettings } from "@/lib/store";
 import { storeItem } from "@/lib/store-catalog";
 import { clearAutoBadges } from "@/lib/badges";
@@ -543,4 +544,20 @@ export async function refundPurchase(form: FormData) {
   const p = await refund(uuid.parse(form.get("id")));
   if (p) await logAdmin(admin, "store.refund", p.userId, `${p.itemId} · ${p.price} GP`);
   revalidatePath("/", "layout");
+}
+
+// ---------------------------------------------------------------------------
+// PXL IDE
+// ---------------------------------------------------------------------------
+
+/** One-time (or repair): create the IDE runner sandbox and install the compilers. Takes a minute or two. */
+export async function prepareIdeRunner(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  try {
+    const info = await prepareRunner();
+    await logAdmin(admin, "ide.prepare", null, info.versions.replace(/\n/g, " · "));
+    return { ok: `The runner is ready: ${info.versions.replace(/\n/g, " · ")}` };
+  } catch (e) {
+    return { error: `Setting up the runner failed: ${(e as Error).message}` };
+  }
 }

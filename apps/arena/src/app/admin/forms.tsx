@@ -11,6 +11,7 @@ import {
   createKind,
   deleteKind,
   deleteMember,
+  prepareIdeRunner,
   publishDiscordGuide,
   publishDiscordWelcome,
   registerDiscordCommands,
@@ -425,5 +426,15 @@ export function DiscordCommandsForm() {
       <Result state={guideState} />
       <Result state={welcomeState} />
     </div>
+  );
+}
+
+export function PrepareRunnerForm({ ready }: { ready: boolean }) {
+  const [state, action] = useActionState<AdminState, FormData>(prepareIdeRunner, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <SubmitButton pendingText="INSTALLING COMPILERS (1–2 MIN)…">{ready ? "↻ REINSTALL / REPAIR THE RUNNER" : "▶ PREPARE THE IDE RUNNER"}</SubmitButton>
+      <Result state={state} />
+    </form>
   );
 }

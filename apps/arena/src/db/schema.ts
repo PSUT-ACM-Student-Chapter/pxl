@@ -256,6 +256,46 @@ export const purchases = pgTable(
   (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
 );
 
+/** PXL IDE files: a member's code, its stdin and test cases, optionally tied to a Codeforces problem. */
+export const codeFiles = pgTable(
+  "code_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    language: text("language").$type<"cpp" | "java" | "python">().notNull().default("cpp"),
+    code: text("code").notNull().default(""),
+    stdin: text("stdin").notNull().default(""),
+    // Sample tests the member pasted: [{ input, expected }].
+    tests: jsonb("tests").$type<{ input: string; expected: string }[]>().notNull().default([]),
+    problemKey: text("problem_key"),
+    // Set when the member shares a read-only link (/ide/s/<token>).
+    shareToken: text("share_token").unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("code_files_user_idx").on(t.userId, t.updatedAt)],
+);
+
+/** One row per PXL IDE run, for the per-member run limits and the admin stats. */
+export const codeRuns = pgTable(
+  "code_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    tests: integer("tests").notNull().default(1),
+    ok: boolean("ok").notNull(),
+    ms: integer("ms").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at)],
+);
+
 /** What admins did, newest first in /admin (who, what, to whom). */
 export const adminLog = pgTable(
   "admin_log",
