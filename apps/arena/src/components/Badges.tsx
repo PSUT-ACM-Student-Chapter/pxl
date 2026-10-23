@@ -34,7 +34,7 @@ function PinButton({ badge, pinned, action }: { badge: string; pinned: boolean; 
       <button
         className={`px-1 font-term text-lg leading-none ${pinned ? "text-amber [text-shadow:1px_1px_0_var(--color-ink)]" : "text-ink/30 hover:text-ink"}`}
         aria-label={pinned ? "Unpin from showcase" : "Pin to showcase"}
-        title={pinned ? "Unpin from showcase" : "Pin to showcase (max 3)"}
+        title={pinned ? "Unpin from showcase" : "Pin to showcase (max 3, or 4 with the store's extra slot)"}
       >
         {pinned ? "★" : "☆"}
       </button>

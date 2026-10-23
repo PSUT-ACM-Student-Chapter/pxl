@@ -8,6 +8,8 @@ import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
+import { refund, saveItemSettings } from "@/lib/store";
+import { storeItem } from "@/lib/store-catalog";
 import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
@@ -517,4 +519,28 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
   } catch (e) {
     return { error: `Discord said: ${(e as Error).message}` };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
+/** Change an item's price, or hide it from the store (members who own it keep it). */
+export async function saveStoreItem(form: FormData) {
+  const admin = await requireAdmin();
+  const itemId = z.string().min(1).max(60).parse(form.get("item"));
+  if (!storeItem(itemId)) return;
+  const price = z.coerce.number().int().min(0).max(100000).parse(form.get("price"));
+  const hidden = form.get("hidden") === "on";
+  await saveItemSettings(itemId, { price, hidden });
+  await logAdmin(admin, "store.item", itemId, `${price} GP${hidden ? " · hidden" : ""}`);
+  revalidatePath("/", "layout");
+}
+
+/** Undo a purchase: the GP goes back to the member's wallet and the item comes off. */
+export async function refundPurchase(form: FormData) {
+  const admin = await requireAdmin();
+  const p = await refund(uuid.parse(form.get("id")));
+  if (p) await logAdmin(admin, "store.refund", p.userId, `${p.itemId} · ${p.price} GP`);
+  revalidatePath("/", "layout");
 }

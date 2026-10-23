@@ -9,6 +9,8 @@ import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
 import { GRAPH_KINDS } from "./graph-kinds";
+import { ownedItems, storeCatalog, wallet } from "./store";
+import { equippedItem, SLOT_LABELS } from "./store-catalog";
 import { contestsState } from "./live";
 import { weekStart } from "./scoring";
 import { wrapup } from "./wrapup";
@@ -84,6 +86,7 @@ export const COMMANDS = [
       { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
     ],
   },
+  { name: "store", description: "Your GIT GUD point wallet and the store's cosmetics and perks" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
 ];
@@ -151,7 +154,7 @@ const num = (i: Interaction, name: string) => {
 };
 
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "store"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 const UNITS: Record<string, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "", duel: "", rating: "", zzz: "days", pace: "this week" };
 
@@ -193,6 +196,35 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
+
+  if (name === "store") {
+    const m = await memberByDiscord(self.id);
+    if (!m) return { content: linkHint };
+    const [w, owned, catalog] = await Promise.all([wallet(m.id), ownedItems(m.id), storeCatalog()]);
+    const forSale = catalog.filter((it) => !it.hidden || owned.has(it.id));
+    const fields = (["frame", "skin", "effect", "title", "perk"] as const)
+      .map((kind) => ({
+        name: SLOT_LABELS[kind].toLowerCase().replace(/^./, (c) => c.toUpperCase()),
+        value: forSale
+          .filter((it) => it.kind === kind)
+          .map((it) => `${owned.has(it.id) ? "✅" : "▫️"} ${md(it.name)} · ${it.price} GP`)
+          .join("\n"),
+        inline: true,
+      }))
+      .filter((f) => f.value);
+    return {
+      embeds: [
+        {
+          title: `🛒 GIT GUD store · ${w.balance} GP to spend`,
+          url: `${SITE}/gitgud?tab=store`,
+          color: COLOR.amber,
+          description: `Earned ${w.earned} GP, spent ${w.spent}. Spending never lowers your scoreboard points. Buy and put things on in the store on the Arena.`,
+          fields,
+        },
+      ],
+      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open the store", url: `${SITE}/gitgud?tab=store`, emoji: { name: "🛒" } }] }],
+    };
+  }
 
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
@@ -242,7 +274,17 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       { name: "Duels", value: `${m.duelRating} · ${m.duelWins}W ${m.duelLosses}L ${m.duelDraws}D`, inline: true },
     ];
     if (name === "profile") fields.push({ name: "All-time GP", value: `${p.gp.all} GP · ${p.gp.done} gitguds`, inline: true });
-    return { embeds: [{ title: `${m.cfHandle}${m.batch ? ` · batch ${m.batch}` : ""}`, url: `${SITE}/u/${encodeURIComponent(m.cfHandle!)}`, color: COLOR.acm, fields }] };
+    const title = equippedItem(m.equipped, "title");
+    return {
+      embeds: [
+        {
+          title: `${m.cfHandle}${title ? ` « ${title.title} »` : ""}${m.batch ? ` · batch ${m.batch}` : ""}`,
+          url: `${SITE}/u/${encodeURIComponent(m.cfHandle!)}`,
+          color: COLOR.acm,
+          fields,
+        },
+      ],
+    };
   }
 
   if (name === "board") {
@@ -348,6 +390,9 @@ Type these in <#${arena}>. Your **/gimme** picks, **/link** and **/pings** are p
 **\`/rank\`** \`@member\` Weekly and monthly rank, GP, streak, rating and duel record.
 **\`/board\`** \`name\` The top 10 of any scoreboard: GIT GUD points, rating, duels, streaks, most improved…
 **\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
+
+## 🛒 Rewards
+**\`/store\`** Your GIT GUD point wallet, and the store's frames, avatar skins, name glows, titles and perks. Spending never lowers your scoreboard points.
 
 ## 📅 Around the club
 **\`/contests\`** Upcoming Codeforces rounds, AtCoder contests and Mini Divs, in your own time zone.

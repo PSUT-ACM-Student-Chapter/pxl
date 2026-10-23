@@ -2,7 +2,7 @@
 // place so labels, hints and icons stay consistent. `icon` is a glyph on a
 // small colored square, like the scoreboard cards.
 
-export type BadgeKey = "quest" | "daily" | "training";
+export type BadgeKey = "quest" | "daily" | "training" | "wallet";
 
 export type SubItem = { id: string; label: string; hint: string; icon: string; color: string; badge?: BadgeKey };
 
@@ -14,6 +14,9 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
   { id: "upsolve", label: "UPSOLVE", hint: "leftovers from your contests", icon: "↻", color: "bg-beige" },
   { id: "retry", label: "RETRY", hint: "tried, never accepted", icon: "✕", color: "bg-paper" },
 ];
+
+/** GIT GUD's store tab (spend GIT GUD points on cosmetics and perks), in its own REWARDS group. */
+export const STORE_SECTION: SubItem = { id: "store", label: "STORE", hint: "looks and perks for your GP", icon: "$", color: "bg-amber", badge: "wallet" };
 
 export const SCOREBOARDS: SubItem[] = [
   { id: "gg-week", label: "WEEKLY GG", hint: "GIT GUD points this week", icon: "★", color: "bg-amber" },

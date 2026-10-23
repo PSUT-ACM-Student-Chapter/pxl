@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, quests, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
+import type { Equipped } from "./store-catalog";
 import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
 
@@ -26,6 +27,7 @@ export type Row = {
   avatar: string | null;
   batch: number | null;
   kind: string;
+  equipped?: Equipped;
   value: number;
   detail?: string;
   /** Days since the member's last solve, when it's 7+ (they'd be on the ZZZ board). */
@@ -48,6 +50,8 @@ const base = {
   avatar: users.cfAvatar,
   batch: users.batch,
   kind: users.kind,
+  // Store cosmetics, shown next to the name on boards and the podium.
+  equipped: users.equipped,
 };
 
 /** Season start: set by an admin, otherwise the start of the current PSUT semester. */

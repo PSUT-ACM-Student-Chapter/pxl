@@ -8,7 +8,8 @@ import { Window } from "@/components/Window";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
-import { GIT_GUD_SECTIONS } from "@/components/sections";
+import { GIT_GUD_SECTIONS, STORE_SECTION } from "@/components/sections";
+import { wallet } from "@/lib/store";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
@@ -19,16 +20,18 @@ import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
 import { comboMultiplier, DAILY_TIERS, isDoubleWeek, rankColor, TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
 import { activeTraining, trainingHighscores } from "@/lib/training";
 import { Gimme, Retry, Upsolve } from "./practice-tabs";
+import { StoreTab } from "./StoreTab";
 
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
 // The tabs (labels, hints, icons) live in components/sections.ts.
-const TABS = GIT_GUD_SECTIONS;
-type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry";
+const TABS = [...GIT_GUD_SECTIONS, STORE_SECTION];
+type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry" | "store";
 
 const MENU: MenuGroup[] = [
-  { title: "PLAY", items: TABS.slice(0, 3) },
-  { title: "PRACTICE", items: TABS.slice(3) },
+  { title: "PLAY", items: GIT_GUD_SECTIONS.slice(0, 3) },
+  { title: "PRACTICE", items: GIT_GUD_SECTIONS.slice(3) },
+  { title: "REWARDS", items: [STORE_SECTION] },
 ];
 
 const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
@@ -39,13 +42,14 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
   const tab = (TABS.find((t) => t.id === sp.tab)?.id ?? "quest") as Tab;
   const myRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
   // What the side menu and status panel show on every tab.
-  const [quest, gp, training, dailySolved] = me.cfHandle
-    ? await Promise.all([activeQuest(me.id), weekGp(me.id), activeTraining(me.id), dailySolvedToday(me.id)])
-    : [null, { gp: 0, n: 0 }, null, 0];
+  const [quest, gp, training, dailySolved, purse] = me.cfHandle
+    ? await Promise.all([activeQuest(me.id), weekGp(me.id), activeTraining(me.id), dailySolvedToday(me.id), wallet(me.id)])
+    : [null, { gp: 0, n: 0 }, null, 0, null];
   const badges = {
     quest: quest ? "ACTIVE" : undefined,
     daily: `${dailySolved}/${DAILY_TIERS.length}`,
     training: training ? "RUN ON" : undefined,
+    wallet: purse ? `${purse.balance} GP` : undefined,
   };
   const current = TABS.find((t) => t.id === tab)!;
 
@@ -98,6 +102,8 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
               <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
             ) : tab === "upsolve" ? (
               <Upsolve userId={me.id} />
+            ) : tab === "store" ? (
+              <StoreTab me={{ id: me.id, cfHandle: me.cfHandle!, cfRating: me.cfRating, equipped: me.equipped }} />
             ) : (
               <Retry userId={me.id} handle={me.cfHandle!} />
             )}
