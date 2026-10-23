@@ -7,7 +7,7 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
-import { registerCommands } from "@/lib/discord-bot";
+import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
@@ -495,19 +495,26 @@ export async function registerDiscordCommands(): Promise<AdminState> {
   }
 }
 
-/** Post a message with an "Arena pings" button in #arena, so members can opt in with one click. */
-export async function postPingsButton(): Promise<AdminState> {
+/** Post (or update) the commands guide in #arena-commands and pin it. */
+export async function publishDiscordGuide(): Promise<AdminState> {
   const admin = await requireAdmin();
-  const ok = await postToDiscord("arena", {
-    embeds: [
-      {
-        title: "🔔 Want Arena pings?",
-        description: "Get pinged for the **Daily Gud** every morning (so you don't slack), the **weekly winners** and **Arena announcements**.\nPress the button to turn them on, and again to turn them off. You can also type **/pings**.",
-        color: 0x0085ca,
-      },
-    ],
-    components: [{ type: 1, components: [{ type: 2, style: 1, label: "Arena pings on / off", emoji: { name: "🔔" }, custom_id: "pings" }] }],
-  });
-  if (ok) await logAdmin(admin, "discord.pings-button");
-  return ok ? { ok: "Posted in #arena. Pin it so new members find it." } : { error: "Couldn't post. Is the bot set up (steps 1–4)?" };
+  try {
+    const { pinned } = await publishGuide();
+    await logAdmin(admin, "discord.guide");
+    return { ok: `The commands guide is in #arena-commands${pinned ? " and pinned" : ". Pin it by hand (hover → ⋯ → Pin): the bot isn't allowed to pin"}.` };
+  } catch (e) {
+    return { error: `Discord said: ${(e as Error).message}` };
+  }
+}
+
+/** Post (or update) the welcome announcement with the 🔔 pings button in #arena-announcements and pin it. */
+export async function publishDiscordWelcome(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  try {
+    const { pinned } = await publishWelcome();
+    await logAdmin(admin, "discord.welcome");
+    return { ok: `The welcome is in #arena-announcements${pinned ? " and pinned" : ". Pin it by hand (hover → ⋯ → Pin): the bot isn't allowed to pin"}.` };
+  } catch (e) {
+    return { error: `Discord said: ${(e as Error).message}` };
+  }
 }

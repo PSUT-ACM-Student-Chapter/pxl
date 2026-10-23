@@ -80,7 +80,7 @@ export async function Discord() {
 
       <Step n={4} title="CREATE THE CHANNELS" done={Boolean(config.arenaChannelId && config.announceChannelId)}>
         <p className="text-sm">
-          Creates the <strong>@Arena</strong> role (for people who want Arena pings) and a <strong>PXL ARENA</strong> category with two channels, or repairs them if
+          Creates the <strong>@Arena</strong> role (for people who want Arena pings) and a <strong>PXL ARENA</strong> category with three channels, or repairs them if
           they exist, with these permissions:
         </p>
         <div className="overflow-x-auto">
@@ -97,6 +97,11 @@ export async function Discord() {
                 <td className="p-2 font-semibold">#arena-announcements</td>
                 <td className="p-2">read and react only (no posting, no threads, no @everyone)</td>
                 <td className="p-2">posts official announcements (also published to following servers if it&apos;s an announcement channel)</td>
+              </tr>
+              <tr>
+                <td className="p-2 font-semibold">#arena-commands</td>
+                <td className="p-2">read and react only: just the pinned guide to every command</td>
+                <td className="p-2">keeps the guide up to date (step 7)</td>
               </tr>
               <tr>
                 <td className="p-2 font-semibold">#arena</td>
@@ -141,12 +146,16 @@ export async function Discord() {
             <code className="break-all bg-white px-1">https://arena.psutacm.com/api/discord/interactions</code> and <strong>Save</strong>. Discord tests it on the spot;
             it should save without errors.
           </li>
-          <li>Register the commands on the server (press again after any bot update):</li>
+          <li>
+            Register the commands on the server (press again after any bot update). Then publish the pinned guide in <strong>#arena-commands</strong> (created if
+            missing) and the welcome with the <strong>🔔 pings button</strong> in <strong>#arena-announcements</strong>. Pressing them again updates the same
+            messages instead of posting new ones.
+          </li>
         </ol>
         {config.guildId ? <DiscordCommandsForm /> : <p className="font-term text-xl text-ink/70">&gt; pick the server first.</p>}
         <p className="text-xs text-ink/75">
           Commands: {COMMANDS.map((c) => `/${c.name}`).join(", ")}. Members connect their Arena account with /link (needed for /rank about themselves) and turn
-          @Arena pings on or off with /pings or the button.
+          @Arena pings on or off with /pings or the welcome&apos;s button.
         </p>
       </Step>
     </div>

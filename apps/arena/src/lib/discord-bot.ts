@@ -6,7 +6,8 @@ import { atcoderUpcoming } from "./atcoder";
 import { board, type BoardId, profile } from "./boards";
 import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
-import { api, COLOR, type Embed, getDiscordConfig, md, SITE } from "./discord";
+import { api, COLOR, type Embed, getDiscordConfig, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE } from "./discord";
+import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
 import { contestsState } from "./live";
 import { weekStart } from "./scoring";
 import { wrapup } from "./wrapup";
@@ -37,7 +38,11 @@ export async function verifyInteraction(body: string, signature: string | null, 
 // ---------------------------------------------------------------------------
 
 const STRING = 3;
+const INTEGER = 4;
+const BOOLEAN = 5;
 const USER = 6;
+const ratingOption = (name: string, description: string, required = false) => ({ type: INTEGER, name, description, required, min_value: 800, max_value: 3500 });
+const topicOption = { type: STRING, name: "topic", description: "A topic (optional)", required: false, choices: GIMME_TOPICS.map((t) => ({ name: t, value: t })) };
 
 export const COMMANDS = [
   { name: "rank", description: "Your (or someone's) place on the GIT GUD boards, rating and streak", options: [{ type: USER, name: "member", description: "Someone else (leave empty for you)", required: false }] },
@@ -57,7 +62,19 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
-  { name: "link", description: "Connect your Discord to your PXL Arena account (needed for /rank and /pings)" },
+  { name: "quest", description: "Your GIT GUD quest: roll one, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new quest at this rating (e.g. 1400)"), topicOption] },
+  { name: "gimme", description: "A problem you've never solved, to practice or make your quest", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption] },
+  {
+    name: "duel",
+    description: "Challenge someone to a 1v1 on a random problem neither of you has tried",
+    options: [
+      { type: USER, name: "opponent", description: "Who to challenge", required: true },
+      ratingOption("rating", "Problem rating (e.g. 1400)", true),
+      { type: INTEGER, name: "minutes", description: "How long", required: true, choices: [30, 45, 60, 90].map((m) => ({ name: `${m} min`, value: m })) },
+      { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
+    ],
+  },
+  { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
 ];
 
@@ -100,9 +117,9 @@ async function memberByDiscord(discordId: string) {
 // Replies
 // ---------------------------------------------------------------------------
 
-export type Reply = { content?: string; embeds?: Embed[]; components?: unknown[]; flags?: number };
+export type Reply = { content?: string; embeds?: Embed[]; components?: unknown[]; flags?: number; allowed_mentions?: unknown };
 const EPHEMERAL = 64;
-type Option = { name: string; value: string };
+type Option = { name: string; value: string | number | boolean };
 export type Interaction = {
   type: number;
   id: string;
@@ -114,7 +131,17 @@ export type Interaction = {
   user?: { id: string; username: string; global_name?: string | null };
 };
 
-const opt = (i: Interaction, name: string) => i.data?.options?.find((o) => o.name === name)?.value;
+const opt = (i: Interaction, name: string) => {
+  const v = i.data?.options?.find((o) => o.name === name)?.value;
+  return v === undefined ? undefined : String(v);
+};
+const num = (i: Interaction, name: string) => {
+  const v = opt(i, name);
+  return v === undefined ? undefined : Number(v);
+};
+
+/** Commands whose replies only the person who ran them sees. */
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "quest", "gimme"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 const UNITS: Record<string, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "", duel: "", rating: "", zzz: "days", pace: "this week" };
 
@@ -133,7 +160,7 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
     };
   }
 
-  if (name === "pings") {
+  if (name === "pings" && (i.type === 2 || i.data?.custom_id === "pings")) {
     const config = await getDiscordConfig();
     if (!config.arenaRoleId || !i.guild_id || !i.member) return { flags: EPHEMERAL, content: "Arena pings aren't set up on this server yet." };
     const has = i.member.roles.includes(config.arenaRoleId);
@@ -152,6 +179,10 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
 export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
+
+  if (name === "quest") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
+  if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
+  if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
 
   if (name === "rank" || name === "profile") {
     const handleOpt = opt(i, "handle");
@@ -256,4 +287,92 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   }
 
   return { content: "Unknown command." };
+}
+
+// ---------------------------------------------------------------------------
+// The pinned guide (#arena-commands) and welcome (#arena-announcements)
+// ---------------------------------------------------------------------------
+
+/** The commands guide, as Discord markdown (each message under Discord's 2000-character limit). */
+function guideMessages(arena: string) {
+  return [
+    `# 🎮 PXL Arena commands
+Type these in <#${arena}>. Anything about **you** (quests, links, pings) is private: only you see the reply.
+
+## 🔗 Start here
+**\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
+**\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every morning, the weekly winners and Arena announcements.
+
+## 🧠 Practice
+**\`/quest\`** \`rating\` \`topic\` Your GIT GUD quest. Roll one, then **✔ I solved it** to cash in GP, **🔁 Reroll** or **✖ Abandon**.
+**\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your quest.
+**\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
+
+## ⚔️ Compete
+**\`/duel\`** \`@opponent\` \`rating\` \`minutes\` Challenge someone to a 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.
+**\`/rank\`** \`@member\` Weekly and monthly rank, GP, streak, rating and duel record.
+**\`/board\`** \`name\` The top 10 of any scoreboard: GIT GUD points, rating, duels, streaks, most improved…
+**\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
+
+## 📅 Around the club
+**\`/contests\`** Upcoming Codeforces rounds, AtCoder contests and Mini Divs, in your own time zone.
+**\`/wrapup\`** Last week's story: top gitgudders, most solves, hardest solve.`,
+    `## 📡 What PXL posts by itself
+In <#${arena}>: the **Daily Gud** at 08:00 (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. Talk about any of them in the post's thread.
+
+-# Everything here is also on the website: ${SITE} · Your progress is the same in both places.`,
+  ];
+}
+
+/** Post (or update in place) the commands guide in #arena-commands and pin it. */
+export async function publishGuide() {
+  let config = await getDiscordConfig();
+  if (!config.guildId) throw new Error("Pick the server first.");
+  if (!config.guideChannelId) config = await setupChannels(config.guildId);
+  const channel = config.guideChannelId!;
+  const ids: string[] = [];
+  const messages = guideMessages(config.arenaChannelId!);
+  for (const [n, content] of messages.entries()) ids.push(await postOrEdit(channel, config.guideMessageIds[n] ?? null, { content }));
+  await saveDiscordConfig({ guideMessageIds: ids });
+  const pinned = await pinMessage(channel, ids[0]);
+  return { pinned, channel };
+}
+
+/** Post (or update) the welcome announcement with the pings button in #arena-announcements, and pin it. */
+export async function publishWelcome() {
+  const config = await getDiscordConfig();
+  if (!config.announceChannelId || !config.arenaChannelId) throw new Error("Create the channels first (step 4).");
+  const guide = config.guideChannelId ? `<#${config.guideChannelId}>` : "/help";
+  const id = await postOrEdit(config.announceChannelId, config.welcomeMessageId, {
+    embeds: [
+      {
+        title: "👾 PXL Arena is on Discord",
+        color: COLOR.acm,
+        description: [
+          "**PXL** is the PSUT ACM Arena's bot. It brings the Arena here:",
+          "",
+          `☀ A new **Daily Gud** every morning at 08:00 in <#${config.arenaChannelId}>`,
+          "🩸 First bloods, 🏆 weekly winners, ⚔ duels and ◷ Mini Divs as they happen",
+          "⚑ Your **GIT GUD quests**, problem picks and duels with slash commands",
+          "",
+          "**Get started**",
+          `1. Type **/link** in <#${config.arenaChannelId}> to connect your Arena account.`,
+          "2. Press **🔔 Arena pings** below so the Daily Gud reminds you every morning not to slack.",
+          `3. Every command is explained in ${guide}.`,
+        ].join("\n"),
+        footer: { text: "Press the button again anytime to turn pings off." },
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 1, label: "Arena pings on / off", emoji: { name: "🔔" }, custom_id: "pings" },
+          { type: 2, style: 5, label: "Open PXL Arena", url: SITE },
+        ],
+      },
+    ],
+  });
+  await saveDiscordConfig({ welcomeMessageId: id });
+  return { pinned: await pinMessage(config.announceChannelId, id) };
 }

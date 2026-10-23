@@ -384,6 +384,7 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
 | Channel | What appears | Who can post |
 | --- | --- | --- |
 | `#arena-announcements` | Admin announcements (`/admin` → ANNOUNCEMENT → "Also post in #arena-announcements", optionally pinging @Arena) | Only the bot and server admins; members read and react |
+| `#arena-commands` | The pinned guide to every command (`/admin` → DISCORD → Publish the commands guide; pressing it again edits it in place) | Only the bot |
 | `#arena` | Daily Gud drop at 08:00, first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs | Only the bot; members react and discuss in each post's thread |
 
 - **Setup** is a step-by-step page at `/admin` → DISCORD: token check, invite link (with exactly the permissions it needs), server, a button that creates the
@@ -395,8 +396,10 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   Members join it through Discord's *Channels & Roles* (Community servers) or an admin gives it.
 - **Safety:** nothing can ever ping @everyone, users or other roles (`allowed_mentions` only ever contains @Arena), names are markdown-escaped, and Discord
   failing never breaks the Arena.
-- **Slash commands** (code: `src/lib/discord-bot.ts`, endpoint `src/app/api/discord/interactions/route.ts`): `/rank`, `/board`, `/daily`, `/profile`,
-  `/contests`, `/wrapup`, `/link`, `/pings`. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
+- **Slash commands** (code: `src/lib/discord-bot.ts` and, for the interactive ones, `src/lib/discord-play.ts`; endpoint
+  `src/app/api/discord/interactions/route.ts`): `/quest` (roll / ✔ solved / reroll / abandon buttons), `/gimme` (make it my quest / another), `/duel`
+  (accept / decline / cancel, pings the opponent), `/rank`, `/board`, `/daily`, `/profile`, `/contests`, `/wrapup`, `/link`, `/pings`. Replies about yourself
+  are private; buttons check who presses them. They use the same functions as the website, so a quest or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
   Endpoint URL*); unsigned or forged requests are refused. Commands that read data answer "thinking…" first and edit in the reply. After changing
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.
 - **Linking:** `/link` sends a private one-time link (15 minutes, HMAC-signed with `APP_SECRET`); opening it while signed in stores the Discord user ID in

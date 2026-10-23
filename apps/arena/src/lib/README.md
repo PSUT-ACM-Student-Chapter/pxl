@@ -9,7 +9,8 @@ database or network access and are safe to import from client components and uni
 | --- | --- |
 | `cf.ts` | Thin Codeforces API client. Queues calls 2.1 s apart (Codeforces' limit), retries once on 503, signs requests with a member's own API key when they connected one. Also `problemKey` / `problemUrl` / `HANDLE_RE` |
 | `discord.ts` | The PXL Discord bot: REST calls with `DISCORD_BOT_TOKEN`, creating the `#arena` / `#arena-announcements` channels with permissions, posting, and `discordTick()` (Daily Gud drops, first bloods, winners, duels, Mini Divs; each posted once) |
-| `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, and the replies |
+| `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, the replies, and the pinned guide and welcome |
+| `discord-play.ts` | PXL's interactive commands `/quest`, `/gimme`, `/duel` and their buttons (same quest and duel functions as the website) |
 | `sync.ts` | Getting Codeforces data into the DB: light sync (one `user.info` for everyone, then new submissions only for recently-online members), daily problemset refresh, one-member refresh/import, plus the `kv` helpers and `tryLock` / `unlock` used everywhere |
 | `atcoder.ts` / `atcoder-parse.ts` | Upcoming AtCoder contests, scraped from atcoder.jp at most every 3 h (no API exists). The parser is pure and tested against `__fixtures__/atcoder-contests.html` |
 | `live.ts` | `/live`: cached contest list, polling members during an official round (a few per tick, only while someone watches), post-round sweep, the PSUT feed and unofficial standings |

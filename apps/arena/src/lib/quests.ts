@@ -120,8 +120,10 @@ export async function abandonQuest(userId: string): Promise<Result> {
   if (!q) return { ok: false, error: "No active quest." };
   const wait = ABANDON_COOLDOWN_SEC - (Date.now() - q.rolledAt.getTime()) / 1000;
   if (wait > 0) {
-    const h = Math.floor(wait / 3600);
-    const m = Math.ceil((wait % 3600) / 60);
+    // Round up to whole minutes first, so it never says "1h 60m".
+    const mins = Math.ceil(wait / 60);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
     return { ok: false, error: `Think more. You can abandon in ${h ? `${h}h ` : ""}${m}m (or reroll now).` };
   }
   await endQuest(q, "abandoned");
