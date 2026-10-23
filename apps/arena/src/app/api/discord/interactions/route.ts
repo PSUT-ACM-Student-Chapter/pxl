@@ -37,6 +37,21 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   }
 }
 
+/**
+ * Edit the "thinking…" message into the reply. If Discord refuses it (e.g. a
+ * bad button), try again with the text only, so nobody is left on "thinking".
+ */
+async function editOriginal(i: Interaction, reply: Reply) {
+  try {
+    await api(hook(i), { method: "PATCH", body: withArenaButton({ ...noPings, ...reply, flags: undefined }) });
+  } catch (e) {
+    console.error("[discord] edit failed, retrying without buttons", i.data?.name ?? i.data?.custom_id, (e as Error).message);
+    await api(hook(i), { method: "PATCH", body: withArenaButton({ ...noPings, ...reply, components: [], flags: undefined }) }).catch((e2) =>
+      console.error("[discord] edit failed again", (e2 as Error).message),
+    );
+  }
+}
+
 const log = (what: string, i: Interaction) => console.log(`[discord] ${what} ${i.data?.name ?? i.data?.custom_id ?? `type ${i.type}`}`);
 
 export async function POST(request: Request) {
@@ -75,7 +90,7 @@ export async function POST(request: Request) {
     log("button deferred", interaction);
     after(async () => {
       const result = await work;
-      if (result.edit) await api(hook(interaction), { method: "PATCH", body: withArenaButton({ ...noPings, ...result.edit }) }).catch((e) => console.error("[discord] button edit failed", (e as Error).message));
+      if (result.edit) await editOriginal(interaction, result.edit);
       if (result.whisper) await api(hook(interaction, ""), { method: "POST", body: withArenaButton({ content: result.whisper, flags: PRIVATE, ...noPings }) }).catch((e) => console.error("[discord] whisper failed", (e as Error).message));
       log("button finished", interaction);
     });
@@ -107,7 +122,7 @@ export async function POST(request: Request) {
       await api(hook(interaction, ""), { method: "POST", body: withArenaButton({ ...reply, ...noPings }) }).catch((e) => console.error("[discord] follow-up failed", (e as Error).message));
     } else {
       // Whether it's private was decided when deferring; an edit can't change it.
-      await api(hook(interaction), { method: "PATCH", body: withArenaButton({ ...noPings, ...reply, flags: undefined }) }).catch((e) => console.error("[discord] edit failed", (e as Error).message));
+      await editOriginal(interaction, reply);
     }
     log("command finished", interaction);
   });
