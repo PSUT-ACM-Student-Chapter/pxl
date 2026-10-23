@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
+import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
 import { parseSamples } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
 import { Editor } from "./Editor";
@@ -78,6 +78,16 @@ export function Workspace({ file }: { file: File }) {
     [running, stdin, tests, language, code],
   );
 
+  // Save the code as a .cpp / .java / .py file on the member's computer.
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/plain;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = downloadName(title, language, code);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const toggleShare = async () => setShare(await shareAction(file.id, !share));
   const shareUrl = share ? `${process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com"}/ide/s/${share}` : null;
 
@@ -117,6 +127,9 @@ export function Workspace({ file }: { file: File }) {
               PROBLEM {file.problemKey.replace("-", "")} ↗
             </a>
           )}
+          <button type="button" onClick={download} className="chip" title={`Save as ${downloadName(title, language, code)}`}>
+            ⇩ DOWNLOAD .{language === "cpp" ? "CPP" : language === "java" ? "JAVA" : "PY"}
+          </button>
           <button type="button" onClick={toggleShare} className="chip">
             {share ? "STOP SHARING" : "🔗 SHARE (READ-ONLY)"}
           </button>
