@@ -1,5 +1,5 @@
 import { Window } from "@/components/Window";
-import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, getDiscordConfig, inviteUrl } from "@/lib/discord";
+import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl } from "@/lib/discord";
 import { DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
 
 function Step({ n, title, done, children }: { n: number; title: string; done: boolean; children: React.ReactNode }) {
@@ -78,7 +78,10 @@ export async function Discord() {
       </Step>
 
       <Step n={4} title="CREATE THE CHANNELS" done={Boolean(config.arenaChannelId && config.announceChannelId)}>
-        <p className="text-sm">Creates a <strong>PXL ARENA</strong> category with two channels (or repairs them if they exist), with these permissions:</p>
+        <p className="text-sm">
+          Creates the <strong>@Arena</strong> role (for people who want Arena pings) and a <strong>PXL ARENA</strong> category with two channels, or repairs them if
+          they exist, with these permissions:
+        </p>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[520px] text-left text-sm">
             <thead className="bg-beige font-pixel text-[8px]">
@@ -102,7 +105,11 @@ export async function Discord() {
             </tbody>
           </table>
         </div>
-        <p className="text-xs text-ink/75">Server admins and moderators keep their usual powers in both channels.</p>
+        <p className="text-xs text-ink/75">
+          Server admins and moderators keep their usual powers in both channels. Only the bot can mention @Arena (the role isn&apos;t mentionable, so it can&apos;t be
+          spammed). Members join it through Discord&apos;s <strong>Channels &amp; Roles</strong> (Community servers), or an admin gives it; self-service buttons come with
+          the bot&apos;s commands.
+        </p>
         {config.guildId ? <DiscordSetupForm ready={Boolean(config.arenaChannelId)} /> : <p className="font-term text-xl text-ink/70">&gt; pick the server first.</p>}
         {config.arenaChannelId && (
           <p className="flex flex-wrap gap-2">
@@ -116,8 +123,8 @@ export async function Discord() {
         )}
       </Step>
 
-      <Step n={5} title="WHAT TO POST IN #ARENA" done={Boolean(config.arenaChannelId)}>
-        <DiscordEventsForm events={config.events} labels={DISCORD_EVENTS} />
+      <Step n={5} title="WHAT TO POST, WHO TO PING" done={Boolean(config.arenaChannelId)}>
+        <DiscordEventsForm events={config.events} labels={DISCORD_EVENTS} pings={config.pings} pingLabels={DISCORD_PINGS} />
         <p className="text-xs text-ink/75">
           Posts go out with the sync every 30 minutes (first bloods right away when someone presses ✔). Announcements are posted from ANNOUNCEMENT with &quot;Also post in
           #arena-announcements&quot;.

@@ -10,6 +10,8 @@ import { dailyNumber, dailyWindow } from "./scoring";
 //  #arena-announcements  admin announcements (from /admin → ANNOUNCEMENT)
 //  #arena                the feed: Daily Gud drops, first bloods, weekly and
 //                        monthly winners, finished duels, Mini Divs
+//  @Arena (role)         opt-in pings: the daily drop, winners and
+//                        announcements mention it; nothing ever pings @everyone
 //
 // The bot token is the env var DISCORD_BOT_TOKEN (never stored in the
 // database or shown anywhere). Which server and channels to use, and which
@@ -30,12 +32,22 @@ export const DISCORD_EVENTS = {
 } as const;
 export type DiscordEvent = keyof typeof DISCORD_EVENTS;
 
+/** Posts that can mention the @Arena role (the noisy ones never do). */
+export const DISCORD_PINGS = {
+  announcements: "Announcements",
+  daily: "Daily Gud drop (a daily reminder not to slack)",
+  results: "Weekly and monthly winners",
+} as const;
+export type DiscordPing = keyof typeof DISCORD_PINGS;
+
 export type DiscordConfig = {
   guildId: string | null;
   guildName: string | null;
   arenaChannelId: string | null;
   announceChannelId: string | null;
+  arenaRoleId: string | null;
   events: Record<DiscordEvent, boolean>;
+  pings: Record<DiscordPing, boolean>;
 };
 
 const DEFAULT_CONFIG: DiscordConfig = {
@@ -43,7 +55,9 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guildName: null,
   arenaChannelId: null,
   announceChannelId: null,
+  arenaRoleId: null,
   events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true },
+  pings: { announcements: true, daily: true, results: true },
 };
 
 export function discordConfigured() {
@@ -55,7 +69,7 @@ export async function getDiscordConfig(): Promise<DiscordConfig> {
   if (!raw) return DEFAULT_CONFIG;
   try {
     const c = JSON.parse(raw) as Partial<DiscordConfig>;
-    return { ...DEFAULT_CONFIG, ...c, events: { ...DEFAULT_CONFIG.events, ...c.events } };
+    return { ...DEFAULT_CONFIG, ...c, events: { ...DEFAULT_CONFIG.events, ...c.events }, pings: { ...DEFAULT_CONFIG.pings, ...c.pings } };
   } catch {
     return DEFAULT_CONFIG;
   }
@@ -146,20 +160,31 @@ export async function botGuilds() {
 type Channel = { id: string; name: string; type: number; parent_id?: string | null };
 
 /**
- * Create (or repair) the PXL ARENA category with #arena-announcements and
- * #arena, and set their permissions:
+ * Create (or repair) the @Arena role and the PXL ARENA category with
+ * #arena-announcements and #arena, and set their permissions:
  *  - everyone can read and react in both, but only the bot (and server
  *    admins) can post, so the feeds stay clean;
  *  - in #arena people discuss a post in its thread and (later) use the
  *    bot's slash commands;
- *  - nobody can @everyone through these channels.
+ *  - nobody can @everyone through these channels; only the bot can mention
+ *    @Arena (the role isn't mentionable, so members can't spam it anywhere).
  * Running it again reuses the existing channels and re-applies the permissions.
  */
 export async function setupChannels(guildId: string) {
   const [me, existing] = await Promise.all([api<{ id: string }>("/users/@me"), api<Channel[]>(`/guilds/${guildId}/channels`)]);
   const config = await getDiscordConfig();
   const everyone = guildId; // the @everyone role has the server's id
-  const botAllow = bits(P.VIEW_CHANNEL, P.SEND_MESSAGES, P.EMBED_LINKS, P.ATTACH_FILES, P.READ_MESSAGE_HISTORY, P.ADD_REACTIONS, P.MANAGE_MESSAGES, P.MANAGE_THREADS);
+  // MENTION_EVERYONE lets the bot mention the non-mentionable @Arena role.
+  const botAllow = bits(P.VIEW_CHANNEL, P.SEND_MESSAGES, P.EMBED_LINKS, P.ATTACH_FILES, P.READ_MESSAGE_HISTORY, P.ADD_REACTIONS, P.MANAGE_MESSAGES, P.MANAGE_THREADS, P.MENTION_EVERYONE);
+
+  const roles = await api<{ id: string; name: string }[]>(`/guilds/${guildId}/roles`);
+  const role =
+    roles.find((r) => r.id === config.arenaRoleId) ??
+    roles.find((r) => r.name === "Arena") ??
+    (await api<{ id: string }>(`/guilds/${guildId}/roles`, {
+      method: "POST",
+      body: { name: "Arena", color: COLOR.acm, mentionable: false, hoist: false, permissions: "0" },
+    }));
 
   const announceOverwrites = [
     {
@@ -218,7 +243,7 @@ export async function setupChannels(guildId: string) {
     arenaOverwrites,
     false,
   );
-  return saveDiscordConfig({ announceChannelId, arenaChannelId });
+  return saveDiscordConfig({ announceChannelId, arenaChannelId, arenaRoleId: role.id });
 }
 
 // ---------------------------------------------------------------------------
@@ -235,16 +260,23 @@ export function md(text: string) {
 }
 
 /**
- * Post to #arena or #arena-announcements. Mentions are always disabled, so a
- * handle or announcement text can never ping @everyone or a role.
+ * Post to #arena or #arena-announcements. With `ping`, the message mentions
+ * @Arena (if that ping is switched on in /admin). Nothing else can ever be
+ * pinged: no @everyone, no users, no other roles, whatever the text says.
  */
-export async function postToDiscord(where: "arena" | "announce", message: { content?: string; embeds?: Embed[] }) {
+export async function postToDiscord(where: "arena" | "announce", message: { content?: string; embeds?: Embed[] }, ping?: DiscordPing) {
   if (!discordConfigured()) return false;
   const config = await getDiscordConfig();
   const channel = where === "arena" ? config.arenaChannelId : config.announceChannelId;
   if (!channel) return false;
+  const role = ping && config.pings[ping] ? config.arenaRoleId : null;
+  const body = {
+    ...message,
+    content: role ? `<@&${role}>${message.content ? ` ${message.content}` : ""}` : message.content,
+    allowed_mentions: { parse: [], roles: role ? [role] : [] },
+  };
   try {
-    const msg = await api<{ id: string }>(`/channels/${channel}/messages`, { method: "POST", body: { ...message, allowed_mentions: { parse: [] } } });
+    const msg = await api<{ id: string }>(`/channels/${channel}/messages`, { method: "POST", body });
     // In an announcement channel, publish it to servers that follow the channel (ignored otherwise).
     if (where === "announce") await api(`/channels/${channel}/messages/${msg.id}/crosspost`, { method: "POST" }).catch(() => {});
     return true;
@@ -310,21 +342,22 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
   const url = `${SITE}/daily?day=${day}`;
 
   if (drop) {
-    await once(`daily:${day}`, () =>
-      postToDiscord("arena", {
-        embeds: [
-          {
-            title: `☀ DAILY GUD #${dailyNumber(day)} is live`,
-            url,
-            color: COLOR.amber,
-            description: "Same 4 problems for all of PSUT. The fastest solve after 08:00 takes **FIRST BLOOD**.",
-            fields: problems.map((p) => ({ name: `${TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`, value: `[${p.problemKey.replace("-", "")} · ${md(p.problemName)}](${problemUrl(p.problemKey)})`, inline: true })),
-            footer: { text: "Solve on Codeforces, then press ✔ on the Arena (or wait for the sync)." },
-          },
-        ],
-      }),
-    );
+    const embed: Embed = {
+      title: `☀ DAILY GUD #${dailyNumber(day)} is live`,
+      url,
+      color: COLOR.amber,
+      description: "Same 4 problems for all of PSUT. The fastest solve after 08:00 takes **FIRST BLOOD**.",
+      fields: problems.map((p) => ({
+        name: `${TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`,
+        value: `[${p.problemKey.replace("-", "")} · ${md(p.problemName)}](${problemUrl(p.problemKey)})`,
+        inline: true,
+      })),
+      footer: { text: "Solve on Codeforces, then press ✔ on the Arena (or wait for the sync)." },
+    };
+    // Pings @Arena every morning: a daily reminder not to slack.
+    await once(`daily:${day}`, () => postToDiscord("arena", { content: "New Daily Gud just dropped. Don't slack!", embeds: [embed] }, "daily"));
   }
+
 
   if (firstBlood) {
     // The fastest visible solver per tier so far today.
@@ -385,7 +418,7 @@ async function resultEvents() {
             footer: { text: weekly ? "Read the full weekly wrap-up on the Arena." : "A new month of GIT GUD starts now." },
           },
         ],
-      }),
+      }, "results"),
     );
   }
 }

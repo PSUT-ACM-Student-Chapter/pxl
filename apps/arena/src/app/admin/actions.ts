@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, solves, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
-import { botGuilds, discordConfigured, DISCORD_EVENTS, type DiscordEvent, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
+import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
 import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
@@ -307,9 +307,11 @@ export async function setAnnouncement(_prev: AdminState, form: FormData): Promis
   revalidatePath("/", "layout");
   if (form.get("discord") === "1") {
     const color = { info: 0x0085ca, celebrate: 0x3ddc5f, warning: 0xf2b134 }[parsed.data.tone];
-    const posted = await postToDiscord("announce", {
-      embeds: [{ title: "📣 PXL Arena", description: md(parsed.data.text), url: parsed.data.link || undefined, color }],
-    });
+    const posted = await postToDiscord(
+      "announce",
+      { embeds: [{ title: "📣 PXL Arena", description: md(parsed.data.text), url: parsed.data.link || undefined, color }] },
+      form.get("ping") === "1" ? "announcements" : undefined,
+    );
     return posted ? { ok: "Announcement is live on every page and posted in #arena-announcements." } : { error: "Live on the site, but posting to Discord failed (is it set up under DISCORD?)." };
   }
   return { ok: "Announcement is live on every page." };
@@ -457,7 +459,7 @@ export async function setupDiscordChannels(): Promise<AdminState> {
     const c = await setupChannels(config.guildId);
     await logAdmin(admin, "discord.channels", config.guildName, `#arena ${c.arenaChannelId} · #arena-announcements ${c.announceChannelId}`);
     done();
-    return { ok: "#arena and #arena-announcements are ready, with their permissions set." };
+    return { ok: "The @Arena role, #arena and #arena-announcements are ready, with their permissions set." };
   } catch (e) {
     return { error: `Discord said: ${(e as Error).message}. Check that the bot was invited with the permissions from the invite link.` };
   }
@@ -466,7 +468,8 @@ export async function setupDiscordChannels(): Promise<AdminState> {
 export async function saveDiscordEvents(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
   const events = Object.fromEntries((Object.keys(DISCORD_EVENTS) as DiscordEvent[]).map((k) => [k, form.get(k) === "on"])) as Record<DiscordEvent, boolean>;
-  await saveDiscordConfig({ events });
+  const pings = Object.fromEntries((Object.keys(DISCORD_PINGS) as DiscordPing[]).map((k) => [k, form.get(`ping-${k}`) === "on"])) as Record<DiscordPing, boolean>;
+  await saveDiscordConfig({ events, pings });
   await logAdmin(admin, "discord.events", null, Object.entries(events).filter(([, v]) => v).map(([k]) => k).join(", ") || "none");
   done();
   return { ok: "Saved." };

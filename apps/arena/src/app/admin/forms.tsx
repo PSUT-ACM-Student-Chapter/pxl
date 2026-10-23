@@ -228,10 +228,17 @@ export function AnnouncementForm({ current }: { current: { text: string; tone: s
           <input id="ann-until" name="until" type="date" defaultValue={current?.until} className="field" />
         </Field>
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" name="discord" value="1" className="h-5 w-5 accent-[var(--color-acm)]" />
-        Also post in #arena-announcements on Discord
-      </label>
+      <fieldset className="space-y-1.5">
+        <legend className="sr-only">Discord</legend>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="discord" value="1" className="h-5 w-5 accent-[var(--color-acm)]" />
+          Also post in #arena-announcements on Discord
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="ping" value="1" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" />
+          …and ping @Arena
+        </label>
+      </fieldset>
       <div className="flex flex-wrap gap-3">
         <SubmitButton>{current ? "UPDATE" : "▶ PUBLISH"}</SubmitButton>
         {current && (
@@ -334,7 +341,17 @@ export function DiscordSetupForm({ ready }: { ready: boolean }) {
   );
 }
 
-export function DiscordEventsForm({ events, labels }: { events: Record<string, boolean>; labels: Record<string, string> }) {
+export function DiscordEventsForm({
+  events,
+  labels,
+  pings,
+  pingLabels,
+}: {
+  events: Record<string, boolean>;
+  labels: Record<string, string>;
+  pings: Record<string, boolean>;
+  pingLabels: Record<string, string>;
+}) {
   const [state, action] = useActionState<AdminState, FormData>(saveDiscordEvents, undefined);
   return (
     <form action={action} className="space-y-3">
@@ -346,6 +363,16 @@ export function DiscordEventsForm({ events, labels }: { events: Record<string, b
             {label}
           </label>
         ))}
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="label mb-1">Ping @Arena for</legend>
+        {Object.entries(pingLabels).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name={`ping-${key}`} defaultChecked={pings[key]} className="h-5 w-5 accent-[var(--color-acm)]" />
+            {label}
+          </label>
+        ))}
+        <p className="text-xs text-ink/70">First bloods, duels and Mini Divs never ping. Nothing ever pings @everyone.</p>
       </fieldset>
       <SubmitButton>SAVE</SubmitButton>
       <Result state={state} />

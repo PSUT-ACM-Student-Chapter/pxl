@@ -383,14 +383,18 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
 
 | Channel | What appears | Who can post |
 | --- | --- | --- |
-| `#arena-announcements` | Admin announcements (`/admin` → ANNOUNCEMENT → "Also post in #arena-announcements") | Only the bot and server admins; members read and react |
+| `#arena-announcements` | Admin announcements (`/admin` → ANNOUNCEMENT → "Also post in #arena-announcements", optionally pinging @Arena) | Only the bot and server admins; members read and react |
 | `#arena` | Daily Gud drop at 08:00, first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs | Only the bot; members react and discuss in each post's thread |
 
 - **Setup** is a step-by-step page at `/admin` → DISCORD: token check, invite link (with exactly the permissions it needs), server, a button that creates the
   `PXL ARENA` category and both channels with their permissions (run it again to repair them), which events to post, and test messages.
 - **When posts go out:** with the 30-minute sync (`/api/cron/sync` calls `discordTick()`), and right away when someone records a daily solve. Every event is
   posted once (remembered in `kv` under `discord:*`); events from before Discord was connected are never posted.
-- **Safety:** messages never ping anyone (`allowed_mentions` is empty), names are markdown-escaped, and Discord failing never breaks the Arena.
+- **The @Arena role** is the opt-in ping list. The daily drop (every morning, so nobody slacks), weekly/monthly winners and announcements mention it;
+  each can be switched off in `/admin` → DISCORD. First bloods, duels and Mini Divs never ping. The role isn't mentionable, so only the bot can ping it.
+  Members join it through Discord's *Channels & Roles* (Community servers) or an admin gives it.
+- **Safety:** nothing can ever ping @everyone, users or other roles (`allowed_mentions` only ever contains @Arena), names are markdown-escaped, and Discord
+  failing never breaks the Arena.
 - **Ownership:** the Discord application should belong to a club account or a Discord developer team, not one person. If the token leaks: Developer Portal →
   Bot → Reset Token, then update `DISCORD_BOT_TOKEN` in Vercel and redeploy.
 
