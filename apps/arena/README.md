@@ -235,6 +235,7 @@ Names and purpose only — values live in Vercel and in the password manager of 
 | `APP_SECRET` | yes | 32+ random characters; signs session/OAuth cookies and encrypts members' API keys. **Changing it logs everyone out and makes stored API keys unreadable** |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client ("PXL Arena") |
 | `ADMIN_EMAILS` | yes | Comma-separated emails that become admins on sign-in (bootstrap admins) |
+| `DISCORD_BOT_TOKEN` | no | The PXL Discord bot's token (Developer Portal → app → Bot). Without it nothing is posted to Discord. Set it as **sensitive** in Vercel; never commit it |
 | `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` (Vercel Cron sends it automatically; GitHub Actions has it as a secret) |
 | `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` — used for OAuth redirects and absolute links |
 | `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com/`) |
@@ -375,3 +376,21 @@ first to check it, then point `DATABASE_URL` at it or restore into production.
 | Function timeouts in Vercel logs | The sync stops at its time budget and continues next run; `maxDuration` is set on cron (120 s) and refresh (60 s) routes |
 
 Logs: Vercel → Project → Logs (runtime) and Deployments (builds); GitHub → Actions (CI, sync, backups).
+
+## Discord (the PXL bot)
+
+The Arena posts to the club's Discord server through the **PXL** bot (code: `src/lib/discord.ts`):
+
+| Channel | What appears | Who can post |
+| --- | --- | --- |
+| `#arena-announcements` | Admin announcements (`/admin` → ANNOUNCEMENT → "Also post in #arena-announcements") | Only the bot and server admins; members read and react |
+| `#arena` | Daily Gud drop at 08:00, first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs | Only the bot; members react and discuss in each post's thread |
+
+- **Setup** is a step-by-step page at `/admin` → DISCORD: token check, invite link (with exactly the permissions it needs), server, a button that creates the
+  `PXL ARENA` category and both channels with their permissions (run it again to repair them), which events to post, and test messages.
+- **When posts go out:** with the 30-minute sync (`/api/cron/sync` calls `discordTick()`), and right away when someone records a daily solve. Every event is
+  posted once (remembered in `kv` under `discord:*`); events from before Discord was connected are never posted.
+- **Safety:** messages never ping anyone (`allowed_mentions` is empty), names are markdown-escaped, and Discord failing never breaks the Arena.
+- **Ownership:** the Discord application should belong to a club account or a Discord developer team, not one person. If the token leaks: Developer Portal →
+  Bot → Reset Token, then update `DISCORD_BOT_TOKEN` in Vercel and redeploy.
+

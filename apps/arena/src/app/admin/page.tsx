@@ -5,6 +5,7 @@ import { requireAdmin } from "@/lib/auth";
 import { Access, Kinds } from "./sections/Access";
 import { Announce, Badges, Games } from "./sections/Club";
 import { Data } from "./sections/Data";
+import { Discord } from "./sections/Discord";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Overview } from "./sections/Overview";
@@ -27,6 +28,7 @@ const GROUPS: MenuGroup[] = [
       { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
       { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
       { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
+      { id: "discord", label: "DISCORD", hint: "the PXL bot and channels", icon: "◆", color: "bg-acm text-white" },
     ],
   },
   {
@@ -72,7 +74,9 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Announce />
           ) : section === "games" ? (
             <Games />
-          ) : section === "data" ? (
+          ) : section === "discord" ? (
+          <Discord />
+        ) : section === "data" ? (
             <Data />
           ) : section === "log" ? (
             <Log action={str(sp.action)} />

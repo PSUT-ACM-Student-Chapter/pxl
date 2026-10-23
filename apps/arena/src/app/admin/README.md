@@ -13,6 +13,7 @@ The panel shows one tool at a time, picked with `?section=` from the panel at th
 | CLUB | `badges` | Club badges: create/update, award by handles, revoke, delete | `sections/Club.tsx` |
 | CLUB | `announce` | A banner on top of every page (text, style, optional link and end date), stored in `kv` (`site:announcement`) | `sections/Club.tsx` |
 | CLUB | `games` | Replace today's Daily Gud problem for a tier; stop pending/running duels and Mini Divs | `sections/Club.tsx` |
+| CLUB | `discord` | Connect the PXL Discord bot step by step: token, invite, server, create/repair the channels and permissions, events to post, test messages | `sections/Discord.tsx` |
 | SYSTEM | `overview` | Numbers at a glance, things that need attention, latest admin actions | `sections/Overview.tsx` |
 | SYSTEM | `data` | Sync with Codeforces now, season start, link to monthly backups, members CSV | `sections/Data.tsx` |
 | SYSTEM | `log` | The activity log, filterable by action | `sections/Log.tsx` |
