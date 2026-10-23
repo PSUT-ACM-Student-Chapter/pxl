@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
+import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { parseSamples } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
-import { Editor } from "./Editor";
+import { Editor, type Jump } from "./Editor";
 
 type Test = { input: string; expected: string };
 type File = { id: string; title: string; language: Language; code: string; stdin: string; tests: Test[]; problemKey: string | null; shareToken: string | null };
@@ -33,7 +34,10 @@ export function Workspace({ file }: { file: File }) {
   const [tests, setTests] = useState<Test[]>(file.tests);
   const [saved, setSaved] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
   const [running, setRunning] = useState<"run" | "tests" | null>(null);
-  const [result, setResult] = useState<{ mode: "run" | "tests"; data: RunResult } | null>(null);
+  const [result, setResult] = useState<{ mode: "run" | "tests"; language: Language; data: RunResult } | null>(null);
+  const [jump, setJump] = useState<Jump | null>(null);
+  const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
+  const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const [share, setShare] = useState(file.shareToken);
   const first = useRef(true);
 
@@ -68,9 +72,9 @@ export function Workspace({ file }: { file: File }) {
       try {
         const res = await fetch("/api/ide/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ language, code, inputs }) });
         const data = (await res.json().catch(() => ({ ok: false, error: "The runner didn't answer. Try again." }))) as RunResult;
-        setResult({ mode, data });
+        setResult({ mode, language, data });
       } catch {
-        setResult({ mode, data: { ok: false, error: "Couldn't reach the runner. Check your connection." } });
+        setResult({ mode, language, data: { ok: false, error: "Couldn't reach the runner. Check your connection." } });
       } finally {
         setRunning(null);
       }
@@ -149,7 +153,7 @@ export function Workspace({ file }: { file: File }) {
       )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" />
+        <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" diagnostics={diagnostics} jump={jump} />
 
         <div className="space-y-4">
           <div>
@@ -158,7 +162,7 @@ export function Workspace({ file }: { file: File }) {
             </label>
             <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={6} spellCheck={false} className="field mt-1 font-mono text-sm" />
           </div>
-          <Output result={result} />
+          <Output result={result} diagnostics={diagnostics} onPick={goTo} />
         </div>
       </div>
 
@@ -167,7 +171,7 @@ export function Workspace({ file }: { file: File }) {
   );
 }
 
-function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult } | null }) {
+function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "tests"; data: RunResult } | null; diagnostics: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
   if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/60">&gt; output appears here</div>;
   const d = result.data;
   if (!d.ok) return <p role="alert" className="border-[3px] border-ink bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
@@ -181,6 +185,7 @@ function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult }
             <span className={`border-2 border-ink px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>
             {first.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{first.ms} ms · exit {first.exitCode}</span>}
           </p>
+          <Problems list={diagnostics} onPick={onPick} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
           {first.verdict !== "compile-error" && <Pane title={`Output${first.truncated ? " (cut)" : ""}`} text={first.stdout || "(nothing printed)"} />}
           {first.stderr && <Pane title="Errors (stderr)" text={first.stderr} />}
@@ -190,6 +195,7 @@ function Output({ result }: { result: { mode: "run" | "tests"; data: RunResult }
           <p className="font-pixel text-[9px]">
             {d.runs.filter((r) => r.verdict === "accepted").length}/{d.runs.length} TESTS PASSED
           </p>
+          <Problems list={diagnostics} onPick={onPick} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
         </>
       )}
@@ -238,6 +244,36 @@ function ImportSamples({ problemKey, onImport }: { problemKey: string | null; on
           {message}
         </p>
       )}
+    </div>
+  );
+}
+
+/** The errors and warnings found in the last run; each one jumps to its line in the editor. */
+function Problems({ list, onPick }: { list: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
+  if (!list.length) return null;
+  const errors = list.filter((d) => d.severity === "error").length;
+  return (
+    <div>
+      <p className="label">
+        Problems: {errors} error{errors === 1 ? "" : "s"}, {list.length - errors} warning{list.length - errors === 1 ? "" : "s"}
+      </p>
+      <ul className="mt-1 max-h-48 space-y-1 overflow-auto">
+        {list.map((d, i) => (
+          <li key={i}>
+            <button
+              type="button"
+              onClick={() => onPick(d)}
+              className={`w-full border-2 px-2 py-1 text-left font-mono text-xs hover:bg-white ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
+            >
+              <span className="font-bold">
+                {d.severity === "error" ? "✖" : "⚠"} line {d.line}
+                {d.col ? `:${d.col}` : ""}
+              </span>{" "}
+              {d.message}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

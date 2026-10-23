@@ -99,7 +99,10 @@ the tests already filled in (the latest import wins).
 
 Code runs in a **Vercel Sandbox** (`src/lib/ide-runner.ts`): one persistent microVM, `pxl-ide-runner`, with g++/Java/Python
 installed once from `/admin` → PXL IDE → *Prepare the IDE runner*. It sleeps when idle and resumes on the next run. Each run gets
-a throwaway Linux user, no network (`deny-all`), CPU/memory/process/output limits, 20 s to compile and 5 s per test. Members can
+a throwaway Linux user, no network (`deny-all`), CPU/memory/process/output limits, 20 s to compile and 5 s per test. C++ compiles with
+`-Wall -Wextra -Wshadow`. `src/lib/ide-diagnostics.ts` reads line numbers out of g++ / javac messages, Python tracebacks and
+Java stack traces: the editor underlines those lines (hover for the message, a mark in the gutter) and a PROBLEMS list under
+the output jumps to each one. Members can
 run 60 times an hour and 300 a day (`code_runs`). On the free plan (5 h sandbox CPU, 5,000 starts a month) the IDE pauses
 until next month if that runs out, with no charge. Auth is the project's OIDC token (automatic on Vercel). Locally,
 `IDE_LOCAL_RUNNER=1` runs code on your own machine instead (development only, never in production).

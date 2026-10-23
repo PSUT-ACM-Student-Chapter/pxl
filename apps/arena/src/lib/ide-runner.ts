@@ -58,7 +58,7 @@ async function runner() {
 }
 
 const COMPILE: Record<Language, string | null> = {
-  cpp: "g++ -std=gnu++20 -O2 -pipe -o main main.cpp",
+  cpp: "g++ -std=gnu++20 -O2 -pipe -Wall -Wextra -Wshadow -o main main.cpp",
   java: "javac -encoding UTF-8 Main.java",
   python: null,
 };
