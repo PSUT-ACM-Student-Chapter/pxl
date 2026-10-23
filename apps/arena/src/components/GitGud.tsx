@@ -105,9 +105,9 @@ export function GitGud({
             <li>Base: the problem&apos;s points × 1.5</li>
             <li>Speed: ×1.5 if solved within an hour, ×1.25 within a day</li>
             <li>No reroll: ×1.25 (the first reroll is free but loses this)</li>
-            <li>Combo: up to ×2 for quests finished in a row (abandoning resets it)</li>
+            <li>Combo: up to ×2 for gitguds solved in a row (abandoning resets it)</li>
             <li>Double week: ×2 in the last 7 days of each month</li>
-            <li>You can abandon only after 2 hours of thinking; quests expire after 7 days</li>
+            <li>You can abandon only after 2 hours of thinking; gitguds expire after 7 days</li>
           </ul>
         </details>
       </div>
@@ -124,7 +124,7 @@ export function GitGud({
     <div className="space-y-4">
       <div className="crt px-4 py-3 text-xl">
         <p className="flex flex-wrap justify-between gap-2">
-          <span>&gt; ACTIVE QUEST</span>
+          <span>&gt; YOUR GITGUD</span>
           <span className="text-amber">⏱ {hms(elapsed)}</span>
         </p>
         <p className="mt-1">
@@ -182,7 +182,7 @@ export function GitGud({
           className="btn btn-ghost text-signal disabled:cursor-not-allowed"
           title={abandonIn > 0 ? "Think more! You can give up 2 hours after rolling (reroll is allowed now)." : undefined}
           onClick={() => {
-            if (confirm(combo ? `Abandon this quest? Your ${combo}-quest combo resets to ×1.` : "Abandon this quest?")) run(abandon);
+            if (confirm(combo ? `Abandon this gitgud? Your ${combo}-gitgud combo resets to ×1.` : "Abandon this gitgud?")) run(abandon);
           }}
         >
           ✕ ABANDON{abandonIn > 0 ? ` (in ${hms(abandonIn)})` : ""}

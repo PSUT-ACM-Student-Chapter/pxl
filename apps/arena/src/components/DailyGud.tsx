@@ -15,7 +15,7 @@ function problemHref(key: string) {
   return `https://codeforces.com/problemset/problem/${c}/${i}`;
 }
 
-/** Today's Daily Gud: same four problems for all of PSUT, ranked by time after the 08:00 release. */
+/** Today's Daily Gud: same four problems for all of PSUT, ranked by time after the midnight (Amman) release. */
 export function DailyGud({ view, signedIn, serverNow, full = false }: { view: DailyView; signedIn: boolean; serverNow: number; full?: boolean }) {
   const [skew] = useState(() => serverNow - Date.now());
   const [now, setNow] = useState(() => Date.now() + skew);
@@ -43,7 +43,7 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
   return (
     <div className="space-y-4">
       <p className="font-term text-xl text-acm-dark">
-        &gt; same 4 problems for all of PSUT, new ones every day at 08:00 Amman. fastest after the drop wins.{" "}
+        &gt; same 4 problems for all of PSUT, new ones every day at midnight Amman time. fastest after the drop wins.{" "}
         {live ? (
           <span className="text-signal">next drop in {hms((view.end - now) / 1000)}</span>
         ) : (

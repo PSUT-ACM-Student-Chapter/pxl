@@ -9,9 +9,10 @@ import { gimme } from "./practice";
 import { abandonQuest, activeQuest, checkQuest, rerollQuest, rollQuest } from "./quests";
 import { isDoubleWeek, questGp } from "./scoring";
 
-// The PXL bot's interactive commands: /quest, /gimme and /duel, and their
-// buttons. They call the same functions as the website, so a quest rolled
-// in Discord is the same quest on /gitgud and vice versa.
+// The PXL bot's interactive commands: /gitgud, /gimme and /duel, and their
+// buttons. They call the same functions as the website, so a gitgud rolled
+// in Discord is the same gitgud on /gitgud and vice versa. (Internally a
+// gitgud is a "quest": the quests table, questGp, the "quest:" button ids.)
 //
 // Button ids carry who may press them (e.g. "duel:accept:<duel id>"), and
 // every press is checked against the presser's linked Arena account.
@@ -38,16 +39,16 @@ export async function memberByDiscord(discordId: string): Promise<Member | null>
 }
 
 // ---------------------------------------------------------------------------
-// /quest
+// /gitgud
 // ---------------------------------------------------------------------------
 
-/** The member's active quest as a card with buttons, or an offer to roll one. */
+/** The member's active gitgud as a card with buttons, or an offer to roll one. */
 async function questView(m: Member, note?: string): Promise<Reply> {
   const q = await activeQuest(m.id);
   if (!q) {
     const level = levelOf(m);
     return {
-      content: `${note ? `${note}\n` : ""}No active quest. Roll one at your level, or use **/quest rating: topic:** to pick.`,
+      content: `${note ? `${note}\n` : ""}No active gitgud. Roll one at your level, or use **/gitgud rating: topic:** to pick.`,
       embeds: [],
       components: [row(button(`Roll a ${level}`, `quest:roll:${m.id}:${level}`, 1, "🎲"), linkButton("GIT GUD", `${SITE}/gitgud`))],
     };
@@ -83,9 +84,9 @@ export async function questCommand(discordId: string, rating?: number, topic?: s
   if (rating && !(await activeQuest(m.id))) {
     const r = await rollQuest(m, rating, topic ?? null);
     if (!r.ok) return { content: `⚠ ${r.error}` };
-    return questView(m, "🎲 New quest rolled!");
+    return questView(m, "🎲 New gitgud rolled!");
   }
-  return questView(m, rating ? "You already have a quest: finish or abandon it first." : undefined);
+  return questView(m, rating ? "You already have a gitgud: finish or abandon it first." : undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +114,7 @@ async function gimmeView(m: Member, from: number, to: number, topic: string, ski
     ],
     components: [
       row(
-        button("Make it my quest", `gimme:quest:${m.id}:${pick.key}`, 1, "🚩"),
+        button("Make it my gitgud", `gimme:quest:${m.id}:${pick.key}`, 1, "🚩"),
         button("Another", again(m.id, from, to, topic, pick.key), 2, "🔁"),
         linkButton("Open problem", problemUrl(pick.key)),
       ),
@@ -170,12 +171,12 @@ export async function pressButton(customId: string, discordId: string): Promise<
   if (!presser) return { whisper: linkHint };
 
   if (kind === "quest" || kind === "gimme") {
-    if (presser.id !== id) return { whisper: "That's someone else's. Use /quest or /gimme for your own." };
+    if (presser.id !== id) return { whisper: "That's someone else's. Use /gitgud or /gimme for your own." };
     if (kind === "quest" && action === "solve") {
       const r = await checkQuest(presser);
       if (!r.ok) return { edit: await questView(presser, `⚠ ${r.error}`) };
       await evaluateBadges([presser.id]).catch(() => {});
-      return { edit: await questView(presser, `✅ Quest complete: **+${r.gp} GP**! Roll the next one:`) };
+      return { edit: await questView(presser, `✅ Gitgud solved: **+${r.gp} GP**! Roll the next one:`) };
     }
     if (kind === "quest" && action === "reroll") {
       const r = await rerollQuest(presser.id);
@@ -183,16 +184,16 @@ export async function pressButton(customId: string, discordId: string): Promise<
     }
     if (kind === "quest" && action === "abandon") {
       const r = await abandonQuest(presser.id);
-      return { edit: await questView(presser, r.ok ? "Quest abandoned. Your combo is back to ×1." : `⚠ ${r.error}`) };
+      return { edit: await questView(presser, r.ok ? "Gitgud abandoned. Your combo is back to ×1." : `⚠ ${r.error}`) };
     }
     if (kind === "quest" && action === "roll") {
       const r = await rollQuest(presser, Number(rest[0]) || levelOf(presser), null);
-      return { edit: await questView(presser, r.ok ? "🎲 New quest rolled!" : `⚠ ${r.error}`) };
+      return { edit: await questView(presser, r.ok ? "🎲 New gitgud rolled!" : `⚠ ${r.error}`) };
     }
     if (kind === "gimme" && action === "quest") {
       // With a fixed problem, rollQuest uses that problem's own rating.
       const r = await rollQuest(presser, levelOf(presser), null, rest.join(":"));
-      return { edit: await questView(presser, r.ok ? "⚑ It's your quest now. Go!" : `⚠ ${r.error}`) };
+      return { edit: await questView(presser, r.ok ? "🚩 It's your gitgud now. Go!" : `⚠ ${r.error}`) };
     }
     if (kind === "gimme" && action === "again") {
       const [from, to, topic, skip] = rest;

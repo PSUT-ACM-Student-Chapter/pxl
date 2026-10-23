@@ -60,9 +60,9 @@ the daily sync re-scores them. Only your **first** accepted submission per probl
 All timing comes from **Codeforces' submission timestamps**, never the browser. (Code: `src/lib/duels.ts`,
 `decideDuel` / `elo` in `src/lib/scoring.ts`.)
 
-### GIT GUD quests
+### GIT GUD (gitguds)
 Home page or `/gitgud` → pick a rating (and optionally a topic) → **GIT GUD** rolls a random problem you've never
-solved and makes it your active quest (one at a time, expires after 7 days). Solve it on Codeforces, then press
+solved and makes it your active **gitgud** (one at a time, expires after 7 days; the code calls it a *quest*: `quests` table, `src/lib/quests.ts`). Solve it on Codeforces, then press
 **✔ I SOLVED IT** (or wait for the sync). Gud Points: solve points × 1.5, × 1.5 if accepted within an hour of
 rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo
 (×1 → 1.2 → 1.5 → 2 for quests finished in a row; abandoning or expiring resets it). An accepted submission from
@@ -82,7 +82,7 @@ rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per rer
 | Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
 
 ### Daily Gud
-Every day at **08:00 Amman** (not midnight, so nobody races at 3 AM) four problems drop — 800, 1200, 1600, 2000 —
+Every day at **00:00 Amman** (midnight; the first rounds, before 2026-10-24, started at 08:00) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time
 after the drop; the first PSUT solver per tier takes FIRST BLOOD. (Code: `src/lib/daily.ts`.)
 
@@ -385,7 +385,7 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
 | --- | --- | --- |
 | `#arena-announcements` | Admin announcements (`/admin` → ANNOUNCEMENT → "Also post in #arena-announcements", optionally pinging @Arena) | Only the bot and server admins; members read and react |
 | `#arena-commands` | The pinned guide to every command (`/admin` → DISCORD → Publish the commands guide; pressing it again edits it in place) | Only the bot |
-| `#arena` | Daily Gud drop at 08:00, first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs | Only the bot; members react and discuss in each post's thread |
+| `#arena` | Daily Gud drop at midnight (Amman), first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs | Only the bot; members react and discuss in each post's thread |
 
 - **Setup** is a step-by-step page at `/admin` → DISCORD: token check, invite link (with exactly the permissions it needs), server, a button that creates the
   `PXL ARENA` category and both channels with their permissions (run it again to repair them), which events to post, and test messages.
@@ -397,9 +397,9 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
 - **Safety:** nothing can ever ping @everyone, users or other roles (`allowed_mentions` only ever contains @Arena), names are markdown-escaped, and Discord
   failing never breaks the Arena.
 - **Slash commands** (code: `src/lib/discord-bot.ts` and, for the interactive ones, `src/lib/discord-play.ts`; endpoint
-  `src/app/api/discord/interactions/route.ts`): `/quest` (roll / ✔ solved / reroll / abandon buttons), `/gimme` (make it my quest / another), `/duel`
+  `src/app/api/discord/interactions/route.ts`): `/gitgud` (roll / ✔ solved / reroll / abandon buttons), `/gimme` (make it my quest / another), `/duel`
   (accept / decline / cancel, pings the opponent), `/graph` (rating history, solved by difficulty, top topics or solves per week, drawn as a PNG by `/api/graph/<chart>?handle=`), `/rank`, `/board`, `/daily`, `/profile`, `/contests`, `/wrapup`, `/link`, `/pings`. Replies about yourself
-  are private; buttons check who presses them. Replies are sent directly when ready within ~2 s; slower ones (e.g. Codeforces lag) say "thinking…" and are edited in. They use the same functions as the website, so a quest or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
+  are private; buttons check who presses them. Replies are sent directly when ready within ~2 s; slower ones (e.g. Codeforces lag) say "thinking…" and are edited in. They use the same functions as the website, so a gitgud or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
   Endpoint URL*); unsigned or forged requests are refused. Commands that read data answer "thinking…" first and edit in the reply. After changing
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.
 - **Linking:** `/link` sends a private one-time link (15 minutes, HMAC-signed with `APP_SECRET`); opening it while signed in stores the Discord user ID in

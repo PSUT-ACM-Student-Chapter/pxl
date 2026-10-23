@@ -157,7 +157,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         ) : (
           <Stat label="Badges" value={earned} sub="see the cabinet below" />
         )}
-        <Stat label="Quests" value={`${p.gp.done} done`} sub={`combo ×${comboMultiplier(member.questCombo)} · ${member.questCombo} in a row`} />
+        <Stat label="Gitguds" value={`${p.gp.done} solved`} sub={`combo ×${comboMultiplier(member.questCombo)} · ${member.questCombo} in a row`} />
         <Stat label="Member since" value={member.createdAt.getFullYear()} sub={member.createdAt.toLocaleDateString("en-GB", { month: "long", timeZone: "Asia/Amman" })} />
       </div>
 

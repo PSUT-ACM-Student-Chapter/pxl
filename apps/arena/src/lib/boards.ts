@@ -222,7 +222,7 @@ export async function gitGudBoard(start?: Date, before?: Date): Promise<Row[]> {
     )
     .groupBy(users.id)
     .orderBy(desc(sql`sum(${quests.gp})`), asc(sql`max(${quests.solvedAt})`));
-  return rows.map(({ n, combo, ...r }) => ({ ...r, detail: `${n} quest${n === 1 ? "" : "s"}${combo ? ` · combo ${combo}` : ""}` }));
+  return rows.map(({ n, combo, ...r }) => ({ ...r, detail: `${n} gitgud${n === 1 ? "" : "s"}${combo ? ` · combo ${combo}` : ""}` }));
 }
 
 async function ratingBoard(): Promise<Row[]> {

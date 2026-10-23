@@ -64,11 +64,11 @@ export async function rollQuest(
   /** A specific problem (from Gimme / Upsolve) instead of a random one. */
   fixedKey?: string,
 ): Promise<Result> {
-  if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current quest first." };
+  if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current gitgud first." };
   let problem: typeof problems.$inferSelect | null;
   if (fixedKey) {
     [problem] = await db.select().from(problems).where(eq(problems.key, fixedKey));
-    if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a quest." };
+    if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a gitgud." };
     const [already] = await db.select().from(solves).where(and(eq(solves.userId, user.id), eq(solves.problemKey, fixedKey)));
     if (already) return { ok: false, error: "You've already solved that one." };
     rating = problem.rating;
@@ -89,7 +89,7 @@ export async function rollQuest(
       comboBefore: user.questCombo,
     });
   } catch {
-    return { ok: false, error: "You already have an active quest." };
+    return { ok: false, error: "You already have an active gitgud." };
   }
   return { ok: true };
 }
@@ -97,7 +97,7 @@ export async function rollQuest(
 /** Swap the active quest's problem for another with the same rating and topic. */
 export async function rerollQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
-  if (!q) return { ok: false, error: "No active quest to reroll." };
+  if (!q) return { ok: false, error: "No active gitgud to reroll." };
   const problem = await pickProblem(userId, q.chosenRating, q.chosenTag, [q.problemKey]);
   if (!problem) return { ok: false, error: "No other unsolved problem with that rating and topic." };
   await db
@@ -117,7 +117,7 @@ export async function rerollQuest(userId: string): Promise<Result> {
 /** Give up (TLE's ;nogud): only after thinking for 2 hours. Breaks the combo. */
 export async function abandonQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
-  if (!q) return { ok: false, error: "No active quest." };
+  if (!q) return { ok: false, error: "No active gitgud." };
   const wait = ABANDON_COOLDOWN_SEC - (Date.now() - q.rolledAt.getTime()) / 1000;
   if (wait > 0) {
     // Round up to whole minutes first, so it never says "1h 60m".
@@ -162,7 +162,7 @@ export type CheckResult = { ok: true; gp: number } | { ok: false; error: string;
 /** "I SOLVED IT": look at the member's latest Codeforces submissions right now. */
 export async function checkQuest(user: { id: string; cfHandle: string }): Promise<CheckResult> {
   const q = await activeQuest(user.id);
-  if (!q) return { ok: false, error: "No active quest." };
+  if (!q) return { ok: false, error: "No active gitgud." };
   let subs: cf.CfSubmission[];
   try {
     subs = await cf.userStatus(user.cfHandle, 1, 30);

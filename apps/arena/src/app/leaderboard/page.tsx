@@ -176,7 +176,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
                 <>
                   &gt;{" "}
                   {id === "gg-week" || id === "gg-month" || id === "gg-all"
-                    ? "finish a GIT GUD quest to enter. roll one on the home page!"
+                    ? "solve a gitgud to enter. roll one on the GIT GUD page!"
                     : id === "duel"
                       ? "no duels yet. challenge someone!"
                       : id === "rating"

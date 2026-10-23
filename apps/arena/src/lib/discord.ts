@@ -24,7 +24,7 @@ export const SITE = process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.co
 const CONFIG_KEY = "discord:config";
 
 export const DISCORD_EVENTS = {
-  daily: "Daily Gud drop (08:00)",
+  daily: "Daily Gud drop (midnight, Amman time)",
   firstBlood: "Daily Gud first bloods",
   results: "Weekly and monthly GIT GUD winners",
   duels: "Finished duels",
@@ -417,7 +417,7 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
       title: `☀ DAILY GUD #${dailyNumber(day)} is live`,
       url,
       color: COLOR.amber,
-      description: "Same 4 problems for all of PSUT. The fastest solve after 08:00 takes **FIRST BLOOD**.",
+      description: "Same 4 problems for all of PSUT. The fastest solve after midnight takes **FIRST BLOOD**.",
       fields: problems.map((p) => ({
         name: `${TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`,
         value: `[${p.problemKey.replace("-", "")} · ${md(p.problemName)}](${problemUrl(p.problemKey)})`,

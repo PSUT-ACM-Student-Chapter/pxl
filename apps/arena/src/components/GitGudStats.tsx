@@ -2,7 +2,7 @@ import { Columns } from "./Columns";
 import { GitGudProgress } from "./GitGudProgress";
 import { dayKey, gitgudTrend, rankColor, weekStart } from "@/lib/scoring";
 
-// TLE's ;gitgudplot on the profile: GP per week, quests by problem rating, and
+// TLE's ;gitgudplot on the profile: GP per week, gitguds by problem rating, and
 // time to solve per rating (each quest a dot, the average a diamond).
 
 type Q = { problemKey: string; problemName: string; problemRating: number; ratingAtRoll: number | null; gp: number | null; rolledAt: Date; solvedAt: Date | null };
@@ -16,7 +16,7 @@ function hours(q: Q) {
 
 export function GitGudStats({ quests }: { quests: Q[] }) {
   if (!quests.length) {
-    return <p className="font-term text-xl text-ink/70">&gt; no GIT GUD quests finished yet. roll one on the home page!</p>;
+    return <p className="font-term text-xl text-ink/70">&gt; no gitguds solved yet. roll one on the GIT GUD page!</p>;
   }
 
   // 0. Improving or not: rating of each quest over time + verdict.
@@ -42,7 +42,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
   for (let r = lo; r <= hi; r += 100) span.push(r);
   const byRating = span.map((r) => {
     const n = quests.filter((q) => q.problemRating === r).length;
-    return { key: String(r), label: String(r), value: n, tip: `${r}: ${n} quest${n === 1 ? "" : "s"}`, tick: span.length <= 8 || r % 200 === 0, color: rankColor(r) };
+    return { key: String(r), label: String(r), value: n, tip: `${r}: ${n} gitgud${n === 1 ? "" : "s"}`, tick: span.length <= 8 || r % 200 === 0, color: rankColor(r) };
   });
 
   // 3. Time to solve per rating.
@@ -66,14 +66,14 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
           <Columns data={gpWeeks} ariaLabel="GIT GUD points per week, last 12 weeks" />
         </section>
         <section>
-          <h3 className="mb-2 font-pixel text-[9px] text-navy">QUESTS BY PROBLEM RATING</h3>
-          <Columns data={byRating} ariaLabel="Completed quests by problem rating" />
+          <h3 className="mb-2 font-pixel text-[9px] text-navy">GITGUDS BY PROBLEM RATING</h3>
+          <Columns data={byRating} ariaLabel="Solved gitguds by problem rating" />
         </section>
       </div>
 
       <section>
         <h3 className="mb-2 font-pixel text-[9px] text-navy">TIME TO SOLVE, BY RATING</h3>
-        <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-ink bg-white" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a quest; the diamond is the average.">
+        <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-ink bg-white" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a gitgud; the diamond is the average.">
           {ticks.map((t) => (
             <g key={t}>
               <line x1={x(t)} x2={x(t)} y1={pad.t} y2={pad.t + plotH} stroke="#13162b" strokeOpacity="0.08" />
@@ -97,14 +97,14 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
                   </circle>
                 ))}
                 <rect x={x(avg) - 5} y={y - 5} width={10} height={10} transform={`rotate(45 ${x(avg)} ${y})`} fill="var(--color-navy)" stroke="white" strokeWidth="2">
-                  <title>{`${r}: average ${avg.toFixed(1)}h over ${qs.length} quest${qs.length === 1 ? "" : "s"}`}</title>
+                  <title>{`${r}: average ${avg.toFixed(1)}h over ${qs.length} gitgud${qs.length === 1 ? "" : "s"}`}</title>
                 </rect>
               </g>
             );
           })}
         </svg>
         <p className="mt-1 flex items-center gap-4 text-xs text-ink/75">
-          <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one quest</span>
+          <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one gitgud</span>
           <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rotate-45 bg-navy" /> average</span>
         </p>
       </section>
@@ -113,7 +113,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
         <summary className="chip">VIEW AS TABLE</summary>
         <div className="mt-2 max-h-72 overflow-auto border-2 border-ink bg-white">
           <table className="w-full text-left text-sm">
-            <caption className="sr-only">Completed GIT GUD quests</caption>
+            <caption className="sr-only">Solved gitguds</caption>
             <thead className="sticky top-0 bg-beige font-pixel text-[8px] uppercase">
               <tr>
                 <th className="p-2">Solved</th>

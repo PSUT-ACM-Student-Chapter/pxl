@@ -48,8 +48,8 @@ const VERDICTS: Record<TrendVerdict, { icon: string; title: string; line: (t: Gi
     title: "EASING OFF",
     line: (t) => `picking easier problems: avg ${t.before!.avgRating} → ${t.recent!.avgRating} (${t.recent!.avgRating - t.before!.avgRating})`,
   },
-  quiet: { icon: "z", title: "GONE QUIET", line: () => "no quest solved in 3 weeks. the trend is frozen until the next one" },
-  new: { icon: "?", title: "NOT ENOUGH DATA", line: () => "solve 6+ quests and PXL will tell you if you're improving" },
+  quiet: { icon: "z", title: "GONE QUIET", line: () => "no gitgud solved in 3 weeks. the trend is frozen until the next one" },
+  new: { icon: "?", title: "NOT ENOUGH DATA", line: () => "solve 6+ gitguds and PXL will tell you if you're improving" },
 };
 
 function fmtH(h: number) {
@@ -132,7 +132,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
           {[
             { label: "avg problem", from: String(trend.before.avgRating), to: String(trend.recent.avgRating), up: trend.recent.avgRating > trend.before.avgRating, better: trend.recent.avgRating > trend.before.avgRating },
             { label: "median time", from: fmtH(trend.before.medianHours), to: fmtH(trend.recent.medianHours), up: trend.recent.medianHours > trend.before.medianHours, better: trend.recent.medianHours < trend.before.medianHours },
-            { label: "quests / week", from: trend.before.perWeek.toFixed(1), to: trend.recent.perWeek.toFixed(1), up: trend.recent.perWeek > trend.before.perWeek, better: trend.recent.perWeek > trend.before.perWeek },
+            { label: "gitguds / week", from: trend.before.perWeek.toFixed(1), to: trend.recent.perWeek.toFixed(1), up: trend.recent.perWeek > trend.before.perWeek, better: trend.recent.perWeek > trend.before.perWeek },
           ].map((s) => (
             <div key={s.label} className="border-2 border-ink bg-white px-2 py-1.5">
               <dt className="label text-ink/75">{s.label}</dt>
@@ -153,7 +153,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
           className="block border-[3px] border-ink bg-white outline-none focus-visible:outline-3 focus-visible:outline-amber"
           role="img"
           tabIndex={0}
-          aria-label={`Problem rating of each solved GIT GUD quest over time, ${sorted.length} quests. ${v.title}. Use the arrow keys to step through quests.`}
+          aria-label={`Problem rating of each solved gitgud over time, ${sorted.length} gitguds. ${v.title}. Use the arrow keys to step through them.`}
           onMouseMove={(e) => setActive(nearest(e.clientX - e.currentTarget.getBoundingClientRect().left))}
           onMouseLeave={() => setActive(null)}
           onBlur={() => setActive(null)}
@@ -203,14 +203,14 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
               {a.ratingAtRoll != null && <> · you were {a.ratingAtRoll}</>}
             </div>
             <div style={{ fontVariantNumeric: "tabular-nums" }}>
-              5-quest avg <strong>{avg[active!]}</strong> · {fmtH(a.hours)} · +{a.gp} GP
+              5-gitgud avg <strong>{avg[active!]}</strong> · {fmtH(a.hours)} · +{a.gp} GP
             </div>
           </div>
         )}
       </div>
 
       <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink/75">
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one quest (problem rating)</span>
+        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one gitgud (problem rating)</span>
         <span className="flex items-center gap-1"><span className="inline-block h-0.5 w-4 bg-navy" /> average of last 5</span>
         <span className="flex items-center gap-1"><span className="inline-block w-4 border-t-2 border-dashed border-grape" /> your CF rating then</span>
         <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-4 bg-sky" /> windows compared</span>

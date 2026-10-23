@@ -5,7 +5,7 @@ import * as cf from "./cf";
 import { DAILY_TIERS, dailyNumber, dailyWindow } from "./scoring";
 import { normalProblem } from "./filters";
 
-// Daily Gud: every day at 08:00 Amman, one problem per tier (800 · 1200 · 1600 ·
+// Daily Gud: every day at 00:00 Amman, one problem per tier (800 · 1200 · 1600 ·
 // 2000), the same for all of PSUT, picked from problems no member has solved
 // yet. Solving it within the 24-hour window ranks you by time after release;
 // the first PSUT solver of each tier takes FIRST BLOOD.

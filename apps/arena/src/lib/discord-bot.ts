@@ -72,8 +72,8 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
-  { name: "quest", description: "Your GIT GUD quest: roll one, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new quest at this rating (e.g. 1400)"), topicOption] },
-  { name: "gimme", description: "A problem you've never solved, to practice or make your quest", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption] },
+  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), topicOption] },
+  { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption] },
   {
     name: "duel",
     description: "Challenge someone to a 1v1 on a random problem neither of you has tried",
@@ -151,7 +151,7 @@ const num = (i: Interaction, name: string) => {
 };
 
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "quest", "gimme"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gitgud", "gimme"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 const UNITS: Record<string, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "", duel: "", rating: "", zzz: "days", pace: "this week" };
 
@@ -190,7 +190,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
 
-  if (name === "quest") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
+  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
 
@@ -241,7 +241,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       { name: "Solved", value: String(p.totalSolved), inline: true },
       { name: "Duels", value: `${m.duelRating} · ${m.duelWins}W ${m.duelLosses}L ${m.duelDraws}D`, inline: true },
     ];
-    if (name === "profile") fields.push({ name: "All-time GP", value: `${p.gp.all} GP · ${p.gp.done} quests`, inline: true });
+    if (name === "profile") fields.push({ name: "All-time GP", value: `${p.gp.all} GP · ${p.gp.done} gitguds`, inline: true });
     return { embeds: [{ title: `${m.cfHandle}${m.batch ? ` · batch ${m.batch}` : ""}`, url: `${SITE}/u/${encodeURIComponent(m.cfHandle!)}`, color: COLOR.acm, fields }] };
   }
 
@@ -278,7 +278,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
             value: `${md(t.problemName)}\n${t.solvers[0] ? `🩸 ${md(t.solvers[0].handle)}` : "no solver yet"} · ${t.solvers.length} solved`,
             inline: true,
           })),
-          footer: { text: "New problems every day at 08:00 Amman." },
+          footer: { text: "New problems every day at midnight, Amman time." },
         },
       ],
     };
@@ -332,15 +332,15 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. Anything about **you** (quests, links, pings) is private: only you see the reply.
+Type these in <#${arena}>. Anything about **you** (gitguds, links, pings) is private: only you see the reply.
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
 **\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every morning, the weekly winners and Arena announcements.
 
 ## 🧠 Practice
-**\`/quest\`** \`rating\` \`topic\` Your GIT GUD quest. Roll one, then **✔ I solved it** to cash in GP, **🔁 Reroll** or **✖ Abandon**.
-**\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your quest.
+**\`/gitgud\`** \`rating\` \`topic\` Your gitgud: a problem to solve for GP. Roll one, then **✔ I solved it** to cash in GP, **🔁 Reroll** or **✖ Abandon**.
+**\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
 
 ## ⚔️ Compete
@@ -353,7 +353,7 @@ Type these in <#${arena}>. Anything about **you** (quests, links, pings) is priv
 **\`/contests\`** Upcoming Codeforces rounds, AtCoder contests and Mini Divs, in your own time zone.
 **\`/wrapup\`** Last week's story: top gitgudders, most solves, hardest solve.`,
     `## 📡 What PXL posts by itself
-In <#${arena}>: the **Daily Gud** at 08:00 (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. Talk about any of them in the post's thread.
+In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. Talk about any of them in the post's thread.
 
 -# Everything here is also on the website: ${SITE} · Your progress is the same in both places.`,
   ];
@@ -386,9 +386,9 @@ export async function publishWelcome() {
         description: [
           "**PXL** is the PSUT ACM Arena's bot. It brings the Arena here:",
           "",
-          `☀ A new **Daily Gud** every morning at 08:00 in <#${config.arenaChannelId}>`,
+          `☀ A new **Daily Gud** every day at midnight (Amman time) in <#${config.arenaChannelId}>`,
           "🩸 First bloods, 🏆 weekly winners, ⚔ duels and ◷ Mini Divs as they happen",
-          "⚑ Your **GIT GUD quests**, problem picks and duels with slash commands",
+          "⚑ Your **gitguds**, problem picks and duels with slash commands",
           "",
           "**Get started**",
           `1. Type **/link** in <#${config.arenaChannelId}> to connect your Arena account.`,
