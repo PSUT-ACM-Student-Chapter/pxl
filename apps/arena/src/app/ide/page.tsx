@@ -11,10 +11,10 @@ export const metadata: Metadata = { title: "PXL IDE · PXL Arena" };
 
 const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
-/** PXL IDE: your saved files, and a new one. */
-export default async function IdeHome() {
+/** PXL IDE: your saved files, and a new one (optionally for a Codeforces problem link). */
+export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
   const me = await requireMember();
-  const files = await listFiles(me.id);
+  const [files, { link }] = await Promise.all([listFiles(me.id), searchParams]);
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-4">
@@ -33,6 +33,21 @@ export default async function IdeHome() {
             </label>
             <input id="nf-title" name="title" maxLength={80} placeholder="e.g. 1754A Technical Support" className="field mt-1" />
           </div>
+          <div className="min-w-0 basis-full sm:flex-1 sm:basis-auto">
+            <label htmlFor="nf-link" className="label block">
+              Codeforces problem link (optional)
+            </label>
+            <input
+              id="nf-link"
+              name="link"
+              inputMode="url"
+              maxLength={300}
+              placeholder="https://codeforces.com/problemset/problem/1754/A"
+              aria-describedby="nf-link-help"
+              aria-invalid={link === "bad" || undefined}
+              className="field mt-1"
+            />
+          </div>
           <div>
             <label htmlFor="nf-lang" className="label block">
               Language
@@ -47,7 +62,16 @@ export default async function IdeHome() {
           </div>
           <button className="btn">+ NEW FILE</button>
         </form>
-        <p className="mt-3 text-sm text-ink/75">
+        {link === "bad" && (
+          <p role="alert" className="mt-3 border-2 border-ink bg-signal px-3 py-2 text-sm text-white">
+            That doesn&apos;t look like a Codeforces problem link. Paste one like codeforces.com/problemset/problem/1754/A or codeforces.com/contest/1754/problem/A.
+          </p>
+        )}
+        <p id="nf-link-help" className="mt-3 text-sm text-ink/75">
+          With a link, the file is tied to that problem, just like <strong>Open in PXL IDE</strong>: it&apos;s named after the problem (unless you give a name),
+          links to it, and starts with its sample tests if anyone has imported them. Opening the same problem again brings you back to the same file.
+        </p>
+        <p className="mt-2 text-sm text-ink/75">
           Tip: <strong>Open in PXL IDE</strong> on a gitgud, Gimme pick or Daily Gud problem makes a file for that problem.
         </p>
       </Window>

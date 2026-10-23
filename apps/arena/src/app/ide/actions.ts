@@ -3,8 +3,8 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
-import { isLanguage, LIMITS } from "@/lib/ide";
-import { createFile, deleteFile, getFile, saveFile, saveSamples, setSharing, sharedFile } from "@/lib/ide-files";
+import { isLanguage, LIMITS, problemFromLink } from "@/lib/ide";
+import { createFile, deleteFile, fileForProblem, getFile, saveFile, saveSamples, setSharing, sharedFile } from "@/lib/ide-files";
 
 const fileData = z.object({
   title: z.string().max(80),
@@ -14,10 +14,23 @@ const fileData = z.object({
   tests: z.array(z.object({ input: z.string().max(LIMITS.inputChars), expected: z.string().max(LIMITS.inputChars) })).max(LIMITS.tests),
 });
 
+/**
+ * A new file. With a Codeforces problem link it works like "Open in PXL IDE":
+ * the file is tied to the problem (link, shared sample tests), and opening the
+ * same problem again goes back to that file.
+ */
 export async function newFile(form: FormData) {
   const me = await requireMember();
-  const language = String(form.get("language"));
-  const id = await createFile(me.id, { title: String(form.get("title") ?? "").trim() || "Untitled", language: isLanguage(language) ? language : "cpp" });
+  const raw = String(form.get("language"));
+  const language = isLanguage(raw) ? raw : "cpp";
+  const title = String(form.get("title") ?? "").trim().slice(0, 80);
+  const link = String(form.get("link") ?? "").trim();
+  if (link) {
+    const problem = problemFromLink(link);
+    if (!problem) redirect("/ide?link=bad");
+    redirect(`/ide/${await fileForProblem(me.id, problem, language, title)}`);
+  }
+  const id = await createFile(me.id, { title: title || "Untitled", language });
   redirect(`/ide/${id}`);
 }
 
