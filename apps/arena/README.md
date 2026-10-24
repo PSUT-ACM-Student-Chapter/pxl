@@ -133,7 +133,7 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
   admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
   Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
 - **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
-- **Colors:** light, dark, or follow the device (the ◐ button, kept in a cookie, `src/lib/theme.ts`). Colors come from the
+- **Colors:** the site follows the device until a member presses the ☾ / ☀ button, which switches between light and dark (kept in a cookie, `src/lib/theme.ts`). Colors come from the
   semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
 - **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light
   window frames.

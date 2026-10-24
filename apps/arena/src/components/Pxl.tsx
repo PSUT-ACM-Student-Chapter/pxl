@@ -40,11 +40,12 @@ const MOUTHS: Record<Mood, [number, number][]> = {
   sleep: [[7, 8], [8, 8]],
 };
 
+// Fixed colors, so PXL looks the same in light and dark mode.
 const COLORS: Record<string, string> = {
-  K: "var(--color-ink)",
-  B: "var(--color-beige)",
-  D: "var(--color-beige-dark)",
-  S: "var(--color-crt)",
+  K: "#13162b",
+  B: "#d9c9a0",
+  D: "#a8956a",
+  S: "#0f2a1a",
 };
 
 export function Pxl({
@@ -73,12 +74,12 @@ export function Pxl({
           COLORS[c] ? <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={COLORS[c]} /> : null,
         ),
       )}
-      <g className={animate && mood !== "sleep" ? "pxl-eyes" : ""} fill="var(--color-phosphor)">
+      <g className={animate && mood !== "sleep" ? "pxl-eyes" : ""} fill="#3ddc5f">
         {(mood === "sleep" ? SLEEPY_EYES : EYES).map(([x, y]) => (
           <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} />
         ))}
       </g>
-      <g fill="var(--color-phosphor)">
+      <g fill="#3ddc5f">
         {MOUTHS[mood].map(([x, y]) => (
           <rect key={`m${x}-${y}`} x={x} y={y} width={1} height={1} />
         ))}
