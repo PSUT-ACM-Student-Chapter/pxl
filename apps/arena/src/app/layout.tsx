@@ -188,13 +188,21 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   trigger={
                     <span className="flex items-center gap-2 text-glow">
                       {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
-                      <span className="hidden sm:inline">{member?.cfHandle ?? "link handle"}</span>
-                      {purse && <span className="hidden border border-current/50 px-1 font-sans text-xs lg:inline">{purse.balance} GP</span>}
-                      <span className="sr-only">: your account menu</span>
+                      <span className="hidden sm:inline">
+                        {member?.cfHandle ?? "link handle"}
+                      </span>
+                      {purse && (
+                        <span className="hidden border border-current/50 px-1 font-sans text-xs lg:inline">
+                          {purse.balance} GP
+                        </span>
+                      )}
+                      <span className="sr-only">
+                        : your account menu
+                      </span>
                     </span>
                   }
                   footer={
-                    <form action="/auth/logout" method="post" className="border-t-2 border-ink/15 px-3 py-2">
+                    <form key="logout" action="/auth/logout" method="post" className="border-t-2 border-ink/15 px-3 py-2">
                       <button className="font-sans text-sm font-semibold text-signal hover:underline">Log out</button>
                     </form>
                   }

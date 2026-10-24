@@ -26,14 +26,15 @@ const body = z.object({
     .optional(),
 });
 
-async function member(request: Request) {
-  if (!sameOrigin(request)) return null;
+async function member() {
   const me = await currentUser();
   return me?.cfHandle ? me : null;
 }
 
+// Reading your hearts changes nothing, so it needs no Origin check (browsers
+// don't send Origin on same-site GETs); asking does.
 export async function GET(request: Request) {
-  const me = await member(request);
+  const me = await member();
   if (!me) return Response.json({ ok: false, error: "Sign in first." }, { status: 401 });
   const fileId = new URL(request.url).searchParams.get("fileId") ?? "";
   const file = await getFile(fileId, me.id);
@@ -42,7 +43,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const me = await member(request);
+  if (!sameOrigin(request)) return Response.json({ ok: false, error: "Forbidden." }, { status: 403 });
+  const me = await member();
   if (!me) return Response.json({ ok: false, error: "Sign in and link your Codeforces handle to ask PXL." }, { status: 401 });
   const parsed = body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "That question or code is too long." }, { status: 400 });
