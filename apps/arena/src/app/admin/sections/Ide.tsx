@@ -2,11 +2,16 @@ import { Window } from "@/components/Window";
 import { LIMITS } from "@/lib/ide";
 import { ideUsage } from "@/lib/ide-files";
 import { runnerStatus } from "@/lib/ide-runner";
+import { pxlStats } from "@/lib/pxl";
+import { PXL_DAILY_CAP, PXL_HEARTS, PXL_REGEN_MS } from "@/lib/pxl-core";
+import { togglePxl } from "../actions";
 import { PrepareRunnerForm } from "../forms";
 
 /** The PXL IDE: the code runner (a Vercel Sandbox) and how much it's used. */
 export async function Ide() {
-  const [status, usage] = await Promise.all([runnerStatus(), ideUsage()]);
+  const [status, usage, pxl] = await Promise.all([runnerStatus(), ideUsage(), pxlStats()]);
+  // Claude Haiku 5.5 list prices on the AI Gateway: $0.10 / 1M input tokens, $0.50 / 1M output.
+  const cost = (t: { tokensIn: number; tokensOut: number }) => ((t.tokensIn * 0.1 + t.tokensOut * 0.5) / 1e6).toFixed(2);
   const { today, last30, langs } = usage;
   return (
     <div className="space-y-6">
@@ -24,6 +29,33 @@ export async function Ide() {
           <p className="mb-3 font-term text-xl text-signal">&gt; not set up yet: the IDE can&apos;t run code until you prepare it.</p>
         )}
         <PrepareRunnerForm ready={Boolean(status)} />
+      </Window>
+      <Window title="ASK PXL (AI TUTOR)">
+        <p className="mb-3 text-sm">
+          PXL explains errors, failing tests and highlighted code in the IDE, with hints only: a second check replaces any answer that gives a solution away. It&apos;s
+          off during duels, Mini Divs, live Codeforces rounds and on today&apos;s Daily Gud. Each member has {PXL_HEARTS} hearts (one back every{" "}
+          {PXL_REGEN_MS / 60_000} minutes) and at most {PXL_DAILY_CAP} answers a day. Answers come from <code>{pxl.model}</code> through the Vercel AI Gateway; the
+          monthly budget there is the hard spending cap. Questions and code are never stored, only counts.
+        </p>
+        <ul className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+          {[
+            { label: "ANSWERS TODAY", value: pxl.today.n, hint: `${pxl.today.people} members` },
+            { label: "ANSWERS (30 DAYS)", value: pxl.last30.n, hint: `${pxl.last30.people} members` },
+            { label: "COST (30 DAYS)", value: `$${cost(pxl.last30)}`, hint: "estimate from tokens" },
+            { label: "LEAKS STOPPED", value: pxl.last30.blocked, hint: "answers rewritten (30 days)" },
+          ].map((t) => (
+            <li key={t.label} className="border-[3px] border-line bg-surface p-3">
+              <span className="block font-pixel text-[8px] tracking-widest text-ink/70">{t.label}</span>
+              <span className="mt-1 block font-pixel text-lg text-title">{t.value}</span>
+              <span className="block font-term text-base text-ink/75">{t.hint}</span>
+            </li>
+          ))}
+        </ul>
+        <form action={togglePxl} className="flex flex-wrap items-center gap-3">
+          <input type="hidden" name="on" value={pxl.enabled ? "0" : "1"} />
+          <span className="font-term text-xl">&gt; Ask PXL is {pxl.enabled ? "ON" : "OFF"}.</span>
+          <button className={pxl.enabled ? "btn btn-ghost" : "btn"}>{pxl.enabled ? "SWITCH OFF" : "SWITCH ON"}</button>
+        </form>
       </Window>
       <Window title="USAGE">
         <ul className="grid grid-cols-2 gap-3 md:grid-cols-4">

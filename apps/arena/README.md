@@ -109,6 +109,20 @@ run 60 times an hour and 300 a day (`code_runs`). On the free plan (5 h sandbox 
 until next month if that runs out, with no charge. Auth is the project's OIDC token (automatic on Vercel). Locally,
 `IDE_LOCAL_RUNNER=1` runs code on your own machine instead (development only, never in production).
 
+### Ask PXL (the IDE's AI tutor)
+Inspired by CS50's Duck: PXL helps without giving solutions. In the IDE's **💬 ASK PXL** tab members chat about their code, and
+**💬 ASK PXL** on a compile/runtime error, **💬 ASK PXL WHY** on a failing test and **💬 EXPLAIN SELECTION** send that context in.
+- **Model:** `anthropic/claude-haiku-5.5` (override with `PXL_MODEL`) through the **Vercel AI Gateway**, authenticated by the
+  deployment's OIDC token: no API key. The Gateway's monthly **budget** is the hard spending cap; buy credits in the Vercel dashboard.
+- **Guardrails** (`src/lib/pxl-core.ts`): the tutor prompt forbids solutions and treats everything the student sends as data
+  (fenced in tags); every draft gets a second YES/NO "does this give it away?" check, and a leaking draft is replaced by a hint.
+- **Fair play** (`pxlLock` in `src/lib/pxl.ts`): off during the member's duels and running Mini Divs, during live Codeforces rounds,
+  and on today's Daily Gud problems until the round ends.
+- **Hearts:** 10 per member, one back every 3 minutes, plus a 60-a-day cap (`users.pxl_hearts`, `users.pxl_hearts_at`). A heart is
+  only spent when an answer arrives.
+- **Privacy:** only counts are stored (`pxl_usage`: mode and tokens), never questions or code. `/admin` → PXL IDE shows usage, an
+  estimated cost and an on/off switch. Locally, `PXL_AI_MOCK=1` gives canned answers without the Gateway.
+
 ### Daily Gud
 Every day at **00:00 Amman** (midnight; the first rounds, before 2026-10-24, started at 08:00) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time
