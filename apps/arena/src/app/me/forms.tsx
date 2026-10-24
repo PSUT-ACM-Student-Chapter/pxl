@@ -30,14 +30,30 @@ export function ConfirmCheckForm() {
   );
 }
 
+/** Intake years to pick from, newest first. */
+const YEARS = Array.from({ length: new Date().getFullYear() - 2000 + 1 }, (_, i) => new Date().getFullYear() - i);
+
 export function SettingsForm({ batch, hidden }: { batch: number | null; hidden: boolean }) {
   const [state, action] = useActionState<FormState, FormData>(saveSettings, undefined);
   return (
     <form action={action} className="space-y-4">
       <div>
-        <label className="label block" htmlFor="batch">Batch (intake year)</label>
-        <input id="batch" name="batch" inputMode="numeric" defaultValue={batch ?? ""} className="field mt-1 max-w-40" placeholder="2024" />
-        <p className="mt-1 text-xs text-ink/70">Puts you on your batch&apos;s scoreboard. Optional.</p>
+        <label className="label block" htmlFor="batch">
+          Batch (the year you joined PSUT)
+        </label>
+        <select id="batch" name="batch" required defaultValue={batch ?? ""} aria-describedby="batch-help" className="field mt-1 max-w-48">
+          <option value="" disabled>
+            Pick your batch
+          </option>
+          {YEARS.map((y) => (
+            <option key={y} value={y}>
+              {y}
+            </option>
+          ))}
+        </select>
+        <p id="batch-help" className="mt-1 text-xs text-ink/75">
+          Required. It puts you on your batch&apos;s scoreboard, and saving takes you there.
+        </p>
       </div>
       <label className="flex items-start gap-3">
         <input type="checkbox" name="hidden" defaultChecked={hidden} className="mt-1 h-5 w-5 accent-acm" />

@@ -117,6 +117,14 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
       </div>
 
+      {sp.joined === "1" && scope.batch && (
+        // Arrived from saving your batch in settings.
+        <p role="status" className="border-2 border-line bg-phosphor px-4 py-3 text-base font-semibold">
+          🎯 You&apos;re on the batch {scope.batch} board now
+          {me ? `, at #${myIndex + 1}` : ""}. {me && myIndex === 0 ? "Defend the top spot!" : "Time to climb it: roll a gitgud!"}
+        </p>
+      )}
+
       <nav aria-label="Scoreboards" className="-mx-4 overflow-x-auto px-4 pb-1">
         <ul className="flex min-w-max gap-2 md:min-w-0 md:flex-wrap">
           {(Object.keys(VIEWS) as View[]).map((v) => (

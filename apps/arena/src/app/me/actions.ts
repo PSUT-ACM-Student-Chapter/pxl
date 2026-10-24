@@ -2,6 +2,7 @@
 
 import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { z } from "zod";
 import { db, handleChecks, solves, users } from "@/db";
@@ -45,19 +46,18 @@ export async function cancelCheck() {
 }
 
 const settingsSchema = z.object({
-  batch: z.union([z.literal(""), z.coerce.number().int().min(2000).max(2100)]),
+  batch: z.coerce.number().int().min(2000).max(new Date().getFullYear()),
   hidden: z.boolean(),
 });
 
 export async function saveSettings(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();
   const parsed = settingsSchema.safeParse({ batch: String(form.get("batch") ?? ""), hidden: form.get("hidden") === "on" });
-  if (!parsed.success) return { error: "Batch must be a year like 2024." };
-  await db
-    .update(users)
-    .set({ batch: parsed.data.batch === "" ? null : parsed.data.batch, hidden: parsed.data.hidden })
-    .where(eq(users.id, user.id));
+  if (!parsed.success) return { error: "Pick your batch (the year you joined PSUT)." };
+  await db.update(users).set({ batch: parsed.data.batch, hidden: parsed.data.hidden }).where(eq(users.id, user.id));
   revalidatePath("/", "layout");
+  // Straight to your batch's scoreboard: see who you're up against.
+  if (user.cfHandle && !parsed.data.hidden) redirect(`/leaderboard?scope=batch:${parsed.data.batch}&joined=1`);
   return { ok: "Saved." };
 }
 

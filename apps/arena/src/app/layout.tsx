@@ -211,6 +211,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </p>
           </aside>
         )}
+        {member && member.batch == null && (
+          // Batch is required: until it's set, every page asks for it.
+          <aside aria-label="Pick your batch" className="announcement border-b-[3px] border-line bg-amber">
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
+              <span aria-hidden>📌</span>
+              <span className="min-w-0 flex-1">Pick your batch to join your batch&apos;s scoreboard.</span>
+              <Link href="/me#batch" className="chip">
+                PICK MY BATCH ▶
+              </Link>
+            </p>
+          </aside>
+        )}
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
           {children}
         </main>

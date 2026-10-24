@@ -38,7 +38,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a calendar feed |
 | `/wrapup` | Every week's story as a calendar of weeks; click one for its podiums, hardest solve, daily first bloods, duels and Mini Divs |
 | `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |
-| `/me` | Link and verify your Codeforces handle, batch year, hide yourself, API key, log out everywhere |
+| `/me` | Link and verify your Codeforces handle, your batch (required: until it's set every page asks for it, and saving takes you to your batch's scoreboard), hide yourself, API key, log out everywhere |
 | `/admin` | Admin panel: members (search, type, batch, ban, delete…), allowlist with custom member types and end dates, club badges, site announcement, Daily Gud/duel/Mini Div tools, sync and season, CSV export, activity log |
 | `/privacy` | What the Arena stores and what it never does |
 | `/help` | **help ?** in the top bar (and the footer): suggest an add-on or report a bug (the page you came from is filled in), and see the status and the committee's reply on yours. 5 a day per member. Admins answer in `/admin` → FEEDBACK |
