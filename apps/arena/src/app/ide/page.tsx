@@ -6,6 +6,7 @@ import { requireMember } from "@/lib/auth";
 import { LANGUAGES } from "@/lib/ide";
 import { listFiles } from "@/lib/ide-files";
 import { deleteFileAction, newFile } from "./actions";
+import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "PXL IDE · PXL Arena" };
 
@@ -20,7 +21,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
       <div className="flex items-center gap-4">
         <Pxl mood="happy" size={56} />
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">PXL IDE</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">PXL IDE</h1>
           <p className="font-term text-xl text-acm-dark">&gt; write, run and test C++, Java and Python right here. then submit on Codeforces.</p>
         </div>
       </div>
@@ -78,7 +79,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
 
       <Window title={`MY_FILES (${files.length})`}>
         {files.length === 0 ? (
-          <p className="font-term text-xl text-ink/70">&gt; no files yet.</p>
+          <Empty action={{ href: "/gitgud", label: "PICK A PROBLEM ▶" }}>no files yet. name one above, paste a Codeforces link, or open a problem from GIT GUD.</Empty>
         ) : (
           <ul className="divide-y-2 divide-ink/10">
             {files.map((f) => (

@@ -20,23 +20,32 @@
   --color-signal: #d7263d;
   --color-amber: #f2b134;
 
+  /* Semantic colors: these are what light/dark mode and the designs swap. */
+  --color-page: #cfe8f7; /* behind everything */
+  --color-panel: #f5f0e3; /* window bodies */
+  --color-surface: #ffffff; /* cards and fields inside them */
+  --color-title: #0b1f4b; /* headings */
+  --color-console: #13162b; /* always-dark strips (footer, terminals) */
+  --color-shadow: #13162b; /* the hard pixel shadow */
+  --color-glow: #cfe8f7; /* light text on navy and terminal panels (never darkens) */
+
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
   --font-term: var(--font-vt323), ui-monospace, monospace;
   --font-sans: var(--font-plex-mono), ui-monospace, monospace;
 
-  --shadow-pixel: 4px 4px 0 0 var(--color-ink);
+  --shadow-pixel: 4px 4px 0 0 var(--color-shadow);
 
   /* Slightly larger small text: the mono font reads small. */
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.45;
   --text-sm: 0.9375rem;
   --text-sm--line-height: 1.5;
-  --shadow-pixel-sm: 2px 2px 0 0 var(--color-ink);
+  --shadow-pixel-sm: 2px 2px 0 0 var(--color-shadow);
 }
 
 body {
   line-height: 1.6;
-  background-color: var(--color-sky);
+  background-color: var(--color-page);
   /* Halftone dots like the chapter's "ACM Trainings" posts. */
   background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 22%, transparent) 1.2px, transparent 1.3px);
   background-size: 14px 14px;
@@ -45,7 +54,7 @@ body {
 
 /* Chunky retro-OS window. */
 .window {
-  background: var(--color-paper);
+  background: var(--color-panel);
   border: 3px solid var(--color-ink);
   box-shadow: var(--shadow-pixel);
 }
@@ -133,11 +142,11 @@ body {
   cursor: wait;
 }
 .btn-ghost {
-  background: var(--color-paper);
+  background: var(--color-panel);
   color: var(--color-ink);
 }
 .btn-ghost:hover {
-  background: var(--color-beige);
+  background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
 }
 .btn-danger {
   background: var(--color-signal);
@@ -162,7 +171,7 @@ body {
   line-height: 1.4;
   letter-spacing: 0.03em;
   color: var(--color-ink);
-  background: var(--color-paper);
+  background: var(--color-panel);
   border: 2px solid var(--color-ink);
   box-shadow: var(--shadow-pixel-sm);
   cursor: pointer;
@@ -171,7 +180,7 @@ body {
   transition: transform 60ms, box-shadow 60ms;
 }
 .chip:hover {
-  background: var(--color-beige);
+  background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
 }
 .chip:active {
   transform: translate(2px, 2px);
@@ -203,7 +212,8 @@ summary.chip::-webkit-details-marker {
 
 .field {
   width: 100%;
-  background: white;
+  color: var(--color-ink);
+  background: var(--color-surface);
   border: 3px solid var(--color-ink);
   padding: 0.6rem 0.75rem;
   font-family: var(--font-sans);
@@ -313,3 +323,287 @@ summary.chip::-webkit-details-marker {
   text-shadow: 2px 2px 0 var(--color-ink);
 }
 
+
+/* ───────────────────────── Accessibility ───────────────────────── */
+
+/* Fingers need bigger targets than mouse pointers. */
+@media (pointer: coarse) {
+  .chip {
+    min-height: 2.75rem;
+    padding-inline: 0.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .chip {
+    transition: none;
+  }
+  .btn:active,
+  .chip:active {
+    transform: none;
+  }
+}
+
+/* ───────────────────────── Designs ─────────────────────────
+ * <html data-design="a|b|c"> picks the look (src/lib/design.ts):
+ *   a: refined retro  (pixel font for titles and numbers only, calmer frames)
+ *   b: arcade         (full pixel, launcher home, XP bar, bolder windows)
+ *   c: clean modern   (one sans font, soft cards, retro only in the logo)
+ * Light/dark is separate: <html data-theme="light|dark|system">.
+ */
+
+/* The logo and PXL keep the pixel font in every design. */
+.brand-pixel {
+  font-family: var(--font-press-start), ui-monospace, monospace;
+}
+
+/* A: readable labels (tiny pixel text becomes bold sans), lighter frames. */
+:root[data-design="a"] .font-pixel:is(.text-\[7px\], .text-\[8px\], .text-\[9px\]) {
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+:root[data-design="a"] .chip,
+:root[data-design="a"] .label {
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+:root[data-design="a"] .window {
+  border-width: 2px;
+  box-shadow: 3px 3px 0 0 var(--color-shadow);
+}
+:root[data-design="a"] .window-bar {
+  background: transparent;
+  color: var(--color-title);
+  border-bottom: 2px solid color-mix(in srgb, var(--color-ink) 20%, transparent);
+}
+:root[data-design="a"] .window-bar .dots {
+  display: none;
+}
+:root[data-design="a"] body {
+  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 12%, transparent) 1.2px, transparent 1.3px);
+}
+
+/* B: arcade cabinet. Pixel everywhere (a size up), bolder windows, a grid floor. */
+:root[data-design="b"] .font-pixel.text-\[7px\] {
+  font-size: 8px;
+}
+:root[data-design="b"] .font-pixel.text-\[8px\] {
+  font-size: 9px;
+}
+:root[data-design="b"] .window {
+  box-shadow: 6px 6px 0 0 var(--color-shadow);
+}
+:root[data-design="b"] .window-bar {
+  background: linear-gradient(90deg, var(--color-navy), var(--color-grape));
+}
+:root[data-design="b"] body {
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--color-acm) 14%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--color-acm) 14%, transparent) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+:root[data-design="b"] .btn {
+  box-shadow: var(--shadow-pixel), 0 0 18px color-mix(in srgb, var(--color-acm) 35%, transparent);
+}
+/* Cards that lift when you point at them (the launcher tiles). */
+.tile {
+  transition: transform 80ms, box-shadow 80ms;
+}
+.tile:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 0 var(--color-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile,
+  .tile:hover {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* C: one sans font, soft rounded cards, no hard shadows or halftone. */
+:root[data-design="c"] {
+  --font-pixel: var(--font-inter), system-ui, sans-serif;
+  --font-term: var(--font-inter), system-ui, sans-serif;
+  --font-sans: var(--font-inter), system-ui, sans-serif;
+  --shadow-pixel: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 20px rgb(0 0 0 / 0.06);
+  --shadow-pixel-sm: 0 1px 2px rgb(0 0 0 / 0.08);
+  --color-page: #f3f5fa;
+  --color-panel: #ffffff;
+  --color-title: #111633;
+}
+:root[data-design="c"] body {
+  background-image: none;
+}
+:root[data-design="c"] .font-pixel {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+:root[data-design="c"] .font-pixel:is(.text-\[7px\], .text-\[8px\], .text-\[9px\], .text-\[10px\]) {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+:root[data-design="c"] .font-term.text-base {
+  font-size: 0.875rem;
+}
+:root[data-design="c"] .font-term.text-lg {
+  font-size: 0.95rem;
+}
+:root[data-design="c"] .font-term.text-xl {
+  font-size: 1rem;
+}
+:root[data-design="c"] .font-term.text-2xl {
+  font-size: 1.25rem;
+}
+:root[data-design="c"] :is(.window, .btn, .chip, .field, .crt, .border-2, .border-\[3px\]) {
+  border-width: 1px;
+  border-radius: 0.65rem;
+}
+:root[data-design="c"] .border-ink,
+:root[data-design="c"] :is(.window, .btn-ghost, .chip, .field) {
+  border-color: color-mix(in srgb, var(--color-ink) 14%, transparent);
+}
+:root[data-design="c"] .window {
+  overflow: hidden;
+}
+:root[data-design="c"] .window-bar {
+  background: transparent;
+  color: var(--color-title);
+  font-size: 0.8rem;
+  font-weight: 700;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+}
+:root[data-design="c"] .window-bar > span:first-child,
+:root[data-design="c"] .window-bar .dots {
+  display: none;
+}
+:root[data-design="c"] :is(.btn, .chip) {
+  font-weight: 600;
+  letter-spacing: 0;
+}
+:root[data-design="c"] .btn {
+  font-size: 0.875rem;
+}
+:root[data-design="c"] .chip,
+:root[data-design="c"] .label {
+  font-size: 0.78rem;
+}
+:root[data-design="c"] :is(.btn, .chip):active {
+  transform: none;
+}
+/* Terminals stay terminals, in a small monospace font. */
+:root[data-design="c"] .crt {
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  text-shadow: none;
+}
+:root[data-design="c"] .crt:is(.text-xl, .text-lg),
+:root[data-design="c"] .crt :is(.text-xl, .text-lg, .font-term) {
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.875rem;
+}
+:root[data-design="c"] .checker {
+  display: none;
+}
+:root[data-design="c"] .site-header {
+  background: color-mix(in srgb, var(--color-panel) 88%, transparent);
+  color: var(--color-ink);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+  backdrop-filter: blur(10px);
+}
+:root[data-design="c"] .site-header .nav-link:hover,
+:root[data-design="c"] .site-header [aria-current="page"] {
+  color: var(--color-acm) !important;
+  border-color: var(--color-acm) !important;
+}
+:root[data-design="c"] .site-header :is(.text-glow, .text-paper) {
+  color: var(--color-ink);
+}
+:root[data-design="c"] .site-header .text-phosphor {
+  color: var(--color-acm);
+}
+:root[data-design="c"] .site-footer :is(.text-paper, .text-phosphor) {
+  color: var(--color-ink);
+}
+/* Soft shadows instead of the hard pixel ones written inline. */
+:root[data-design="c"] [class*="shadow-["] {
+  box-shadow: var(--shadow-pixel-sm);
+}
+:root[data-design="c"] .site-footer {
+  background: var(--color-panel);
+  color: color-mix(in srgb, var(--color-ink) 70%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+}
+
+/* ───────────────────────── Dark mode ─────────────────────────
+ * The same tokens, darker. "system" follows the device setting.
+ * `paper` stays light on purpose: it's the text color on navy bars.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-ink: #e4e6f0;
+  --color-page: #0b0e1b;
+  --color-panel: #141829;
+  --color-surface: #1b2033;
+  --color-sky: #1c3352;
+  --color-title: #9fd8ff;
+  --color-acm-dark: #6cc0f2;
+  --color-grape: #8f7ee0;
+  --color-shadow: #000000;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+    --color-ink: #e4e6f0;
+    --color-page: #0b0e1b;
+    --color-panel: #141829;
+    --color-surface: #1b2033;
+    --color-sky: #1c3352;
+    --color-title: #9fd8ff;
+    --color-acm-dark: #6cc0f2;
+    --color-grape: #8f7ee0;
+    --color-shadow: #000000;
+  }
+}
+/* Bright fills keep dark text in dark mode, and so do "light islands" (charts). */
+@layer components {
+  .bg-amber,
+  .bg-phosphor,
+  .bg-beige,
+  .bg-beige-dark,
+  .keep-light {
+    --color-ink: #13162b;
+    --color-title: #0b1f4b;
+    --color-acm-dark: #005f91;
+    color: var(--color-ink);
+  }
+  .keep-light {
+    --color-page: #cfe8f7;
+    --color-panel: #f5f0e3;
+    --color-surface: #ffffff;
+    --color-sky: #cfe8f7;
+    --color-grape: #5b4b9a;
+    --color-shadow: #13162b;
+    background: var(--color-surface);
+  }
+}
+
+/* ───────────────────────── Focus mode (PXL IDE) ───────────────────────── */
+:root[data-focus="on"] :is(.site-header, .site-footer, .checker, .announcement, .mobile-tabs) {
+  display: none;
+}
+:root[data-focus="on"] main {
+  max-width: none;
+  padding: 0.75rem 1rem;
+}
+/* The editor takes the screen's height in focus mode. */
+:root[data-focus="on"] .ide-panes > :first-child {
+  height: calc(100vh - 9rem);
+}
+:root[data-focus="on"] body {
+  padding-bottom: 0;
+}

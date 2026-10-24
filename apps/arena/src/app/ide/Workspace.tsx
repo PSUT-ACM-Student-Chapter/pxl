@@ -7,6 +7,7 @@ import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { parseSamples } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
 import { Editor, type Jump } from "./Editor";
+import { FocusToggle } from "./FocusToggle";
 
 type Test = { input: string; expected: string };
 type File = { id: string; title: string; language: Language; code: string; stdin: string; tests: Test[]; problemKey: string | null; shareToken: string | null };
@@ -126,6 +127,7 @@ export function Workspace({ file }: { file: File }) {
         </button>
         <span className="font-term text-base text-ink/70">Ctrl/⌘ + Enter runs · Tab indents · Esc then Tab leaves the editor</span>
         <span className="ml-auto flex flex-wrap gap-2">
+          <FocusToggle />
           {file.problemKey && (
             <a href={problemUrl(file.problemKey)} target="_blank" rel="noreferrer" className="chip">
               PROBLEM {file.problemKey.replace("-", "")} ↗
@@ -145,14 +147,14 @@ export function Workspace({ file }: { file: File }) {
       {shareUrl && (
         <p className="flex flex-wrap items-center gap-2 border-2 border-ink bg-sky px-3 py-2 text-sm">
           Anyone with this link can read and copy this file:
-          <code className="break-all bg-white px-1">{shareUrl}</code>
+          <code className="break-all bg-surface px-1">{shareUrl}</code>
           <button type="button" className="chip" onClick={() => navigator.clipboard?.writeText(shareUrl)}>
             COPY
           </button>
         </p>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="ide-panes grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" diagnostics={diagnostics} jump={jump} />
 
         <div className="space-y-4">
@@ -172,7 +174,7 @@ export function Workspace({ file }: { file: File }) {
 }
 
 function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "tests"; data: RunResult } | null; diagnostics: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
-  if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/60">&gt; output appears here</div>;
+  if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/70">&gt; output appears here</div>;
   const d = result.data;
   if (!d.ok) return <p role="alert" className="border-[3px] border-ink bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
   const first = d.runs[0];
@@ -263,7 +265,7 @@ function Problems({ list, onPick }: { list: Diagnostic[]; onPick: (d: Diagnostic
             <button
               type="button"
               onClick={() => onPick(d)}
-              className={`w-full border-2 px-2 py-1 text-left font-mono text-xs hover:bg-white ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
+              className={`w-full border-2 px-2 py-1 text-left font-mono text-xs hover:bg-surface ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
             >
               <span className="font-bold">
                 {d.severity === "error" ? "✖" : "⚠"} line {d.line}
@@ -305,7 +307,7 @@ function Tests({
   return (
     <section aria-labelledby="ide-tests" className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 id="ide-tests" className="font-pixel text-[10px] text-navy">
+        <h2 id="ide-tests" className="font-pixel text-[10px] text-title">
           TESTS
         </h2>
         <p className="text-sm text-ink/75">Import the problem&apos;s samples (or add tests by hand), then press ✔ RUN TESTS.</p>
@@ -328,13 +330,13 @@ function Tests({
           }}
         />
       )}
-      {tests.length === 0 && <p className="font-term text-lg text-ink/60">&gt; no tests yet.</p>}
+      {tests.length === 0 && <p className="font-term text-lg text-ink/75">&gt; no tests yet. press ⇩ IMPORT to grab the problem&apos;s samples.</p>}
       <ol className="space-y-3">
         {tests.map((t, n) => {
           const r = results?.[n];
           const v = r ? VERDICT[r.verdict] : null;
           return (
-            <li key={n} className="border-[3px] border-ink bg-white p-3">
+            <li key={n} className="border-[3px] border-ink bg-surface p-3">
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <span className="font-pixel text-[9px]">TEST {n + 1}</span>
                 {v && <span className={`border-2 border-ink px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>}
@@ -358,7 +360,7 @@ function Tests({
                 </div>
                 <div>
                   <p className="label">Your output</p>
-                  <pre className={`mt-1 h-[6.5rem] overflow-auto border-2 p-2 font-mono text-xs whitespace-pre-wrap ${r?.verdict === "accepted" ? "border-phosphor bg-phosphor/10" : r ? "border-signal bg-signal/5" : "border-ink/20 bg-paper"}`}>
+                  <pre className={`mt-1 h-[6.5rem] overflow-auto border-2 p-2 font-mono text-xs whitespace-pre-wrap ${r?.verdict === "accepted" ? "border-phosphor bg-phosphor/10" : r ? "border-signal bg-signal/5" : "border-ink/20 bg-panel"}`}>
                     {r ? r.stdout || r.stderr || "(nothing printed)" : "—"}
                   </pre>
                 </div>

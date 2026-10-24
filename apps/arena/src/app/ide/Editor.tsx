@@ -150,5 +150,5 @@ export function Editor({
     v.focus();
   }, [jump]);
 
-  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-[3px] border-ink bg-white" />;
+  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-[3px] border-ink bg-surface" />;
 }

@@ -26,7 +26,7 @@ export function SideMenu({ label, groups, current, href, badges = {} }: { label:
                     href={s.href ?? href(s.id)}
                     aria-current={active ? "page" : undefined}
                     className={`flex min-h-12 items-center gap-2.5 border-[3px] border-ink px-2.5 py-2 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
-                      active ? "bg-navy text-paper shadow-[3px_3px_0_0_var(--color-acm)]" : "bg-paper shadow-[3px_3px_0_0_var(--color-ink)] hover:bg-beige"
+                      active ? "bg-navy text-paper shadow-[3px_3px_0_0_var(--color-acm)]" : "bg-panel shadow-[3px_3px_0_0_var(--color-shadow)] hover:bg-beige"
                     }`}
                   >
                     <span aria-hidden className={`grid h-7 w-7 shrink-0 place-items-center border-2 border-ink font-sans text-sm leading-none font-bold ${s.color}`}>
@@ -37,7 +37,7 @@ export function SideMenu({ label, groups, current, href, badges = {} }: { label:
                         {active && <span aria-hidden>▶ </span>}
                         {s.label}
                       </span>
-                      <span className={`hidden font-term text-base leading-tight sm:block ${active ? "text-sky" : "text-ink/75"}`}>{s.hint}</span>
+                      <span className={`hidden font-term text-base leading-tight sm:block ${active ? "text-glow" : "text-ink/75"}`}>{s.hint}</span>
                     </span>
                     {badge && <span className="shrink-0 border-2 border-ink bg-amber px-1 font-pixel text-[7px] leading-relaxed text-ink">{badge}</span>}
                   </Link>

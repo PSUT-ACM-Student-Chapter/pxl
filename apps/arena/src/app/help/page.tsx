@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, myFeedback } from "@/lib/feedback";
+import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
 import { HelpForm } from "./HelpForm";
+import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Help · PXL Arena" };
 
@@ -16,12 +17,14 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
   const sp = await searchParams;
   const from = typeof sp.from === "string" && sp.from.startsWith("/") && !sp.from.startsWith("/help") ? sp.from.slice(0, 200) : "";
   const mine = await myFeedback(me.id);
+  // Seeing this page clears the "new reply" dot in the top bar.
+  if (mine.some((f) => f.reply)) await markHelpSeen(me.id);
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-4">
         <Pxl mood="happy" size={56} />
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HELP</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HELP</h1>
           <p className="font-term text-xl text-acm-dark">&gt; got an idea for the arena, or found something broken? tell the committee.</p>
         </div>
       </div>
@@ -33,11 +36,11 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
 
         <Window title={`YOUR_REPORTS (${mine.length})`}>
           {mine.length === 0 ? (
-            <p className="font-term text-xl text-ink/70">&gt; nothing sent yet. the committee sees who sent each report, so they can follow up.</p>
+            <Empty mood="happy">nothing sent yet. the committee sees who sent each report, so they can follow up.</Empty>
           ) : (
             <ul className="space-y-3">
               {mine.map((f) => (
-                <li key={f.id} className="border-2 border-ink bg-white p-3 text-sm">
+                <li key={f.id} className="border-2 border-ink bg-surface p-3 text-sm">
                   <p className="flex flex-wrap items-center gap-2">
                     <span className={`border-2 border-ink px-1.5 font-pixel text-[7px] leading-relaxed ${STATUS_COLOR[f.status]}`}>{FEEDBACK_STATUSES[f.status]}</span>
                     <span className="font-term text-base text-ink/70">

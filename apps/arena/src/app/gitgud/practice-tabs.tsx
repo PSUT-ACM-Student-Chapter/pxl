@@ -4,6 +4,7 @@ import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
 import { allTags, DIVISIONS, type DivisionId, gimme, retryList, upsolveList } from "@/lib/practice";
 import { PROBLEM_RATINGS } from "@/lib/scoring";
+import { Empty } from "@/components/Empty";
 
 // The TLE bot's ;gimme, ;upsolve and ;retry, as tabs of the GIT GUD page.
 
@@ -91,7 +92,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             <legend className="label">Must have tags (+)</legend>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
-                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-white px-2 py-0.5 text-sm has-[:checked]:bg-acm has-[:checked]:text-white">
+                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-acm has-[:checked]:text-white">
                   <input type="checkbox" name="t" value={t} defaultChecked={want.includes(t)} className="sr-only" />
                   {t}
                 </label>
@@ -102,7 +103,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             <summary className="chip">EXCLUDE TAGS (~)</summary>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
-                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-white px-2 py-0.5 text-sm has-[:checked]:bg-signal has-[:checked]:text-white">
+                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-signal has-[:checked]:text-white">
                   <input type="checkbox" name="x" value={t} defaultChecked={ban.includes(t)} className="sr-only" />
                   {t}
                 </label>
@@ -123,7 +124,7 @@ export async function Upsolve({ userId }: { userId: string }) {
     <Window title="UPSOLVE.LOG">
       <p className="mb-3 font-term text-xl text-acm-dark">&gt; problems from rated contests you entered that you still haven&apos;t solved, easiest first.</p>
       {rows.length === 0 ? (
-        <p className="font-term text-xl text-ink/70">&gt; nothing to upsolve. either you cleared everything or you haven&apos;t played a rated round yet.</p>
+        <Empty action={{ href: "/contests", label: "NEXT ROUNDS ▶" }}>nothing to upsolve. either you cleared everything or you haven&apos;t played a rated round yet.</Empty>
       ) : (
         <ProblemTable rows={rows.map((r) => ({ key: r.key, name: r.name, rating: r.rating, note: r.contest }))} />
       )}
@@ -145,7 +146,7 @@ export async function Retry({ userId, handle }: { userId: string; handle: string
       {failed ? (
         <p className="font-term text-xl text-signal">&gt; Codeforces didn&apos;t answer. try again in a minute.</p>
       ) : rows.length === 0 ? (
-        <p className="font-term text-xl text-ink/70">&gt; no unfinished business. clean!</p>
+        <Empty mood="happy">no unfinished business. clean!</Empty>
       ) : (
         <ProblemTable rows={rows.map((r) => ({ key: r.key, name: r.name, rating: r.rating, note: `${r.fails} failed attempt${r.fails === 1 ? "" : "s"}` }))} />
       )}

@@ -35,7 +35,7 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">DAILY GUD</h1>
+        <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">DAILY GUD</h1>
         <div className="flex flex-wrap gap-3">
           <Link href="/wrapup" className="btn btn-ghost">
             WEEKLY WRAP-UP ▶

@@ -6,6 +6,7 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import * as cf from "@/lib/cf";
 import { rankColor } from "@/lib/scoring";
+import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Stalk · PXL Arena" };
 
@@ -76,7 +77,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
       <div className="flex items-end gap-4">
         <Pxl mood="wow" size={64} />
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">STALK</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">STALK</h1>
           <p className="font-term text-xl text-acm-dark">&gt; what has someone been solving? works for any Codeforces handle.</p>
         </div>
       </div>
@@ -129,7 +130,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
             )}
           </p>
           {shown.length === 0 ? (
-            <p className="font-term text-xl text-ink/70">&gt; nothing matches.</p>
+            <Empty>nothing matches. try fewer filters.</Empty>
           ) : (
             <ul className="divide-y-2 divide-ink/10">
               {shown.map((s) => (

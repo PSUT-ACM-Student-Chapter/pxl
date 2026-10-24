@@ -145,7 +145,7 @@ export function GitGud({
           </span>
         </p>
         {speedLeft > 0 && (
-          <p className="text-lg text-sky">
+          <p className="text-lg text-glow">
             speed bonus ×{gp.speed} for {hms(speedLeft)} more
           </p>
         )}

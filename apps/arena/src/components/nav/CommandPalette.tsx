@@ -1,0 +1,164 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+// Ctrl/⌘+K (or the search button): jump to any page, member, problem or your
+// IDE files by typing. Arrow keys move, Enter opens, Escape closes.
+
+type Result = { href: string; label: string; hint: string; group: string };
+type Found = { members: { handle: string; rating: number | null }[]; problems: { key: string; name: string; rating: number | null }[]; files: { id: string; title: string; language: string }[] };
+
+export function CommandPalette({ pages }: { pages: { href: string; label: string; hint: string }[] }) {
+  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<Found | null>(null);
+  const [active, setActive] = useState(0);
+
+  const open = () => {
+    dialog.current?.showModal();
+    input.current?.select();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (dialog.current?.open) dialog.current.close();
+        else open();
+      }
+    };
+    const onOpen = () => open();
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pxl:search", onOpen);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pxl:search", onOpen);
+    };
+  }, []);
+
+  // Ask the server once typing pauses.
+  useEffect(() => {
+    if (q.trim().length < 2) return;
+    const ctl = new AbortController();
+    const t = setTimeout(() => {
+      fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
+        .then((r) => r.json())
+        .then((d: Found) => setFound(d))
+        .catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(t);
+      ctl.abort();
+    };
+  }, [q]);
+
+  const results = useMemo<Result[]>(() => {
+    const term = q.trim().toLowerCase();
+    const pageHits = pages
+      .filter((p) => !term || p.label.toLowerCase().includes(term) || p.hint.toLowerCase().includes(term))
+      .slice(0, term ? 6 : 10)
+      .map((p) => ({ ...p, group: "Pages" }));
+    if (term.length < 2 || !found) return pageHits;
+    return [
+      ...pageHits,
+      ...found.files.map((f) => ({ href: `/ide/${f.id}`, label: f.title, hint: `your ${f.language} file`, group: "Your IDE files" })),
+      ...found.members.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
+      ...found.problems.map((p) => ({ href: `/ide/open?problem=${p.key}`, label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open in PXL IDE`, group: "Problems" })),
+    ];
+  }, [q, found, pages]);
+
+  const go = (r: Result | undefined) => {
+    if (!r) return;
+    dialog.current?.close();
+    router.push(r.href);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((a) => Math.min(a + 1, results.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((a) => Math.max(a - 1, 0));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      go(results[active]);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="Search the Arena"
+      onClose={() => {
+        setQ("");
+        setActive(0);
+      }}
+      onClick={(e) => e.target === dialog.current && dialog.current.close()}
+      className="mx-auto mt-[12vh] w-[calc(100%-2rem)] max-w-xl border-[3px] border-ink bg-panel p-0 text-ink shadow-[6px_6px_0_0_var(--color-shadow)] backdrop:bg-console/60"
+    >
+      <div className="flex items-center gap-2 border-b-[3px] border-ink px-3">
+        <span aria-hidden className="text-lg">
+          ⌕
+        </span>
+        <input
+          ref={input}
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="palette-results"
+          aria-activedescendant={results[active] ? `palette-${active}` : undefined}
+          aria-label="Search pages, members, problems and your files"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={onKeyDown}
+          placeholder="Search pages, members, problems, your files…"
+          className="min-w-0 flex-1 bg-transparent py-3 font-sans text-base outline-none"
+        />
+        <kbd className="border border-ink/40 px-1 font-sans text-xs text-ink/70">esc</kbd>
+      </div>
+      <ul id="palette-results" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-auto py-1">
+        {results.length === 0 && <li className="px-3 py-4 font-sans text-sm text-ink/70">No matches. Try a handle, a problem like 1754A, or a page.</li>}
+        {results.map((r, i) => (
+          <li key={`${r.group}-${r.href}`} role="presentation">
+            {(i === 0 || results[i - 1].group !== r.group) && <p className="px-3 pt-2 pb-1 font-sans text-xs font-semibold text-ink/70 uppercase">{r.group}</p>}
+            <div
+              id={`palette-${i}`}
+              role="option"
+              aria-selected={i === active}
+              onMouseMove={() => setActive(i)}
+              onClick={() => go(r)}
+              className={`cursor-pointer px-3 py-2 font-sans ${i === active ? "bg-acm text-white" : ""}`}
+            >
+              <span className="block text-sm font-semibold">{r.label}</span>
+              <span className={`block text-xs ${i === active ? "text-white/85" : "text-ink/70"}`}>{r.hint}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </dialog>
+  );
+}
+
+/** The search button in the top bar (Ctrl/⌘+K does the same). */
+export function SearchButton() {
+  return (
+    <button
+      type="button"
+      onClick={() => document.dispatchEvent(new Event("pxl:search"))}
+      className="nav-link flex h-9 items-center gap-2 border-2 border-current/40 px-2 font-sans text-sm hover:text-phosphor"
+      aria-label="Search (Ctrl or Command + K)"
+    >
+      <span aria-hidden>⌕</span>
+      <span className="hidden lg:inline">Search</span>
+      <kbd aria-hidden className="hidden border border-current/40 px-1 text-xs lg:inline">
+        ⌘K
+      </kbd>
+    </button>
+  );
+}

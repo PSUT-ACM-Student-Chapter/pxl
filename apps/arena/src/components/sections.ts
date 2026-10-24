@@ -12,7 +12,7 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
   { id: "training", label: "TRAINING", hint: "the adaptive ladder", icon: "▲", color: "bg-phosphor", badge: "training" },
   { id: "gimme", label: "GIMME", hint: "a problem that fits your filters", icon: "?", color: "bg-sky" },
   { id: "upsolve", label: "UPSOLVE", hint: "leftovers from your contests", icon: "↻", color: "bg-beige" },
-  { id: "retry", label: "RETRY", hint: "tried, never accepted", icon: "✕", color: "bg-paper" },
+  { id: "retry", label: "RETRY", hint: "tried, never accepted", icon: "✕", color: "bg-panel" },
 ];
 
 /** GIT GUD's store tab (spend GIT GUD points on cosmetics and perks), in its own REWARDS group. */

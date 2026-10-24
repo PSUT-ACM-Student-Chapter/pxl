@@ -5,10 +5,11 @@ import { Podium } from "@/components/Podium";
 import { Pxl } from "@/components/Pxl";
 import { ScopeSelect } from "@/components/ScopeSelect";
 import { SCOREBOARDS } from "@/components/sections";
-import { SideMenu, WithSideMenu } from "@/components/SideMenu";
+import { BoardTabs } from "@/components/BoardTabs";
 import { currentUser } from "@/lib/auth";
-import { batches, board, BOARDS, type BoardId, lastSyncedLabel, ranksAtStartOfToday, resetsAt } from "@/lib/boards";
+import { batches, board, BOARDS, type BoardId, lastSyncedLabel, rankMoves, resetsAt } from "@/lib/boards";
 import { syncIfStale } from "@/lib/sync";
+import { Empty } from "@/components/Empty";
 
 const UNITS: Record<BoardId, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days", pace: "this week" };
 const PAGE = 25;
@@ -40,7 +41,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     board(id, filters),
     batches(),
     lastSyncedLabel(),
-    ranksAtStartOfToday(id, filters),
+    rankMoves(id, filters),
   ]);
   const meta = BOARDS.find((b) => b.id === id)!;
   const unit = UNITS[id];
@@ -71,7 +72,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">HIGH SCORES</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HIGH SCORES</h1>
           <p className="font-term text-xl text-acm-dark">
             &gt; {meta.blurb}
             {reset && <span className="text-signal"> resets in {countdown(reset)}.</span>}
@@ -85,21 +86,16 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </div>
       </div>
 
-      <WithSideMenu
-        // Points and classic boards on the left, the habit boards on the right.
-        menu={
-          <SideMenu
-            label="Scoreboards"
-            current={id}
-            href={(b) => href({ board: b })}
-            groups={[
-              { title: "GIT GUD POINTS", items: SCOREBOARDS.slice(0, 3) },
-              { title: "CLASSIC", items: SCOREBOARDS.slice(3, 5) },
-            ]}
-          />
-        }
-        right={<SideMenu label="Habit scoreboards" current={id} href={(b) => href({ board: b })} groups={[{ title: "HABITS", items: SCOREBOARDS.slice(5) }]} />}
-      >
+      <BoardTabs
+        current={id}
+        href={(b) => href({ board: b })}
+        groups={[
+          { title: "GIT GUD POINTS", items: SCOREBOARDS.slice(0, 3) },
+          { title: "CLASSIC", items: SCOREBOARDS.slice(3, 5) },
+          { title: "HABITS", items: SCOREBOARDS.slice(5) },
+        ]}
+      />
+      <div className="space-y-5">
         <div>
           <section className="window" aria-labelledby="board-title">
             <header className="window-bar">
@@ -125,7 +121,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
               )}
 
               {rows.length === 0 ? (
-                <p className="font-term text-xl text-ink/70">&gt; nobody here yet. be the first!<span className="blink">_</span></p>
+                <Empty action={{ href: "/gitgud", label: "ROLL A GITGUD ▶" }}>nobody here yet. be the first!</Empty>
               ) : (
                 tableRows.length > 0 && (
                   <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
@@ -140,7 +136,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             </div>
 
             {/* Your standing, pinned to the bottom of the window */}
-            <div className="sticky bottom-0 border-t-[3px] border-ink bg-navy px-4 py-3 font-term text-xl text-paper">
+            <div className="sticky bottom-14 border-t-[3px] border-ink bg-navy md:bottom-0 px-4 py-3 font-term text-xl text-paper">
               {!user ? (
                 <>
                   &gt; <Link href="/login" className="chip chip-dark align-middle">SIGN IN</Link> to see where you stand
@@ -155,7 +151,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
                   <span>
                     {formatValue(me.value, unit)} {unitLabel(unit)}
                   </span>
-                  <span className="text-sky">
+                  <span className="text-glow">
                     {id === "zzz"
                       ? "PXL is worried. solve one problem to escape!"
                       : !above
@@ -201,11 +197,11 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
           <p className="mt-2">
             GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5,
             then × speed (×1.5 within an hour, ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in
-            the month&apos;s last 7 days. ▲▼ = change since
-            midnight. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ scoreboard). {synced}
+            the month&apos;s last 7 days. ▲▼ = rank change since midnight on the weekly board, since a week ago on the monthly and all-time
+            ones. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ scoreboard). {synced}
           </p>
         </details>
-      </WithSideMenu>
+      </div>
     </div>
   );
 }

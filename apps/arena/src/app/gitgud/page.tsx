@@ -21,6 +21,7 @@ import { comboMultiplier, DAILY_TIERS, isDoubleWeek, rankColor, TRAINING_MODES, 
 import { activeTraining, trainingHighscores } from "@/lib/training";
 import { Gimme, Retry, Upsolve } from "./practice-tabs";
 import { StoreTab } from "./StoreTab";
+import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
@@ -62,7 +63,7 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
         <div className="flex items-center gap-4">
           <Pxl mood="wow" size={56} />
           <div>
-            <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">GIT GUD</h1>
+            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">GIT GUD</h1>
             <p className="font-term text-xl text-acm-dark">&gt; gitguds, the daily race, training and practice tools.</p>
           </div>
         </div>
@@ -126,13 +127,13 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
   return (
     <div className="min-w-0">
       <h2 className="mb-1.5 font-pixel text-[8px] tracking-widest text-ink/70">YOUR STATS</h2>
-      <div className="border-[3px] border-ink bg-white p-2.5 shadow-[3px_3px_0_0_var(--color-ink)]">
+      <div className="border-[3px] border-ink bg-surface p-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
         <dl className="space-y-1">
           {stats.map((s) => (
             <div key={s.label} title={s.hint} className="flex flex-wrap items-baseline justify-between gap-x-2">
               <dt className="font-term text-lg text-ink/75">{s.label}</dt>
               <dd>
-                <span className="font-pixel text-[10px] text-navy">{s.value}</span>{" "}
+                <span className="font-pixel text-[10px] text-title">{s.value}</span>{" "}
                 <span className="font-term text-base text-ink/70">· {s.detail}</span>
               </dd>
             </div>
@@ -210,7 +211,7 @@ async function QuestTab({
       </Window>
       <Window title="GITGUD_LOG.TXT">
         {recent.length === 0 ? (
-          <p className="font-term text-xl text-ink/70">&gt; no finished gitguds yet.</p>
+          <Empty>no finished gitguds yet. roll one above and solve it on Codeforces.</Empty>
         ) : (
           <ul className="divide-y-2 divide-ink/10">
             {recent.map((q) => (
@@ -279,14 +280,14 @@ async function TrainingTab({
               key={m}
               href={`/gitgud?tab=training&mode=${m}`}
               aria-current={m === board ? "page" : undefined}
-              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[8px] ${m === board ? "bg-navy text-paper" : "bg-paper hover:bg-beige"}`}
+              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[8px] ${m === board ? "bg-navy text-paper" : "bg-panel hover:bg-beige"}`}
             >
               {TRAINING_MODES[m].name.toUpperCase()}
             </Link>
           ))}
         </nav>
         {top.length === 0 ? (
-          <p className="font-term text-xl text-ink/70">&gt; no runs yet. set the first record!</p>
+          <Empty mood="happy">no runs yet. set the first record!</Empty>
         ) : (
           <ol className="divide-y-2 divide-ink/10">
             {top.map((t, i) => (
@@ -296,7 +297,7 @@ async function TrainingTab({
                   {t.handle}
                 </Link>
                 <span className="font-term text-lg text-ink/75">peak {t.peak || "-"}</span>
-                <span className="w-10 text-right font-pixel text-xs text-navy">{t.score}</span>
+                <span className="w-10 text-right font-pixel text-xs text-title">{t.score}</span>
               </li>
             ))}
           </ol>

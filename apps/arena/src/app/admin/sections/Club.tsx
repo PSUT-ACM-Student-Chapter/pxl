@@ -43,7 +43,7 @@ export async function Badges() {
                   <div className="mt-2 flex flex-wrap gap-2">
                     {holders.length === 0 && <span className="text-xs text-ink/70">nobody yet</span>}
                     {holders.map((h) => (
-                      <form key={h.userId} action={revokeClubBadge} className="inline-flex items-center gap-1 border-2 border-ink bg-white pl-1.5 text-xs">
+                      <form key={h.userId} action={revokeClubBadge} className="inline-flex items-center gap-1 border-2 border-ink bg-surface pl-1.5 text-xs">
                         <input type="hidden" name="slug" value={c.slug} />
                         <input type="hidden" name="userId" value={h.userId} />
                         {h.handle ?? h.email}
@@ -117,7 +117,7 @@ export async function Games() {
         <p className="mb-3 text-sm">If today&apos;s problem is broken, unfair or leaked, replace it with a fresh one. Its solves so far are removed.</p>
         <ul className="grid gap-3 sm:grid-cols-2">
           {today.problems.map((p) => (
-            <li key={p.tier} className="border-2 border-ink bg-white p-3">
+            <li key={p.tier} className="border-2 border-ink bg-surface p-3">
               <p className="font-pixel text-[9px]">{p.tier}</p>
               <p className="my-1 text-sm">
                 {p.problemKey.replace("-", "")} · {p.problemName}

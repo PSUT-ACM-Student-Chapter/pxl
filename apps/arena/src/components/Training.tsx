@@ -59,11 +59,11 @@ export function Training({ run, defaultRating, serverNow }: { run: TrainingProps
             {(Object.keys(TRAINING_MODES) as TrainingMode[]).map((m) => (
               <label
                 key={m}
-                className={`cursor-pointer border-[3px] border-ink p-3 has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-amber ${mode === m ? "bg-navy text-paper" : "bg-white hover:bg-beige"}`}
+                className={`cursor-pointer border-[3px] border-ink p-3 has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-amber ${mode === m ? "bg-navy text-paper" : "bg-surface hover:bg-beige"}`}
               >
                 <input type="radio" name="mode" value={m} checked={mode === m} onChange={() => setMode(m)} className="sr-only" />
                 <span className="block font-pixel text-[9px]">{TRAINING_MODES[m].name.toUpperCase()}</span>
-                <span className={`block text-xs ${mode === m ? "text-sky" : "text-ink/70"}`}>{TRAINING_MODES[m].blurb}</span>
+                <span className={`block text-xs ${mode === m ? "text-glow" : "text-ink/70"}`}>{TRAINING_MODES[m].blurb}</span>
               </label>
             ))}
           </div>

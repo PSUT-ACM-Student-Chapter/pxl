@@ -10,6 +10,7 @@ import { requireUser } from "@/lib/auth";
 import { DURATIONS, duelsFor, expireStale, pollAbandoned, recentDuels } from "@/lib/duels";
 import { cancelDuel, declineDuel, acceptDuel } from "./actions";
 import { ChallengeForm } from "./ChallengeForm";
+import { Empty } from "@/components/Empty";
 
 export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const me = await requireUser();
@@ -56,7 +57,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
       <div className="flex items-end gap-4">
         <Pxl mood="wow" size={64} />
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">DUEL ARENA</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">DUEL ARENA</h1>
           <p className="font-term text-xl text-acm-dark">
             &gt; same problem, same clock. CPC rules: time + 20 min per wrong try. compile errors are free.
           </p>
@@ -137,7 +138,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
 
           <Window title="MY_DUELS.LOG">
             {history.length === 0 ? (
-              <p className="font-term text-xl text-ink/70">&gt; no duels yet. challenge someone!</p>
+              <Empty action={{ href: "/leaderboard?board=rating", label: "FIND SOMEONE AT YOUR RATING ▶" }}>no duels yet. challenge someone near your rating!</Empty>
             ) : (
               <ul className="divide-y-2 divide-ink/10">
                 {history.map((d) => {

@@ -101,7 +101,7 @@ export function AllowEditForm({ entry, kinds }: { entry: { email: string; kind: 
   const [state, action] = useActionState<AdminState, FormData>(updateAllowlist, undefined);
   const id = entry.email.replace(/[^a-z0-9]/gi, "-");
   return (
-    <form action={action} className="mt-2 grid gap-3 border-2 border-ink/20 bg-white p-3 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-end">
+    <form action={action} className="mt-2 grid gap-3 border-2 border-ink/20 bg-surface p-3 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-end">
       <input type="hidden" name="email" value={entry.email} />
       <Field label="Type" htmlFor={`k-${id}`}>
         <KindSelect id={`k-${id}`} kinds={kinds} defaultValue={entry.kind} />

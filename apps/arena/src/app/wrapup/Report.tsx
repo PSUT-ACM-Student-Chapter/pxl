@@ -24,7 +24,7 @@ function Podium<T extends { handle: string; rating: number | null }>({ rows, val
         <li key={r.handle} className="flex items-center gap-3">
           <span className={`grid h-7 w-7 place-items-center border-2 border-ink font-pixel text-[9px] ${MEDALS[i]}`}>{i + 1}</span>
           <span className="min-w-0 flex-1 truncate"><Who handle={r.handle} rating={r.rating} /></span>
-          <span className="font-pixel text-[10px] text-navy">{value(r)}</span>
+          <span className="font-pixel text-[10px] text-title">{value(r)}</span>
         </li>
       ))}
     </ol>

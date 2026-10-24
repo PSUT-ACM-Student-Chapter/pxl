@@ -58,7 +58,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
         <span>
           &gt; {view.title}{" "}
           {view.status === "lobby" && view.startsAt && <span className="text-amber">starts in {hms((view.startsAt - now) / 1000)}</span>}
-          {view.status === "running" && view.endsAt && (now < view.endsAt ? <span className="text-amber">{hms((view.endsAt - now) / 1000)} left</span> : <span className="text-sky">time! final judging…</span>)}
+          {view.status === "running" && view.endsAt && (now < view.endsAt ? <span className="text-amber">{hms((view.endsAt - now) / 1000)} left</span> : <span className="text-glow">time! final judging…</span>)}
           {view.status === "finished" && <span className="text-phosphor">FINISHED{view.standings[0]?.solved ? ` · 🏆 ${view.standings[0].handle}` : ""}</span>}
           {view.status === "cancelled" && <span className="text-signal">cancelled</span>}
           <span className="blink">_</span>
@@ -97,7 +97,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
           </div>
           <ul className="mt-4 flex flex-wrap gap-2">
             {view.standings.map((s) => (
-              <li key={s.userId} className="border-2 border-ink bg-white px-2 py-0.5 text-sm font-semibold" style={{ color: rankColor(s.rating) }}>
+              <li key={s.userId} className="border-2 border-ink bg-surface px-2 py-0.5 text-sm font-semibold" style={{ color: rankColor(s.rating) }}>
                 {s.handle}
               </li>
             ))}
@@ -109,7 +109,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
         <Window title="PROBLEMS.TXT">
           <ul className="grid gap-2 sm:grid-cols-2">
             {view.problems.map((p) => (
-              <li key={p.letter} className="flex items-center gap-3 border-2 border-ink bg-white px-3 py-2">
+              <li key={p.letter} className="flex items-center gap-3 border-2 border-ink bg-surface px-3 py-2">
                 <span className="grid h-8 w-8 shrink-0 place-items-center border-2 border-ink bg-navy font-pixel text-xs text-paper">{p.letter}</span>
                 <a href={problemHref(p.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-semibold hover:underline">
                   {p.name} ↗
@@ -176,7 +176,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
             {view.feed.map((f) => (
               <li key={f.id}>
                 &gt; [{hms(f.sec)}] {f.handle} · {f.letter}:{" "}
-                <span className={f.verdict === "OK" ? "text-phosphor" : f.verdict === "TESTING" || f.verdict === "COMPILATION_ERROR" ? "text-sky" : "text-amber"}>
+                <span className={f.verdict === "OK" ? "text-phosphor" : f.verdict === "TESTING" || f.verdict === "COMPILATION_ERROR" ? "text-glow" : "text-amber"}>
                   {SHORT[f.verdict] ?? f.verdict}
                   {f.verdict !== "OK" && f.verdict !== "TESTING" && f.verdict !== "COMPILATION_ERROR" ? ` on test ${f.passedTests + 1} (+20)` : ""}
                 </span>

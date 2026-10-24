@@ -44,7 +44,7 @@ export async function Discord() {
                 → your app → <strong>Bot</strong> → <strong>Reset Token</strong>, and copy it. Never paste it in a chat.
               </li>
               <li>
-                In a terminal, in the <code>pxl-arena</code> folder: <code className="bg-white px-1">vercel env add DISCORD_BOT_TOKEN production</code>, paste the token, and
+                In a terminal, in the <code>pxl-arena</code> folder: <code className="bg-surface px-1">vercel env add DISCORD_BOT_TOKEN production</code>, paste the token, and
                 choose <strong>sensitive</strong>.
               </li>
               <li>Redeploy (merge anything, or Actions → CI → Run workflow), then reload this page.</li>
@@ -92,7 +92,7 @@ export async function Discord() {
                 <th className="p-2">PXL BOT</th>
               </tr>
             </thead>
-            <tbody className="divide-y-2 divide-ink/10 bg-white">
+            <tbody className="divide-y-2 divide-ink/10 bg-surface">
               <tr>
                 <td className="p-2 font-semibold">#arena-announcements</td>
                 <td className="p-2">read and react only (no posting, no threads, no @everyone)</td>
@@ -143,7 +143,7 @@ export async function Discord() {
         <ol className="list-decimal space-y-2 pl-5 text-sm">
           <li>
             Developer Portal → your app → <strong>General Information</strong> → <strong>Interactions Endpoint URL</strong>: paste{" "}
-            <code className="break-all bg-white px-1">https://arena.psutacm.com/api/discord/interactions</code> and <strong>Save</strong>. Discord tests it on the spot;
+            <code className="break-all bg-surface px-1">https://arena.psutacm.com/api/discord/interactions</code> and <strong>Save</strong>. Discord tests it on the spot;
             it should save without errors.
           </li>
           <li>

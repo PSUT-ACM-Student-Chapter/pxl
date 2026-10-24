@@ -82,7 +82,7 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
       ) : (
         <ul className="space-y-3">
           {rows.map((m) => (
-            <li key={m.id} className="border-[3px] border-ink bg-white p-3 shadow-[3px_3px_0_0_var(--color-ink)]">
+            <li key={m.id} className="border-[3px] border-ink bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
               <div className="flex flex-wrap items-start gap-3">
                 {m.cfHandle ? <Avatar seed={m.cfHandle} size={36} /> : <span className="grid h-9 w-9 place-items-center border-2 border-dashed border-ink/40 font-pixel text-[8px]">?</span>}
                 <div className="min-w-0 flex-1">
@@ -93,12 +93,12 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
                   </p>
                   <p className="break-all text-xs text-ink/75">{m.email}</p>
                   <p className="mt-1 flex flex-wrap gap-1.5 font-pixel text-[7px] leading-relaxed">
-                    {m.isAdmin && <span className="bg-ink px-1.5 py-0.5 text-paper">ADMIN</span>}
+                    {m.isAdmin && <span className="bg-console px-1.5 py-0.5 text-paper">ADMIN</span>}
                     {m.banned && <span className="bg-signal px-1.5 py-0.5 text-white">BANNED</span>}
                     {m.hidden && <span className="bg-beige px-1.5 py-0.5">HIDDEN</span>}
                     {m.id === me.id && <span className="bg-phosphor px-1.5 py-0.5">YOU</span>}
                     <span className="bg-sky px-1.5 py-0.5">JOINED {day.format(m.createdAt).toUpperCase()}</span>
-                    {m.cfSyncedAt && <span className="bg-paper px-1.5 py-0.5">SYNCED {day.format(m.cfSyncedAt).toUpperCase()}</span>}
+                    {m.cfSyncedAt && <span className="bg-panel px-1.5 py-0.5">SYNCED {day.format(m.cfSyncedAt).toUpperCase()}</span>}
                   </p>
                 </div>
               </div>

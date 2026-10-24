@@ -45,7 +45,7 @@ const GROUPS: MenuGroup[] = [
       { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
       { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
       { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
-      { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-paper" },
+      { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-panel" },
     ],
   },
 ];
@@ -62,13 +62,13 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">ADMIN PANEL</h1>
+        <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">ADMIN PANEL</h1>
         <p className="font-term text-xl text-acm-dark">&gt; signed in as {me.cfHandle ?? me.email}. everything you do here is logged.</p>
       </div>
 
       <WithSideMenu menu={<SideMenu label="Admin tools" groups={GROUPS} current={section} href={(id) => `/admin?section=${id}`} />}>
         <section aria-labelledby="admin-section" className="space-y-6">
-          <h2 id="admin-section" className="font-pixel text-[11px] text-navy">
+          <h2 id="admin-section" className="font-pixel text-[11px] text-title">
             {current.label} <span className="font-term text-lg text-ink/75">· {current.hint}</span>
           </h2>
           {section === "members" ? (

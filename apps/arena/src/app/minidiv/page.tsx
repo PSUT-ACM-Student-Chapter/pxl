@@ -5,6 +5,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { COUNTS, DURATIONS, listMinidivs, MAX_PLAYERS } from "@/lib/minidiv";
 import { CreateForm } from "./CreateForm";
+import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Mini Div · PXL Arena" };
 
@@ -19,7 +20,7 @@ export default async function MinidivPage() {
       <div className="flex items-end gap-4">
         <Pxl mood="wow" size={64} />
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">MINI DIV</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">MINI DIV</h1>
           <p className="font-term text-xl text-acm-dark">
             &gt; your own mini Codeforces round with friends: 4–6 problems none of you has solved, live ICPC standings.
           </p>
@@ -46,7 +47,7 @@ export default async function MinidivPage() {
 
         <Window title="ROUNDS.LOG">
           {rows.length === 0 ? (
-            <p className="font-term text-xl text-ink/70">&gt; no Mini Divs yet. host the first one!</p>
+            <Empty mood="happy">no Mini Divs yet. host the first one with the form here!</Empty>
           ) : (
             <ul className="divide-y-2 divide-ink/10">
               {rows.map((r) => (

@@ -73,6 +73,8 @@ export const users = pgTable(
 
     // Store cosmetics the member has on (frame, avatar skin, name effect, title): item ids from src/lib/store-catalog.ts.
     equipped: jsonb("equipped").$type<Partial<Record<"frame" | "skin" | "effect" | "title", string>>>().notNull().default({}),
+    // When the member last opened /help: replies newer than this light the dot on "help".
+    helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
 
     // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
     questCombo: integer("quest_combo").notNull().default(0),

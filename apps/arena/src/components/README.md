@@ -5,7 +5,7 @@ Everything is styled with Tailwind classes and the theme tokens in `src/app/glob
 
 | Component | What | Client component? |
 | --- | --- | --- |
-| `HeaderLink.tsx` | A link in the blue top bar that marks the page you're on | yes |
+| `nav/` | The top bar and its pieces: `Dropdown` (the play / compete / ranks / code menus and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (light / dark / follow device), `MobileTabs` (the bottom tab bar on phones), `DesignSwitcher` (only with `DESIGN_PREVIEW=1`) | yes |
 | `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, scoreboards, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds the GIT GUD tabs and scoreboards | no |
 | `Cosmetics.tsx` | Store cosmetics next to a name: the name glow class and the « title » chip (frames and skins are drawn by `Avatar`) |
 | `Window.tsx` | The pixel "window" frame with a title bar used around almost every section | no |

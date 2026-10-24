@@ -6,19 +6,27 @@ import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
 import { cachedLiveContests } from "@/lib/live";
+import { currentDesign } from "@/lib/design";
 import { syncIfStale } from "@/lib/sync";
+import { todayFor } from "@/lib/today";
+import { Dashboard } from "./_home/Dashboard";
+import { Launcher } from "./_home/Launcher";
+import { TodayRetro } from "./_home/TodayRetro";
 
-// The landing page stays simple: who we are, where to go, and what PSUT is
-// solving right now. Everything else lives on its own page.
+// Signed-in members land on "Today" (their Daily Gud, gitgud, week, duels),
+// laid out per design. Everyone else gets who we are and where to go. Both end
+// with what PSUT is solving right now.
 export default async function Home() {
   await syncIfStale();
-  const [user, ticker, members, live, unlocks] = await Promise.all([
+  const [user, ticker, members, live, unlocks, design] = await Promise.all([
     currentUser(),
     recentSolves(20),
     memberCount(),
     cachedLiveContests(),
     recentUnlocks(8),
+    currentDesign(),
   ]);
+  const today = user?.cfHandle ? await todayFor(user.id) : null;
 
   return (
     <div className="space-y-10">
@@ -28,46 +36,56 @@ export default async function Home() {
         </Link>
       )}
 
-      <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
-        <div className="space-y-5">
-          <h1 className="font-pixel text-xl leading-relaxed text-navy sm:text-2xl">
-            Solve. Climb. <span className="text-acm">Duel.</span>
-          </h1>
-          <p className="max-w-prose text-lg leading-relaxed">
-            The PSUT scoreboard for Codeforces. Roll a GIT GUD quest and earn points for every problem you crack, race
-            the Daily Gud, then challenge a friend to a 1v1 with real CPC scoring.
-          </p>
-          <div className="flex flex-wrap gap-3">
-            {user ? (
-              user.cfHandle ? (
-                <>
-                  <Link href="/gitgud" className="btn btn-danger">▶ GIT GUD</Link>
-                  <Link href="/duels" className="btn">⚔ START A DUEL</Link>
-                  <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
-                </>
+      {today && user?.cfHandle ? (
+        design === "b" ? (
+          <Launcher handle={user.cfHandle} equipped={user.equipped} t={today} />
+        ) : design === "c" ? (
+          <Dashboard handle={user.cfHandle} t={today} />
+        ) : (
+          <TodayRetro handle={user.cfHandle} t={today} />
+        )
+      ) : (
+        <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
+          <div className="space-y-5">
+            <h1 className="font-pixel text-xl leading-relaxed text-title sm:text-2xl">
+              Solve. Climb. <span className="text-acm">Duel.</span>
+            </h1>
+            <p className="max-w-prose text-lg leading-relaxed">
+              The PSUT scoreboard for Codeforces. Roll a GIT GUD quest and earn points for every problem you crack, race
+              the Daily Gud, then challenge a friend to a 1v1 with real CPC scoring.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              {user ? (
+                user.cfHandle ? (
+                  <>
+                    <Link href="/gitgud" className="btn btn-danger">▶ GIT GUD</Link>
+                    <Link href="/duels" className="btn">⚔ START A DUEL</Link>
+                    <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
+                  </>
+                ) : (
+                  <>
+                    <Link href="/me" className="btn">▶ LINK YOUR HANDLE</Link>
+                    <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
+                  </>
+                )
               ) : (
                 <>
-                  <Link href="/me" className="btn">▶ LINK YOUR HANDLE</Link>
+                  <Link href="/login" className="btn">▶ PRESS START</Link>
                   <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
                 </>
-              )
-            ) : (
-              <>
-                <Link href="/login" className="btn">▶ PRESS START</Link>
-                <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
-              </>
-            )}
+              )}
+            </div>
+            <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
           </div>
-          <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
-        </div>
-        <div className="flex flex-col items-center gap-3">
-          <div className="crt max-w-64 px-4 py-2 text-xl break-all">
-            <span>PXL: {user?.cfHandle ? `ready, ${user.cfHandle}?` : "ready player 1?"}</span>
-            <span className="blink">_</span>
+          <div className="flex flex-col items-center gap-3">
+            <div className="crt max-w-64 px-4 py-2 text-xl break-all">
+              <span>PXL: {user?.cfHandle ? `ready, ${user.cfHandle}?` : "ready player 1?"}</span>
+              <span className="blink">_</span>
+            </div>
+            <Pxl size={180} mood="happy" />
           </div>
-          <Pxl size={180} mood="happy" />
-        </div>
-      </section>
+        </section>
+      )}
 
       <Window title="LIVE_FEED.LOG" bodyClassName="p-0">
         <Ticker items={ticker} unlocks={unlocks} limit={20} />

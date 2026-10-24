@@ -126,7 +126,7 @@ export function RatingChart({ history }: { history: Point[] }) {
                 setRange(r.id);
                 setActive(null);
               }}
-              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[9px] ${range === r.id ? "bg-navy text-paper" : "bg-paper hover:bg-beige"}`}
+              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[9px] ${range === r.id ? "bg-navy text-paper" : "bg-panel hover:bg-beige"}`}
             >
               {r.label}
             </button>
@@ -148,7 +148,7 @@ export function RatingChart({ history }: { history: Point[] }) {
           width={width}
           height={H}
           viewBox={`0 0 ${width} ${H}`}
-          className="block w-full border-[3px] border-ink bg-white outline-none focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+          className="block w-full border-[3px] border-ink bg-surface outline-none focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
           role="img"
           aria-label={`Codeforces rating over ${points.length} contests, from ${points[0].newRating} to ${points[points.length - 1].newRating}, peak ${points[peak].newRating}. Use left and right arrow keys to read each contest.`}
           tabIndex={0}
@@ -222,10 +222,10 @@ export function RatingChart({ history }: { history: Point[] }) {
 
         {sel && (
           <div
-            className="pointer-events-none absolute top-2 z-10 w-[210px] -translate-x-1/2 border-2 border-ink bg-paper px-3 py-2 shadow-[3px_3px_0_0_var(--color-ink)]"
+            className="pointer-events-none absolute top-2 z-10 w-[210px] -translate-x-1/2 border-2 border-ink bg-panel px-3 py-2 shadow-[3px_3px_0_0_var(--color-shadow)]"
             style={{ left: `${(tipLeft / width) * 100}%` }}
           >
-            <div className="font-pixel text-xs text-navy">
+            <div className="font-pixel text-xs text-title">
               {sel.newRating}{" "}
               <span className={delta(sel) >= 0 ? "text-acm-dark" : "text-signal"}>
                 ({delta(sel) >= 0 ? "+" : ""}
@@ -245,7 +245,7 @@ export function RatingChart({ history }: { history: Point[] }) {
       </div>
 
       {showTable && (
-        <div id={tableId} className="max-h-72 overflow-auto border-2 border-ink bg-white">
+        <div id={tableId} className="max-h-72 overflow-auto border-2 border-ink bg-surface">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Rated contests</caption>
             <thead className="sticky top-0 bg-beige font-pixel text-[8px] uppercase">

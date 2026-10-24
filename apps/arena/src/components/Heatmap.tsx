@@ -8,7 +8,7 @@ import { dayKey } from "@/lib/scoring";
 const WEEKS = 53;
 const MOBILE_WEEKS = 26;
 const LEVELS = [
-  { cls: "bg-white", label: "0" },
+  { cls: "bg-surface", label: "0" },
   { cls: "bg-sky", label: "1" },
   { cls: "bg-acm/60", label: "2–3" },
   { cls: "bg-acm", label: "4–6" },
@@ -111,7 +111,7 @@ export function Heatmap({ perDay }: { perDay: Map<string, number> }) {
         </div>
         <details className="text-sm">
           <summary className="chip">VIEW AS TABLE</summary>
-          <table className="mt-2 border-2 border-ink bg-white text-left">
+          <table className="mt-2 border-2 border-ink bg-surface text-left">
             <caption className="sr-only">Solves per month</caption>
             <thead className="bg-beige font-pixel text-[8px] uppercase">
               <tr>

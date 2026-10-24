@@ -1,6 +1,7 @@
 import { Columns } from "./Columns";
 import { GitGudProgress } from "./GitGudProgress";
 import { dayKey, gitgudTrend, rankColor, weekStart } from "@/lib/scoring";
+import { Empty } from "./Empty";
 
 // TLE's ;gitgudplot on the profile: GP per week, gitguds by problem rating, and
 // time to solve per rating (each quest a dot, the average a diamond).
@@ -16,7 +17,7 @@ function hours(q: Q) {
 
 export function GitGudStats({ quests }: { quests: Q[] }) {
   if (!quests.length) {
-    return <p className="font-term text-xl text-ink/70">&gt; no gitguds solved yet. roll one on the GIT GUD page!</p>;
+    return <Empty action={{ href: "/gitgud", label: "ROLL A GITGUD ▶" }}>no gitguds solved yet.</Empty>;
   }
 
   // 0. Improving or not: rating of each quest over time + verdict.
@@ -56,24 +57,24 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
   return (
     <div className="space-y-6">
       <section>
-        <h3 className="mb-2 font-pixel text-[9px] text-navy">ARE YOU GETTING BETTER?</h3>
+        <h3 className="mb-2 font-pixel text-[9px] text-title">ARE YOU GETTING BETTER?</h3>
         <GitGudProgress quests={progress} trend={trend} />
       </section>
 
       <div className="grid gap-6 md:grid-cols-2">
         <section>
-          <h3 className="mb-2 font-pixel text-[9px] text-navy">GP PER WEEK (LAST 12)</h3>
+          <h3 className="mb-2 font-pixel text-[9px] text-title">GP PER WEEK (LAST 12)</h3>
           <Columns data={gpWeeks} ariaLabel="GIT GUD points per week, last 12 weeks" />
         </section>
         <section>
-          <h3 className="mb-2 font-pixel text-[9px] text-navy">GITGUDS BY PROBLEM RATING</h3>
+          <h3 className="mb-2 font-pixel text-[9px] text-title">GITGUDS BY PROBLEM RATING</h3>
           <Columns data={byRating} ariaLabel="Solved gitguds by problem rating" />
         </section>
       </div>
 
       <section>
-        <h3 className="mb-2 font-pixel text-[9px] text-navy">TIME TO SOLVE, BY RATING</h3>
-        <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-ink bg-white" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a gitgud; the diamond is the average.">
+        <h3 className="mb-2 font-pixel text-[9px] text-title">TIME TO SOLVE, BY RATING</h3>
+        <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-ink bg-surface" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a gitgud; the diamond is the average.">
           {ticks.map((t) => (
             <g key={t}>
               <line x1={x(t)} x2={x(t)} y1={pad.t} y2={pad.t + plotH} stroke="#13162b" strokeOpacity="0.08" />
@@ -111,7 +112,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
 
       <details>
         <summary className="chip">VIEW AS TABLE</summary>
-        <div className="mt-2 max-h-72 overflow-auto border-2 border-ink bg-white">
+        <div className="mt-2 max-h-72 overflow-auto border-2 border-ink bg-surface">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Solved gitguds</caption>
             <thead className="sticky top-0 bg-beige font-pixel text-[8px] uppercase">

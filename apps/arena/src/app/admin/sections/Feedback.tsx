@@ -39,7 +39,7 @@ export async function Feedback({ status, kind }: { status?: FeedbackStatus; kind
         ) : (
           <ul className="space-y-4">
             {items.map(({ f, handle, email }) => (
-              <li key={f.id} className={`border-[3px] border-ink p-3 ${f.status === "new" ? "bg-white" : "bg-paper"}`}>
+              <li key={f.id} className={`border-[3px] border-ink p-3 ${f.status === "new" ? "bg-surface" : "bg-panel"}`}>
                 <p className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="font-semibold">{FEEDBACK_KINDS[f.kind]}</span>
                   <span className="font-term text-base text-ink/70">

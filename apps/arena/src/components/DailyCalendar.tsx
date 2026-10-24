@@ -55,7 +55,7 @@ function DayCell({ day, tiers, live }: { day: string; tiers: DailyRoundTier[]; l
       href={`/daily?day=${day}`}
       scroll={false}
       aria-label={`Daily Gud #${dailyNumber(day)}, ${date}${summary ? `. First bloods: ${summary}` : ""}. Open full results.`}
-      className={`flex h-full min-h-28 flex-col gap-1 border-2 border-ink p-1.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-ink)] focus-visible:-translate-y-0.5 ${live ? "bg-sky" : "bg-white hover:bg-paper"}`}
+      className={`flex h-full min-h-28 flex-col gap-1 border-2 border-ink p-1.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-shadow)] focus-visible:-translate-y-0.5 ${live ? "bg-sky" : "bg-surface hover:bg-panel"}`}
     >
       <span className="flex items-baseline justify-between gap-1">
         <span className="font-term text-lg leading-none">
@@ -65,11 +65,11 @@ function DayCell({ day, tiers, live }: { day: string; tiers: DailyRoundTier[]; l
         {live ? (
           <span className="bg-signal px-1 font-pixel text-[7px] leading-relaxed text-white">LIVE</span>
         ) : (
-          <span className="font-pixel text-[7px] text-ink/60">#{dailyNumber(day)}</span>
+          <span className="font-pixel text-[7px] text-ink/70">#{dailyNumber(day)}</span>
         )}
       </span>
       {tiers.length === 0 ? (
-        <span className="font-term text-base text-ink/60">no round</span>
+        <span className="font-term text-base text-ink/70">no round</span>
       ) : (
         <span className="grid gap-px">
           {DAILY_TIERS.map((tier) => {
@@ -80,7 +80,7 @@ function DayCell({ day, tiers, live }: { day: string; tiers: DailyRoundTier[]; l
                 title={t ? `${tier} · ${t.problemName}${t.first ? ` · first blood ${t.first.handle} in ${hms(t.first.seconds)}` : ""} · ${t.solvers} solved` : undefined}
                 className="flex min-w-0 items-baseline gap-1 font-term text-base leading-tight"
               >
-                <span className="w-8 shrink-0 font-pixel text-[7px] text-ink/60">{tier}</span>
+                <span className="w-8 shrink-0 font-pixel text-[7px] text-ink/70">{tier}</span>
                 {t?.first ? (
                   <span className="truncate font-semibold" style={{ color: rankColor(t.first.rating) }}>
                     {t.first.handle}

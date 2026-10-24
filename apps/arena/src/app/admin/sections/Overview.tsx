@@ -34,15 +34,15 @@ export async function Overview() {
           const body = (
             <>
               <span className="block font-pixel text-[8px] tracking-widest text-ink/70">{t.label}</span>
-              <span className="mt-1 block font-pixel text-xl text-navy">{t.value}</span>
+              <span className="mt-1 block font-pixel text-xl text-title">{t.value}</span>
               <span className="block font-term text-base leading-tight text-ink/75">{t.hint}</span>
             </>
           );
-          const box = "block h-full border-[3px] border-ink bg-white p-3 shadow-[3px_3px_0_0_var(--color-ink)]";
+          const box = "block h-full border-[3px] border-ink bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]";
           return (
             <li key={t.label}>
               {t.href ? (
-                <Link href={t.href} className={`${box} hover:bg-paper`}>
+                <Link href={t.href} className={`${box} hover:bg-panel`}>
                   {body}
                 </Link>
               ) : (
