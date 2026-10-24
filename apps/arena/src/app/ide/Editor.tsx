@@ -95,6 +95,7 @@ export function Editor({
   label,
   diagnostics,
   jump,
+  onSelection,
 }: {
   value: string;
   language: Language;
@@ -106,15 +107,17 @@ export function Editor({
   diagnostics?: Diagnostic[];
   /** Move the cursor to a line (`n` changes on every request, so the same line can be jumped to again). */
   jump?: Jump | null;
+  /** The highlighted text whenever it changes ("" when nothing is selected). */
+  onSelection?: (text: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
   // Latest callbacks without re-creating the editor.
-  const cb = useRef({ onChange, onRun });
+  const cb = useRef({ onChange, onRun, onSelection });
   useEffect(() => {
-    cb.current = { onChange, onRun };
-  }, [onChange, onRun]);
+    cb.current = { onChange, onRun, onSelection };
+  }, [onChange, onRun, onSelection]);
 
   useEffect(() => {
     const v = new EditorView({
@@ -133,7 +136,13 @@ export function Editor({
           syntaxHighlighting(highlight),
           EditorState.readOnly.of(readOnly),
           EditorView.contentAttributes.of({ "aria-label": label }),
-          EditorView.updateListener.of((u) => u.docChanged && cb.current.onChange?.(u.state.doc.toString())),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) cb.current.onChange?.(u.state.doc.toString());
+            if (u.selectionSet || u.docChanged) {
+              const sel = u.state.selection.main;
+              cb.current.onSelection?.(sel.empty ? "" : u.state.sliceDoc(sel.from, sel.to));
+            }
+          }),
         ],
       }),
     });

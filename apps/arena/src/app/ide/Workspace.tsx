@@ -6,6 +6,7 @@ import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLAT
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { parseSamples } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
+import { AskPxl, type PxlAsk } from "./AskPxl";
 import { Editor, type Jump } from "./Editor";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 
@@ -37,6 +38,14 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
   const [running, setRunning] = useState<"run" | "tests" | null>(null);
   const [result, setResult] = useState<{ mode: "run" | "tests"; language: Language; data: RunResult } | null>(null);
   const [jump, setJump] = useState<Jump | null>(null);
+  // The right column: run (input, output, tests) or Ask PXL.
+  const [pane, setPane] = useState<"run" | "pxl">("run");
+  const [pxlAsk, setPxlAsk] = useState<PxlAsk | null>(null);
+  const [selection, setSelection] = useState("");
+  const askPxl = (q: Omit<PxlAsk, "n">) => {
+    setPxlAsk((prev) => ({ ...q, n: (prev?.n ?? 0) + 1 }));
+    setPane("pxl");
+  };
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
   const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const [share, setShare] = useState(file.shareToken);
@@ -163,27 +172,101 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
       <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,34rem)]">
         <div className="flex min-h-[60dvh] flex-col gap-1 lg:min-h-0">
           <div className="min-h-0 flex-1">
-            <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" diagnostics={diagnostics} jump={jump} />
+            <Editor
+              value={code}
+              language={language}
+              onChange={setCode}
+              onRun={() => run("run")}
+              label="Code"
+              diagnostics={diagnostics}
+              jump={jump}
+              onSelection={setSelection}
+            />
           </div>
-          <p className="text-xs text-ink/75">Ctrl/⌘ + Enter runs · Tab indents · Esc, then Tab leaves the editor</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs text-ink/75">Ctrl/⌘ + Enter runs · Tab indents · Esc, then Tab leaves the editor</p>
+            <button
+              type="button"
+              disabled={!selection.trim()}
+              onClick={() => askPxl({ mode: "selection", label: "What do these lines do?", selection: selection.slice(0, 30_000) })}
+              className="chip ml-auto"
+              title={selection.trim() ? "Ask PXL what the highlighted code does" : "Highlight some code first"}
+            >
+              💬 EXPLAIN SELECTION
+            </button>
+          </div>
         </div>
 
-        <div className="space-y-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
-          <div>
-            <label htmlFor="ide-stdin" className="label block">
-              Input (for ▶ RUN)
-            </label>
-            <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={5} spellCheck={false} className="field mt-1 font-mono text-sm" />
+        <div className="flex flex-col gap-3 lg:min-h-0">
+          <div role="tablist" aria-label="Side panel" className="flex gap-2">
+            {(
+              [
+                ["run", "▶ RUN & TESTS"],
+                ["pxl", "💬 ASK PXL"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`tab-${id}`}
+                aria-selected={pane === id}
+                aria-controls={`panel-${id}`}
+                onClick={() => setPane(id)}
+                className={`flex-1 border-2 border-line px-3 py-2 text-sm font-semibold ${pane === id ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <Output result={result} diagnostics={diagnostics} onPick={goTo} />
-          <Tests fileId={file.id} problemKey={file.problemKey} tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
+          <div id="panel-run" role="tabpanel" aria-labelledby="tab-run" hidden={pane !== "run"} className="space-y-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
+            <div>
+              <label htmlFor="ide-stdin" className="label block">
+                Input (for ▶ RUN)
+              </label>
+              <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={5} spellCheck={false} className="field mt-1 font-mono text-sm" />
+            </div>
+            <Output
+              result={result}
+              diagnostics={diagnostics}
+              onPick={goTo}
+              onAsk={(d) => askPxl({ mode: "explain", label: `What does this mean? (line ${d.line}: ${d.message})`, diagnostic: { line: d.line, message: d.message } })}
+            />
+            <Tests
+              fileId={file.id}
+              problemKey={file.problemKey}
+              tests={tests}
+              setTests={setTests}
+              results={result?.mode === "tests" && result.data.ok ? result.data.runs : null}
+              onAsk={(n, t, r) =>
+                askPxl({
+                  mode: "hint",
+                  label: `Why does test ${n + 1} fail?`,
+                  test: { input: t.input, expected: t.expected, got: r.stdout, verdict: r.verdict, stderr: r.stderr || undefined },
+                })
+              }
+            />
+          </div>
+          <div id="panel-pxl" role="tabpanel" aria-labelledby="tab-pxl" hidden={pane !== "pxl"} className="lg:min-h-0 lg:flex-1">
+            <AskPxl fileId={file.id} language={language} code={code} request={pxlAsk} />
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "tests"; data: RunResult } | null; diagnostics: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
+function Output({
+  result,
+  diagnostics,
+  onPick,
+  onAsk,
+}: {
+  result: { mode: "run" | "tests"; data: RunResult } | null;
+  diagnostics: Diagnostic[];
+  onPick: (d: Diagnostic) => void;
+  onAsk: (d: Diagnostic) => void;
+}) {
   if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/70">&gt; output appears here</div>;
   const d = result.data;
   if (!d.ok) return <p role="alert" className="border-[3px] border-line bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
@@ -197,7 +280,7 @@ function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "test
             <span className={`border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>
             {first.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{first.ms} ms · exit {first.exitCode}</span>}
           </p>
-          <Problems list={diagnostics} onPick={onPick} />
+          <Problems list={diagnostics} onPick={onPick} onAsk={onAsk} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
           {first.verdict !== "compile-error" && <Pane title={`Output${first.truncated ? " (cut)" : ""}`} text={first.stdout || "(nothing printed)"} />}
           {first.stderr && <Pane title="Errors (stderr)" text={first.stderr} />}
@@ -207,7 +290,7 @@ function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "test
           <p className="font-pixel text-[9px]">
             {d.runs.filter((r) => r.verdict === "accepted").length}/{d.runs.length} TESTS PASSED
           </p>
-          <Problems list={diagnostics} onPick={onPick} />
+          <Problems list={diagnostics} onPick={onPick} onAsk={onAsk} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
         </>
       )}
@@ -261,7 +344,7 @@ function ImportSamples({ problemKey, onImport }: { problemKey: string | null; on
 }
 
 /** The errors and warnings found in the last run; each one jumps to its line in the editor. */
-function Problems({ list, onPick }: { list: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
+function Problems({ list, onPick, onAsk }: { list: Diagnostic[]; onPick: (d: Diagnostic) => void; onAsk: (d: Diagnostic) => void }) {
   if (!list.length) return null;
   const errors = list.filter((d) => d.severity === "error").length;
   return (
@@ -271,17 +354,20 @@ function Problems({ list, onPick }: { list: Diagnostic[]; onPick: (d: Diagnostic
       </p>
       <ul className="mt-1 max-h-48 space-y-1 overflow-auto">
         {list.map((d, i) => (
-          <li key={i}>
+          <li key={i} className="flex items-stretch gap-1">
             <button
               type="button"
               onClick={() => onPick(d)}
-              className={`w-full border-2 px-2 py-1 text-left font-mono text-xs hover:bg-surface ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
+              className={`min-w-0 flex-1 border-2 px-2 py-1 text-left font-mono text-xs hover:bg-surface ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
             >
               <span className="font-bold">
                 {d.severity === "error" ? "✖" : "⚠"} line {d.line}
                 {d.col ? `:${d.col}` : ""}
               </span>{" "}
               {d.message}
+            </button>
+            <button type="button" onClick={() => onAsk(d)} className="chip shrink-0" aria-label={`Ask PXL about line ${d.line}`}>
+              💬 ASK PXL
             </button>
           </li>
         ))}
@@ -305,12 +391,14 @@ function Tests({
   tests,
   setTests,
   results,
+  onAsk,
 }: {
   fileId: string;
   problemKey: string | null;
   tests: Test[];
   setTests: (t: Test[]) => void;
   results: (RunResult & { ok: true })["runs"] | null;
+  onAsk: (n: number, t: Test, r: (RunResult & { ok: true })["runs"][number]) => void;
 }) {
   const update = (n: number, patch: Partial<Test>) => setTests(tests.map((t, i) => (i === n ? { ...t, ...patch } : t)));
   const [importing, setImporting] = useState(false);
@@ -350,6 +438,11 @@ function Tests({
                 <span className="font-pixel text-[9px]">TEST {n + 1}</span>
                 {v && <span className={`border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>}
                 {r && r.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{r.ms} ms</span>}
+                {r && r.verdict !== "accepted" && r.verdict !== "compile-error" && (
+                  <button type="button" onClick={() => onAsk(n, t, r)} className="chip">
+                    💬 ASK PXL WHY
+                  </button>
+                )}
                 <button type="button" onClick={() => setTests(tests.filter((_, i) => i !== n))} className="chip chip-danger ml-auto">
                   REMOVE
                 </button>

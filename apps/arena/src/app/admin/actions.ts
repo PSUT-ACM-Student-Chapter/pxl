@@ -10,6 +10,7 @@ import { requireAdmin } from "@/lib/auth";
 import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedback";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
+import { setPxlEnabled } from "@/lib/pxl";
 import { refund, saveItemSettings } from "@/lib/store";
 import { storeItem } from "@/lib/store-catalog";
 import { clearAutoBadges } from "@/lib/badges";
@@ -528,6 +529,15 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
 // ---------------------------------------------------------------------------
 
 /** Change an item's price, or hide it from the store (members who own it keep it). */
+/** Switch Ask PXL (the IDE's AI tutor) on or off for everyone. */
+export async function togglePxl(form: FormData) {
+  const me = await requireAdmin();
+  const on = form.get("on") === "1";
+  await setPxlEnabled(on);
+  await logAdmin(me, on ? "pxl.on" : "pxl.off");
+  done();
+}
+
 /** Set a help report's status and the reply its sender sees. */
 export async function saveFeedback(form: FormData) {
   const me = await requireAdmin();
