@@ -47,38 +47,30 @@ body {
   line-height: 1.6;
   background-color: var(--color-page);
   /* Halftone dots like the chapter's "ACM Trainings" posts. */
-  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 22%, transparent) 1.2px, transparent 1.3px);
+  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 12%, transparent) 1.2px, transparent 1.3px);
   background-size: 14px 14px;
   color: var(--color-ink);
 }
 
-/* Chunky retro-OS window. */
+/* Retro-OS window, kept light: a title row instead of a filled title bar. */
 .window {
   background: var(--color-panel);
-  border: 3px solid var(--color-ink);
-  box-shadow: var(--shadow-pixel);
+  border: 2px solid var(--color-ink);
+  box-shadow: 3px 3px 0 0 var(--color-shadow);
 }
 .window-bar {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  background: var(--color-navy);
-  color: var(--color-paper);
-  border-bottom: 3px solid var(--color-ink);
+  color: var(--color-title);
+  border-bottom: 2px solid color-mix(in srgb, var(--color-ink) 20%, transparent);
   padding: 0.55rem 0.8rem;
   font-family: var(--font-pixel);
   font-size: 0.7rem;
   letter-spacing: 0.06em;
 }
 .window-bar .dots {
-  margin-left: auto;
-  display: flex;
-  gap: 4px;
-}
-.window-bar .dots i {
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--color-paper);
+  display: none;
 }
 
 /* Lined notebook paper (committee-applications post). */
@@ -166,10 +158,12 @@ body {
   gap: 0.35rem;
   min-height: 2rem;
   padding: 0.3rem 0.6rem;
-  font-family: var(--font-pixel);
-  font-size: 0.55rem;
+  /* The mono font, not the pixel one: chips are small and must stay readable. */
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
   line-height: 1.4;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: var(--color-ink);
   background: var(--color-panel);
   border: 2px solid var(--color-ink);
@@ -225,11 +219,12 @@ summary.chip::-webkit-details-marker {
 }
 
 .label {
-  font-family: var(--font-pixel);
-  font-size: 0.68rem;
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
   line-height: 1.6;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
 }
 
 .blink {
@@ -344,199 +339,13 @@ summary.chip::-webkit-details-marker {
   }
 }
 
-/* ───────────────────────── Designs ─────────────────────────
- * <html data-design="a|b|c"> picks the look (src/lib/design.ts):
- *   a: refined retro  (pixel font for titles and numbers only, calmer frames)
- *   b: arcade         (full pixel, launcher home, XP bar, bolder windows)
- *   c: clean modern   (one sans font, soft cards, retro only in the logo)
- * Light/dark is separate: <html data-theme="light|dark|system">.
- */
-
-/* The logo and PXL keep the pixel font in every design. */
-.brand-pixel {
-  font-family: var(--font-press-start), ui-monospace, monospace;
-}
-
-/* A: readable labels (tiny pixel text becomes bold sans), lighter frames. */
-:root[data-design="a"] .font-pixel:is(.text-\[7px\], .text-\[8px\], .text-\[9px\]) {
+/* Tiny pixel-font labels (badges, tags) switch to bold mono: pixel text that
+   small is hard to read. The pixel font stays for titles and numbers. */
+.font-pixel:is(.text-\[7px\], .text-\[8px\], .text-\[9px\]) {
   font-family: var(--font-plex-mono), ui-monospace, monospace;
   font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.03em;
-}
-:root[data-design="a"] .chip,
-:root[data-design="a"] .label {
-  font-family: var(--font-plex-mono), ui-monospace, monospace;
-  font-size: 0.8rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-:root[data-design="a"] .window {
-  border-width: 2px;
-  box-shadow: 3px 3px 0 0 var(--color-shadow);
-}
-:root[data-design="a"] .window-bar {
-  background: transparent;
-  color: var(--color-title);
-  border-bottom: 2px solid color-mix(in srgb, var(--color-ink) 20%, transparent);
-}
-:root[data-design="a"] .window-bar .dots {
-  display: none;
-}
-:root[data-design="a"] body {
-  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 12%, transparent) 1.2px, transparent 1.3px);
-}
-
-/* B: arcade cabinet. Pixel everywhere (a size up), bolder windows, a grid floor. */
-:root[data-design="b"] .font-pixel.text-\[7px\] {
-  font-size: 8px;
-}
-:root[data-design="b"] .font-pixel.text-\[8px\] {
-  font-size: 9px;
-}
-:root[data-design="b"] .window {
-  box-shadow: 6px 6px 0 0 var(--color-shadow);
-}
-:root[data-design="b"] .window-bar {
-  background: linear-gradient(90deg, var(--color-navy), var(--color-grape));
-}
-:root[data-design="b"] body {
-  background-image:
-    linear-gradient(color-mix(in srgb, var(--color-acm) 14%, transparent) 1px, transparent 1px),
-    linear-gradient(90deg, color-mix(in srgb, var(--color-acm) 14%, transparent) 1px, transparent 1px);
-  background-size: 28px 28px;
-}
-:root[data-design="b"] .btn {
-  box-shadow: var(--shadow-pixel), 0 0 18px color-mix(in srgb, var(--color-acm) 35%, transparent);
-}
-/* Cards that lift when you point at them (the launcher tiles). */
-.tile {
-  transition: transform 80ms, box-shadow 80ms;
-}
-.tile:hover {
-  transform: translate(-2px, -2px);
-  box-shadow: 6px 6px 0 0 var(--color-shadow);
-}
-@media (prefers-reduced-motion: reduce) {
-  .tile,
-  .tile:hover {
-    transition: none;
-    transform: none;
-  }
-}
-
-/* C: one sans font, soft rounded cards, no hard shadows or halftone. */
-:root[data-design="c"] {
-  --font-pixel: var(--font-inter), system-ui, sans-serif;
-  --font-term: var(--font-inter), system-ui, sans-serif;
-  --font-sans: var(--font-inter), system-ui, sans-serif;
-  --shadow-pixel: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 20px rgb(0 0 0 / 0.06);
-  --shadow-pixel-sm: 0 1px 2px rgb(0 0 0 / 0.08);
-  --color-page: #f3f5fa;
-  --color-panel: #ffffff;
-  --color-title: #111633;
-}
-:root[data-design="c"] body {
-  background-image: none;
-}
-:root[data-design="c"] .font-pixel {
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-:root[data-design="c"] .font-pixel:is(.text-\[7px\], .text-\[8px\], .text-\[9px\], .text-\[10px\]) {
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-:root[data-design="c"] .font-term.text-base {
-  font-size: 0.875rem;
-}
-:root[data-design="c"] .font-term.text-lg {
-  font-size: 0.95rem;
-}
-:root[data-design="c"] .font-term.text-xl {
-  font-size: 1rem;
-}
-:root[data-design="c"] .font-term.text-2xl {
-  font-size: 1.25rem;
-}
-:root[data-design="c"] :is(.window, .btn, .chip, .field, .crt, .border-2, .border-\[3px\]) {
-  border-width: 1px;
-  border-radius: 0.65rem;
-}
-:root[data-design="c"] .border-ink,
-:root[data-design="c"] :is(.window, .btn-ghost, .chip, .field) {
-  border-color: color-mix(in srgb, var(--color-ink) 14%, transparent);
-}
-:root[data-design="c"] .window {
-  overflow: hidden;
-}
-:root[data-design="c"] .window-bar {
-  background: transparent;
-  color: var(--color-title);
-  font-size: 0.8rem;
-  font-weight: 700;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
-}
-:root[data-design="c"] .window-bar > span:first-child,
-:root[data-design="c"] .window-bar .dots {
-  display: none;
-}
-:root[data-design="c"] :is(.btn, .chip) {
-  font-weight: 600;
-  letter-spacing: 0;
-}
-:root[data-design="c"] .btn {
-  font-size: 0.875rem;
-}
-:root[data-design="c"] .chip,
-:root[data-design="c"] .label {
-  font-size: 0.78rem;
-}
-:root[data-design="c"] :is(.btn, .chip):active {
-  transform: none;
-}
-/* Terminals stay terminals, in a small monospace font. */
-:root[data-design="c"] .crt {
-  font-family: var(--font-plex-mono), ui-monospace, monospace;
-  text-shadow: none;
-}
-:root[data-design="c"] .crt:is(.text-xl, .text-lg),
-:root[data-design="c"] .crt :is(.text-xl, .text-lg, .font-term) {
-  font-family: var(--font-plex-mono), ui-monospace, monospace;
-  font-size: 0.875rem;
-}
-:root[data-design="c"] .checker {
-  display: none;
-}
-:root[data-design="c"] .site-header {
-  background: color-mix(in srgb, var(--color-panel) 88%, transparent);
-  color: var(--color-ink);
-  border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
-  backdrop-filter: blur(10px);
-}
-:root[data-design="c"] .site-header .nav-link:hover,
-:root[data-design="c"] .site-header [aria-current="page"] {
-  color: var(--color-acm) !important;
-  border-color: var(--color-acm) !important;
-}
-:root[data-design="c"] .site-header :is(.text-glow, .text-paper) {
-  color: var(--color-ink);
-}
-:root[data-design="c"] .site-header .text-phosphor {
-  color: var(--color-acm);
-}
-:root[data-design="c"] .site-footer :is(.text-paper, .text-phosphor) {
-  color: var(--color-ink);
-}
-/* Soft shadows instead of the hard pixel ones written inline. */
-:root[data-design="c"] [class*="shadow-["] {
-  box-shadow: var(--shadow-pixel-sm);
-}
-:root[data-design="c"] .site-footer {
-  background: var(--color-panel);
-  color: color-mix(in srgb, var(--color-ink) 70%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
 }
 
 /* Codeforces rank colors for text (rankInk in scoring.ts). */
@@ -549,6 +358,28 @@ summary.chip::-webkit-details-marker {
   --rank-cm: #aa00aa;
   --rank-master: #ff8c00;
   --rank-gm: #ff0000;
+}
+
+/* Charts (RatingChart, GitGudStats, GitGudProgress, Heatmap): labels, grid,
+   the rating line, Codeforces rank bands and the activity scale. */
+:root {
+  --chart-label: #5b5f73;
+  --chart-grid: rgb(19 22 43 / 0.08);
+  --chart-cursor: rgb(19 22 43 / 0.35);
+  --chart-line: #0b1f4b;
+  --band-newbie: #ececec;
+  --band-pupil: #d4f5d4;
+  --band-specialist: #cdf3ef;
+  --band-expert: #d6dafb;
+  --band-cm: #f3d3f3;
+  --band-master: #ffe3bd;
+  --band-gm: #ffcfcf;
+  --band-legendary: #ffb3b3;
+  --heat-0: var(--color-surface);
+  --heat-1: #cfe8f7;
+  --heat-2: #66b6e0;
+  --heat-3: #0085ca;
+  --heat-4: #0b1f4b;
 }
 
 /* The PXL IDE editor's colors (Editor.tsx). */
@@ -597,6 +428,22 @@ summary.chip::-webkit-details-marker {
   --code-function: #8fb4ff;
   --code-meta: #ffc66d;
   --code-def: #e4e6f0;
+  --chart-label: #a3a7bd;
+  --chart-grid: rgb(228 230 240 / 0.09);
+  --chart-cursor: rgb(228 230 240 / 0.4);
+  --chart-line: #9fd8ff;
+  --band-newbie: #23262f;
+  --band-pupil: #18301c;
+  --band-specialist: #123230;
+  --band-expert: #1c2347;
+  --band-cm: #33193a;
+  --band-master: #3a2a14;
+  --band-gm: #3d1a1d;
+  --band-legendary: #4a1a1d;
+  --heat-1: #1d3a5a;
+  --heat-2: #1f6497;
+  --heat-3: #2f98dc;
+  --heat-4: #9fd8ff;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
@@ -627,28 +474,34 @@ summary.chip::-webkit-details-marker {
     --code-function: #8fb4ff;
     --code-meta: #ffc66d;
     --code-def: #e4e6f0;
+    --chart-label: #a3a7bd;
+    --chart-grid: rgb(228 230 240 / 0.09);
+    --chart-cursor: rgb(228 230 240 / 0.4);
+    --chart-line: #9fd8ff;
+    --band-newbie: #23262f;
+    --band-pupil: #18301c;
+    --band-specialist: #123230;
+    --band-expert: #1c2347;
+    --band-cm: #33193a;
+    --band-master: #3a2a14;
+    --band-gm: #3d1a1d;
+    --band-legendary: #4a1a1d;
+    --heat-1: #1d3a5a;
+    --heat-2: #1f6497;
+    --heat-3: #2f98dc;
+    --heat-4: #9fd8ff;
   }
 }
-/* Bright fills keep dark text in dark mode, and so do "light islands" (charts). */
+/* Bright fills keep dark text in dark mode. */
 @layer components {
   .bg-amber,
   .bg-phosphor,
   .bg-beige,
-  .bg-beige-dark,
-  .keep-light {
+  .bg-beige-dark {
     --color-ink: #13162b;
     --color-title: #0b1f4b;
     --color-acm-dark: #005f91;
     color: var(--color-ink);
-  }
-  .keep-light {
-    --color-page: #cfe8f7;
-    --color-panel: #f5f0e3;
-    --color-surface: #ffffff;
-    --color-sky: #cfe8f7;
-    --color-grape: #5b4b9a;
-    --color-shadow: #13162b;
-    background: var(--color-surface);
   }
 }
 

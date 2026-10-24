@@ -13,8 +13,8 @@ database or network access and are safe to import from client components and uni
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons (same gitgud and duel functions as the website) |
 | `tag-colors.ts`, `graph-kinds.ts` | A fixed color per Codeforces topic (site and Discord charts), and the charts `/api/graph` can draw |
 | `store-catalog.ts`, `store.ts` | The GIT GUD store: the items (cosmetics and perks), wallet (earned minus spent GP), buying, equipping, refunds and the Discord role it sells |
-| `design.ts` | Which design (A refined retro, B arcade, C clean modern) and which colors (light / dark / follow device) a page renders with; the design preview is only on with `DESIGN_PREVIEW=1` |
-| `level.ts` | Arena level from all-time GP (each level needs 100 GP more) and the next Codeforces rank, for player cards and the XP bar |
+| `theme.ts` | Light, dark or follow-the-device colors, from the member's `pxl-theme` cookie |
+| `level.ts` | Arena level from all-time GP (each level needs 100 GP more) and the next Codeforces rank, for the profile card and the home page |
 | `search.ts` | The command palette's search: members, problems (by name, key or link) and your IDE files |
 | `today.ts` | The home page's "Today" for a member: Daily Gud, gitgud, week, streak, level, open duels, next round |
 | `feedback.ts` | Help: saving add-on ideas and bug reports (5 a day per member), the member's own list, the admin inbox and status/reply updates |
@@ -33,7 +33,7 @@ database or network access and are safe to import from client components and uni
 | `duels.ts` | Challenge → accept (problem pick) → live polling → finish (Elo) → resign; the duel page view |
 | `quests.ts` | GIT GUD quests: roll, reroll, abandon, "I solved it", completion after syncs |
 | `daily.ts` | Daily Gud: picks the four problems once per day, records solves, results view |
-| `training.ts` | The adaptive training ladder (uses `trainingStep` from `scoring.ts`) |
+| `training.ts` | Training was retired from the site; this keeps `bestTraining` so the two training badges still count past runs |
 | `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and the tag list |
 | `minidiv.ts` | Mini Div contests: lobby, problem pick at the start, polling, ICPC standings, finish |
 | `wrapup.ts` | The weekly wrap-up numbers |

@@ -216,13 +216,13 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       embeds: [
         {
           title: `🛒 GIT GUD store · ${w.balance} GP to spend`,
-          url: `${SITE}/gitgud?tab=store`,
+          url: `${SITE}/store`,
           color: COLOR.amber,
           description: `Earned ${w.earned} GP, spent ${w.spent}. Spending never lowers your scoreboard points. Buy and put things on in the store on the Arena.`,
           fields,
         },
       ],
-      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open the store", url: `${SITE}/gitgud?tab=store`, emoji: { name: "🛒" } }] }],
+      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open the store", url: `${SITE}/store`, emoji: { name: "🛒" } }] }],
     };
   }
 

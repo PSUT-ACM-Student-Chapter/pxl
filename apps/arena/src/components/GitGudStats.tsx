@@ -77,8 +77,8 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
         <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-ink bg-surface" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a gitgud; the diamond is the average.">
           {ticks.map((t) => (
             <g key={t}>
-              <line x1={x(t)} x2={x(t)} y1={pad.t} y2={pad.t + plotH} stroke="#13162b" strokeOpacity="0.08" />
-              <text x={x(t)} y={pad.t + plotH + 15} textAnchor="middle" fontSize="11" fill="#5b5f73">
+              <line x1={x(t)} x2={x(t)} y1={pad.t} y2={pad.t + plotH} className="stroke-(--chart-grid)" />
+              <text x={x(t)} y={pad.t + plotH + 15} textAnchor="middle" fontSize="11" className="fill-(--chart-label)">
                 {t === MAX_H ? "48h+" : `${t}h`}
               </text>
             </g>
@@ -89,7 +89,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
             const avg = qs.reduce((s, q) => s + hours(q), 0) / qs.length;
             return (
               <g key={r}>
-                <text x={pad.l - 6} y={y + 4} textAnchor="end" fontSize="11" fill="#5b5f73" style={{ fontVariantNumeric: "tabular-nums" }}>
+                <text x={pad.l - 6} y={y + 4} textAnchor="end" fontSize="11" className="fill-(--chart-label)" style={{ fontVariantNumeric: "tabular-nums" }}>
                   {r}
                 </text>
                 {qs.map((q) => (
@@ -97,7 +97,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
                     <title>{`${q.problemKey.replace("-", "")} ${q.problemName}: ${hours(q).toFixed(1)}h, +${q.gp ?? 0} GP`}</title>
                   </circle>
                 ))}
-                <rect x={x(avg) - 5} y={y - 5} width={10} height={10} transform={`rotate(45 ${x(avg)} ${y})`} fill="var(--color-navy)" stroke="white" strokeWidth="2">
+                <rect x={x(avg) - 5} y={y - 5} width={10} height={10} transform={`rotate(45 ${x(avg)} ${y})`} className="fill-(--chart-line) stroke-(--color-surface)" strokeWidth="2">
                   <title>{`${r}: average ${avg.toFixed(1)}h over ${qs.length} gitgud${qs.length === 1 ? "" : "s"}`}</title>
                 </rect>
               </g>
@@ -106,7 +106,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
         </svg>
         <p className="mt-1 flex items-center gap-4 text-xs text-ink/75">
           <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one gitgud</span>
-          <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rotate-45 bg-navy" /> average</span>
+          <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rotate-45 bg-(--chart-line)" /> average</span>
         </p>
       </section>
 

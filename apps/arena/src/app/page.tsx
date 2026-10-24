@@ -6,25 +6,21 @@ import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
 import { cachedLiveContests } from "@/lib/live";
-import { currentDesign } from "@/lib/design";
 import { syncIfStale } from "@/lib/sync";
 import { todayFor } from "@/lib/today";
-import { Dashboard } from "./_home/Dashboard";
-import { Launcher } from "./_home/Launcher";
 import { TodayRetro } from "./_home/TodayRetro";
 
-// Signed-in members land on "Today" (their Daily Gud, gitgud, week, duels),
-// laid out per design. Everyone else gets who we are and where to go. Both end
+// Signed-in members land on "Today" (their Daily Gud, gitgud, week, duels).
+// Everyone else gets who we are and where to go. Both end
 // with what PSUT is solving right now.
 export default async function Home() {
   await syncIfStale();
-  const [user, ticker, members, live, unlocks, design] = await Promise.all([
+  const [user, ticker, members, live, unlocks] = await Promise.all([
     currentUser(),
     recentSolves(20),
     memberCount(),
     cachedLiveContests(),
     recentUnlocks(8),
-    currentDesign(),
   ]);
   const today = user?.cfHandle ? await todayFor(user.id) : null;
 
@@ -37,13 +33,7 @@ export default async function Home() {
       )}
 
       {today && user?.cfHandle ? (
-        design === "b" ? (
-          <Launcher handle={user.cfHandle} equipped={user.equipped} t={today} />
-        ) : design === "c" ? (
-          <Dashboard handle={user.cfHandle} t={today} />
-        ) : (
-          <TodayRetro handle={user.cfHandle} t={today} />
-        )
+        <TodayRetro handle={user.cfHandle} t={today} />
       ) : (
         <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
           <div className="space-y-5">

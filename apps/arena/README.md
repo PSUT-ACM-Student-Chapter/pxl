@@ -25,13 +25,14 @@ own README (linked in the [repo map](#repo-map)).
 
 | Page | What it does |
 | --- | --- |
-| `/` | GIT GUD teaser, weekly gitgudders, live CRT feed of solves, top duelists, recent badge unlocks |
+| `/` | Members: **Today** (Daily Gud, your gitgud, this week and level, duels, next round, streak). Everyone: the live feed of solves and badge unlocks |
 | `/leaderboard` | Boards: **weekly / monthly / all-time GIT GUD points**, **streaks**, **most improved** (season), **duels**, **CF rating**, plus **below pace** and **ZZZ** (sleepers) — filterable by **batch** |
 | `/u/<handle>` | Profile: stats, heatmap, rating graph, difficulty chart, top tags, badges, recent solves, duel record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
-| `/gitgud` | **Quest**, **Daily Gud**, **Training**, and the practice tools **Gimme / Upsolve / Retry** (in a side menu on the left), plus your combo and weekly GP |
-| `/daily` | Daily Gud calendar: every round with its four first bloods; click a day for its full results |
+| `/gitgud` | **Gitgud**, **Gimme** and **Upsolve** (contest leftovers, then problems you tried and never got accepted), in a side menu, plus your combo and weekly GP. The Daily Gud is on `/daily` and the store on `/store` |
+| `/daily` | The Daily Gud: today's four problems to play, then the calendar of every round with its four first bloods (click a day for its full results) |
+| `/store` | Spend your GIT GUD points on avatar frames, skins, name glows, titles, a badge slot and the Gold Gitgudder Discord role (your account menu links here) |
 | `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
 | `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a calendar feed |
@@ -74,7 +75,7 @@ rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per rer
 | Page | TLE command | What it does here |
 | --- | --- | --- |
 | `/leaderboard` (Weekly / Monthly / All-time GG) | `;gitgudders`, `;mgg`, `;wgg` | GIT GUD points boards; top 3 of each finished week and month are saved (`weekly_results`, scopes `gg-week` / `gg-month`) for crown badges. Points are doubled in the month's last 7 days, and a quest can only be abandoned 2 h after rolling (`;nogud`). |
-| `/gitgud` (tabs) | `;gitgud`, `;gimme`, `;upsolve`, `;retry`, `;training` | One page for everything practice: **Gitgud**, **Daily Gud**, **Training** (adaptive ladder: +100 on solve, −100 on skip; infinite / survival with 3 lives / time trials of 15, 30, 60 min with banked time; highscores per mode), and the practice tools — recommendation with rating range, ± tags and division (a random one of the 25 newest matches); unsolved problems from your rated contests; attempted-never-accepted problems. Any of them can become your gitgud. |
+| `/gitgud` (tabs) | `;gitgud`, `;gimme`, `;upsolve`, `;retry` | One page for practice: **Gitgud**, **Gimme** (recommendation with rating range, ± tags and division: a random one of the 25 newest matches) and **Upsolve** (unsolved problems from your rated contests, then attempted-never-accepted ones). Any of them can become your gitgud. TLE's `;training` ladder was tried and retired. |
 | `/minidiv` | `;mashup` | A real timed mini round: host schedules it, up to 12 members join, problems (±300 of average rating + offset, unsolved by all players) are revealed at the start, live ICPC standings. |
 | `/contests` + `/api/contests.ics` | `;remind` | Upcoming Codeforces rounds, **AtCoder** contests and Mini Divs, plus a subscribable calendar with alarms 1 h and 10 min before each (`?only=codeforces` / `?only=atcoder` for one site). AtCoder has no contest API, so its upcoming table on atcoder.jp is read at most every 3 h and cached (`src/lib/atcoder.ts`, parser tested against a saved copy). |
 | `/leaderboard?board=pace` | `;slackers` | **Below pace**: this week's solves vs the member's own last 10 weeks (z ≤ −0.5 and fewer than 2 solves). |
@@ -82,7 +83,7 @@ rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per rer
 | `/stalk` | `;stalk` | Filterable solved list for members (database) or any Codeforces handle (live). |
 | Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
 
-### Store (GIT GUD → STORE)
+### Store (`/store`)
 Members spend GIT GUD points on **cosmetics and perks only**: avatar frames, avatar skins, name glows, titles, an extra pinned-badge
 slot and a gold **Gold Gitgudder** Discord role. Nothing in it changes scores, rerolls or abandons. The **wallet** is all GP earned
 minus GP spent; the scoreboards keep counting earned GP, so buying never lowers a rank. One of each item per member; cosmetics show
@@ -132,10 +133,10 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
   admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
   Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
 - **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
-- **Colors:** light, dark, or follow the device (the ◐ button, kept in a cookie). Colors come from the semantic tokens in
-  `globals.css`, so every page follows; the IDE editor has its own light and dark syntax colors.
-- **Designs:** `<html data-design>` picks the look: A refined retro, B arcade (launcher home, XP bar), C clean modern.
-  `DEFAULT_DESIGN` in `src/lib/design.ts` is the one everyone sees; `DESIGN_PREVIEW=1` adds a switcher to compare.
+- **Colors:** light, dark, or follow the device (the ◐ button, kept in a cookie, `src/lib/theme.ts`). Colors come from the
+  semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
+- **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light
+  window frames.
 - **Focus mode** in the PXL IDE hides the site around the editor. Empty pages show PXL with the next step.
 
 ## Privacy rules (do not break these)
@@ -278,7 +279,6 @@ Names and purpose only — values live in Vercel and in the password manager of 
 | `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` — used for OAuth redirects and absolute links |
 | `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com/`) |
 | `DEV_LOGIN` | dev only | `1` enables the fake login locally; ignored in production |
-| `DESIGN_PREVIEW` | no | `1` shows the design switcher (A / B / C) so the committee can compare the redesigns; leave unset in production |
 
 `NEXT_PUBLIC_*` values are baked in at build time: redeploy after changing them.
 

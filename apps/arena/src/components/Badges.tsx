@@ -129,7 +129,7 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
         </p>
       )}
       {CATEGORIES.map((c) => {
-        const fams = FAMILIES.filter((f) => f.category === c.id);
+        const fams = FAMILIES.filter((f) => f.category === c.id && (!f.retired || highestTier(f, d.earned) >= 0));
         const earnedHere = fams.filter((f) => highestTier(f, d.earned) >= 0).length + (c.id === "club" ? clubEarned.length : 0);
         const total = fams.length + (c.id === "club" ? clubEarned.length : 0);
         const earnedIcons = [

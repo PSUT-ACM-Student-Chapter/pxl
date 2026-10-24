@@ -8,11 +8,11 @@ import { dayKey } from "@/lib/scoring";
 const WEEKS = 53;
 const MOBILE_WEEKS = 26;
 const LEVELS = [
-  { cls: "bg-surface", label: "0" },
-  { cls: "bg-sky", label: "1" },
-  { cls: "bg-acm/60", label: "2–3" },
-  { cls: "bg-acm", label: "4–6" },
-  { cls: "bg-navy", label: "7+" },
+  { cls: "bg-(--heat-0)", label: "0" },
+  { cls: "bg-(--heat-1)", label: "1" },
+  { cls: "bg-(--heat-2)", label: "2–3" },
+  { cls: "bg-(--heat-3)", label: "4–6" },
+  { cls: "bg-(--heat-4)", label: "7+" },
 ];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

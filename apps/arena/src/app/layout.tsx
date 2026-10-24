@@ -1,22 +1,20 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, Inter, Press_Start_2P, VT323 } from "next/font/google";
+import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
-import { DesignSwitcher } from "@/components/nav/DesignSwitcher";
 import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { dailySolvedToday } from "@/lib/daily";
-import { currentDesign, currentTheme, designPreview } from "@/lib/design";
+import { currentTheme } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
 import { unseenReplies } from "@/lib/feedback";
-import { levelFor } from "@/lib/level";
 import { cachedLiveContests } from "@/lib/live";
 import { wallet } from "@/lib/store";
 import "./globals.css";
@@ -24,8 +22,6 @@ import "./globals.css";
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
 const vt323 = VT323({ weight: "400", subsets: ["latin"], variable: "--font-vt323" });
 const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], variable: "--font-plex-mono" });
-// The clean-modern design's font; only downloaded when a page uses it.
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", preload: false });
 
 export const metadata: Metadata = {
   title: "PXL Arena · ACM PSUT",
@@ -55,11 +51,10 @@ const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "
 const PAGES = [
   { href: "/", label: "Home", hint: "today in the arena" },
   { href: "/gitgud", label: "Git gud", hint: "roll a gitgud, earn GP" },
-  { href: "/daily", label: "Daily Gud", hint: "today's four problems and the calendar" },
+  { href: "/daily", label: "Daily Gud", hint: "today's four problems and every past round" },
   { href: "/duels", label: "Duels", hint: "challenge someone 1v1" },
   { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
-  { href: "/gitgud?tab=training", label: "Training", hint: "timed practice runs" },
-  { href: "/gitgud?tab=store", label: "Store", hint: "spend your GP on looks and perks" },
+  { href: "/store", label: "Store", hint: "spend your GP on looks and perks" },
   { href: "/live", label: "Live", hint: "watch a Codeforces round with PSUT" },
   { href: "/contests", label: "Contests", hint: "upcoming Codeforces and AtCoder rounds" },
   { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
@@ -74,8 +69,7 @@ const PAGES = [
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [design, theme, incoming, live, announcement, purse, replies, dailyDone] = await Promise.all([
-    currentDesign(),
+  const [theme, incoming, live, announcement, purse, replies, dailyDone] = await Promise.all([
     currentTheme(),
     user ? incomingChallenges(user.id) : 0,
     cachedLiveContests(),
@@ -91,7 +85,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     {
       label: "play",
       items: [
-        { href: "/gitgud", label: "Git gud", hint: "roll a problem, earn GP" },
+        { href: "/gitgud", label: "Git gud", hint: "gitguds, Gimme and upsolving" },
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
         { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
         { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
@@ -123,20 +117,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const account: NavItem[] = user
     ? [
         ...(member ? [{ href: `/u/${member.cfHandle}`, label: "Your profile", hint: member.cfHandle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-        ...(purse ? [{ href: "/gitgud?tab=store", label: "Store", hint: `${purse.balance} GP to spend` }] : []),
+        ...(purse ? [{ href: "/store", label: "Store", hint: `${purse.balance} GP to spend` }] : []),
         { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
         { href: "/help", label: "Help", hint: replies ? "the committee replied" : "ideas and bug reports", badge: replies },
         ...(user.isAdmin ? [{ href: "/admin", label: "Admin panel", hint: "committee tools" }] : []),
       ]
     : [];
-  const lvl = purse ? levelFor(purse.earned) : null;
 
   return (
     <html
       lang="en"
-      data-design={design}
       data-theme={theme}
-      className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} ${inter.variable} h-full`}
+      className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}
     >
       <body className="flex min-h-full flex-col pb-14 font-sans antialiased md:pb-0">
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
@@ -146,9 +138,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <div className="mx-auto flex max-w-6xl items-center gap-x-5 gap-y-2 px-4 py-2.5">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-ink bg-acm">
-                <span className="brand-pixel -rotate-45 text-[8px] text-white">acm</span>
+                <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
               </span>
-              <span className="brand-pixel hidden text-[10px] leading-relaxed sm:inline sm:text-xs">
+              <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline sm:text-xs">
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
@@ -203,27 +195,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               )}
             </div>
           </div>
-          {design === "b" && lvl && (
-            // Arcade: your level and XP (all-time GP) under the top bar.
-            <div className="border-t-2 border-ink/40 bg-console">
-              <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-1.5">
-                <span className="font-pixel text-[9px] text-amber">LV {lvl.level}</span>
-                <span
-                  className="relative h-3 flex-1 border-2 border-paper/60 bg-navy"
-                  role="progressbar"
-                  aria-label={`Level ${lvl.level}: ${lvl.into} of ${lvl.need} GP to level ${lvl.level + 1}`}
-                  aria-valuemin={0}
-                  aria-valuemax={lvl.need}
-                  aria-valuenow={lvl.into}
-                >
-                  <span className="absolute inset-y-0 left-0 bg-phosphor" style={{ width: `${Math.round(lvl.progress * 100)}%` }} />
-                </span>
-                <span className="font-term text-base text-paper/80">
-                  {lvl.into}/{lvl.need} XP
-                </span>
-              </div>
-            </div>
-          )}
         </header>
         <div className="checker" aria-hidden />
         {announcement && (
@@ -270,7 +241,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           ]}
         />
         <CommandPalette pages={PAGES} />
-        {designPreview() && <DesignSwitcher current={design} />}
       </body>
     </html>
   );

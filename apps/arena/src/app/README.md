@@ -8,11 +8,12 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 
 | URL | File | Sign-in | What |
 | --- | --- | --- | --- |
-| `/` | `page.tsx`, `_home/` | optional | Home. Members get "Today" (Daily Gud, gitgud, week, duels, next round) in their design's layout (`_home/TodayRetro`, `Launcher`, `Dashboard`); others get the welcome. Both end with the solve ticker and badge unlocks. Triggers a background sync if data is 15+ min old |
+| `/` | `page.tsx`, `_home/` | optional | Home. Members get "Today" (`_home/TodayRetro.tsx`: Daily Gud, gitgud, week, duels, next round, streak); others get the welcome. Both end with the solve ticker and badge unlocks. Triggers a background sync if data is 15+ min old |
 | `/leaderboard` | `leaderboard/page.tsx` | optional | All boards (`?board=<id>`, `?scope=batch:<year>`) |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
-| `/gitgud` | `gitgud/page.tsx` | required | Sections quest, daily, training, gimme, upsolve, retry (`practice-tabs.tsx`), in a vertical `SideMenu` (PLAY, PRACTICE) with YOUR STATS under it; `?tab=` picks the section |
-| `/daily` | `daily/page.tsx` | optional | Daily Gud calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
+| `/gitgud` | `gitgud/page.tsx` | required | Sections gitgud, Gimme and Upsolve (contest leftovers, then tried-but-unsolved; `practice-tabs.tsx`) in a `SideMenu` with YOUR STATS under it; `?tab=` picks the section, and old `?tab=daily/store/training/retry` links redirect |
+| `/store` | `store/` | required | The GIT GUD store: spend GP on cosmetics and perks (`StoreTab.tsx`, `StoreButtons.tsx`, `actions.ts`) |
+| `/daily` | `daily/page.tsx` | optional | Today's Daily Gud to play, then the calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
 | `/duels` | `duels/page.tsx` | required | Challenge form (`ChallengeForm.tsx`), challenges, history |
 | `/duels/<id>` | `duels/[id]/page.tsx` | required | Live duel (`LiveDuel.tsx` polls `/api/duels/<id>`) |
 | `/minidiv` | `minidiv/page.tsx` | required | List + create (`CreateForm.tsx`) |
@@ -41,7 +42,7 @@ redirect to `/login` otherwise.
 | --- | --- |
 | `layout.tsx` | Shell for every page: fonts, nav (with LIVE indicator and incoming-challenge count), footer |
 | `globals.css` | Tailwind v4 theme: colors (`--color-acm`, `navy`, `phosphor`…), fonts, `.btn`, `.window`, CRT effects |
-| `quest-actions.ts` | Server actions shared by the GIT GUD, Daily Gud and Training components (used from several pages) |
+| `quest-actions.ts` | Server actions shared by the GIT GUD and Daily Gud components (used from several pages) |
 | `error.tsx`, `not-found.tsx` | Friendly error and 404 pages with PXL |
 | `icon.svg`, `favicon.ico`, `apple-icon.png` | Tab and home-screen icons (PXL face) |
 

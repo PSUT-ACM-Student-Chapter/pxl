@@ -1,61 +1,45 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { DailyGud } from "@/components/DailyGud";
+import { redirect } from "next/navigation";
 import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
-import { Training } from "@/components/Training";
 import { Window } from "@/components/Window";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
-import { GIT_GUD_SECTIONS, STORE_SECTION } from "@/components/sections";
-import { wallet } from "@/lib/store";
+import { GIT_GUD_SECTIONS } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { dailySolvedToday, dailyView } from "@/lib/daily";
 import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
-import { comboMultiplier, DAILY_TIERS, isDoubleWeek, rankInk, TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
-import { activeTraining, trainingHighscores } from "@/lib/training";
+import { comboMultiplier, isDoubleWeek } from "@/lib/scoring";
 import { Gimme, Retry, Upsolve } from "./practice-tabs";
-import { StoreTab } from "./StoreTab";
 import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
-// The tabs (labels, hints, icons) live in components/sections.ts.
-const TABS = [...GIT_GUD_SECTIONS, STORE_SECTION];
-type Tab = "quest" | "daily" | "training" | "gimme" | "upsolve" | "retry" | "store";
+// The tabs (labels, hints, icons) live in components/sections.ts. Everything
+// else (Daily Gud, the store, the IDE) has its own page in the top bar's menus.
+type Tab = "quest" | "gimme" | "upsolve";
+const MENU: MenuGroup[] = [{ title: "PLAY", items: GIT_GUD_SECTIONS }];
 
-const MENU: MenuGroup[] = [
-  { title: "PLAY", items: GIT_GUD_SECTIONS.slice(0, 3) },
-  {
-    title: "PRACTICE",
-    items: [...GIT_GUD_SECTIONS.slice(3), { id: "ide", label: "PXL IDE", hint: "write, run and test code", icon: "⌨", color: "bg-crt text-phosphor", href: "/ide" }],
-  },
-  { title: "REWARDS", items: [STORE_SECTION] },
-];
+// Old ?tab= links (Discord messages, bookmarks) go where those sections live now.
+const MOVED: Record<string, string> = { daily: "/daily", store: "/store", training: "/gitgud", retry: "/gitgud?tab=upsolve" };
 
 const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
 
 export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">) {
-  const me = await requireUser();
   const sp = await searchParams;
-  const tab = (TABS.find((t) => t.id === sp.tab)?.id ?? "quest") as Tab;
+  if (typeof sp.tab === "string" && MOVED[sp.tab]) redirect(MOVED[sp.tab]);
+  const me = await requireUser();
+  const tab = (GIT_GUD_SECTIONS.find((t) => t.id === sp.tab)?.id ?? "quest") as Tab;
   const myRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
   // What the side menu and status panel show on every tab.
-  const [quest, gp, training, dailySolved, purse] = me.cfHandle
-    ? await Promise.all([activeQuest(me.id), weekGp(me.id), activeTraining(me.id), dailySolvedToday(me.id), wallet(me.id)])
-    : [null, { gp: 0, n: 0 }, null, 0, null];
-  const badges = {
-    quest: quest ? "ACTIVE" : undefined,
-    daily: `${dailySolved}/${DAILY_TIERS.length}`,
-    training: training ? "RUN ON" : undefined,
-    wallet: purse ? `${purse.balance} GP` : undefined,
-  };
-  const current = TABS.find((t) => t.id === tab)!;
+  const [quest, gp] = me.cfHandle ? await Promise.all([activeQuest(me.id), weekGp(me.id)]) : [null, { gp: 0, n: 0 }];
+  const badges = { quest: quest ? "ACTIVE" : undefined };
+  const current = GIT_GUD_SECTIONS.find((t) => t.id === tab)!;
 
   return (
     <div className="space-y-6">
@@ -64,17 +48,8 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
           <Pxl mood="wow" size={56} />
           <div>
             <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">GIT GUD</h1>
-            <p className="font-term text-xl text-acm-dark">&gt; gitguds, the daily race, training and practice tools.</p>
+            <p className="font-term text-xl text-acm-dark">&gt; roll a gitgud, or find practice that fits you.</p>
           </div>
-        </div>
-        {/* The records live on their own pages: plain buttons, not menu items. */}
-        <div className="flex flex-wrap gap-3">
-          <Link href="/daily" className="btn btn-ghost">
-            DAILY CALENDAR ▶
-          </Link>
-          <Link href="/wrapup" className="btn btn-ghost">
-            WEEKLY WRAP-UP ▶
-          </Link>
         </div>
       </div>
 
@@ -90,7 +65,7 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
             <h2 id="gg-section" className="sr-only">
               {current.label}: {current.hint}
             </h2>
-            {!me.cfHandle && tab !== "daily" ? (
+            {!me.cfHandle ? (
               <Window title="NO_HANDLE.ERR">
                 <p className="flex flex-wrap items-center gap-3">
                   <Link href="/me" className="btn">LINK YOUR HANDLE ▶</Link> to play.
@@ -98,18 +73,14 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
               </Window>
             ) : tab === "quest" ? (
               <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={myRating} />
-            ) : tab === "daily" ? (
-              <DailyTab userId={me.id} signedIn={Boolean(me.cfHandle)} />
-            ) : tab === "training" ? (
-              <TrainingTab run={training} defaultRating={myRating} mode={sp.mode} />
             ) : tab === "gimme" ? (
               <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
-            ) : tab === "upsolve" ? (
-              <Upsolve userId={me.id} />
-            ) : tab === "store" ? (
-              <StoreTab me={{ id: me.id, cfHandle: me.cfHandle!, cfRating: me.cfRating, equipped: me.equipped }} />
             ) : (
-              <Retry userId={me.id} handle={me.cfHandle!} />
+              // Contest leftovers, then problems you tried and never got accepted.
+              <>
+                <Upsolve userId={me.id} />
+                <Retry userId={me.id} handle={me.cfHandle!} />
+              </>
             )}
         </section>
       </WithSideMenu>
@@ -231,78 +202,3 @@ async function QuestTab({
   );
 }
 
-async function DailyTab({ userId, signedIn }: { userId: string; signedIn: boolean }) {
-  const view = await dailyView(userId);
-  return (
-    <Window title={`DAILY_GUD #${view.number}`}>
-      <DailyGud view={view} signedIn={signedIn} serverNow={view.serverNow} />
-    </Window>
-  );
-}
-
-async function TrainingTab({
-  run,
-  defaultRating,
-  mode,
-}: {
-  run: Awaited<ReturnType<typeof activeTraining>> | null;
-  defaultRating: number;
-  mode: string | string[] | undefined;
-}) {
-  const board = (Object.keys(TRAINING_MODES) as TrainingMode[]).find((m) => m === mode) ?? run?.mode ?? "survival";
-  const top = await trainingHighscores(board);
-  const now = await serverNow();
-  return (
-    <div className="space-y-6">
-      <Window title="TRAINING.EXE">
-        <p className="mb-3 font-term text-xl text-acm-dark">&gt; solve it and the next problem is 100 harder; skip it and it&apos;s 100 easier. how high can you climb?</p>
-        <Training
-          run={
-            run && {
-              mode: run.mode,
-              score: run.score,
-              lives: run.lives,
-              timeLeftSec: run.timeLeftSec,
-              rating: run.rating,
-              problemKey: run.problemKey,
-              problemName: run.problemName,
-              issuedAt: run.issuedAt.getTime(),
-            }
-          }
-          defaultRating={defaultRating}
-          serverNow={now}
-        />
-      </Window>
-      <Window title="HIGHSCORES">
-        <nav aria-label="Training modes" className="mb-3 flex flex-wrap gap-1">
-          {(Object.keys(TRAINING_MODES) as TrainingMode[]).map((m) => (
-            <Link
-              key={m}
-              href={`/gitgud?tab=training&mode=${m}`}
-              aria-current={m === board ? "page" : undefined}
-              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[8px] ${m === board ? "bg-navy text-paper" : "bg-panel hover:bg-beige"}`}
-            >
-              {TRAINING_MODES[m].name.toUpperCase()}
-            </Link>
-          ))}
-        </nav>
-        {top.length === 0 ? (
-          <Empty mood="happy">no runs yet. set the first record!</Empty>
-        ) : (
-          <ol className="divide-y-2 divide-ink/10">
-            {top.map((t, i) => (
-              <li key={t.handle} className="flex items-center gap-3 py-1.5 text-sm">
-                <span className="w-6 font-pixel text-[10px]">{i + 1}</span>
-                <Link href={`/u/${t.handle}`} className="min-w-0 flex-1 truncate font-semibold hover:underline" style={{ color: rankInk(t.rating) }}>
-                  {t.handle}
-                </Link>
-                <span className="font-term text-lg text-ink/75">peak {t.peak || "-"}</span>
-                <span className="w-10 text-right font-pixel text-xs text-title">{t.score}</span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </Window>
-    </div>
-  );
-}

@@ -111,11 +111,6 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
             {pending ? "CHECKING…" : "✔ I SOLVED A DAILY"}
           </button>
         )}
-        {!full && (
-          <Link href="/daily" className="btn btn-ghost">
-            DAILY CALENDAR ▶
-          </Link>
-        )}
       </div>
       <div aria-live="polite">
         {result?.ok && <Flash kind="ok">{result.message}</Flash>}

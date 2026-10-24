@@ -168,17 +168,17 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
           {spans.map((s) => (
             <g key={s.label}>
               <rect x={x(s.from) - 4} y={PAD.t} width={Math.max(8, x(s.to) - x(s.from) + 8)} height={H - PAD.t - PAD.b} fill="var(--color-sky)" fillOpacity={s.label === "RECENT" ? 0.7 : 0.35} />
-              <text x={x(s.from) - 2} y={PAD.t + 10} fontSize="9" fontFamily="var(--font-pixel)" fill="#5b5f73">{s.label}</text>
+              <text x={x(s.from) - 2} y={PAD.t + 10} fontSize="9" fontFamily="var(--font-pixel)" className="fill-(--chart-label)">{s.label}</text>
             </g>
           ))}
           {yTicks.map((r) => (
             <g key={r}>
-              <line x1={PAD.l} x2={width - PAD.r} y1={y(r)} y2={y(r)} stroke="#13162b" strokeOpacity="0.08" />
-              <text x={PAD.l - 6} y={y(r) + 4} textAnchor="end" fontSize="11" fill="#5b5f73" style={{ fontVariantNumeric: "tabular-nums" }}>{r}</text>
+              <line x1={PAD.l} x2={width - PAD.r} y1={y(r)} y2={y(r)} className="stroke-(--chart-grid)" />
+              <text x={PAD.l - 6} y={y(r) + 4} textAnchor="end" fontSize="11" className="fill-(--chart-label)" style={{ fontVariantNumeric: "tabular-nums" }}>{r}</text>
             </g>
           ))}
           {xTicks.map((t, i) => (
-            <text key={i} x={x(t)} y={H - 8} textAnchor={i === 0 ? "start" : i === 2 ? "end" : "middle"} fontSize="11" fill="#5b5f73">
+            <text key={i} x={x(t)} y={H - 8} textAnchor={i === 0 ? "start" : i === 2 ? "end" : "middle"} fontSize="11" className="fill-(--chart-label)">
               {dateFmt.format(t)}
             </text>
           ))}
@@ -186,8 +186,8 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
           {sorted.map((q, i) => (
             <circle key={q.key + q.solvedAt} cx={x(q.solvedAt)} cy={y(q.problemRating)} r={i === active ? 6 : 4} fill="var(--color-acm)" fillOpacity={i === active ? 1 : 0.5} stroke="white" strokeWidth="2" />
           ))}
-          <path d={avgPath} fill="none" stroke="var(--color-navy)" strokeWidth="2" strokeLinejoin="round" />
-          {a && <line x1={x(a.solvedAt)} x2={x(a.solvedAt)} y1={PAD.t} y2={H - PAD.b} stroke="#13162b" strokeOpacity="0.35" />}
+          <path d={avgPath} fill="none" className="stroke-(--chart-line)" strokeWidth="2" strokeLinejoin="round" />
+          {a && <line x1={x(a.solvedAt)} x2={x(a.solvedAt)} y1={PAD.t} y2={H - PAD.b} className="stroke-(--chart-cursor)" />}
         </svg>
 
         {a && (
@@ -211,7 +211,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
 
       <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink/75">
         <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-acm/60" /> one gitgud (problem rating)</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-0.5 w-4 bg-navy" /> average of last 5</span>
+        <span className="flex items-center gap-1"><span className="inline-block h-0.5 w-4 bg-(--chart-line)" /> average of last 5</span>
         <span className="flex items-center gap-1"><span className="inline-block w-4 border-t-2 border-dashed border-grape" /> your CF rating then</span>
         <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-4 bg-sky" /> windows compared</span>
       </p>

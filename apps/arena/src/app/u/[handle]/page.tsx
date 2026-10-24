@@ -197,7 +197,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         <Heatmap perDay={p.perDay} />
       </Window>
 
-      <Window title="RATING.GRAPH" bodyClassName="keep-light p-5 sm:p-6">
+      <Window title="RATING.GRAPH">
         <RatingChart history={history} />
       </Window>
 
@@ -206,7 +206,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-        <Window title="DIFFICULTY.SPREAD" bodyClassName="keep-light p-5 sm:p-6">
+        <Window title="DIFFICULTY.SPREAD">
           <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
         </Window>
         <Window title="TOP_TAGS.TXT">

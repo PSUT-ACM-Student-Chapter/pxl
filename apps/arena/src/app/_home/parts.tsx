@@ -27,7 +27,7 @@ export function DailyList({ t }: { t: Today }) {
             {d.mine ? "✓" : ""}
           </span>
           <span className={`shrink-0 border border-ink px-1 font-sans text-xs font-semibold ${TIER_COLOR[d.tier] ?? "bg-sky"}`}>{d.tier}</span>
-          <Link href="/gitgud?tab=daily" className="min-w-0 flex-1 truncate hover:underline">
+          <Link href="/daily" className="min-w-0 flex-1 truncate hover:underline">
             {d.name}
           </Link>
           <span className="shrink-0 text-xs text-ink/75">

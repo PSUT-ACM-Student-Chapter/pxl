@@ -16,6 +16,8 @@ export type Family = {
   tiers: Tier[];
   /** Shown as ??? until earned. */
   hidden?: boolean;
+  /** Can't be earned any more (the feature was retired): only shown to members who have it. */
+  retired?: boolean;
 };
 
 export const CATEGORIES: { id: Category; name: string; blurb: string }[] = [
@@ -129,8 +131,8 @@ export const FAMILIES: Family[] = [
   { id: "monthly-crown", name: "MONTHLY GITGUDDER", icon: "♚", category: "gitgud", tiers: t3(1, 3, 6, (n) => `Finish #1 among monthly gitgudders ${n === 1 ? "once" : `${n} times`}`) },
   { id: "gp-hoarder", name: "GP HOARDER", icon: "◈", category: "gitgud", tiers: t3(100, 1000, 5000, (n) => `Earn ${n.toLocaleString("en")} GIT GUD points in total`) },
   { id: "double-trouble", name: "DOUBLE TROUBLE", icon: "²", category: "gitgud", tiers: t3(1, 5, 20, (n) => `Solve ${n} gitgud${n === 1 ? "" : "s"} during a double GP week`) },
-  { id: "ladder-climber", name: "LADDER CLIMBER", icon: "↑", category: "gitgud", tiers: t3(5, 15, 30, (n) => `Reach a score of ${n} in survival training`) },
-  { id: "time-lord", name: "TIME LORD", icon: "⧗", category: "gitgud", tiers: t3(5, 10, 20, (n) => `Reach a score of ${n} in a time-trial training`) },
+  { id: "ladder-climber", name: "LADDER CLIMBER", icon: "↑", category: "gitgud", retired: true, tiers: t3(5, 15, 30, (n) => `Reach a score of ${n} in survival training`) },
+  { id: "time-lord", name: "TIME LORD", icon: "⧗", category: "gitgud", retired: true, tiers: t3(5, 10, 20, (n) => `Reach a score of ${n} in a time-trial training`) },
   { id: "daily-devotee", name: "DAILY DEVOTEE", icon: "☀", category: "gitgud", tiers: t3(7, 30, 100, (n) => `Solve a Daily Gud ${n} days in a row`) },
   { id: "first-blood", name: "FIRST BLOOD", icon: "♦", category: "gitgud", tiers: t3(1, 5, 20, (n) => `Be the first PSUT solver of a Daily Gud tier ${n === 1 ? "once" : `${n} times`}`) },
 
