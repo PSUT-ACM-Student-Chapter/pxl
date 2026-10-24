@@ -9,14 +9,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 type Point = { at: string; newRating: number; oldRating: number; contestName: string; contestId: number; rank: number };
 
 const BANDS = [
-  { from: 0, to: 1200, color: "#ececec", name: "newbie" },
-  { from: 1200, to: 1400, color: "#d4f5d4", name: "pupil" },
-  { from: 1400, to: 1600, color: "#cdf3ef", name: "specialist" },
-  { from: 1600, to: 1900, color: "#d6dafb", name: "expert" },
-  { from: 1900, to: 2100, color: "#f3d3f3", name: "candidate master" },
-  { from: 2100, to: 2400, color: "#ffe3bd", name: "master" },
-  { from: 2400, to: 3000, color: "#ffcfcf", name: "grandmaster" },
-  { from: 3000, to: 5000, color: "#ffb3b3", name: "legendary" },
+  { from: 0, to: 1200, color: "var(--band-newbie)", name: "newbie" },
+  { from: 1200, to: 1400, color: "var(--band-pupil)", name: "pupil" },
+  { from: 1400, to: 1600, color: "var(--band-specialist)", name: "specialist" },
+  { from: 1600, to: 1900, color: "var(--band-expert)", name: "expert" },
+  { from: 1900, to: 2100, color: "var(--band-cm)", name: "candidate master" },
+  { from: 2100, to: 2400, color: "var(--band-master)", name: "master" },
+  { from: 2400, to: 3000, color: "var(--band-gm)", name: "grandmaster" },
+  { from: 3000, to: 5000, color: "var(--band-legendary)", name: "legendary" },
 ];
 
 const RANGES = [
@@ -126,7 +126,7 @@ export function RatingChart({ history }: { history: Point[] }) {
                 setRange(r.id);
                 setActive(null);
               }}
-              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[9px] ${range === r.id ? "bg-navy text-paper" : "bg-paper hover:bg-beige"}`}
+              className={`border-2 border-ink px-2 py-0.5 font-pixel text-[9px] ${range === r.id ? "bg-navy text-paper" : "bg-panel hover:bg-beige"}`}
             >
               {r.label}
             </button>
@@ -148,7 +148,7 @@ export function RatingChart({ history }: { history: Point[] }) {
           width={width}
           height={H}
           viewBox={`0 0 ${width} ${H}`}
-          className="block w-full border-[3px] border-ink bg-white outline-none focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+          className="block w-full border-[3px] border-ink bg-surface outline-none focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
           role="img"
           aria-label={`Codeforces rating over ${points.length} contests, from ${points[0].newRating} to ${points[points.length - 1].newRating}, peak ${points[peak].newRating}. Use left and right arrow keys to read each contest.`}
           tabIndex={0}
@@ -164,9 +164,9 @@ export function RatingChart({ history }: { history: Point[] }) {
             const bottom = y(Math.max(b.from, lo));
             return (
               <g key={b.from}>
-                <rect x={PAD.l} width={innerW} y={top} height={bottom - top} fill={b.color} />
+                <rect x={PAD.l} width={innerW} y={top} height={bottom - top} style={{ fill: b.color }} />
                 {bottom - top >= 14 && (
-                  <text x={width - PAD.r - 4} y={top + 12} textAnchor="end" fontSize="11" fill="#5b5f73">
+                  <text x={width - PAD.r - 4} y={top + 12} textAnchor="end" fontSize="11" className="fill-(--chart-label)">
                     {b.name}
                   </text>
                 )}
@@ -177,8 +177,8 @@ export function RatingChart({ history }: { history: Point[] }) {
           {/* Recessive hairline grid + ticks */}
           {yTicks.map((v) => (
             <g key={v}>
-              <line x1={PAD.l} x2={width - PAD.r} y1={y(v)} y2={y(v)} stroke="#13162b" strokeOpacity="0.08" />
-              <text x={PAD.l - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill="#5b5f73" style={{ fontVariantNumeric: "tabular-nums" }}>
+              <line x1={PAD.l} x2={width - PAD.r} y1={y(v)} y2={y(v)} className="stroke-(--chart-grid)" />
+              <text x={PAD.l - 6} y={y(v) + 4} textAnchor="end" fontSize="11" className="fill-(--chart-label)" style={{ fontVariantNumeric: "tabular-nums" }}>
                 {v}
               </text>
             </g>
@@ -186,18 +186,18 @@ export function RatingChart({ history }: { history: Point[] }) {
           {xTicks
             .filter((_, i) => i % tickEvery === 0)
             .map((tk) => (
-              <text key={tk.t} x={x(tk.t)} y={H - 8} textAnchor="middle" fontSize="11" fill="#5b5f73">
+              <text key={tk.t} x={x(tk.t)} y={H - 8} textAnchor="middle" fontSize="11" className="fill-(--chart-label)">
                 {tk.label}
               </text>
             ))}
 
           {/* Crosshair */}
-          {sel && <line x1={x(sel.t)} x2={x(sel.t)} y1={PAD.t} y2={H - PAD.b} stroke="#13162b" strokeOpacity="0.35" />}
+          {sel && <line x1={x(sel.t)} x2={x(sel.t)} y1={PAD.t} y2={H - PAD.b} className="stroke-(--chart-cursor)" />}
 
           <polyline
             points={points.map((p) => `${x(p.t)},${y(p.newRating)}`).join(" ")}
             fill="none"
-            stroke="var(--color-navy)"
+            className="stroke-(--chart-line)"
             strokeWidth="2"
             strokeLinejoin="round"
             strokeLinecap="round"
@@ -205,7 +205,7 @@ export function RatingChart({ history }: { history: Point[] }) {
 
           {/* Markers only where they help: the peak, the latest, and the hovered one */}
           {[peak, points.length - 1, ...(active != null ? [active] : [])].map((i, k) => (
-            <circle key={`${i}-${k}`} cx={x(points[i].t)} cy={y(points[i].newRating)} r={i === active ? 5 : 4} fill="var(--color-navy)" stroke="white" strokeWidth="2" />
+            <circle key={`${i}-${k}`} cx={x(points[i].t)} cy={y(points[i].newRating)} r={i === active ? 5 : 4} className="fill-(--chart-line) stroke-(--color-surface)" strokeWidth="2" />
           ))}
           {/* Direct label on the peak */}
           <text
@@ -214,7 +214,7 @@ export function RatingChart({ history }: { history: Point[] }) {
             textAnchor="middle"
             fontSize="11"
             fontWeight="600"
-            fill="#13162b"
+            className="fill-(--color-ink)"
           >
             max {points[peak].newRating}
           </text>
@@ -222,10 +222,10 @@ export function RatingChart({ history }: { history: Point[] }) {
 
         {sel && (
           <div
-            className="pointer-events-none absolute top-2 z-10 w-[210px] -translate-x-1/2 border-2 border-ink bg-paper px-3 py-2 shadow-[3px_3px_0_0_var(--color-ink)]"
+            className="pointer-events-none absolute top-2 z-10 w-[210px] -translate-x-1/2 border-2 border-ink bg-panel px-3 py-2 shadow-[3px_3px_0_0_var(--color-shadow)]"
             style={{ left: `${(tipLeft / width) * 100}%` }}
           >
-            <div className="font-pixel text-xs text-navy">
+            <div className="font-pixel text-xs text-title">
               {sel.newRating}{" "}
               <span className={delta(sel) >= 0 ? "text-acm-dark" : "text-signal"}>
                 ({delta(sel) >= 0 ? "+" : ""}
@@ -245,7 +245,7 @@ export function RatingChart({ history }: { history: Point[] }) {
       </div>
 
       {showTable && (
-        <div id={tableId} className="max-h-72 overflow-auto border-2 border-ink bg-white">
+        <div id={tableId} className="max-h-72 overflow-auto border-2 border-ink bg-surface">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Rated contests</caption>
             <thead className="sticky top-0 bg-beige font-pixel text-[8px] uppercase">

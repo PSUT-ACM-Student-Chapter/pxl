@@ -186,7 +186,7 @@ export function LiveDuel({
                 {view.events.map((e) => (
                   <li key={e.id}>
                     &gt; [{clock(e.sec)}] {view.sides[e.side].handle}:{" "}
-                    <span className={e.verdict === "OK" ? "text-phosphor" : e.verdict === "TESTING" || e.verdict === "COMPILATION_ERROR" ? "text-sky" : "text-amber"}>
+                    <span className={e.verdict === "OK" ? "text-phosphor" : e.verdict === "TESTING" || e.verdict === "COMPILATION_ERROR" ? "text-glow" : "text-amber"}>
                       {VERDICTS[e.verdict] ?? e.verdict}
                       {e.verdict !== "OK" && e.verdict !== "TESTING" && e.verdict !== "COMPILATION_ERROR" ? ` on test ${e.passedTests + 1} (+20)` : ""}
                     </span>

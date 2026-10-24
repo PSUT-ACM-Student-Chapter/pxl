@@ -1,7 +1,7 @@
 import { Avatar } from "@/components/Avatar";
 import { TitleChip } from "@/components/Cosmetics";
 import { Window } from "@/components/Window";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import { ownedItems, storeCatalog, wallet } from "@/lib/store";
 import { SLOT_LABELS, type Slot } from "@/lib/store-catalog";
 import { StoreButtons } from "./StoreButtons";
@@ -15,10 +15,10 @@ export async function StoreTab({ me }: { me: Me }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-ink bg-white px-4 py-3 shadow-[3px_3px_0_0_var(--color-ink)]">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-ink bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
         <div>
           <p className="font-pixel text-[8px] tracking-widest text-ink/70">YOUR WALLET</p>
-          <p className="font-pixel text-xl text-navy">{w.balance} GP</p>
+          <p className="font-pixel text-xl text-title">{w.balance} GP</p>
         </div>
         <p className="font-term text-lg text-ink/75">
           earned {w.earned} · spent {w.spent}
@@ -37,7 +37,7 @@ export async function StoreTab({ me }: { me: Me }) {
                 const slot = item.kind === "perk" ? null : item.kind;
                 const on = slot ? me.equipped[slot] === item.id : false;
                 return (
-                  <li key={item.id} className={`flex flex-col gap-3 border-[3px] border-ink bg-white p-3 ${on ? "shadow-[3px_3px_0_0_var(--color-acm)]" : "shadow-[3px_3px_0_0_var(--color-ink)]"}`}>
+                  <li key={item.id} className={`flex flex-col gap-3 border-[3px] border-ink bg-surface p-3 ${on ? "shadow-[3px_3px_0_0_var(--color-acm)]" : "shadow-[3px_3px_0_0_var(--color-shadow)]"}`}>
                     <div className="flex min-h-16 items-center gap-3">
                       <Preview item={item} me={me} />
                       <div className="min-w-0">
@@ -47,7 +47,7 @@ export async function StoreTab({ me }: { me: Me }) {
                     </div>
                     <div className="mt-auto flex items-end justify-between gap-2">
                       <StoreButtons item={item.id} name={item.name} price={item.price} slot={slot} owned={isOwned} on={on} short={isOwned ? 0 : Math.max(0, item.price - w.balance)} />
-                      {!isOwned && <span className="font-pixel text-[10px] text-navy">{item.price} GP</span>}
+                      {!isOwned && <span className="font-pixel text-[10px] text-title">{item.price} GP</span>}
                     </div>
                   </li>
                 );
@@ -65,7 +65,7 @@ function Preview({ item, me }: { item: Awaited<ReturnType<typeof storeCatalog>>[
   if (item.kind === "skin") return <Avatar seed={me.cfHandle} size={48} equipped={{ skin: item.id }} />;
   if (item.kind === "effect")
     return (
-      <span className={`w-20 shrink-0 truncate font-semibold ${item.className}`} style={{ color: rankColor(me.cfRating) }}>
+      <span className={`w-20 shrink-0 truncate font-semibold ${item.className}`} style={{ color: rankInk(me.cfRating) }}>
         {me.cfHandle}
       </span>
     );

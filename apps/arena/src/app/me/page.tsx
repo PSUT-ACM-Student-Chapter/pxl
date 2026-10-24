@@ -23,7 +23,7 @@ export default async function MePage() {
         <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
         <div>
           <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
-          <h1 className="font-pixel text-sm leading-relaxed text-navy sm:text-base">{user.name}</h1>
+          <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
           <p className="text-sm">
             {user.email} · {user.kind}
             {user.isAdmin && (
@@ -62,7 +62,7 @@ export default async function MePage() {
                   {check.contestId}
                   {check.problemIndex} · {check.problemName}
                 </a>{" "}
-                and submit anything that <strong>doesn&apos;t compile</strong> (e.g. <code className="bg-white px-1">hello pxl</code>).
+                and submit anything that <strong>doesn&apos;t compile</strong> (e.g. <code className="bg-surface px-1">hello pxl</code>).
               </li>
               <li>
                 Come back and press the button before{" "}
@@ -145,7 +145,7 @@ export default async function MePage() {
           </div>
         ) : (
           <p>
-            Not connected. In the PSUT ACM Discord server, type <code className="bg-white px-1">/link</code> and open the private link PXL sends you.
+            Not connected. In the PSUT ACM Discord server, type <code className="bg-surface px-1">/link</code> and open the private link PXL sends you.
           </p>
         )}
       </Window>

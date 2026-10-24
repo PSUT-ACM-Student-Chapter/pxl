@@ -1,5 +1,5 @@
 import "server-only";
-import { and, count, desc, eq, gte } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, isNotNull } from "drizzle-orm";
 import { db, feedback, users } from "@/db";
 
 // Help: members suggest add-ons or report bugs from /help; admins read them
@@ -47,4 +47,18 @@ export async function newFeedbackCount() {
 export async function updateFeedback(id: string, status: FeedbackStatus, reply: string | null) {
   const [row] = await db.update(feedback).set({ status, reply, updatedAt: new Date() }).where(eq(feedback.id, id)).returning({ title: feedback.title });
   return row ?? null;
+}
+
+/** Replies the member hasn't seen yet (for the dot on "help"). */
+export async function unseenReplies(userId: string, seenAt: Date | null) {
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(feedback)
+    .where(and(eq(feedback.userId, userId), isNotNull(feedback.reply), seenAt ? gt(feedback.updatedAt, seenAt) : undefined));
+  return n;
+}
+
+/** Opening /help marks every reply as seen. */
+export async function markHelpSeen(userId: string) {
+  await db.update(users).set({ helpSeenAt: new Date() }).where(eq(users.id, userId));
 }

@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { buyItem, equipItem, type StoreResult } from "./store-actions";
+import { buyItem, equipItem, type StoreResult } from "./actions";
 
 /** Buy (with a confirmation), or put on / take off an item you own. */
 export function StoreButtons({

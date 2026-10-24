@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { type ActionResult, solvedDaily } from "@/app/quest-actions";
 import type { DailyView } from "@/lib/daily";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
 
@@ -58,9 +58,9 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
           {view.tiers.map((t) => {
             const first = t.solvers[0];
             return (
-              <li key={t.tier} className={`flex flex-col gap-2 border-[3px] border-ink bg-white p-3 ${t.mine ? "shadow-[4px_4px_0_0_var(--color-acm)]" : "shadow-[4px_4px_0_0_var(--color-ink)]"}`}>
+              <li key={t.tier} className={`flex flex-col gap-2 border-[3px] border-ink bg-surface p-3 ${t.mine ? "shadow-[4px_4px_0_0_var(--color-acm)]" : "shadow-[4px_4px_0_0_var(--color-shadow)]"}`}>
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-pixel text-[9px] text-navy">{TIER_NAMES[t.tier] ?? t.tier}</span>
+                  <span className="font-pixel text-[9px] text-title">{TIER_NAMES[t.tier] ?? t.tier}</span>
                   <span className="font-term text-lg text-ink/75">{t.rating}</span>
                 </div>
                 <a href={problemHref(t.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
@@ -73,7 +73,7 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
                   {first ? (
                     <>
                       <span className="bg-signal px-1 font-pixel text-[8px] text-white">FIRST BLOOD</span>{" "}
-                      <Link href={`/u/${first.handle}`} className="font-semibold hover:underline" style={{ color: rankColor(first.rating) }}>
+                      <Link href={`/u/${first.handle}`} className="font-semibold hover:underline" style={{ color: rankInk(first.rating) }}>
                         {first.handle}
                       </Link>{" "}
                       <span className="text-ink/75">{hms(first.seconds)}</span>
@@ -110,11 +110,6 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
           <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => start(async () => setResult(await solvedDaily()))}>
             {pending ? "CHECKING…" : "✔ I SOLVED A DAILY"}
           </button>
-        )}
-        {!full && (
-          <Link href="/daily" className="btn btn-ghost">
-            DAILY CALENDAR ▶
-          </Link>
         )}
       </div>
       <div aria-live="polite">

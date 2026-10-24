@@ -282,16 +282,17 @@ function matches(r: Row, filters: { batch?: number }) {
 }
 
 /**
- * Ranks on the points boards as they stood at the start of today (Amman), so the
- * board can show ▲/▼ movement. Null when today is the first day of the period.
+ * Ranks on the points boards as they stood earlier, so the board can show ▲/▼:
+ * since midnight (Amman) on the weekly board, since 7 days ago on the monthly
+ * and all-time ones. Null when the period started after that point.
  */
-export async function ranksAtStartOfToday(id: BoardId, filters: { batch?: number } = {}) {
+export async function rankMoves(id: BoardId, filters: { batch?: number } = {}) {
   if (id !== "gg-week" && id !== "gg-month" && id !== "gg-all") return null;
   const start = id === "gg-week" ? weekStart() : id === "gg-month" ? monthStart() : undefined;
-  const today = ammanMidnight(dayKey(new Date()));
-  if (start && today.getTime() <= start.getTime()) return null;
-  const rows = (await gitGudBoard(start, today)).filter((r) => matches(r, filters));
-  return new Map(rows.map((r, i) => [r.id, i + 1]));
+  const since = id === "gg-week" ? ammanMidnight(dayKey(new Date())) : new Date(Date.now() - 7 * 86400_000);
+  if (start && since.getTime() <= start.getTime()) return null;
+  const rows = (await gitGudBoard(start, since)).filter((r) => matches(r, filters));
+  return { ranks: new Map(rows.map((r, i) => [r.id, i + 1])), since: id === "gg-week" ? "this morning" : "a week ago" };
 }
 
 /** When the weekly/monthly board starts over. */

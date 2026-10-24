@@ -3,6 +3,7 @@ import { effectClass, TitleChip } from "./Cosmetics";
 import { formatValue, unitLabel } from "./format";
 import { Handle } from "./Handle";
 import type { Row } from "@/lib/boards";
+import { Empty } from "./Empty";
 
 const MEDALS = ["bg-amber", "bg-beige", "bg-beige-dark"];
 
@@ -18,18 +19,18 @@ export function SleepChip({ days }: { days: number }) {
   );
 }
 
-function Move({ now, before }: { now: number; before: number | undefined }) {
-  if (before === undefined) return <span className="font-pixel text-[8px] text-acm-dark" title="New on the board today">NEW</span>;
+function Move({ now, before, since }: { now: number; before: number | undefined; since: string }) {
+  if (before === undefined) return <span className="font-pixel text-[8px] text-acm-dark" title={`New on the board since ${since}`}>NEW</span>;
   const d = before - now;
-  if (d === 0) return <span className="text-ink/30" title="Same as this morning">–</span>;
+  if (d === 0) return <span className="text-ink/40" title={`Same as ${since}`}>–<span className="sr-only">no change</span></span>;
   return d > 0 ? (
-    <span className="font-term text-lg text-acm-dark" title={`Up ${d} since this morning`}>▲{d}</span>
+    <span className="font-term text-lg text-acm-dark" title={`Up ${d} since ${since}`}>▲{d}<span className="sr-only"> up since {since}</span></span>
   ) : (
-    <span className="font-term text-lg text-signal" title={`Down ${-d} since this morning`}>▼{-d}</span>
+    <span className="font-term text-lg text-signal" title={`Down ${-d} since ${since}`}>▼{-d}<span className="sr-only"> down since {since}</span></span>
   );
 }
 
-/** The HIGH SCORES rows. `startRank` lets the podium take 1–3. `moves` = ranks at the start of today. */
+/** The HIGH SCORES rows. `startRank` lets the podium take 1–3. `moves` = earlier ranks (see rankMoves). */
 export function BoardTable({
   rows,
   unit,
@@ -43,11 +44,11 @@ export function BoardTable({
   highlight?: string;
   limit?: number;
   startRank?: number;
-  moves?: Map<string, number> | null;
+  moves?: { ranks: Map<string, number>; since: string } | null;
 }) {
   const shown = limit ? rows.slice(0, limit) : rows;
   if (!shown.length) {
-    return <p className="font-term text-xl text-ink/70">&gt; no scores yet. be the first!<span className="blink">_</span></p>;
+    return <Empty action={{ href: "/gitgud", label: "ROLL A GITGUD ▶" }}>no scores yet. be the first!</Empty>;
   }
   return (
     <ol className="divide-y-2 divide-ink/15">
@@ -59,12 +60,12 @@ export function BoardTable({
             id={r.id === highlight ? "me" : undefined}
             className={`flex items-center gap-3 px-1 py-2 ${r.id === highlight ? "bg-sky/70" : r.sleepDays ? "bg-grape/10" : ""}`}
           >
-            <span className={`grid h-8 w-8 shrink-0 place-items-center border-2 border-ink font-pixel text-[10px] ${MEDALS[rank - 1] ?? "bg-white"}`}>
+            <span className={`grid h-8 w-8 shrink-0 place-items-center border-2 border-ink font-pixel text-[10px] ${MEDALS[rank - 1] ?? "bg-surface"}`}>
               {rank}
             </span>
             {moves && (
               <span className="w-8 shrink-0 text-center">
-                <Move now={rank} before={moves.get(r.id)} />
+                <Move now={rank} before={moves.ranks.get(r.id)} since={moves.since} />
               </span>
             )}
             <Avatar seed={r.handle} size={32} equipped={r.equipped} />
@@ -81,7 +82,7 @@ export function BoardTable({
                 {r.detail ? ` · ${r.detail}` : ""}
               </div>
             </div>
-            <span className="shrink-0 text-right font-pixel text-xs text-navy sm:text-sm">
+            <span className="shrink-0 text-right font-pixel text-xs text-title sm:text-sm">
               {formatValue(r.value, unit)}
               <span className="ml-1 font-term text-base text-ink/75">{unitLabel(unit)}</span>
             </span>

@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { DailyCalendar } from "@/components/DailyCalendar";
 import { DailyGud } from "@/components/DailyGud";
 import { monthLabel, MonthNav } from "@/components/MonthNav";
@@ -7,14 +6,14 @@ import { RouteDialog } from "@/components/RouteDialog";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { dailyMonth, dailyView, ensureDaily } from "@/lib/daily";
-import { dailyNumber, dailyWindow, DAILY_EPOCH } from "@/lib/scoring";
+import { dailyWindow, DAILY_EPOCH } from "@/lib/scoring";
 
 export const metadata: Metadata = { title: "Daily Gud · PXL Arena" };
 
 /**
- * Every Daily Gud round as a month calendar (each day shows its four first
- * bloods). ?month=YYYY-MM picks the month; ?day=YYYY-MM-DD opens that day's
- * full results in a dialog (the home page and shared links point here).
+ * The Daily Gud: today's four problems to play at the top, then every round as
+ * a month calendar (each day shows its four first bloods). ?month=YYYY-MM picks
+ * the month; ?day=YYYY-MM-DD opens that day's full results in a dialog.
  */
 export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
   const { day, month } = await searchParams;
@@ -30,21 +29,15 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
     (typeof month === "string" && /^\d{4}-\d{2}$/.test(month) && month >= firstMonth && month <= thisMonth ? month : thisMonth);
   const monthHref = (m: string) => (m === thisMonth ? "/daily" : `/daily?month=${m}`);
 
-  const [rounds, view] = await Promise.all([dailyMonth(shown), chosen ? dailyView(user?.id, chosen) : null]);
+  const [rounds, view, now] = await Promise.all([dailyMonth(shown), chosen ? dailyView(user?.id, chosen) : null, dailyView(user?.id)]);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">DAILY GUD</h1>
-        <div className="flex flex-wrap gap-3">
-          <Link href="/wrapup" className="btn btn-ghost">
-            WEEKLY WRAP-UP ▶
-          </Link>
-          <Link href={`/daily?day=${today}`} scroll={false} className="btn">
-            ▶ TODAY · #{dailyNumber(today)}
-          </Link>
-        </div>
-      </div>
+      <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">DAILY GUD</h1>
+
+      <Window title={`TODAY · DAILY_GUD #${now.number}`}>
+        <DailyGud view={now} signedIn={Boolean(user?.cfHandle)} serverNow={now.serverNow} />
+      </Window>
 
       <Window title={`DAILY_GUD.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4">
         <MonthNav month={shown} first={firstMonth} last={thisMonth} path="/daily" />

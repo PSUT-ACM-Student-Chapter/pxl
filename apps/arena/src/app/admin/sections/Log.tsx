@@ -17,7 +17,7 @@ export function LogList({ entries, compact = false }: { entries: Entry[]; compac
             {when.format(e.at)}
           </time>
           <span className="min-w-0">
-            <span className="font-semibold">{e.adminLabel}</span> <code className="bg-beige/60 px-1 text-xs">{e.action}</code>
+            <span className="font-semibold">{e.adminLabel}</span> <code className="bg-sky/60 px-1 text-xs">{e.action}</code>
             {e.target && <span className="break-words"> · {e.target}</span>}
             {!compact && e.detail && <span className="block break-words text-xs text-ink/75">{e.detail}</span>}
           </span>

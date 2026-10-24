@@ -48,7 +48,7 @@ export default async function ContestsPage() {
       <div className="flex items-end gap-4">
         <Pxl mood="happy" size={64} />
         <div>
-          <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">CONTESTS</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">CONTESTS</h1>
           <p className="font-term text-xl text-acm-dark">&gt; upcoming Codeforces rounds, AtCoder contests and PSUT Mini Divs. never miss one again.</p>
         </div>
       </div>

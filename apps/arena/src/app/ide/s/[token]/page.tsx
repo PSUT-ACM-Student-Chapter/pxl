@@ -19,7 +19,7 @@ export default async function SharedCode({ params }: PageProps<"/ide/s/[token]">
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="font-pixel text-sm leading-relaxed text-navy">{f.title}</h1>
+        <h1 className="font-pixel text-sm leading-relaxed text-title">{f.title}</h1>
         <span className="font-term text-lg text-ink/75">
           by {shared.owner} · {LANGUAGES[f.language].label} · read-only
         </span>
@@ -43,8 +43,8 @@ export default async function SharedCode({ params }: PageProps<"/ide/s/[token]">
             {f.tests.map((t, n) => (
               <li key={n} className="text-xs">
                 <p className="label">Test {n + 1}</p>
-                <pre className="mt-1 max-h-32 overflow-auto border-2 border-ink bg-paper p-2 font-mono whitespace-pre-wrap">{t.input}</pre>
-                <pre className="mt-1 max-h-32 overflow-auto border-2 border-ink/40 bg-white p-2 font-mono whitespace-pre-wrap">{t.expected}</pre>
+                <pre className="mt-1 max-h-32 overflow-auto border-2 border-ink bg-panel p-2 font-mono whitespace-pre-wrap">{t.input}</pre>
+                <pre className="mt-1 max-h-32 overflow-auto border-2 border-ink/40 bg-surface p-2 font-mono whitespace-pre-wrap">{t.expected}</pre>
               </li>
             ))}
           </ol>

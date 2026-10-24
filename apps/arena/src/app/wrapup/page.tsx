@@ -4,7 +4,7 @@ import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { Pxl } from "@/components/Pxl";
 import { RouteDialog } from "@/components/RouteDialog";
 import { Window } from "@/components/Window";
-import { ammanMidnight, dayKey, rankColor, weekStart } from "@/lib/scoring";
+import { ammanMidnight, dayKey, rankInk, weekStart } from "@/lib/scoring";
 import { firstWrapupMonth, weeksInMonth, wrapup } from "@/lib/wrapup";
 import { type Wrapup, WrapupReport } from "./Report";
 
@@ -47,7 +47,7 @@ export default async function WrapupPage({ searchParams }: PageProps<"/wrapup">)
         <div className="flex items-end gap-4">
           <Pxl mood="happy" size={56} />
           <div>
-            <h1 className="font-pixel text-lg leading-relaxed text-navy sm:text-xl">WEEKLY WRAP-UP</h1>
+            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">WEEKLY WRAP-UP</h1>
             <p className="font-term text-xl text-acm-dark">&gt; the story of every PSUT week: who climbed, who solved, who won.</p>
           </div>
         </div>
@@ -119,8 +119,8 @@ function WeekTable({ keys, weeks, thisWeek }: { keys: string[]; weeks: Wrapup[];
                 href={`/wrapup?week=${keys[i]}`}
                 scroll={false}
                 aria-label={`Week of ${weekRange(w)}${live ? " (in progress)" : ""}: ${summary}. Open the full wrap-up.`}
-                className={`grid grid-cols-2 items-center gap-x-3 gap-y-1.5 border-2 border-ink px-3 py-2.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-ink)] focus-visible:-translate-y-0.5 ${COLUMNS} ${
-                  live ? "bg-sky" : "bg-white hover:bg-paper"
+                className={`grid grid-cols-2 items-center gap-x-3 gap-y-1.5 border-2 border-ink px-3 py-2.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-shadow)] focus-visible:-translate-y-0.5 ${COLUMNS} ${
+                  live ? "bg-sky" : "bg-surface hover:bg-panel"
                 }`}
               >
                 <span className="col-span-2 flex items-center gap-2 md:col-span-1 md:block">
@@ -128,7 +128,7 @@ function WeekTable({ keys, weeks, thisWeek }: { keys: string[]; weeks: Wrapup[];
                   {live && <span className="bg-signal px-1 font-pixel text-[7px] leading-relaxed text-white md:mt-1 md:inline-block">IN PROGRESS</span>}
                 </span>
                 <Cell label="activity">
-                  <span className="font-pixel text-[10px] text-navy">{w.totals.solves}</span> <span className="text-ink/75">solves · {w.totals.active} players</span>
+                  <span className="font-pixel text-[10px] text-title">{w.totals.solves}</span> <span className="text-ink/75">solves · {w.totals.active} players</span>
                 </Cell>
                 <Cell label="top gitgudder">{top ? <Name handle={top.handle} rating={top.rating} extra={`${top.value} GP`} /> : <None />}</Cell>
                 <Cell label="most solves">{solver ? <Name handle={solver.handle} rating={solver.rating} extra={`${solver.n}`} /> : <None />}</Cell>
@@ -151,7 +151,7 @@ function WeekTable({ keys, weeks, thisWeek }: { keys: string[]; weeks: Wrapup[];
 function Cell({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <span className="min-w-0 font-term text-lg leading-tight">
-      <span className="block text-base text-ink/60 md:hidden">{label}</span>
+      <span className="block text-base text-ink/70 md:hidden">{label}</span>
       {children}
     </span>
   );
@@ -160,7 +160,7 @@ function Cell({ label, children }: { label: string; children: React.ReactNode })
 function Name({ handle, rating, extra }: { handle: string; rating: number | null; extra: string }) {
   return (
     <span className="flex min-w-0 items-baseline gap-1.5">
-      <span className="truncate font-semibold" style={{ color: rankColor(rating) }}>
+      <span className="truncate font-semibold" style={{ color: rankInk(rating) }}>
         {handle}
       </span>
       <span className="shrink-0 text-ink/70">{extra}</span>

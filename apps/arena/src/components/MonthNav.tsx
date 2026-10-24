@@ -31,14 +31,14 @@ export function MonthNav({ month, first, last, path }: { month: string; first: s
           ◀ {short(prev)}
         </Link>
       ) : (
-        <span className="justify-self-start border-2 border-dashed border-ink/30 px-3 py-2 font-pixel text-[9px] text-ink/50">FIRST MONTH</span>
+        <span className="justify-self-start border-2 border-dashed border-ink/30 px-3 py-2 font-pixel text-[9px] text-ink/70">FIRST MONTH</span>
       )}
 
       <form method="get" action={path} className="order-last col-span-2 flex items-center justify-center gap-2 sm:order-none">
         <label htmlFor={`${path.slice(1)}-month`} className="sr-only">
           Jump to month
         </label>
-        <select id={`${path.slice(1)}-month`} name="month" defaultValue={month} className="field w-auto !py-1.5 font-pixel !text-[10px] text-navy">
+        <select id={`${path.slice(1)}-month`} name="month" defaultValue={month} className="field w-auto !py-1.5 font-pixel !text-[10px] text-title">
           {months.map((m) => (
             <option key={m} value={m}>
               {monthLabel(m)}
@@ -53,7 +53,7 @@ export function MonthNav({ month, first, last, path }: { month: string; first: s
           {short(next)} ▶
         </Link>
       ) : (
-        <span className="justify-self-end border-2 border-dashed border-ink/30 px-3 py-2 font-pixel text-[9px] text-ink/50">LATEST</span>
+        <span className="justify-self-end border-2 border-dashed border-ink/30 px-3 py-2 font-pixel text-[9px] text-ink/70">LATEST</span>
       )}
     </nav>
   );

@@ -45,6 +45,17 @@ export function rankColor(rating: number | null | undefined) {
   return "#ff0000";
 }
 
+/**
+ * The rank color for text on the page: a CSS variable (globals.css), so dark
+ * mode can use lighter shades that stay readable. Charts and the PNG graphs
+ * use rankColor's exact hex instead.
+ */
+export function rankInk(rating: number | null | undefined) {
+  const r = rating ?? 0;
+  const tier = !r ? "unrated" : r < 1200 ? "newbie" : r < 1400 ? "pupil" : r < 1600 ? "specialist" : r < 1900 ? "expert" : r < 2100 ? "cm" : r < 2400 ? "master" : "gm";
+  return `var(--rank-${tier})`;
+}
+
 // ---------------------------------------------------------------------------
 // Calendar helpers in Amman time. Weeks start on Sunday (the PSUT week).
 // ---------------------------------------------------------------------------
@@ -293,44 +304,10 @@ export function dailyNumber(day: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Training ladder (TLE's ;training)
+// Training (retired): the modes old runs were played in, for the two badges.
 // ---------------------------------------------------------------------------
 
-export const TRAINING_MODES = {
-  infinite: { name: "Infinite", lives: null, clockSec: null, blurb: "Climb as high as you can. Skip as often as you like." },
-  survival: { name: "Survival", lives: 3, clockSec: null, blurb: "3 lives: every skip costs one. How far can you get?" },
-  timed15: { name: "Time trial 15", lives: 3, clockSec: 15 * 60, blurb: "15 minutes per problem. Too slow or skip = lose a life. Fast solves bank time." },
-  timed30: { name: "Time trial 30", lives: 3, clockSec: 30 * 60, blurb: "30 minutes per problem. Too slow or skip = lose a life. Fast solves bank time." },
-  timed60: { name: "Time trial 60", lives: 3, clockSec: 60 * 60, blurb: "60 minutes per problem. Too slow or skip = lose a life. Fast solves bank time." },
-} as const;
-export type TrainingMode = keyof typeof TRAINING_MODES;
-
-export type TrainingState = { mode: TrainingMode; score: number; lives: number | null; timeLeftSec: number | null; rating: number };
-export type TrainingOutcome = "solved" | "too-slow" | "skipped";
-
-/**
- * One step of the ladder. Solving within the clock: +1 score, next problem
- * +100, and the clock becomes (time left − time used + base), capped at 2×
- * base. Too slow or skipping: −100 and (except infinite) a life lost.
- */
-export function trainingStep(state: TrainingState, action: "solved" | "skip", durationSec: number): { state: TrainingState; outcome: TrainingOutcome; alive: boolean } {
-  const base = TRAINING_MODES[state.mode].clockSec;
-  const clamp = (r: number) => Math.min(3500, Math.max(800, r));
-  const next = { ...state };
-  let outcome: TrainingOutcome;
-  if (action === "solved" && (base == null || durationSec <= (state.timeLeftSec ?? base))) {
-    outcome = "solved";
-    next.score += 1;
-    next.rating = clamp(state.rating + 100);
-    if (base != null) next.timeLeftSec = Math.min((state.timeLeftSec ?? base) - durationSec + base, 2 * base);
-  } else {
-    outcome = action === "solved" ? "too-slow" : "skipped";
-    next.rating = clamp(state.rating - 100);
-    if (state.lives != null) next.lives = state.lives - 1;
-    if (base != null) next.timeLeftSec = base;
-  }
-  return { state: next, outcome, alive: next.lives == null || next.lives > 0 };
-}
+export type TrainingMode = "infinite" | "survival" | "timed15" | "timed30" | "timed60";
 
 // ---------------------------------------------------------------------------
 // Below pace (TLE's ;slackers): compare this week to your own last 10 weeks.

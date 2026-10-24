@@ -25,7 +25,7 @@ export async function Store() {
               <th className="p-2">PRICE AND VISIBILITY</th>
             </tr>
           </thead>
-          <tbody className="divide-y-2 divide-ink/10 bg-white">
+          <tbody className="divide-y-2 divide-ink/10 bg-surface">
             {catalog.map((i) => (
               <tr key={i.id} className={i.hidden ? "opacity-60" : ""}>
                 <td className="p-2">
@@ -33,7 +33,7 @@ export async function Store() {
                   <span className="block text-xs text-ink/70">{i.description}</span>
                 </td>
                 <td className="p-2 font-term text-base">{SLOT_LABELS[i.kind].toLowerCase()}</td>
-                <td className="p-2 font-pixel text-[10px] text-navy">{sales.get(i.id) ?? 0}</td>
+                <td className="p-2 font-pixel text-[10px] text-title">{sales.get(i.id) ?? 0}</td>
                 <td className="p-2">
                   <form action={saveStoreItem} className="flex flex-wrap items-center gap-2">
                     <input type="hidden" name="item" value={i.id} />

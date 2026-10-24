@@ -88,7 +88,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
               (now < end ? (
                 <span className="text-amber">[{hms((end - now) / 1000)} left]</span>
               ) : (
-                <span className="text-sky">[{c.phase === "SYSTEM_TEST" ? "system testing…" : "waiting for system tests…"}]</span>
+                <span className="text-glow">[{c.phase === "SYSTEM_TEST" ? "system testing…" : "waiting for system tests…"}]</span>
               ))}
           </p>
         );
@@ -129,7 +129,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                     {ok ? (
                       <span className="text-phosphor">✔ PASSED</span>
                     ) : judging ? (
-                      <span className="text-sky">… judging</span>
+                      <span className="text-glow">… judging</span>
                     ) : (
                       <span className="text-amber">
                         ✗ {SHORT[f.verdict] ?? f.verdict}
@@ -192,7 +192,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                                     +{cell.wrong || ""}
                                   </span>
                                 ) : cell.pending ? (
-                                  <span className="text-sky">?</span>
+                                  <span className="text-glow">?</span>
                                 ) : (
                                   <span className="text-amber">-{cell.wrong}</span>
                                 )}

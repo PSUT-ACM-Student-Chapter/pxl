@@ -30,7 +30,7 @@ export function RouteDialog({ closeHref, label, children }: { closeHref: string;
         <button
           type="button"
           onClick={() => ref.current?.close()}
-          className="absolute right-2 top-1.5 z-10 border-2 border-paper bg-signal px-2 py-0.5 font-pixel text-[9px] text-white hover:bg-ink"
+          className="absolute right-2 top-1.5 z-10 border-2 border-paper bg-signal px-2 py-0.5 font-pixel text-[9px] text-white hover:bg-console"
         >
           ✕ CLOSE
         </button>

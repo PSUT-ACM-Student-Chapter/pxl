@@ -62,7 +62,7 @@ export async function Access({ kind }: { kind: string }) {
                       ) : e.expiresAt ? (
                         <span className="bg-amber px-1.5 py-0.5">UNTIL {day.format(e.expiresAt).toUpperCase()}</span>
                       ) : (
-                        <span className="bg-paper px-1.5 py-0.5">NO END DATE</span>
+                        <span className="bg-panel px-1.5 py-0.5">NO END DATE</span>
                       )}
                       {e.joined ? (
                         <span className="bg-phosphor px-1.5 py-0.5">JOINED{e.joinedHandle ? ` · ${e.joinedHandle}` : ""}</span>
@@ -110,7 +110,7 @@ export async function Kinds() {
               <p className="mb-2 flex flex-wrap items-baseline gap-x-2">
                 <span className="font-pixel text-[9px]">{k.label.toUpperCase()}</span>
                 <code className="bg-beige/60 px-1 text-xs">{k.slug}</code>
-                {k.builtIn && <span className="bg-paper px-1.5 py-0.5 font-pixel text-[7px]">BUILT-IN</span>}
+                {k.builtIn && <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px]">BUILT-IN</span>}
                 <span className="font-term text-base text-ink/75">
                   {k.members} member{k.members === 1 ? "" : "s"} · {k.allowlisted} allowlisted
                 </span>

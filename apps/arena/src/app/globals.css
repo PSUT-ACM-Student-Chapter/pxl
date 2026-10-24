@@ -20,56 +20,57 @@
   --color-signal: #d7263d;
   --color-amber: #f2b134;
 
+  /* Semantic colors: these are what light/dark mode and the designs swap. */
+  --color-page: #cfe8f7; /* behind everything */
+  --color-panel: #f5f0e3; /* window bodies */
+  --color-surface: #ffffff; /* cards and fields inside them */
+  --color-title: #0b1f4b; /* headings */
+  --color-console: #13162b; /* always-dark strips (footer, terminals) */
+  --color-shadow: #13162b; /* the hard pixel shadow */
+  --color-glow: #cfe8f7; /* light text on navy and terminal panels (never darkens) */
+
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
   --font-term: var(--font-vt323), ui-monospace, monospace;
   --font-sans: var(--font-plex-mono), ui-monospace, monospace;
 
-  --shadow-pixel: 4px 4px 0 0 var(--color-ink);
+  --shadow-pixel: 4px 4px 0 0 var(--color-shadow);
 
   /* Slightly larger small text: the mono font reads small. */
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.45;
   --text-sm: 0.9375rem;
   --text-sm--line-height: 1.5;
-  --shadow-pixel-sm: 2px 2px 0 0 var(--color-ink);
+  --shadow-pixel-sm: 2px 2px 0 0 var(--color-shadow);
 }
 
 body {
   line-height: 1.6;
-  background-color: var(--color-sky);
+  background-color: var(--color-page);
   /* Halftone dots like the chapter's "ACM Trainings" posts. */
-  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 22%, transparent) 1.2px, transparent 1.3px);
+  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 12%, transparent) 1.2px, transparent 1.3px);
   background-size: 14px 14px;
   color: var(--color-ink);
 }
 
-/* Chunky retro-OS window. */
+/* Retro-OS window, kept light: a title row instead of a filled title bar. */
 .window {
-  background: var(--color-paper);
-  border: 3px solid var(--color-ink);
-  box-shadow: var(--shadow-pixel);
+  background: var(--color-panel);
+  border: 2px solid var(--color-ink);
+  box-shadow: 3px 3px 0 0 var(--color-shadow);
 }
 .window-bar {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  background: var(--color-navy);
-  color: var(--color-paper);
-  border-bottom: 3px solid var(--color-ink);
+  color: var(--color-title);
+  border-bottom: 2px solid color-mix(in srgb, var(--color-ink) 20%, transparent);
   padding: 0.55rem 0.8rem;
   font-family: var(--font-pixel);
   font-size: 0.7rem;
   letter-spacing: 0.06em;
 }
 .window-bar .dots {
-  margin-left: auto;
-  display: flex;
-  gap: 4px;
-}
-.window-bar .dots i {
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--color-paper);
+  display: none;
 }
 
 /* Lined notebook paper (committee-applications post). */
@@ -133,11 +134,11 @@ body {
   cursor: wait;
 }
 .btn-ghost {
-  background: var(--color-paper);
+  background: var(--color-panel);
   color: var(--color-ink);
 }
 .btn-ghost:hover {
-  background: var(--color-beige);
+  background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
 }
 .btn-danger {
   background: var(--color-signal);
@@ -157,12 +158,14 @@ body {
   gap: 0.35rem;
   min-height: 2rem;
   padding: 0.3rem 0.6rem;
-  font-family: var(--font-pixel);
-  font-size: 0.55rem;
+  /* The mono font, not the pixel one: chips are small and must stay readable. */
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
   line-height: 1.4;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: var(--color-ink);
-  background: var(--color-paper);
+  background: var(--color-panel);
   border: 2px solid var(--color-ink);
   box-shadow: var(--shadow-pixel-sm);
   cursor: pointer;
@@ -171,7 +174,7 @@ body {
   transition: transform 60ms, box-shadow 60ms;
 }
 .chip:hover {
-  background: var(--color-beige);
+  background: color-mix(in srgb, var(--color-beige) 60%, var(--color-panel));
 }
 .chip:active {
   transform: translate(2px, 2px);
@@ -203,7 +206,8 @@ summary.chip::-webkit-details-marker {
 
 .field {
   width: 100%;
-  background: white;
+  color: var(--color-ink);
+  background: var(--color-surface);
   border: 3px solid var(--color-ink);
   padding: 0.6rem 0.75rem;
   font-family: var(--font-sans);
@@ -215,11 +219,12 @@ summary.chip::-webkit-details-marker {
 }
 
 .label {
-  font-family: var(--font-pixel);
-  font-size: 0.68rem;
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
   line-height: 1.6;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
 }
 
 .blink {
@@ -313,3 +318,205 @@ summary.chip::-webkit-details-marker {
   text-shadow: 2px 2px 0 var(--color-ink);
 }
 
+
+/* ───────────────────────── Accessibility ───────────────────────── */
+
+/* Fingers need bigger targets than mouse pointers. */
+@media (pointer: coarse) {
+  .chip {
+    min-height: 2.75rem;
+    padding-inline: 0.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .chip {
+    transition: none;
+  }
+  .btn:active,
+  .chip:active {
+    transform: none;
+  }
+}
+
+/* Tiny pixel-font labels (badges, tags) switch to bold mono: pixel text that
+   small is hard to read. The pixel font stays for titles and numbers. */
+.font-pixel:is(.text-\[7px\], .text-\[8px\], .text-\[9px\]) {
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+/* Codeforces rank colors for text (rankInk in scoring.ts). */
+:root {
+  --rank-unrated: var(--color-ink);
+  --rank-newbie: #808080;
+  --rank-pupil: #008000;
+  --rank-specialist: #03a89e;
+  --rank-expert: #0000ff;
+  --rank-cm: #aa00aa;
+  --rank-master: #ff8c00;
+  --rank-gm: #ff0000;
+}
+
+/* Charts (RatingChart, GitGudStats, GitGudProgress, Heatmap): labels, grid,
+   the rating line, Codeforces rank bands and the activity scale. */
+:root {
+  --chart-label: #5b5f73;
+  --chart-grid: rgb(19 22 43 / 0.08);
+  --chart-cursor: rgb(19 22 43 / 0.35);
+  --chart-line: #0b1f4b;
+  --band-newbie: #ececec;
+  --band-pupil: #d4f5d4;
+  --band-specialist: #cdf3ef;
+  --band-expert: #d6dafb;
+  --band-cm: #f3d3f3;
+  --band-master: #ffe3bd;
+  --band-gm: #ffcfcf;
+  --band-legendary: #ffb3b3;
+  --heat-0: var(--color-surface);
+  --heat-1: #cfe8f7;
+  --heat-2: #66b6e0;
+  --heat-3: #0085ca;
+  --heat-4: #0b1f4b;
+}
+
+/* The PXL IDE editor's colors (Editor.tsx). */
+:root {
+  --code-bg: #fffdf7;
+  --code-muted: #6b6e80;
+  --code-keyword: #7a2fa8;
+  --code-type: #0b6b8f;
+  --code-string: #a3361f;
+  --code-number: #116644;
+  --code-comment: #6b6e80;
+  --code-function: #1d4fbf;
+  --code-meta: #9a5b00;
+  --code-def: #13162b;
+}
+
+/* ───────────────────────── Dark mode ─────────────────────────
+ * The same tokens, darker. "system" follows the device setting.
+ * `paper` stays light on purpose: it's the text color on navy bars.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-ink: #e4e6f0;
+  --color-page: #0b0e1b;
+  --color-panel: #141829;
+  --color-surface: #1b2033;
+  --color-sky: #1c3352;
+  --color-title: #9fd8ff;
+  --color-acm-dark: #6cc0f2;
+  --color-grape: #8f7ee0;
+  --color-shadow: #000000;
+  --rank-newbie: #a3a6b4;
+  --rank-pupil: #5fd06b;
+  --rank-specialist: #3fd6cb;
+  --rank-expert: #8f9cff;
+  --rank-cm: #e07ce0;
+  --rank-master: #ffaa4d;
+  --rank-gm: #ff6b6b;
+  --code-bg: #10131f;
+  --code-muted: #8c90a6;
+  --code-keyword: #d49bff;
+  --code-type: #5fd0f2;
+  --code-string: #f2a37a;
+  --code-number: #8be0a4;
+  --code-comment: #8c90a6;
+  --code-function: #8fb4ff;
+  --code-meta: #ffc66d;
+  --code-def: #e4e6f0;
+  --chart-label: #a3a7bd;
+  --chart-grid: rgb(228 230 240 / 0.09);
+  --chart-cursor: rgb(228 230 240 / 0.4);
+  --chart-line: #9fd8ff;
+  --band-newbie: #23262f;
+  --band-pupil: #18301c;
+  --band-specialist: #123230;
+  --band-expert: #1c2347;
+  --band-cm: #33193a;
+  --band-master: #3a2a14;
+  --band-gm: #3d1a1d;
+  --band-legendary: #4a1a1d;
+  --heat-1: #1d3a5a;
+  --heat-2: #1f6497;
+  --heat-3: #2f98dc;
+  --heat-4: #9fd8ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+    --color-ink: #e4e6f0;
+    --color-page: #0b0e1b;
+    --color-panel: #141829;
+    --color-surface: #1b2033;
+    --color-sky: #1c3352;
+    --color-title: #9fd8ff;
+    --color-acm-dark: #6cc0f2;
+    --color-grape: #8f7ee0;
+    --color-shadow: #000000;
+    --rank-newbie: #a3a6b4;
+    --rank-pupil: #5fd06b;
+    --rank-specialist: #3fd6cb;
+    --rank-expert: #8f9cff;
+    --rank-cm: #e07ce0;
+    --rank-master: #ffaa4d;
+    --rank-gm: #ff6b6b;
+    --code-bg: #10131f;
+    --code-muted: #8c90a6;
+    --code-keyword: #d49bff;
+    --code-type: #5fd0f2;
+    --code-string: #f2a37a;
+    --code-number: #8be0a4;
+    --code-comment: #8c90a6;
+    --code-function: #8fb4ff;
+    --code-meta: #ffc66d;
+    --code-def: #e4e6f0;
+    --chart-label: #a3a7bd;
+    --chart-grid: rgb(228 230 240 / 0.09);
+    --chart-cursor: rgb(228 230 240 / 0.4);
+    --chart-line: #9fd8ff;
+    --band-newbie: #23262f;
+    --band-pupil: #18301c;
+    --band-specialist: #123230;
+    --band-expert: #1c2347;
+    --band-cm: #33193a;
+    --band-master: #3a2a14;
+    --band-gm: #3d1a1d;
+    --band-legendary: #4a1a1d;
+    --heat-1: #1d3a5a;
+    --heat-2: #1f6497;
+    --heat-3: #2f98dc;
+    --heat-4: #9fd8ff;
+  }
+}
+/* Bright fills keep dark text in dark mode. */
+@layer components {
+  .bg-amber,
+  .bg-phosphor,
+  .bg-beige,
+  .bg-beige-dark {
+    --color-ink: #13162b;
+    --color-title: #0b1f4b;
+    --color-acm-dark: #005f91;
+    color: var(--color-ink);
+  }
+}
+
+/* ───────────────────────── Focus mode (PXL IDE) ───────────────────────── */
+:root[data-focus="on"] :is(.site-header, .site-footer, .checker, .announcement, .mobile-tabs) {
+  display: none;
+}
+:root[data-focus="on"] main {
+  max-width: none;
+  padding: 0.75rem 1rem;
+}
+/* The editor takes the screen's height in focus mode. */
+:root[data-focus="on"] .ide-panes > :first-child {
+  height: calc(100vh - 9rem);
+}
+:root[data-focus="on"] body {
+  padding-bottom: 0;
+}

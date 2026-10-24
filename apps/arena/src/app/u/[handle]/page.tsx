@@ -9,13 +9,15 @@ import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Heatmap } from "@/components/Heatmap";
+import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
-import { comboMultiplier, rankColor } from "@/lib/scoring";
+import { levelFor, nextCfRank } from "@/lib/level";
+import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
 import { tagColor } from "@/lib/tag-colors";
 import { toggleShowcase } from "./actions";
 
@@ -30,9 +32,9 @@ function isStale(d: Date) {
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
-    <div className="border-[3px] border-ink bg-white px-3 py-2 shadow-[3px_3px_0_0_var(--color-ink)]">
+    <div className="border-[3px] border-ink bg-surface px-3 py-2 shadow-[3px_3px_0_0_var(--color-shadow)]">
       <div className="label text-ink/75">{label}</div>
-      <div className="mt-1 font-pixel text-base text-navy">{value}</div>
+      <div className="mt-1 font-pixel text-base text-title">{value}</div>
       {sub && <div className="mt-0.5 truncate text-xs text-ink/75">{sub}</div>}
     </div>
   );
@@ -87,6 +89,8 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     .from(quests)
     .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
   const maxTag = p.tags[0]?.[1] ?? 1;
+  const lvl = levelFor(p.gp.all);
+  const next = nextCfRank(member.cfRating);
   const history = p.history.map((h) => ({
     at: h.at.toISOString(),
     newRating: h.newRating,
@@ -98,15 +102,19 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
   return (
     <div className="space-y-6">
-      {/* Header card */}
-      <section className="window">
-        <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center">
-          <Avatar seed={member.cfHandle!} size={96} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="font-term text-lg capitalize" style={{ color: rankColor(member.cfRating) }}>
+      {/* Player card: rank-colored band, avatar with cosmetics, level and rank progress, the duel button. */}
+      <section className="window overflow-hidden">
+        <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
+        <div className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
+          <div className="relative justify-self-center">
+            <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
+            <span className="absolute -right-2 -bottom-2 border-2 border-ink bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
+          </div>
+          <div className="min-w-0 space-y-1 text-center sm:text-left">
+            <p className="font-term text-lg capitalize" style={{ color: rankInk(member.cfRating) }}>
               {member.cfRank ?? "unrated"}
             </p>
-            <h1 className={`truncate font-pixel text-lg leading-relaxed sm:text-xl ${effectClass(member.equipped)}`} style={{ color: rankColor(member.cfRating) }}>
+            <h1 className={`truncate font-pixel text-lg leading-relaxed sm:text-2xl ${effectClass(member.equipped)}`} style={{ color: rankInk(member.cfRating) }}>
               {member.cfHandle}
             </h1>
             <TitleChip equipped={member.equipped} className="inline-block" />
@@ -115,13 +123,26 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               {member.batch ? ` · batch ${member.batch}` : ""}
               {member.kind !== "student" && <KindLabel slug={member.kind} />}
             </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
               {p.weekRank && (
                 <Link href="/leaderboard" className="border-2 border-ink bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
                   #{p.weekRank} THIS WEEK
                 </Link>
               )}
               {p.streak > 0 && <span className="border-2 border-ink bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">{p.streak}-DAY STREAK</span>}
+              <span className="border-2 border-ink bg-surface px-1.5 py-0.5 font-pixel text-[8px]">
+                {member.duelWins}W {member.duelLosses}L
+              </span>
+            </div>
+            <div className="grid gap-3 pt-3 sm:max-w-md">
+              <Meter label={`Level ${lvl.level}`} value={lvl.into} max={lvl.need}>
+                {lvl.into}/{lvl.need} GP to level {lvl.level + 1}
+              </Meter>
+              {next && (
+                <Meter label={`Codeforces: ${member.cfRating}`} value={Math.round(next.progress * 100)} max={100} color="bg-acm">
+                  +{next.need} to {next.name}
+                </Meter>
+              )}
             </div>
             {badgeData.showcase.length > 0 && (
               <div className="pt-2">
@@ -133,9 +154,16 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             )}
             {member.hidden && <p className="text-sm text-signal">Hidden: only you can see this page.</p>}
           </div>
-          <div className="flex flex-wrap gap-2 sm:flex-col">
+          <div className="flex flex-wrap justify-center gap-2 sm:flex-col">
             {viewer?.cfHandle && !isMe && (
-              <Link href={`/duels?vs=${encodeURIComponent(member.cfHandle!)}`} className="btn">⚔ CHALLENGE</Link>
+              <Link href={`/duels?vs=${encodeURIComponent(member.cfHandle!)}`} className="btn btn-danger">
+                ⚔ CHALLENGE TO A DUEL
+              </Link>
+            )}
+            {!viewer && (
+              <Link href="/login" className="btn">
+                ⚔ SIGN IN TO DUEL
+              </Link>
             )}
             {isMe && <Link href="/me" className="btn btn-ghost">⚙ SETTINGS</Link>}
             <a href={profileUrl(member.cfHandle!)} target="_blank" rel="noreferrer" className="btn btn-ghost">CODEFORCES ↗</a>
@@ -246,7 +274,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
                   </span>
                   <span className="min-w-0 flex-1 truncate">
                     vs{" "}
-                    <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankColor(d.opponentRating) }}>
+                    <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankInk(d.opponentRating) }}>
                       {d.opponent}
                     </Link>{" "}
                     · {d.problemRating}

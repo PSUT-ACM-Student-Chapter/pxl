@@ -3,7 +3,7 @@ import { Avatar } from "./Avatar";
 import { effectClass } from "./Cosmetics";
 import { SleepChip } from "./BoardTable";
 import { formatValue, unitLabel } from "./format";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import type { Row } from "@/lib/boards";
 
 // Pedestal heights and colors for 1st, 2nd, 3rd (arcade trophy colors).
@@ -42,16 +42,16 @@ export function Podium({ rows, unit, highlight }: { rows: Row[]; unit: string; h
             <Link
               href={`/u/${r.handle}`}
               className={`mt-2 max-w-full truncate font-semibold hover:underline ${effectClass(r.equipped)}`}
-              style={{ color: rankColor(r.rating) }}
+              style={{ color: rankInk(r.rating) }}
             >
               {r.handle}
             </Link>
             {r.sleepDays != null && <SleepChip days={r.sleepDays} />}
-            <span className="font-pixel text-[11px] text-navy">
+            <span className="font-pixel text-[11px] text-title">
               {formatValue(r.value, unit)}
               <span className="ml-1 font-term text-base text-ink/75">{unitLabel(unit)}</span>
             </span>
-            <div className={`mt-2 grid w-full place-items-center border-[3px] border-ink ${step.height} ${step.color} shadow-[4px_4px_0_0_var(--color-ink)]`}>
+            <div className={`mt-2 grid w-full place-items-center border-[3px] border-ink ${step.height} ${step.color} shadow-[4px_4px_0_0_var(--color-shadow)]`}>
               <span className="font-pixel text-lg text-ink">{step.place}</span>
             </div>
           </div>

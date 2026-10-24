@@ -3,7 +3,7 @@ import { Window } from "@/components/Window";
 export default function PrivacyPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <h1 className="font-pixel text-lg text-navy">PRIVACY</h1>
+      <h1 className="font-pixel text-lg text-title">PRIVACY</h1>
       <Window title="WHAT_ARENA_STORES.TXT">
         <ul className="list-disc space-y-2 pl-5">
           <li>From Google: your <strong>name and university email</strong>. Nothing else (no contacts, no Drive, no password).</li>

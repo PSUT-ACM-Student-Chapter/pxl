@@ -5,10 +5,11 @@ import { indentLess, indentMore, temporarilySetTabFocusMode } from "@codemirror/
 import { cpp } from "@codemirror/lang-cpp";
 import { java } from "@codemirror/lang-java";
 import { python } from "@codemirror/lang-python";
-import { indentUnit } from "@codemirror/language";
+import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from "@codemirror/lint";
 import { Compartment, EditorSelection, EditorState, type Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
 import { basicSetup } from "codemirror";
 import { useEffect, useRef } from "react";
 import type { Language } from "@/lib/ide";
@@ -48,15 +49,31 @@ const tabKeys = keymap.of([
   { key: "Escape", run: temporarilySetTabFocusMode },
 ]);
 
+// Colors come from CSS variables (globals.css: --code-*), so the editor follows light/dark mode.
 const theme = EditorView.theme({
-  "&": { fontSize: "14px", backgroundColor: "#fffdf7", height: "100%" },
-  ".cm-content": { fontFamily: "var(--font-plex-mono), ui-monospace, monospace", caretColor: "#13162b" },
-  ".cm-gutters": { backgroundColor: "#f5f0e3", color: "#8a8c9c", borderRight: "2px solid #13162b" },
-  ".cm-activeLine": { backgroundColor: "rgba(0,133,202,0.07)" },
-  ".cm-activeLineGutter": { backgroundColor: "rgba(0,133,202,0.15)", color: "#13162b" },
+  "&": { fontSize: "14px", backgroundColor: "var(--code-bg)", color: "var(--color-ink)", height: "100%" },
+  ".cm-content": { fontFamily: "var(--font-plex-mono), ui-monospace, monospace", caretColor: "var(--color-ink)" },
+  ".cm-cursor": { borderLeftColor: "var(--color-ink)" },
+  ".cm-gutters": { backgroundColor: "var(--color-panel)", color: "var(--code-muted)", borderRight: "2px solid var(--color-ink)" },
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--color-acm) 9%, transparent)" },
+  ".cm-activeLineGutter": { backgroundColor: "color-mix(in srgb, var(--color-acm) 18%, transparent)", color: "var(--color-ink)" },
+  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--color-acm) 30%, transparent) !important" },
+  ".cm-tooltip": { backgroundColor: "var(--color-panel)", color: "var(--color-ink)", border: "2px solid var(--color-ink)" },
+  ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--color-acm)", color: "white" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { overflow: "auto" },
 });
+
+const highlight = HighlightStyle.define([
+  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword], color: "var(--code-keyword)" },
+  { tag: [t.typeName, t.className, t.standard(t.typeName)], color: "var(--code-type)" },
+  { tag: [t.string, t.special(t.string), t.character], color: "var(--code-string)" },
+  { tag: [t.number, t.bool, t.null, t.atom], color: "var(--code-number)" },
+  { tag: [t.comment, t.lineComment, t.blockComment], color: "var(--code-comment)", fontStyle: "italic" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: "var(--code-function)" },
+  { tag: [t.processingInstruction, t.meta], color: "var(--code-meta)" },
+  { tag: t.definition(t.variableName), color: "var(--code-def)" },
+]);
 
 /** Where a problem sits in the text: from its column to the end of that word, or the whole line. */
 function span(doc: Text, d: Pick<Diagnostic, "line" | "col">) {
@@ -113,6 +130,7 @@ export function Editor({
           indentUnit.of("    "),
           lang.current.of(LANG[language]() as never),
           theme,
+          syntaxHighlighting(highlight),
           EditorState.readOnly.of(readOnly),
           EditorView.contentAttributes.of({ "aria-label": label }),
           EditorView.updateListener.of((u) => u.docChanged && cb.current.onChange?.(u.state.doc.toString())),
@@ -150,5 +168,5 @@ export function Editor({
     v.focus();
   }, [jump]);
 
-  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-[3px] border-ink bg-white" />;
+  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-[3px] border-ink bg-surface" />;
 }

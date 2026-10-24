@@ -1,0 +1,123 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useEffect, useId, useRef, useState } from "react";
+
+export type NavItem = { href: string; label: string; hint?: string; dot?: boolean; badge?: number; external?: boolean };
+
+export const isCurrent = (pathname: string, href: string) => {
+  const path = href.split("?")[0];
+  return path === "/" ? pathname === "/" : pathname === path || pathname.startsWith(`${path}/`);
+};
+
+/**
+ * A top-bar menu: a button that opens a list of links. Closes on Escape, on a
+ * click outside, and when the page changes. Marked current when you're on one
+ * of its pages; a dot shows when something inside needs you.
+ */
+export function Dropdown({
+  label,
+  items,
+  align = "left",
+  trigger,
+  footer,
+}: {
+  label: string;
+  items: NavItem[];
+  align?: "left" | "right";
+  /** Custom button content (the account menu shows the avatar); defaults to the label. */
+  trigger?: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+  const [openedAt, setOpenedAt] = useState(pathname);
+  const box = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const current = items.some((i) => !i.external && isCurrent(pathname, i.href));
+  const dot = items.some((i) => i.dot || i.badge);
+  // Navigating closes the menu.
+  if (open && openedAt !== pathname) {
+    setOpen(false);
+    setOpenedAt(pathname);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      box.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={box} className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        aria-current={current ? "true" : undefined}
+        onClick={() => {
+          setOpen(!open);
+          setOpenedAt(pathname);
+        }}
+        className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
+      >
+        {trigger ?? label}
+        <span aria-hidden className="text-sm">
+          ▾
+        </span>
+        {dot && (
+          <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-ink bg-signal">
+            <span className="sr-only"> (something new)</span>
+          </span>
+        )}
+      </button>
+      <div
+        id={id}
+        hidden={!open}
+        className={`absolute top-full z-40 mt-2 w-64 border-[3px] border-ink bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)] ${align === "right" ? "right-0" : "left-0"}`}
+      >
+        <ul>
+          {items.map((i) => {
+            const here = !i.external && isCurrent(pathname, i.href);
+            const body = (
+              <>
+                <span className="flex items-center gap-2 font-sans text-sm font-semibold">
+                  {i.label}
+                  {i.badge ? <span className="border border-ink bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
+                  {i.dot && !i.badge ? <span aria-hidden className="h-2 w-2 bg-signal" /> : null}
+                </span>
+                {i.hint && <span className="block font-sans text-xs text-ink/70">{i.hint}</span>}
+              </>
+            );
+            const cls = `block px-3 py-2 hover:bg-sky/60 ${here ? "bg-sky/70" : ""}`;
+            return (
+              <li key={i.href}>
+                {i.external ? (
+                  <a href={i.href} rel="noreferrer noopener" className={cls}>
+                    {body}
+                  </a>
+                ) : (
+                  <Link href={i.href} aria-current={here ? "page" : undefined} className={cls}>
+                    {body}
+                  </Link>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {footer}
+      </div>
+    </div>
+  );
+}
