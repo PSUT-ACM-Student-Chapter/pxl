@@ -74,7 +74,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
 
       <section>
         <h3 className="mb-2 font-pixel text-[9px] text-title">TIME TO SOLVE, BY RATING</h3>
-        <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-ink bg-surface" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a gitgud; the diamond is the average.">
+        <svg viewBox={`0 0 ${W} ${plotH + pad.t + pad.b}`} className="w-full border-[3px] border-line bg-surface" role="img" aria-label="Hours from rolling to accepted, per problem rating. Each dot is a gitgud; the diamond is the average.">
           {ticks.map((t) => (
             <g key={t}>
               <line x1={x(t)} x2={x(t)} y1={pad.t} y2={pad.t + plotH} className="stroke-(--chart-grid)" />
@@ -112,7 +112,7 @@ export function GitGudStats({ quests }: { quests: Q[] }) {
 
       <details>
         <summary className="chip">VIEW AS TABLE</summary>
-        <div className="mt-2 max-h-72 overflow-auto border-2 border-ink bg-surface">
+        <div className="mt-2 max-h-72 overflow-auto border-2 border-line bg-surface">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Solved gitguds</caption>
             <thead className="sticky top-0 bg-beige font-pixel text-[8px] uppercase">

@@ -58,7 +58,7 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
           {view.tiers.map((t) => {
             const first = t.solvers[0];
             return (
-              <li key={t.tier} className={`flex flex-col gap-2 border-[3px] border-ink bg-surface p-3 ${t.mine ? "shadow-[4px_4px_0_0_var(--color-acm)]" : "shadow-[4px_4px_0_0_var(--color-shadow)]"}`}>
+              <li key={t.tier} className={`flex flex-col gap-2 border-[3px] border-line bg-surface p-3 ${t.mine ? "shadow-[4px_4px_0_0_var(--color-acm)]" : "shadow-[4px_4px_0_0_var(--color-shadow)]"}`}>
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-pixel text-[9px] text-title">{TIER_NAMES[t.tier] ?? t.tier}</span>
                   <span className="font-term text-lg text-ink/75">{t.rating}</span>

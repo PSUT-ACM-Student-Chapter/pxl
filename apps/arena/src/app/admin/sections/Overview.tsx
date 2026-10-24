@@ -38,7 +38,7 @@ export async function Overview() {
               <span className="block font-term text-base leading-tight text-ink/75">{t.hint}</span>
             </>
           );
-          const box = "block h-full border-[3px] border-ink bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]";
+          const box = "block h-full border-[3px] border-line bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]";
           return (
             <li key={t.label}>
               {t.href ? (

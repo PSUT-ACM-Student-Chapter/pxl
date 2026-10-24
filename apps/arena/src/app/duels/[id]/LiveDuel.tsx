@@ -239,7 +239,7 @@ function PlayerCard({ side, label, won, you }: { side: DuelView["sides"]["a"]; l
           </div>
         </div>
       </div>
-      <div className="grid grid-cols-3 border-t-[3px] border-ink text-center">
+      <div className="grid grid-cols-3 border-t-[3px] border-line text-center">
         <div className="border-r-2 border-ink/20 p-2">
           <div className="label text-ink/75">Solved</div>
           <div className="font-term text-2xl">{side.solvedSec != null ? clock(side.solvedSec) : "—"}</div>

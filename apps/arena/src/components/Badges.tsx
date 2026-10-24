@@ -49,7 +49,7 @@ function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData
   if (f.hidden && top < 0) {
     return (
       <li className="flex flex-col items-center gap-1 border-[3px] border-dashed border-ink/40 px-2 py-3 text-center opacity-60">
-        <span className="grid h-11 w-11 place-items-center border-2 border-ink bg-console font-pixel text-sm text-phosphor" aria-hidden>?</span>
+        <span className="grid h-11 w-11 place-items-center border-2 border-line bg-console font-pixel text-sm text-phosphor" aria-hidden>?</span>
         <span className="font-pixel text-[8px]">SECRET</span>
         <span className="text-xs text-ink/70">Keep playing to find it.</span>
       </li>
@@ -62,11 +62,11 @@ function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData
   const rare = earnedId ? rarityText(d.holders.get(earnedId), d.members) : null;
   return (
     <li
-      className={`relative flex flex-col items-center gap-1 border-[3px] px-2 pt-3 pb-2 text-center ${top >= 0 ? "border-ink bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]" : "border-dashed border-ink/40"}`}
+      className={`relative flex flex-col items-center gap-1 border-[3px] px-2 pt-3 pb-2 text-center ${top >= 0 ? "border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]" : "border-dashed border-ink/40"}`}
     >
       {pin && earnedId && <PinButton badge={earnedId} pinned={d.showcase.includes(earnedId)} action={pin} />}
       <span
-        className={`grid h-11 w-11 place-items-center border-2 border-ink font-pixel text-sm ${top >= 0 ? tierColor(top, f.tiers.length) : "bg-beige/40 text-ink/40"}`}
+        className={`grid h-11 w-11 place-items-center border-2 border-line font-pixel text-sm ${top >= 0 ? tierColor(top, f.tiers.length) : "bg-beige/40 text-ink/40"}`}
         aria-hidden
       >
         {f.icon}
@@ -78,7 +78,7 @@ function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData
       {f.tiers.length > 1 && (
         <span className="flex gap-0.5" aria-label={`Tier ${top + 1} of ${f.tiers.length}`}>
           {f.tiers.map((_, i) => (
-            <span key={i} className={`h-1.5 w-3 border border-ink ${i <= top ? tierColor(i, f.tiers.length).split(" ")[0] : "bg-surface"}`} />
+            <span key={i} className={`h-1.5 w-3 border border-line ${i <= top ? tierColor(i, f.tiers.length).split(" ")[0] : "bg-surface"}`} />
           ))}
         </span>
       )}
@@ -89,7 +89,7 @@ function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData
       {d.details[f.id] && top >= 0 && <span className="text-xs font-semibold text-grape">{d.details[f.id]}</span>}
       {next && (
         <span className="mt-auto w-full">
-          <span className="block h-2 border border-ink bg-surface" role="progressbar" aria-valuemin={0} aria-valuemax={next.target} aria-valuenow={Math.min(value, next.target)} aria-label={`${f.name} progress`}>
+          <span className="block h-2 border border-line bg-surface" role="progressbar" aria-valuemin={0} aria-valuemax={next.target} aria-valuenow={Math.min(value, next.target)} aria-label={`${f.name} progress`}>
             <span className="block h-full bg-acm" style={{ width: `${pct}%` }} />
           </span>
           <span className="font-term text-sm text-ink/75" style={{ fontVariantNumeric: "tabular-nums" }}>
@@ -149,7 +149,7 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
               </span>
               <span className="flex flex-wrap gap-1 group-open:hidden" aria-hidden>
                 {earnedIcons.slice(0, 14).map((e) => (
-                  <span key={e.key} className={`grid h-5 w-5 place-items-center border border-ink font-pixel text-[8px] ${e.cls}`}>{e.icon}</span>
+                  <span key={e.key} className={`grid h-5 w-5 place-items-center border border-line font-pixel text-[8px] ${e.cls}`}>{e.icon}</span>
                 ))}
               </span>
             </summary>
@@ -159,9 +159,9 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
                   const id = `club:${cb.slug}`;
                   const rare = rarityText(d.holders.get(id), d.members);
                   return (
-                    <li key={id} className="relative flex flex-col items-center gap-1 border-[3px] border-ink bg-surface px-2 pt-3 pb-2 text-center shadow-[3px_3px_0_0_var(--color-shadow)]">
+                    <li key={id} className="relative flex flex-col items-center gap-1 border-[3px] border-line bg-surface px-2 pt-3 pb-2 text-center shadow-[3px_3px_0_0_var(--color-shadow)]">
                       {pin && <PinButton badge={id} pinned={d.showcase.includes(id)} action={pin} />}
-                      <span className="grid h-11 w-11 place-items-center border-2 border-ink bg-grape font-pixel text-sm text-white" aria-hidden>{cb.icon}</span>
+                      <span className="grid h-11 w-11 place-items-center border-2 border-line bg-grape font-pixel text-sm text-white" aria-hidden>{cb.icon}</span>
                       <span className="font-pixel text-[8px] leading-relaxed">{cb.name}</span>
                       <span className="text-xs text-ink/70">{cb.description}</span>
                       {rare && <span className="text-[10px] text-ink/70">{rare}</span>}
@@ -189,8 +189,8 @@ export function Showcase({ d }: { d: BadgeData }) {
           const cb = d.clubs.find((c) => `club:${c.slug}` === id);
           if (!cb) return null;
           return (
-            <li key={id} className="flex items-center gap-2 border-2 border-ink bg-surface px-2 py-1" title={cb.description}>
-              <span className="grid h-7 w-7 place-items-center border-2 border-ink bg-grape font-pixel text-[10px] text-white" aria-hidden>{cb.icon}</span>
+            <li key={id} className="flex items-center gap-2 border-2 border-line bg-surface px-2 py-1" title={cb.description}>
+              <span className="grid h-7 w-7 place-items-center border-2 border-line bg-grape font-pixel text-[10px] text-white" aria-hidden>{cb.icon}</span>
               <span className="font-pixel text-[8px]">{cb.name}</span>
             </li>
           );
@@ -200,8 +200,8 @@ export function Showcase({ d }: { d: BadgeData }) {
         if (!f) return null;
         const tier = Number(t);
         return (
-          <li key={id} className="flex items-center gap-2 border-2 border-ink bg-surface px-2 py-1" title={f.tiers[tier]?.desc}>
-            <span className={`grid h-7 w-7 place-items-center border-2 border-ink font-pixel text-[10px] ${tierColor(tier, f.tiers.length)}`} aria-hidden>{f.icon}</span>
+          <li key={id} className="flex items-center gap-2 border-2 border-line bg-surface px-2 py-1" title={f.tiers[tier]?.desc}>
+            <span className={`grid h-7 w-7 place-items-center border-2 border-line font-pixel text-[10px] ${tierColor(tier, f.tiers.length)}`} aria-hidden>{f.icon}</span>
             <span className="font-pixel text-[8px]">
               {f.name} {tierName(f, tier)}
             </span>

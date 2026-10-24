@@ -9,7 +9,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | URL | File | Sign-in | What |
 | --- | --- | --- | --- |
 | `/` | `page.tsx`, `_home/` | optional | Home. Members get "Today" (`_home/TodayRetro.tsx`: Daily Gud, gitgud, week, duels, next round, streak); others get the welcome. Both end with the solve ticker and badge unlocks. Triggers a background sync if data is 15+ min old |
-| `/leaderboard` | `leaderboard/page.tsx` | optional | All boards (`?board=<id>`, `?scope=batch:<year>`) |
+| `/leaderboard` | `leaderboard/page.tsx` | optional | Four scoreboards (`?view=gp|rating|streak|duel`, GIT GUD points with `?period=week|month|all`, `?scope=batch:<year>`), then everyone not on the board yet; old `?board=` links redirect |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
 | `/gitgud` | `gitgud/page.tsx` | required | Sections gitgud, Gimme and Upsolve (contest leftovers, then tried-but-unsolved; `practice-tabs.tsx`) in a `SideMenu` with YOUR STATS under it; `?tab=` picks the section, and old `?tab=daily/store/training/retry` links redirect |
 | `/store` | `store/` | required | The GIT GUD store: spend GP on cosmetics and perks (`StoreTab.tsx`, `StoreButtons.tsx`, `actions.ts`) |

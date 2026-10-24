@@ -36,7 +36,7 @@ export function DifficultyChart({ buckets, unrated }: { buckets: Map<number, num
                 className="block w-full max-w-6 rounded-t-[4px] outline-none group-hover:brightness-90 focus-visible:outline-3 focus-visible:outline-amber"
                 style={{ height: h || 2, opacity: n ? 1 : 0.15, backgroundColor: rankColor(r) }}
               />
-              <span className="pointer-events-none absolute bottom-full z-10 mb-1 hidden whitespace-nowrap border-2 border-ink bg-panel px-2 py-1 text-xs shadow-[2px_2px_0_0_var(--color-shadow)] group-focus-within:block group-hover:block">
+              <span className="pointer-events-none absolute bottom-full z-10 mb-1 hidden whitespace-nowrap border-2 border-line bg-panel px-2 py-1 text-xs shadow-[2px_2px_0_0_var(--color-shadow)] group-focus-within:block group-hover:block">
                 <strong className="font-pixel text-[10px] text-title">{n}</strong> solved at {r}
               </span>
             </div>

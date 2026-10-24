@@ -7,7 +7,7 @@ export function Meter({ label, value, max, color = "bg-phosphor", children }: { 
         <span className="font-semibold">{label}</span>
         <span className="text-ink/75">{children}</span>
       </div>
-      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} className="mt-1 h-3 border-2 border-ink bg-surface">
+      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} className="mt-1 h-3 border-2 border-line bg-surface">
         <div className={`h-full ${color}`} style={{ width: `${pct}%` }} />
       </div>
     </div>

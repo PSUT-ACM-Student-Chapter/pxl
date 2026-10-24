@@ -55,7 +55,7 @@ function DayCell({ day, tiers, live }: { day: string; tiers: DailyRoundTier[]; l
       href={`/daily?day=${day}`}
       scroll={false}
       aria-label={`Daily Gud #${dailyNumber(day)}, ${date}${summary ? `. First bloods: ${summary}` : ""}. Open full results.`}
-      className={`flex h-full min-h-28 flex-col gap-1 border-2 border-ink p-1.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-shadow)] focus-visible:-translate-y-0.5 ${live ? "bg-sky" : "bg-surface hover:bg-panel"}`}
+      className={`flex h-full min-h-28 flex-col gap-1 border-2 border-line p-1.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-shadow)] focus-visible:-translate-y-0.5 ${live ? "bg-sky" : "bg-surface hover:bg-panel"}`}
     >
       <span className="flex items-baseline justify-between gap-1">
         <span className="font-term text-lg leading-none">

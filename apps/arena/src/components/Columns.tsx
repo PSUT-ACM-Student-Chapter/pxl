@@ -21,7 +21,7 @@ export function Columns({ data, height = 130, ariaLabel }: { data: Column[]; hei
                 className="block w-full max-w-6 rounded-t-[4px] bg-acm outline-none group-hover:brightness-90 focus-visible:outline-3 focus-visible:outline-amber"
                 style={{ height: h || 2, opacity: d.value ? 1 : 0.15, backgroundColor: d.color }}
               />
-              <span className="pointer-events-none absolute bottom-full z-10 mb-1 hidden whitespace-nowrap border-2 border-ink bg-panel px-2 py-1 text-xs shadow-[2px_2px_0_0_var(--color-shadow)] group-focus-within:block group-hover:block">
+              <span className="pointer-events-none absolute bottom-full z-10 mb-1 hidden whitespace-nowrap border-2 border-line bg-panel px-2 py-1 text-xs shadow-[2px_2px_0_0_var(--color-shadow)] group-focus-within:block group-hover:block">
                 {d.tip}
               </span>
             </div>

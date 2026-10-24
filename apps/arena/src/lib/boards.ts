@@ -295,6 +295,17 @@ export async function rankMoves(id: BoardId, filters: { batch?: number } = {}) {
   return { ranks: new Map(rows.map((r, i) => [r.id, i + 1])), since: id === "gg-week" ? "this morning" : "a week ago" };
 }
 
+/** Everyone visible in the arena (optionally one batch), for "not on this board yet" lists. */
+export async function arenaMembers(filters: { batch?: number } = {}) {
+  const rows = await db.select(base).from(users).where(visibleMember).orderBy(asc(users.cfHandleLower));
+  return rows.filter((r) => matches({ ...r, value: 0 }, filters));
+}
+
+/** Rating gained this season per member (the "most improved" numbers), for the rating board. */
+export async function seasonGains() {
+  return new Map((await improved()).map((r) => [r.id, r.value]));
+}
+
 /** When the weekly/monthly board starts over. */
 export function resetsAt(id: BoardId) {
   if (id === "gg-week") return new Date(weekStart().getTime() + 7 * 86400_000);

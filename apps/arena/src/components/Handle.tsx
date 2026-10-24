@@ -8,7 +8,7 @@ export function Handle({ handle, rating, className = "" }: { handle: string; rat
     <Link href={`/u/${handle}`} className={`font-semibold hover:underline ${className}`} style={{ color: rankInk(r) }}>
       {r >= 3000 ? (
         <>
-          <span style={{ color: "#000" }}>{handle[0]}</span>
+          <span className="text-ink">{handle[0]}</span>
           {handle.slice(1)}
         </>
       ) : (

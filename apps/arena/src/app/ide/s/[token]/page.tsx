@@ -43,7 +43,7 @@ export default async function SharedCode({ params }: PageProps<"/ide/s/[token]">
             {f.tests.map((t, n) => (
               <li key={n} className="text-xs">
                 <p className="label">Test {n + 1}</p>
-                <pre className="mt-1 max-h-32 overflow-auto border-2 border-ink bg-panel p-2 font-mono whitespace-pre-wrap">{t.input}</pre>
+                <pre className="mt-1 max-h-32 overflow-auto border-2 border-line bg-panel p-2 font-mono whitespace-pre-wrap">{t.input}</pre>
                 <pre className="mt-1 max-h-32 overflow-auto border-2 border-ink/40 bg-surface p-2 font-mono whitespace-pre-wrap">{t.expected}</pre>
               </li>
             ))}

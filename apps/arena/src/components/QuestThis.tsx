@@ -18,7 +18,7 @@ export function QuestThis({ problemKey, compact = false }: { problemKey: string;
   return (
     <form action={action} className="inline-flex flex-col items-start gap-1">
       <input type="hidden" name="problem" value={problemKey} />
-      <SubmitButton pendingText="…" className={compact ? "border-2 border-ink bg-amber px-2 py-0.5 font-pixel text-[8px] hover:brightness-105" : "btn"}>
+      <SubmitButton pendingText="…" className={compact ? "border-2 border-line bg-amber px-2 py-0.5 font-pixel text-[8px] hover:brightness-105" : "btn"}>
         {compact ? "GITGUD IT" : "▶ MAKE IT MY GITGUD"}
       </SubmitButton>
       {state && !state.ok && <span className="text-xs text-signal">{state.error}</span>}

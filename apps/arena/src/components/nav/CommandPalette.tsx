@@ -98,9 +98,9 @@ export function CommandPalette({ pages }: { pages: { href: string; label: string
         setActive(0);
       }}
       onClick={(e) => e.target === dialog.current && dialog.current.close()}
-      className="mx-auto mt-[12vh] w-[calc(100%-2rem)] max-w-xl border-[3px] border-ink bg-panel p-0 text-ink shadow-[6px_6px_0_0_var(--color-shadow)] backdrop:bg-console/60"
+      className="mx-auto mt-[12vh] w-[calc(100%-2rem)] max-w-xl border-[3px] border-line bg-panel p-0 text-ink shadow-[6px_6px_0_0_var(--color-shadow)] backdrop:bg-console/60"
     >
-      <div className="flex items-center gap-2 border-b-[3px] border-ink px-3">
+      <div className="flex items-center gap-2 border-b-[3px] border-line px-3">
         <span aria-hidden className="text-lg">
           ⌕
         </span>

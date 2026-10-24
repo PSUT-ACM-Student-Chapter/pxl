@@ -34,7 +34,7 @@ export async function Badges() {
             const holders = awarded.filter((a) => a.badgeId === `club:${c.slug}`);
             return (
               <li key={c.slug} className="flex flex-wrap items-start gap-3 py-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center border-2 border-ink bg-grape font-pixel text-[10px] text-white" aria-hidden>
+                <span className="grid h-9 w-9 shrink-0 place-items-center border-2 border-line bg-grape font-pixel text-[10px] text-white" aria-hidden>
                   {c.icon}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -43,11 +43,11 @@ export async function Badges() {
                   <div className="mt-2 flex flex-wrap gap-2">
                     {holders.length === 0 && <span className="text-xs text-ink/70">nobody yet</span>}
                     {holders.map((h) => (
-                      <form key={h.userId} action={revokeClubBadge} className="inline-flex items-center gap-1 border-2 border-ink bg-surface pl-1.5 text-xs">
+                      <form key={h.userId} action={revokeClubBadge} className="inline-flex items-center gap-1 border-2 border-line bg-surface pl-1.5 text-xs">
                         <input type="hidden" name="slug" value={c.slug} />
                         <input type="hidden" name="userId" value={h.userId} />
                         {h.handle ?? h.email}
-                        <button className="border-l-2 border-ink px-1.5 py-0.5 text-signal hover:bg-signal hover:text-white" aria-label={`Revoke from ${h.handle ?? h.email}`} title="Revoke">
+                        <button className="border-l-2 border-line px-1.5 py-0.5 text-signal hover:bg-signal hover:text-white" aria-label={`Revoke from ${h.handle ?? h.email}`} title="Revoke">
                           ✕
                         </button>
                       </form>
@@ -81,7 +81,7 @@ export async function Announce() {
         {a ? (
           <div className="mb-4">
             <p className="label mb-1">Live now</p>
-            <p className={`border-[3px] border-ink px-3 py-2 font-term text-xl ${TONE[a.tone]}`}>📣 {a.text}</p>
+            <p className={`border-[3px] border-line px-3 py-2 font-term text-xl ${TONE[a.tone]}`}>📣 {a.text}</p>
           </div>
         ) : (
           <p className="mb-4 font-term text-xl text-ink/70">&gt; no announcement right now.</p>
@@ -117,7 +117,7 @@ export async function Games() {
         <p className="mb-3 text-sm">If today&apos;s problem is broken, unfair or leaked, replace it with a fresh one. Its solves so far are removed.</p>
         <ul className="grid gap-3 sm:grid-cols-2">
           {today.problems.map((p) => (
-            <li key={p.tier} className="border-2 border-ink bg-surface p-3">
+            <li key={p.tier} className="border-2 border-line bg-surface p-3">
               <p className="font-pixel text-[9px]">{p.tier}</p>
               <p className="my-1 text-sm">
                 {p.problemKey.replace("-", "")} · {p.problemName}
@@ -136,7 +136,7 @@ export async function Games() {
           <ul className="divide-y-2 divide-ink/10">
             {openDuels.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-                <span className={`border-2 border-ink px-1.5 font-pixel text-[7px] leading-relaxed ${d.status === "active" ? "bg-signal text-white" : "bg-beige"}`}>
+                <span className={`border-2 border-line px-1.5 font-pixel text-[7px] leading-relaxed ${d.status === "active" ? "bg-signal text-white" : "bg-beige"}`}>
                   {d.status.toUpperCase()}
                 </span>
                 <span className="min-w-0 flex-1">
@@ -162,7 +162,7 @@ export async function Games() {
           <ul className="divide-y-2 divide-ink/10">
             {openDivs.map((m) => (
               <li key={m.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-                <span className={`border-2 border-ink px-1.5 font-pixel text-[7px] leading-relaxed ${m.status === "running" ? "bg-signal text-white" : "bg-beige"}`}>
+                <span className={`border-2 border-line px-1.5 font-pixel text-[7px] leading-relaxed ${m.status === "running" ? "bg-signal text-white" : "bg-beige"}`}>
                   {m.status.toUpperCase()}
                 </span>
                 <span className="min-w-0 flex-1">

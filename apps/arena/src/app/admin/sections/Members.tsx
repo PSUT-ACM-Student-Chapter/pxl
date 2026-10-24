@@ -82,7 +82,7 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
       ) : (
         <ul className="space-y-3">
           {rows.map((m) => (
-            <li key={m.id} className="border-[3px] border-ink bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <li key={m.id} className="border-[3px] border-line bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
               <div className="flex flex-wrap items-start gap-3">
                 {m.cfHandle ? <Avatar seed={m.cfHandle} size={36} /> : <span className="grid h-9 w-9 place-items-center border-2 border-dashed border-ink/40 font-pixel text-[8px]">?</span>}
                 <div className="min-w-0 flex-1">

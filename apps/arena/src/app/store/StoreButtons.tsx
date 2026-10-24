@@ -49,7 +49,7 @@ export function StoreButtons({
           </SubmitButton>
         </form>
       ) : (
-        <span className="inline-block border-2 border-ink bg-phosphor px-2 py-1 font-pixel text-[8px]">✓ YOURS</span>
+        <span className="inline-block border-2 border-line bg-phosphor px-2 py-1 font-pixel text-[8px]">✓ YOURS</span>
       )}
       <div aria-live="polite">
         {result && !result.ok && <Flash>{result.error}</Flash>}

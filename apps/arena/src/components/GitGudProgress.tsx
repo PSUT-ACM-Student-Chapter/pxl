@@ -134,7 +134,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
             { label: "median time", from: fmtH(trend.before.medianHours), to: fmtH(trend.recent.medianHours), up: trend.recent.medianHours > trend.before.medianHours, better: trend.recent.medianHours < trend.before.medianHours },
             { label: "gitguds / week", from: trend.before.perWeek.toFixed(1), to: trend.recent.perWeek.toFixed(1), up: trend.recent.perWeek > trend.before.perWeek, better: trend.recent.perWeek > trend.before.perWeek },
           ].map((s) => (
-            <div key={s.label} className="border-2 border-ink bg-surface px-2 py-1.5">
+            <div key={s.label} className="border-2 border-line bg-surface px-2 py-1.5">
               <dt className="label text-ink/75">{s.label}</dt>
               <dd className="font-term text-xl" style={{ fontVariantNumeric: "tabular-nums" }}>
                 <span className="text-ink/70">{s.from}</span> → <strong className="text-title">{s.to}</strong>
@@ -150,7 +150,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
         <svg
           width={width}
           height={H}
-          className="block border-[3px] border-ink bg-surface outline-none focus-visible:outline-3 focus-visible:outline-amber"
+          className="block border-[3px] border-line bg-surface outline-none focus-visible:outline-3 focus-visible:outline-amber"
           role="img"
           tabIndex={0}
           aria-label={`Problem rating of each solved gitgud over time, ${sorted.length} gitguds. ${v.title}. Use the arrow keys to step through them.`}
@@ -192,7 +192,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
 
         {a && (
           <div
-            className="pointer-events-none absolute top-2 z-10 w-56 border-2 border-ink bg-panel px-2 py-1.5 text-xs shadow-[2px_2px_0_0_var(--color-shadow)]"
+            className="pointer-events-none absolute top-2 z-10 w-56 border-2 border-line bg-panel px-2 py-1.5 text-xs shadow-[2px_2px_0_0_var(--color-shadow)]"
             style={{ left: Math.min(Math.max(0, x(a.solvedAt) - 112), width - 224) }}
             aria-live="polite"
           >

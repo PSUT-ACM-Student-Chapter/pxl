@@ -51,14 +51,14 @@ const tabKeys = keymap.of([
 
 // Colors come from CSS variables (globals.css: --code-*), so the editor follows light/dark mode.
 const theme = EditorView.theme({
-  "&": { fontSize: "14px", backgroundColor: "var(--code-bg)", color: "var(--color-ink)", height: "100%" },
+  "&": { fontSize: "15px", backgroundColor: "var(--code-bg)", color: "var(--color-ink)", height: "100%" },
   ".cm-content": { fontFamily: "var(--font-plex-mono), ui-monospace, monospace", caretColor: "var(--color-ink)" },
   ".cm-cursor": { borderLeftColor: "var(--color-ink)" },
-  ".cm-gutters": { backgroundColor: "var(--color-panel)", color: "var(--code-muted)", borderRight: "2px solid var(--color-ink)" },
+  ".cm-gutters": { backgroundColor: "var(--color-panel)", color: "var(--code-muted)", borderRight: "2px solid var(--color-line)" },
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--color-acm) 9%, transparent)" },
   ".cm-activeLineGutter": { backgroundColor: "color-mix(in srgb, var(--color-acm) 18%, transparent)", color: "var(--color-ink)" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--color-acm) 30%, transparent) !important" },
-  ".cm-tooltip": { backgroundColor: "var(--color-panel)", color: "var(--color-ink)", border: "2px solid var(--color-ink)" },
+  ".cm-tooltip": { backgroundColor: "var(--color-panel)", color: "var(--color-ink)", border: "2px solid var(--color-line)" },
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--color-acm)", color: "white" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { overflow: "auto" },
@@ -168,5 +168,5 @@ export function Editor({
     v.focus();
   }, [jump]);
 
-  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-[3px] border-ink bg-surface" />;
+  return <div ref={host} className="h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface" />;
 }

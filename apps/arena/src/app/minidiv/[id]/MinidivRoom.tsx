@@ -97,7 +97,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
           </div>
           <ul className="mt-4 flex flex-wrap gap-2">
             {view.standings.map((s) => (
-              <li key={s.userId} className="border-2 border-ink bg-surface px-2 py-0.5 text-sm font-semibold" style={{ color: rankInk(s.rating) }}>
+              <li key={s.userId} className="border-2 border-line bg-surface px-2 py-0.5 text-sm font-semibold" style={{ color: rankInk(s.rating) }}>
                 {s.handle}
               </li>
             ))}
@@ -109,8 +109,8 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
         <Window title="PROBLEMS.TXT">
           <ul className="grid gap-2 sm:grid-cols-2">
             {view.problems.map((p) => (
-              <li key={p.letter} className="flex items-center gap-3 border-2 border-ink bg-surface px-3 py-2">
-                <span className="grid h-8 w-8 shrink-0 place-items-center border-2 border-ink bg-navy font-pixel text-xs text-paper">{p.letter}</span>
+              <li key={p.letter} className="flex items-center gap-3 border-2 border-line bg-surface px-3 py-2">
+                <span className="grid h-8 w-8 shrink-0 place-items-center border-2 border-line bg-navy font-pixel text-xs text-paper">{p.letter}</span>
                 <a href={problemHref(p.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-semibold hover:underline">
                   {p.name} ↗
                 </a>
