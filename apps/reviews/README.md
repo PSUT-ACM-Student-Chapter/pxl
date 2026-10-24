@@ -52,8 +52,8 @@ The apps never share a database or logins (see [Anonymity](#anonymity--what-is-a
 ```
 
 **Rated per lecture (1–5):** clarity, pace, interactivity, overall. Students also give perceived
-difficulty (too easy / just right / too hard) and two optional comments ("what went well",
-"what could be better").
+difficulty (too easy / just right / too hard) and two **required** comments ("what was nice",
+"what could be better"; a short sentence each, 10+ characters), so every review gives the trainer something to act on.
 
 A typical lecture:
 
@@ -128,7 +128,7 @@ Logic: [`src/lib/trend.ts`](src/lib/trend.ts) (unit-tested).
 
 | Stored | Not stored |
 | --- | --- |
-| Ratings, difficulty, optional comments | Names, emails, student IDs, logins |
+| Ratings, difficulty, the two comments | Names, emails, student IDs, logins |
 | The day the review was submitted (no time) | IP addresses, user agents, exact timestamps |
 | Short-lived hashed rate-limit counters (deleted after 10–15 min) | Which network a review came from |
 | `HMAC(secret, random-browser-id + lecture)` — only to block double-submits | Anything linking two reviews by the same student |
