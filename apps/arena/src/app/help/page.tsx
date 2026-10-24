@@ -3,6 +3,7 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
+import { TourButton } from "@/components/PxlTour";
 import { HelpForm } from "./HelpForm";
 import { Empty } from "@/components/Empty";
 
@@ -21,12 +22,15 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
   if (mine.some((f) => f.reply)) await markHelpSeen(me.id);
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Pxl mood="happy" size={56} />
         <div>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HELP</h1>
           <p className="font-term text-xl text-acm-dark">&gt; got an idea for the arena, or found something broken? tell the committee.</p>
         </div>
+        <span className="ml-auto">
+          <TourButton>🗺 LOST? TOUR WITH PXL</TourButton>
+        </span>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">

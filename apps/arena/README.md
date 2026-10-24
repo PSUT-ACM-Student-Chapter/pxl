@@ -147,6 +147,10 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
   admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
   Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
 - **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
+- **PXL's tour** (`src/components/PxlTour.tsx`): a one-minute walk around the site for anyone who's lost. Each step spotlights a
+  part of the top bar (or the phone's tab bar / menu, via `data-tour` markers) and says what's there, with a "go there" link.
+  Start it with **🗺 Tour with PXL** on the home page, Help, the account or ☰ menu, or "tour" in Ctrl/⌘+K. First-time visitors to
+  the home page get a one-time offer (remembered in the browser).
 - **Colors:** the site follows the device until a member presses the ☾ / ☀ button, which switches between light and dark (kept in a cookie, `src/lib/theme.ts`). Colors come from the
   semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
 - **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light

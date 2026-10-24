@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { TourButton } from "@/components/PxlTour";
 import { Window } from "@/components/Window";
 import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";
@@ -17,6 +18,7 @@ export function TodayRetro({ handle, t }: { handle: string; t: Today }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <TourButton />
           <Link href="/gitgud" className="btn btn-danger">
             ▶ GIT GUD
           </Link>

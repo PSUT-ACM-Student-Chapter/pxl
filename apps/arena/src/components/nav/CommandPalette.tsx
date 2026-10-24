@@ -73,7 +73,9 @@ export function CommandPalette({ pages }: { pages: { href: string; label: string
   const go = (r: Result | undefined) => {
     if (!r) return;
     dialog.current?.close();
-    router.push(r.href);
+    // "#tour" starts PXL's tour instead of opening a page.
+    if (r.href === "#tour") document.dispatchEvent(new Event("pxl:tour"));
+    else router.push(r.href);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -151,6 +153,7 @@ export function SearchButton() {
     <button
       type="button"
       onClick={() => document.dispatchEvent(new Event("pxl:search"))}
+      data-tour="search"
       className="nav-link flex h-9 items-center gap-2 border-2 border-current/40 px-2 font-sans text-sm hover:text-phosphor"
       aria-label="Search (Ctrl or Command + K)"
     >

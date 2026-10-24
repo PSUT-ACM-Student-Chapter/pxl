@@ -13,6 +13,7 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 | `Cosmetics.tsx` | Store cosmetics next to a name: the name glow class and the « title » chip (frames and skins are drawn by `Avatar`) |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
 | `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |
+| `PxlTour.tsx` | PXL's tour of the site: steps that spotlight `data-tour` parts of the top bar, the one-time offer on the home page, and `TourButton` / `startTour()` to open it | yes |
 | `Window.tsx` | The pixel "window" frame with a title bar used around almost every section | no |
 | `Pxl.tsx` | PXL, the chapter mascot, drawn as pixel art in several moods | no |
 | `Avatar.tsx` | Deterministic pixel "space invader" avatar from a handle | no |

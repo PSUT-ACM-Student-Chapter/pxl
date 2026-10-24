@@ -8,6 +8,7 @@ import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
 import { MobileTabs } from "@/components/nav/MobileTabs";
+import { PxlTour } from "@/components/PxlTour";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
@@ -63,6 +64,7 @@ const PAGES = [
   { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
   { href: "/me", label: "Settings", hint: "handle, batch, privacy, API key" },
   { href: "/help", label: "Help", hint: "suggest an add-on or report a bug" },
+  { href: "#tour", label: "Tour with PXL", hint: "lost? a one-minute walk around the Arena" },
   { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
 ];
 
@@ -120,6 +122,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         ...(purse ? [{ href: "/store", label: "Store", hint: `${purse.balance} GP to spend` }] : []),
         { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
         { href: "/help", label: "Help", hint: replies ? "the committee replied" : "ideas and bug reports", badge: replies },
+        { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
         ...(user.isAdmin ? [{ href: "/admin", label: "Admin panel", hint: "committee tools" }] : []),
       ]
     : [];
@@ -146,11 +149,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </Link>
             {/* Phones: every page in one menu (the bottom tabs cover the main ones). */}
             <nav aria-label="Site" className="font-term text-xl md:hidden">
-              <Dropdown label="☰ menu" items={groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` })))} />
+              <Dropdown
+                label="☰ menu"
+                tour="menu"
+                items={[
+                  ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
+                  { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
+                ]}
+              />
             </nav>
             <nav aria-label="Site" className="hidden items-center gap-x-5 font-term text-xl md:flex">
               {groups.map((g) => (
-                <Dropdown key={g.label} label={g.label} items={g.items} />
+                <Dropdown key={g.label} label={g.label} items={g.items} tour={g.label} />
               ))}
             </nav>
             {live.length > 0 && (
@@ -161,7 +171,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <div className="ml-auto flex items-center gap-2 font-term text-xl sm:gap-3">
               <SearchButton />
               <ThemeToggle initial={theme} />
-              <HelpLink className="nav-link relative hidden border-b-[3px] border-transparent pb-0.5 hover:text-phosphor sm:inline">
+              <HelpLink tour="help" className="nav-link relative hidden border-b-[3px] border-transparent pb-0.5 hover:text-phosphor sm:inline">
                 help ?
                 {replies > 0 && (
                   <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-line bg-signal">
@@ -171,6 +181,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               </HelpLink>
               {user ? (
                 <Dropdown
+                  tour="account"
                   label="Your account"
                   align="right"
                   items={account}
@@ -189,7 +200,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   }
                 />
               ) : (
-                <Link href="/login" className="nav-link border-b-[3px] border-transparent pb-0.5 text-glow hover:text-phosphor">
+                <Link href="/login" data-tour="account" className="nav-link border-b-[3px] border-transparent pb-0.5 text-glow hover:text-phosphor">
                   login ▶
                 </Link>
               )}
@@ -253,6 +264,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           ]}
         />
         <CommandPalette pages={PAGES} />
+        <PxlTour />
       </body>
     </html>
   );
