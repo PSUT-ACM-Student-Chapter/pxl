@@ -10,7 +10,7 @@ export type Tab = { href: string; label: string; icon: string; match: string[]; 
 export function MobileTabs({ tabs }: { tabs: Tab[] }) {
   const pathname = usePathname();
   return (
-    <nav aria-label="Sections" className="mobile-tabs fixed inset-x-0 bottom-0 z-40 border-t-[3px] border-line bg-navy text-paper md:hidden">
+    <nav aria-label="Sections" data-tour="tabs" className="mobile-tabs fixed inset-x-0 bottom-0 z-40 border-t-[3px] border-line bg-navy text-paper md:hidden">
       <ul className="grid" style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>
         {tabs.map((t) => {
           const here = t.match.some((m) => isCurrent(pathname, m));

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
-export type NavItem = { href: string; label: string; hint?: string; dot?: boolean; badge?: number; external?: boolean };
+export type NavItem = { href: string; label: string; hint?: string; dot?: boolean; badge?: number; external?: boolean; /** Fire this document event instead of navigating (e.g. "pxl:tour"). */ event?: string };
 
 export const isCurrent = (pathname: string, href: string) => {
   const path = href.split("?")[0];
@@ -22,6 +22,7 @@ export function Dropdown({
   align = "left",
   trigger,
   footer,
+  tour,
 }: {
   label: string;
   items: NavItem[];
@@ -29,6 +30,8 @@ export function Dropdown({
   /** Custom button content (the account menu shows the avatar); defaults to the label. */
   trigger?: React.ReactNode;
   footer?: React.ReactNode;
+  /** Marks the menu for PXL's tour (data-tour). */
+  tour?: string;
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -60,7 +63,7 @@ export function Dropdown({
   }, [open]);
 
   return (
-    <div ref={box} className="relative">
+    <div ref={box} className="relative" data-tour={tour}>
       <button
         type="button"
         aria-expanded={open}
@@ -102,8 +105,19 @@ export function Dropdown({
             );
             const cls = `block px-3 py-2 hover:bg-sky/60 ${here ? "bg-sky/70" : ""}`;
             return (
-              <li key={i.href}>
-                {i.external ? (
+              <li key={`${i.href}-${i.label}`}>
+                {i.event ? (
+                  <button
+                    type="button"
+                    className={`${cls} w-full text-left`}
+                    onClick={() => {
+                      setOpen(false);
+                      document.dispatchEvent(new Event(i.event!));
+                    }}
+                  >
+                    {body}
+                  </button>
+                ) : i.external ? (
                   <a href={i.href} rel="noreferrer noopener" className={cls}>
                     {body}
                   </a>

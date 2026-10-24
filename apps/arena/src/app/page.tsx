@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Pxl } from "@/components/Pxl";
+import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
@@ -61,6 +62,7 @@ export default async function Home() {
               ) : (
                 <>
                   <Link href="/login" className="btn">▶ PRESS START</Link>
+                  <TourButton />
                   <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
                 </>
               )}

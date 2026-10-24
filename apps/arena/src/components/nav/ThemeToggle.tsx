@@ -33,6 +33,7 @@ export function ThemeToggle({ initial }: { initial: Theme }) {
     <button
       type="button"
       onClick={toggle}
+      data-tour="theme"
       aria-pressed={dark}
       className="nav-link grid h-9 w-9 place-items-center border-2 border-current/40 text-lg hover:text-phosphor"
       aria-label="Dark mode"
