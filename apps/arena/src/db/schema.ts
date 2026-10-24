@@ -75,6 +75,9 @@ export const users = pgTable(
     equipped: jsonb("equipped").$type<Partial<Record<"frame" | "skin" | "effect" | "title", string>>>().notNull().default({}),
     // When the member last opened /help: replies newer than this light the dot on "help".
     helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
+    // Ask PXL hearts: how many were left at pxlHeartsAt (they refill over time, see src/lib/pxl.ts).
+    pxlHearts: integer("pxl_hearts").notNull().default(10),
+    pxlHeartsAt: timestamp("pxl_hearts_at", { withTimezone: true }),
 
     // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
     questCombo: integer("quest_combo").notNull().default(0),
@@ -312,6 +315,27 @@ export const feedback = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("feedback_created_idx").on(t.createdAt), index("feedback_user_idx").on(t.userId)],
+);
+
+/**
+ * One row per Ask PXL answer: who asked, which kind of help, tokens used, and
+ * whether the leak check had to replace a too-revealing answer. The questions
+ * and code are never stored.
+ */
+export const pxlUsage = pgTable(
+  "pxl_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    mode: text("mode").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    leakBlocked: boolean("leak_blocked").notNull().default(false),
+  },
+  (t) => [index("pxl_usage_user_at_idx").on(t.userId, t.at), index("pxl_usage_at_idx").on(t.at)],
 );
 
 /** One row per PXL IDE run, for the per-member run limits and the admin stats. */
