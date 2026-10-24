@@ -35,7 +35,7 @@ export default async function MePage() {
         </div>
       </div>
 
-      <Window title="LINK_HANDLE.EXE">
+      <Window title="LINK_HANDLE.EXE" tour="me-handle">
         {user.cfHandle && !check ? (
           <div className="space-y-3">
             <p>
@@ -127,7 +127,7 @@ export default async function MePage() {
         </Window>
       )}
 
-      <Window title="SETTINGS.CFG">
+      <Window title="SETTINGS.CFG" tour="me-settings">
         <SettingsForm batch={user.batch} hidden={user.hidden} />
       </Window>
 

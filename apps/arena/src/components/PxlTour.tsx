@@ -1,87 +1,235 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pxl } from "./Pxl";
 
-// PXL's tour of the Arena, for anyone who's lost: a few steps that point at
-// each part of the top bar (or the phone's tab bar) and say what's there.
-// Start it from any "Tour with PXL" button (they send the "pxl:tour" event);
-// first-time visitors to the home page get a one-time offer.
+// PXL's tour of the Arena, for anyone who's lost. It walks through the real
+// pages: each step opens its page, scrolls to the part it talks about
+// (marked with data-tour="…" on that page) and spotlights it. Signed-out
+// visitors only visit the public pages. Start it from any "Tour with PXL"
+// button (they send the "pxl:tour" event); first-time visitors to the home
+// page get a one-time offer.
 
-type Step = { title: string; text: string; targets: string[]; href?: string; go?: string };
+type Step = {
+  section: string;
+  title: string;
+  text: string;
+  /** The page this step is on (it's opened first); none = stay where you are. */
+  path?: string;
+  targets: string[];
+  /** Needs a signed-in member (those pages send everyone else to log in). */
+  member?: boolean;
+};
 
 const STEPS: Step[] = [
   {
+    section: "WELCOME",
     title: "Hi, I'm PXL!",
-    text: "The Arena is PSUT ACM's home for competitive programming: solve Codeforces problems, earn points, duel your friends and climb the scoreboards. Let me show you around. It takes a minute.",
+    text: "The Arena is PSUT ACM's home for competitive programming: solve Codeforces problems, earn points, duel your friends and climb the scoreboards. I'll walk you through every page. Use Next and Back (or the arrow keys); Esc ends the tour.",
+    path: "/",
     targets: [],
   },
   {
-    title: "▶ Play",
-    text: "Git gud: I pick a problem you've never solved; solve it on Codeforces for GIT GUD points (GP). Daily Gud: 4 new problems every midnight, first blood wins. Duels: 1v1 races. Mini Div: a small contest between members.",
-    targets: ["play", "menu", "tabs"],
-    href: "/gitgud",
-    go: "OPEN GIT GUD",
+    section: "HOME",
+    title: "Today",
+    text: "Your home page: today's Daily Gud, your current gitgud, your week and level, duels waiting for you, the next Codeforces round and your streak.",
+    path: "/",
+    targets: ["today"],
+    member: true,
   },
   {
-    title: "🏁 Compete",
-    text: "Live follows an official Codeforces round with everyone from PSUT. Contests lists the next rounds (add them to your calendar). The weekly wrap-up tells each week's story.",
-    targets: ["compete", "menu"],
-    href: "/contests",
-    go: "SEE CONTESTS",
+    section: "PLAY · GIT GUD",
+    title: "Three ways to practise",
+    text: "Gitgud: I pick a problem you've never solved and you earn GIT GUD points (GP). Gimme: a problem that matches your filters. Upsolve: problems from your contests you didn't finish.",
+    path: "/gitgud",
+    targets: ["gg-menu"],
+    member: true,
   },
   {
-    title: "🏆 Ranks",
-    text: "The scoreboards: GIT GUD points (week, month, all time), Codeforces rating, streaks and duels. Pick your batch to compete with your year. Stalk shows anyone's solved problems.",
-    targets: ["ranks", "menu", "tabs"],
-    href: "/leaderboard",
-    go: "SEE SCOREBOARDS",
+    section: "PLAY · GIT GUD",
+    title: "Roll a gitgud",
+    text: "Pick a rating and a topic and press GIT GUD. Solve the problem on Codeforces, then press ✔ I SOLVED IT. Harder problems, fast solves and no rerolls pay more GP.",
+    path: "/gitgud",
+    targets: ["gg-roll"],
+    member: true,
   },
   {
-    title: "⌨ Code",
-    text: "PXL IDE: write, run and test C++, Java and Python right here, with the problem's sample tests. Stuck? Press Ask PXL and I'll give you a hint (never the answer).",
-    targets: ["code", "menu", "tabs"],
-    href: "/ide",
-    go: "OPEN PXL IDE",
+    section: "PLAY · GIT GUD",
+    title: "Your combo",
+    text: "Gitguds solved in a row build a combo that multiplies your GP. Here's your combo and this week's points.",
+    path: "/gitgud",
+    targets: ["gg-stats"],
+    member: true,
   },
   {
-    title: "⌕ Search",
-    text: "Lost? Press Ctrl+K (⌘K on a Mac) anywhere to jump to any page, member, problem or your own files.",
+    section: "PLAY · DAILY GUD",
+    title: "Four problems, every midnight",
+    text: "The same four problems for everyone, from warm-up to hard, new at midnight Amman time. Solve fastest to take first blood. Solves are picked up automatically, or press ✔ to check now.",
+    path: "/daily",
+    targets: ["daily-today"],
+  },
+  {
+    section: "PLAY · DAILY GUD",
+    title: "The calendar",
+    text: "Every past round with its first bloods. Open a day for its full results.",
+    path: "/daily",
+    targets: ["daily-cal"],
+  },
+  {
+    section: "PLAY · DUELS",
+    title: "Challenge someone",
+    text: "Type a Codeforces handle, pick a rating and a time limit. You both get the same unseen problem with CPC rules: time plus 20 minutes per wrong try.",
+    path: "/duels",
+    targets: ["duel-new"],
+    member: true,
+  },
+  {
+    section: "PLAY · DUELS",
+    title: "Your duels",
+    text: "Every duel you played, with replays. Rated duels move your duel rating up or down.",
+    path: "/duels",
+    targets: ["duel-mine"],
+    member: true,
+  },
+  {
+    section: "PLAY · MINI DIV",
+    title: "A small contest between members",
+    text: "Host one: choose how many problems and how long. Friends join the lobby, then everyone races on live ICPC standings.",
+    path: "/minidiv",
+    targets: ["div-host", "div-rounds"],
+    member: true,
+  },
+  {
+    section: "COMPETE · LIVE",
+    title: "Official rounds, together",
+    text: "While a Codeforces round is running, follow every PSUT submission and our unofficial standings here.",
+    path: "/live",
+    targets: ["live"],
+  },
+  {
+    section: "COMPETE · CONTESTS",
+    title: "Never miss a round",
+    text: "Subscribe once and your phone's calendar reminds you an hour and 10 minutes before every round.",
+    path: "/contests",
+    targets: ["contests-cal"],
+  },
+  {
+    section: "COMPETE · CONTESTS",
+    title: "What's coming",
+    text: "The next Codeforces rounds (AtCoder and Mini Divs are below), with links to register.",
+    path: "/contests",
+    targets: ["contests-cf"],
+  },
+  {
+    section: "COMPETE · WRAP-UP",
+    title: "Each week's story",
+    text: "Top gitgudders, most solves, the hardest solve and the Daily Gud's first bloods, week by week. Open a week for all of it.",
+    path: "/wrapup",
+    targets: ["wrapup"],
+  },
+  {
+    section: "RANKS · SCOREBOARDS",
+    title: "Four scoreboards",
+    text: "GIT GUD points (this week, month or all time), Codeforces rating, streaks and duels. Pick your batch at the top right to race your own year.",
+    path: "/leaderboard",
+    targets: ["lb-tabs"],
+  },
+  {
+    section: "RANKS · SCOREBOARDS",
+    title: "The board",
+    text: "The top three on the podium, everyone else below. ▲▼ show who moved since this morning (or since last week).",
+    path: "/leaderboard",
+    targets: ["lb-board"],
+  },
+  {
+    section: "RANKS · SCOREBOARDS",
+    title: "Where you stand",
+    text: "Your place, and exactly how far you are behind the person above you.",
+    path: "/leaderboard",
+    targets: ["lb-you"],
+  },
+  {
+    section: "RANKS · STALK",
+    title: "Anyone's solved problems",
+    text: "Look up a member or any Codeforces handle and filter what they've solved by rating and topic.",
+    path: "/stalk",
+    targets: ["stalk"],
+  },
+  {
+    section: "CODE · PXL IDE",
+    title: "New file",
+    text: "Name a file, or paste a Codeforces problem link and it's tied to that problem, with its sample tests if anyone imported them.",
+    path: "/ide",
+    targets: ["ide-new"],
+    member: true,
+  },
+  {
+    section: "CODE · PXL IDE",
+    title: "Your files",
+    text: "Open one to code full screen: the Run tab for your own input, Tests for the samples, and Ask PXL when you're stuck (I give hints, never answers).",
+    path: "/ide",
+    targets: ["ide-files"],
+    member: true,
+  },
+  {
+    section: "YOU · PROFILE",
+    title: "Your player card",
+    text: "Your level, how close you are to the next Codeforces rank, your record and your badges. Others can challenge you to a duel from here.",
+    path: "@profile",
+    targets: ["profile-card"],
+    member: true,
+  },
+  {
+    section: "YOU · PROFILE",
+    title: "Badge cabinet",
+    text: "Every badge and how close you are to the next tier. Pin your favourites so they show on your card.",
+    path: "@profile",
+    targets: ["profile-badges"],
+    member: true,
+  },
+  {
+    section: "YOU · STORE",
+    title: "Spend your GP",
+    text: "Frames, avatar skins, name glows, titles and perks. Spending never lowers your scoreboard points.",
+    path: "/store",
+    targets: ["store-wallet"],
+    member: true,
+  },
+  {
+    section: "YOU · SETTINGS",
+    title: "Your settings",
+    text: "Your batch (needed for the batch boards), hiding yourself from public pages, and your Codeforces handle above.",
+    path: "/me",
+    targets: ["me-settings", "me-handle"],
+    member: true,
+  },
+  {
+    section: "YOU · HELP",
+    title: "Ideas and bugs",
+    text: "Tell the committee what to add or what's broken, and follow their reply here.",
+    path: "/help",
+    targets: ["help-send"],
+    member: true,
+  },
+  {
+    section: "EVERYWHERE",
+    title: "Search",
+    text: "Lost? Press Ctrl+K (⌘K on a Mac) on any page to jump to a page, a member, a problem or your files.",
     targets: ["search"],
   },
   {
-    title: "☺ You",
-    text: "Your account menu: your profile, the Store (spend your GP on looks and perks), Settings (your Codeforces handle and batch) and log out.",
-    targets: ["account", "tabs"],
-    href: "/me",
-    go: "OPEN SETTINGS",
-  },
-  {
-    title: "☾ Light or dark",
+    section: "EVERYWHERE",
+    title: "Light or dark",
     text: "One tap switches between light and dark mode. I remember your choice.",
     targets: ["theme"],
-  },
-  {
-    title: "? Help",
-    text: "Found a bug or have an idea for the Arena? Tell the committee here and follow their reply.",
-    targets: ["help", "menu"],
-    href: "/help",
-    go: "OPEN HELP",
-  },
-  {
-    title: "You're ready!",
-    text: "Start by linking your Codeforces handle and picking your batch in Settings, then roll your first gitgud. You can take this tour again from the home page, Help, your account menu or search.",
-    targets: [],
-    href: "/gitgud",
-    go: "ROLL MY FIRST GITGUD",
   },
 ];
 
 const SEEN = "pxl-tour-seen";
 
-/** The first visible element for a step (desktop menu, phone menu or tab bar). */
+/** The first visible element for a step. */
 function findTarget(ids: string[]) {
   for (const id of ids) {
     for (const el of document.querySelectorAll<HTMLElement>(`[data-tour="${id}"]`)) {
@@ -111,8 +259,15 @@ export function TourButton({ className = "btn btn-ghost", children = "🗺 TOUR 
   );
 }
 
-export function PxlTour() {
+/** The tour; `member` decides which pages it visits, `profile` is the member's own profile page. */
+export function PxlTour({ member, profile }: { member: boolean; profile: string | null }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const steps = useMemo(
+    () =>
+      STEPS.filter((s) => (!s.member || member) && (s.path !== "@profile" || profile)).map((s) => (s.path === "@profile" ? { ...s, path: profile! } : s)),
+    [member, profile],
+  );
   const [step, setStep] = useState<number | null>(null);
   const [offer, setOffer] = useState(false);
   const [box, setBox] = useState<DOMRect | null>(null);
@@ -145,33 +300,57 @@ export function PxlTour() {
     return () => clearTimeout(t);
   }, [pathname]);
 
-  // Follow the highlighted element as the page scrolls or resizes.
+  // Go to the step's page, once per step (so clicking around during the tour isn't undone).
+  const s = step === null ? null : steps[step];
+  const went = useRef<Step | null>(null);
   useEffect(() => {
-    if (step === null) return;
-    const place = () => setBox(findTarget(STEPS[step].targets)?.getBoundingClientRect() ?? null);
-    place();
+    if (!s || went.current === s) return;
+    went.current = s;
+    if (s.path && window.location.pathname !== s.path) router.push(s.path);
+  }, [s, router]);
+
+  // Once the page shows the step's part, scroll to it and spotlight it (and follow scrolling).
+  useEffect(() => {
+    if (!s) return;
+    if (s.path && pathname !== s.path) return;
+    let el: HTMLElement | null = null;
+    let tries = 0;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const place = () => setBox(el ? el.getBoundingClientRect() : null);
+    const look = setInterval(() => {
+      el = findTarget(s.targets);
+      if (el || ++tries > 30 || !s.targets.length) {
+        clearInterval(look);
+        if (el) el.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+        place();
+        setTimeout(place, reduce ? 0 : 450);
+      }
+    }, 150);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      clearInterval(look);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
+      setBox(null);
     };
-  }, [step]);
+  }, [s, pathname]);
 
   useEffect(() => {
-    if (step !== null) heading.current?.focus();
+    if (step !== null) heading.current?.focus({ preventScroll: true });
   }, [step]);
 
   useEffect(() => {
     if (step === null) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       if (e.key === "Escape") close();
-      if (e.key === "ArrowRight") setStep((s) => (s === null ? s : Math.min(s + 1, STEPS.length - 1)));
-      if (e.key === "ArrowLeft") setStep((s) => (s === null ? s : Math.max(s - 1, 0)));
+      if (e.key === "ArrowRight") setStep((n) => (n === null ? n : Math.min(n + 1, steps.length)));
+      if (e.key === "ArrowLeft") setStep((n) => (n === null ? n : Math.max(n - 1, 0)));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [step, close]);
+  }, [step, close, steps.length]);
 
   if (step === null) {
     if (!offer) return null;
@@ -180,7 +359,7 @@ export function PxlTour() {
         <Pxl size={44} mood="happy" />
         <div className="space-y-2 text-sm">
           <p>
-            <strong>New here?</strong> I can show you around the Arena in a minute.
+            <strong>New here?</strong> I can show you around every page of the Arena.
           </p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className="chip" onClick={startTour}>
@@ -202,11 +381,12 @@ export function PxlTour() {
     );
   }
 
-  const s = STEPS[step];
-  const last = step === STEPS.length - 1;
+  // The last screen: where to start.
+  const done = step >= steps.length;
+  const cur = done ? null : steps[step];
   return (
     <>
-      {box && (
+      {box && cur && (
         // The spotlight: an outline around what this step talks about.
         <div
           aria-hidden
@@ -222,13 +402,13 @@ export function PxlTour() {
         className="fixed inset-x-3 bottom-20 z-[61] mx-auto max-w-md border-[3px] border-line bg-panel p-4 shadow-[6px_6px_0_0_var(--color-shadow)] md:right-4 md:bottom-4 md:left-auto md:mx-0 md:w-[26rem]"
       >
         <div className="flex items-start gap-3">
-          <Pxl size={48} mood={last ? "happy" : "idle"} />
+          <Pxl size={48} mood={done ? "happy" : "idle"} />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-ink/70">
-              PXL&apos;S TOUR · {step + 1} / {STEPS.length}
+              {done ? "THE END" : cur!.section} · {Math.min(step + 1, steps.length)} / {steps.length}
             </p>
             <h2 id="tour-title" ref={heading} tabIndex={-1} className="font-pixel text-sm leading-relaxed text-title outline-none">
-              {s.title}
+              {done ? "You're ready!" : cur!.title}
             </h2>
           </div>
           <button type="button" onClick={close} className="chip" aria-label="Close the tour">
@@ -236,28 +416,32 @@ export function PxlTour() {
           </button>
         </div>
         <p id="tour-text" aria-live="polite" className="mt-2 text-sm leading-relaxed">
-          {s.text}
+          {done
+            ? member
+              ? "That's every page! Start with a gitgud, or check today's Daily Gud. You can take this tour again from the home page, Help, your account menu or Ctrl/⌘+K."
+              : "Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs, the PXL IDE and your own profile. You can take this tour again from the home page or Ctrl/⌘+K."
+            : cur!.text}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button type="button" className="chip" disabled={step === 0} onClick={() => setStep(step - 1)}>
             ◀ BACK
           </button>
-          {last ? (
-            <button type="button" className="btn !px-4 !py-2" onClick={close}>
-              DONE ✓
-            </button>
+          {done ? (
+            <>
+              <Link href={member ? "/gitgud" : "/login"} onClick={close} className="btn !px-4 !py-2">
+                {member ? "▶ ROLL A GITGUD" : "▶ SIGN IN"}
+              </Link>
+              <button type="button" className="chip ml-auto" onClick={close}>
+                DONE ✓
+              </button>
+            </>
           ) : (
             <button type="button" className="btn !px-4 !py-2" onClick={() => setStep(step + 1)}>
               NEXT ▶
             </button>
           )}
-          {s.href && s.go && (
-            <Link href={s.href} onClick={close} className="chip ml-auto">
-              {s.go} ▶
-            </Link>
-          )}
         </div>
-        <p className="mt-2 text-xs text-ink/70">← → to move · Esc to close</p>
+        <p className="mt-2 text-xs text-ink/70">← → to move · Esc to end the tour</p>
       </div>
     </>
   );

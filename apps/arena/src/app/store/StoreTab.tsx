@@ -15,7 +15,7 @@ export async function StoreTab({ me }: { me: Me }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-line bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+      <div data-tour="store-wallet" className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-line bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
         <div>
           <p className="font-pixel text-[8px] tracking-widest text-ink/70">YOUR WALLET</p>
           <p className="font-pixel text-xl text-title">{w.balance} GP</p>

@@ -272,7 +272,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           ]}
         />
         <CommandPalette pages={PAGES} />
-        <PxlTour />
+        <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
       </body>
     </html>
   );

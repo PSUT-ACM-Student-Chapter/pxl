@@ -34,7 +34,7 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">
-        <Window title="SEND.EXE">
+        <Window title="SEND.EXE" tour="help-send">
           <HelpForm initialKind={sp.kind === "bug" ? "bug" : "idea"} page={from} limits={FEEDBACK_LIMITS} />
         </Window>
 

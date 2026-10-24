@@ -7,7 +7,7 @@ import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until 
 /** A (refined retro): a short greeting, then today's cards. */
 export function TodayRetro({ handle, t }: { handle: string; t: Today }) {
   return (
-    <section aria-labelledby="today-title" className="space-y-5">
+    <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
