@@ -39,13 +39,20 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
   const [result, setResult] = useState<{ mode: "run" | "tests"; language: Language; data: RunResult } | null>(null);
   const [jump, setJump] = useState<Jump | null>(null);
   // The right column: run (input, output, tests) or Ask PXL.
-  const [pane, setPane] = useState<"run" | "pxl">("run");
+  const [pane, setPane] = useState<"run" | "tests" | "pxl">("run");
   const [pxlAsk, setPxlAsk] = useState<PxlAsk | null>(null);
   const [selection, setSelection] = useState("");
   const askPxl = (q: Omit<PxlAsk, "n">) => {
     setPxlAsk((prev) => ({ ...q, n: (prev?.n ?? 0) + 1 }));
     setPane("pxl");
   };
+  const explain = (d: Diagnostic) => askPxl({ mode: "explain", label: `What does this mean? (line ${d.line}: ${d.message})`, diagnostic: { line: d.line, message: d.message } });
+  // "2/3" on the Tests tab after a test run (green when all pass).
+  const testsBadge = (() => {
+    if (result?.mode !== "tests" || !result.data.ok) return tests.length ? { text: String(tests.length), tone: "neutral" as const } : null;
+    const passed = result.data.runs.filter((r) => r.verdict === "accepted").length;
+    return { text: `${passed}/${result.data.runs.length}`, tone: passed === result.data.runs.length ? ("ok" as const) : ("bad" as const) };
+  })();
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
   const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const [share, setShare] = useState(file.shareToken);
@@ -79,6 +86,7 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
       const inputs = mode === "run" ? [{ input: stdin }] : tests.map((t) => ({ input: t.input, expected: t.expected }));
       if (!inputs.length) return;
       setRunning(mode);
+      setPane(mode);
       try {
         const res = await fetch("/api/ide/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ language, code, inputs }) });
         const data = (await res.json().catch(() => ({ ok: false, error: "The runner didn't answer. Try again." }))) as RunResult;
@@ -108,57 +116,73 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
   return (
     // The IDE always takes the whole screen (globals.css hides the site's top bar, footer and tabs around it).
     <div className="ide-workspace flex min-h-[calc(100dvh-1.5rem)] flex-col gap-3 lg:h-[calc(100dvh-1.5rem)] lg:min-h-0">
-      <div className="flex flex-wrap items-center gap-2">
-        <Link href="/" className="grid h-9 w-9 shrink-0 rotate-45 place-items-center border-2 border-line bg-acm" aria-label="Back to the PXL Arena">
-          <span className="-rotate-45 font-pixel text-[7px] text-white">acm</span>
-        </Link>
-        <label className="sr-only" htmlFor="ide-title">
-          File name
-        </label>
-        <input id="ide-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} className="field !w-auto min-w-40 flex-1 !py-1.5 font-semibold" />
-        <label className="sr-only" htmlFor="ide-lang">
-          Language
-        </label>
-        <select id="ide-lang" value={language} onChange={(e) => switchLanguage(e.target.value as Language)} className="field !w-auto !py-1.5">
-          {Object.entries(LANGUAGES).map(([id, l]) => (
-            <option key={id} value={id}>
-              {l.label}
-            </option>
-          ))}
-        </select>
-        <span aria-live="polite" className="w-20 text-sm text-ink/75">
-          {saved === "saved" ? "✓ saved" : saved === "saving" ? "saving…" : saved === "error" ? "⚠ not saved" : "…"}
-        </span>
-        <button type="button" onClick={() => run("run")} disabled={Boolean(running)} className="btn !px-4 !py-2.5" aria-busy={running === "run"} title="Ctrl/⌘ + Enter">
-          {running === "run" ? "RUNNING…" : "▶ RUN"}
-        </button>
-        <button
-          type="button"
-          onClick={() => run("tests")}
-          disabled={Boolean(running) || tests.length === 0}
-          className="btn btn-ghost !px-4 !py-2.5"
-          aria-busy={running === "tests"}
-        >
-          {running === "tests" ? "TESTING…" : `✔ TESTS (${tests.length})`}
-        </button>
-        <span className="flex flex-wrap items-center gap-2 lg:ml-auto">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b-2 border-line/30 pb-3">
+        {/* The file: where you are and what you're writing. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+          <Link href="/" className="grid h-9 w-9 shrink-0 rotate-45 place-items-center border-2 border-line bg-acm" aria-label="Back to the PXL Arena">
+            <span className="-rotate-45 font-pixel text-[7px] text-white">acm</span>
+          </Link>
+          <label className="sr-only" htmlFor="ide-title">
+            File name
+          </label>
+          <input
+            id="ide-title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={80}
+            className="field !w-auto min-w-40 max-w-md !border-transparent !bg-transparent !px-1 !py-1 text-base font-semibold !shadow-none [field-sizing:content] hover:!border-line/30 focus:!border-line"
+          />
+          <label className="sr-only" htmlFor="ide-lang">
+            Language
+          </label>
+          <select id="ide-lang" value={language} onChange={(e) => switchLanguage(e.target.value as Language)} className="field !w-auto !py-1.5 text-sm">
+            {Object.entries(LANGUAGES).map(([id, l]) => (
+              <option key={id} value={id}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+          <span aria-live="polite" className="text-sm text-ink/70">
+            {saved === "saved" ? "✓ saved" : saved === "saving" ? "saving…" : saved === "error" ? "⚠ not saved" : "…"}
+          </span>
+        </div>
+        {/* What you do with it. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => run("run")} disabled={Boolean(running)} className="btn !px-5 !py-2.5" aria-busy={running === "run"} title="Ctrl/⌘ + Enter">
+            {running === "run" ? "RUNNING…" : "▶ RUN"}
+          </button>
+          <button
+            type="button"
+            onClick={() => run("tests")}
+            disabled={Boolean(running) || tests.length === 0}
+            className="btn btn-ghost !px-5 !py-2.5"
+            aria-busy={running === "tests"}
+          >
+            {running === "tests" ? "TESTING…" : "✔ TESTS"}
+          </button>
+          <span aria-hidden className="mx-1 hidden h-7 border-l-2 border-line/30 sm:block" />
           {file.problemKey && (
-            <a href={problemUrl(file.problemKey)} target="_blank" rel="noreferrer" className="chip">
+            <a href={problemUrl(file.problemKey)} target="_blank" rel="noreferrer" className="chip" title="Open the problem on Codeforces">
               {file.problemKey.replace("-", "")} ↗
             </a>
           )}
-          <button type="button" onClick={download} className="chip" title={`Save as ${downloadName(title, language, code)}`}>
-            ⇩ .{language === "cpp" ? "CPP" : language === "java" ? "JAVA" : "PY"}
-          </button>
-          <button type="button" onClick={toggleShare} className="chip">
-            {share ? "STOP SHARING" : "🔗 SHARE"}
-          </button>
-          <Link href="/ide" className="chip">
-            MY FILES
-          </Link>
+          <details className="relative">
+            <summary className="chip">FILE ▾</summary>
+            <div className="absolute right-0 z-30 mt-2 w-56 border-2 border-line bg-panel py-1 shadow-[4px_4px_0_0_var(--color-shadow)]">
+              <button type="button" onClick={download} className="block w-full px-3 py-2 text-left text-sm hover:bg-sky/60">
+                ⇩ Download {downloadName(title, language, code)}
+              </button>
+              <button type="button" onClick={toggleShare} className="block w-full px-3 py-2 text-left text-sm hover:bg-sky/60">
+                {share ? "✕ Stop sharing" : "🔗 Share a read-only link"}
+              </button>
+              <Link href="/ide" className="block px-3 py-2 text-sm hover:bg-sky/60">
+                ☰ My files
+              </Link>
+            </div>
+          </details>
           <ThemeToggle initial={theme} />
-        </span>
-      </div>
+        </div>
+      </header>
       {shareUrl && (
         <p className="flex flex-wrap items-center gap-2 border-2 border-line bg-sky px-3 py-2 text-sm">
           Anyone with this link can read and copy this file:
@@ -169,8 +193,8 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
         </p>
       )}
 
-      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,34rem)]">
-        <div className="flex min-h-[60dvh] flex-col gap-1 lg:min-h-0">
+      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(24rem,36rem)]">
+        <div className="flex min-h-[60dvh] flex-col gap-2 lg:min-h-0">
           <div className="min-h-0 flex-1">
             <Editor
               value={code}
@@ -183,28 +207,32 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
               onSelection={setSelection}
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-xs text-ink/75">Ctrl/⌘ + Enter runs · Tab indents · Esc, then Tab leaves the editor</p>
-            <button
-              type="button"
-              disabled={!selection.trim()}
-              onClick={() => askPxl({ mode: "selection", label: "What do these lines do?", selection: selection.slice(0, 30_000) })}
-              className="chip ml-auto"
-              title={selection.trim() ? "Ask PXL what the highlighted code does" : "Highlight some code first"}
-            >
-              💬 EXPLAIN SELECTION
-            </button>
+          <div className="flex min-h-9 flex-wrap items-center gap-2">
+            <p className="text-xs text-ink/70">
+              <kbd>Ctrl/⌘+Enter</kbd> run · <kbd>Tab</kbd> indent · <kbd>Esc</kbd> then <kbd>Tab</kbd> to leave
+            </p>
+            {/* Only when there's something to explain. */}
+            {selection.trim() && (
+              <button
+                type="button"
+                onClick={() => askPxl({ mode: "selection", label: "What do these lines do?", selection: selection.slice(0, 30_000) })}
+                className="chip ml-auto"
+              >
+                💬 EXPLAIN SELECTION
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 lg:min-h-0">
-          <div role="tablist" aria-label="Side panel" className="flex gap-2">
+        <div className="flex flex-col gap-4 lg:min-h-0">
+          <div role="tablist" aria-label="Side panel" className="flex border-b-2 border-line/30">
             {(
               [
-                ["run", "▶ RUN & TESTS"],
-                ["pxl", "💬 ASK PXL"],
+                ["run", "▶ Run", null],
+                ["tests", "✔ Tests", testsBadge],
+                ["pxl", "💬 Ask PXL", null],
               ] as const
-            ).map(([id, label]) => (
+            ).map(([id, label, badge]) => (
               <button
                 key={id}
                 type="button"
@@ -213,25 +241,36 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
                 aria-selected={pane === id}
                 aria-controls={`panel-${id}`}
                 onClick={() => setPane(id)}
-                className={`flex-1 border-2 border-line px-3 py-2 text-sm font-semibold ${pane === id ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
+                className={`-mb-0.5 flex flex-1 items-center justify-center gap-2 border-b-[3px] px-2 py-2.5 text-sm font-semibold whitespace-nowrap ${
+                  pane === id ? "border-acm text-title" : "border-transparent text-ink/70 hover:text-ink"
+                }`}
               >
                 {label}
+                {badge && (
+                  <span className={`px-1.5 text-xs ${badge.tone === "ok" ? "bg-phosphor text-ink" : badge.tone === "bad" ? "bg-signal text-white" : "bg-ink/10"}`}>
+                    {badge.text}
+                  </span>
+                )}
               </button>
             ))}
           </div>
-          <div id="panel-run" role="tabpanel" aria-labelledby="tab-run" hidden={pane !== "run"} className="space-y-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
+          <div id="panel-run" role="tabpanel" aria-labelledby="tab-run" hidden={pane !== "run"} className="space-y-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-2">
             <div>
-              <label htmlFor="ide-stdin" className="label block">
-                Input (for ▶ RUN)
+              <label htmlFor="ide-stdin" className="text-sm font-semibold">
+                Input
               </label>
-              <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={5} spellCheck={false} className="field mt-1 font-mono text-sm" />
+              <p className="text-xs text-ink/70">What your program reads when you press ▶ Run.</p>
+              <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={4} spellCheck={false} className="field mt-2 font-mono text-sm" />
             </div>
             <Output
-              result={result}
-              diagnostics={diagnostics}
+              result={result?.mode === "run" ? result : null}
+              diagnostics={result?.mode === "run" ? diagnostics : []}
               onPick={goTo}
-              onAsk={(d) => askPxl({ mode: "explain", label: `What does this mean? (line ${d.line}: ${d.message})`, diagnostic: { line: d.line, message: d.message } })}
+              onAsk={explain}
             />
+          </div>
+          <div id="panel-tests" role="tabpanel" aria-labelledby="tab-tests" hidden={pane !== "tests"} className="space-y-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-2">
+            {result?.mode === "tests" && <Output result={result} diagnostics={diagnostics} onPick={goTo} onAsk={explain} />}
             <Tests
               fileId={file.id}
               problemKey={file.problemKey}
@@ -267,18 +306,22 @@ function Output({
   onPick: (d: Diagnostic) => void;
   onAsk: (d: Diagnostic) => void;
 }) {
-  if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/70">&gt; output appears here</div>;
+  if (!result) return <p className="border-2 border-dashed border-line/30 px-4 py-6 text-center text-sm text-ink/70">Press ▶ Run and the output shows up here.</p>;
   const d = result.data;
-  if (!d.ok) return <p role="alert" className="border-[3px] border-line bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
+  if (!d.ok) return <p role="alert" className="border-2 border-line bg-signal px-4 py-3 text-sm text-white">{d.error}</p>;
   const first = d.runs[0];
   const v = VERDICT[first.verdict];
   return (
-    <div className="space-y-2" aria-live="polite">
+    <div className="space-y-4" aria-live="polite">
       {result.mode === "run" ? (
         <>
-          <p className="flex flex-wrap items-center gap-2">
-            <span className={`border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>
-            {first.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{first.ms} ms · exit {first.exitCode}</span>}
+          <p className="flex flex-wrap items-center gap-3">
+            <span className={`border-2 border-line px-2 py-0.5 text-sm font-semibold ${v.color}`}>{v.label}</span>
+            {first.verdict !== "compile-error" && (
+              <span className="text-sm text-ink/70">
+                {first.ms} ms · exit code {first.exitCode}
+              </span>
+            )}
           </p>
           <Problems list={diagnostics} onPick={onPick} onAsk={onAsk} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
@@ -287,8 +330,9 @@ function Output({
         </>
       ) : (
         <>
-          <p className="font-pixel text-[9px]">
-            {d.runs.filter((r) => r.verdict === "accepted").length}/{d.runs.length} TESTS PASSED
+          <p className={`border-2 border-line px-4 py-2 text-sm font-semibold ${d.runs.every((r) => r.verdict === "accepted") ? "bg-phosphor text-ink" : "bg-sky/60"}`}>
+            {d.runs.filter((r) => r.verdict === "accepted").length} of {d.runs.length} tests passed
+            {d.runs.every((r) => r.verdict === "accepted") ? " 🎉 now submit it on Codeforces!" : ""}
           </p>
           <Problems list={diagnostics} onPick={onPick} onAsk={onAsk} />
           {d.compile && <Pane title="Compiler" text={d.compile} />}
@@ -311,7 +355,7 @@ function ImportSamples({ problemKey, onImport }: { problemKey: string | null; on
     else setMessage("No sample tests found in that. Copy the whole problem page (Ctrl/⌘ + A first), then paste again.");
   };
   return (
-    <div className="space-y-2 border-[3px] border-line bg-sky/40 p-3 text-sm">
+    <div className="space-y-2 border-2 border-line bg-sky/40 p-3 text-sm">
       <ol className="list-decimal space-y-1 pl-5">
         <li>
           {problemKey ? (
@@ -349,16 +393,16 @@ function Problems({ list, onPick, onAsk }: { list: Diagnostic[]; onPick: (d: Dia
   const errors = list.filter((d) => d.severity === "error").length;
   return (
     <div>
-      <p className="label">
+      <p className="text-sm font-semibold">
         Problems: {errors} error{errors === 1 ? "" : "s"}, {list.length - errors} warning{list.length - errors === 1 ? "" : "s"}
       </p>
-      <ul className="mt-1 max-h-48 space-y-1 overflow-auto">
+      <ul className="mt-1.5 max-h-56 space-y-1.5 overflow-auto">
         {list.map((d, i) => (
           <li key={i} className="flex items-stretch gap-1">
             <button
               type="button"
               onClick={() => onPick(d)}
-              className={`min-w-0 flex-1 border-2 px-2 py-1 text-left font-mono text-xs hover:bg-surface ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
+              className={`min-w-0 flex-1 border-2 px-3 py-1.5 text-left font-mono text-sm hover:bg-surface ${d.severity === "error" ? "border-signal bg-signal/10" : "border-amber bg-amber/15"}`}
             >
               <span className="font-bold">
                 {d.severity === "error" ? "✖" : "⚠"} line {d.line}
@@ -379,8 +423,8 @@ function Problems({ list, onPick, onAsk }: { list: Diagnostic[]; onPick: (d: Dia
 function Pane({ title, text }: { title: string; text: string }) {
   return (
     <div>
-      <p className="label">{title}</p>
-      <pre className="mt-1 max-h-64 overflow-auto border-2 border-line bg-crt p-2 font-mono text-xs whitespace-pre-wrap text-phosphor">{text}</pre>
+      <p className="text-sm font-semibold">{title}</p>
+      <pre className="mt-1.5 max-h-72 overflow-auto border-2 border-line bg-crt p-3 font-mono text-sm leading-relaxed whitespace-pre-wrap text-phosphor">{text}</pre>
     </div>
   );
 }
@@ -403,17 +447,17 @@ function Tests({
   const update = (n: number, patch: Partial<Test>) => setTests(tests.map((t, i) => (i === n ? { ...t, ...patch } : t)));
   const [importing, setImporting] = useState(false);
   return (
-    <section aria-labelledby="ide-tests" className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 id="ide-tests" className="font-pixel text-[10px] text-title">
-          TESTS
+    <section aria-labelledby="ide-tests" className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="ide-tests" className="text-sm font-semibold">
+          Sample tests
         </h2>
         <span className="ml-auto flex flex-wrap gap-2">
           <button type="button" onClick={() => setImporting(!importing)} aria-expanded={importing} className="chip">
             ⇩ IMPORT {problemKey ? "FROM CODEFORCES" : "SAMPLES"}
           </button>
           <button type="button" disabled={tests.length >= LIMITS.tests} onClick={() => setTests([...tests, { input: "", expected: "" }])} className="chip">
-            + ADD TEST
+            + ADD
           </button>
         </span>
       </div>
@@ -427,46 +471,69 @@ function Tests({
           }}
         />
       )}
-      {tests.length === 0 && <p className="font-term text-lg text-ink/75">&gt; no tests yet. press ⇩ IMPORT to grab the problem&apos;s samples.</p>}
-      <ol className="space-y-3">
+      {tests.length === 0 && (
+        <p className="border-2 border-dashed border-line/30 px-4 py-6 text-center text-sm text-ink/70">No tests yet. Press ⇩ Import to grab the problem&apos;s samples.</p>
+      )}
+      <ol className="space-y-2">
         {tests.map((t, n) => {
           const r = results?.[n];
           const v = r ? VERDICT[r.verdict] : null;
+          const failing = Boolean(r && r.verdict !== "accepted");
+          const empty = !t.input.trim() && !t.expected.trim();
           return (
-            <li key={n} className="border-[3px] border-line bg-surface p-3">
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <span className="font-pixel text-[9px]">TEST {n + 1}</span>
-                {v && <span className={`border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>}
-                {r && r.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{r.ms} ms</span>}
-                {r && r.verdict !== "accepted" && r.verdict !== "compile-error" && (
-                  <button type="button" onClick={() => onAsk(n, t, r)} className="chip">
-                    💬 ASK PXL WHY
-                  </button>
-                )}
-                <button type="button" onClick={() => setTests(tests.filter((_, i) => i !== n))} className="chip chip-danger ml-auto">
-                  REMOVE
-                </button>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor={`t-in-${n}`} className="label block">
-                    Input
-                  </label>
-                  <textarea id={`t-in-${n}`} value={t.input} onChange={(e) => update(n, { input: e.target.value })} rows={4} spellCheck={false} className="field mt-1 font-mono text-xs" />
+            <li key={n}>
+              {/* Folded to one line; failing (and still empty) tests open so you can see why. */}
+              <details open={failing || empty} className="group border-2 border-line/40 bg-surface open:border-line">
+                <summary className="flex cursor-pointer list-none items-center gap-3 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
+                  <span aria-hidden className="text-xs text-ink/60 transition-transform group-open:rotate-90 motion-reduce:transition-none">
+                    ▶
+                  </span>
+                  <span className="text-sm font-semibold">Test {n + 1}</span>
+                  {v ? (
+                    <span className={`px-1.5 py-0.5 text-xs font-semibold ${v.color}`}>{v.label}</span>
+                  ) : (
+                    <span className="text-xs text-ink/60">not run yet</span>
+                  )}
+                  {r && r.verdict !== "compile-error" && <span className="text-xs text-ink/60">{r.ms} ms</span>}
+                  {!empty && <span className="ml-auto hidden max-w-[40%] truncate font-mono text-xs text-ink/60 sm:block">{t.input.split("\n")[0]}</span>}
+                </summary>
+                <div className="space-y-3 border-t-2 border-line/20 p-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor={`t-in-${n}`} className="text-xs font-semibold">
+                        Input
+                      </label>
+                      <textarea id={`t-in-${n}`} value={t.input} onChange={(e) => update(n, { input: e.target.value })} rows={4} spellCheck={false} className="field mt-1 font-mono text-sm" />
+                    </div>
+                    <div>
+                      <label htmlFor={`t-ex-${n}`} className="text-xs font-semibold">
+                        Expected output
+                      </label>
+                      <textarea id={`t-ex-${n}`} value={t.expected} onChange={(e) => update(n, { expected: e.target.value })} rows={4} spellCheck={false} className="field mt-1 font-mono text-sm" />
+                    </div>
+                  </div>
+                  {r && (
+                    <div>
+                      <p className="text-xs font-semibold">Your output</p>
+                      <pre
+                        className={`mt-1 max-h-32 min-h-10 overflow-auto border-2 p-2 font-mono text-sm whitespace-pre-wrap ${r.verdict === "accepted" ? "border-phosphor bg-phosphor/10" : "border-signal bg-signal/5"}`}
+                      >
+                        {r.stdout || r.stderr || "(nothing printed)"}
+                      </pre>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {failing && r && r.verdict !== "compile-error" && (
+                      <button type="button" onClick={() => onAsk(n, t, r)} className="chip">
+                        💬 ASK PXL WHY
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setTests(tests.filter((_, i) => i !== n))} className="chip chip-danger ml-auto">
+                      REMOVE TEST
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor={`t-ex-${n}`} className="label block">
-                    Expected output
-                  </label>
-                  <textarea id={`t-ex-${n}`} value={t.expected} onChange={(e) => update(n, { expected: e.target.value })} rows={4} spellCheck={false} className="field mt-1 font-mono text-xs" />
-                </div>
-                <div className="sm:col-span-2">
-                  <p className="label">Your output</p>
-                  <pre className={`mt-1 max-h-[6.5rem] min-h-12 overflow-auto border-2 p-2 font-mono text-xs whitespace-pre-wrap ${r?.verdict === "accepted" ? "border-phosphor bg-phosphor/10" : r ? "border-signal bg-signal/5" : "border-ink/20 bg-panel"}`}>
-                    {r ? r.stdout || r.stderr || "(nothing printed)" : "—"}
-                  </pre>
-                </div>
-              </div>
+              </details>
             </li>
           );
         })}

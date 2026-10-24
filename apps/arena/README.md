@@ -158,7 +158,7 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
   semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
 - **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light
   window frames.
-- **The PXL IDE is full screen:** a file takes the whole window (its own bar has the way back, run, tests and colors); the editor fills the height with input, output and tests beside it. Empty pages show PXL with the next step.
+- **The PXL IDE is full screen:** a file takes the whole window. Its bar groups the file (name, language, saved) and the actions (▶ RUN, ✔ TESTS, the problem link, a FILE menu with download / share / my files, colors). The editor fills the height; beside it three tabs: **Run** (input and output), **Tests** (one line per test; failing ones open to show input, expected and your output) and **Ask PXL**. Empty pages show PXL with the next step.
 
 ## Privacy rules (do not break these)
 
