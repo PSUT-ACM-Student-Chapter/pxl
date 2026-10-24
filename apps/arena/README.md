@@ -26,7 +26,7 @@ own README (linked in the [repo map](#repo-map)).
 | Page | What it does |
 | --- | --- |
 | `/` | Members: **Today** (Daily Gud, your gitgud, this week and level, duels, next round, streak). Everyone: the live feed of solves and badge unlocks |
-| `/leaderboard` | Four scoreboards: **GIT GUD points** (this week, this month or all time), **Codeforces rating** (with each member's gain this season), **streaks** and **duels**, filterable by **batch**, then everyone not on the board yet. (Discord's `/board` still offers the older boards, below pace and ZZZ included.) |
+| `/leaderboard` | Four scoreboards: **GIT GUD points** (this week, this month or all time), **Codeforces rating** (with each member's gain this season), **streaks** and **duels**, filterable by **batch**, then everyone not on the board yet. |
 | `/u/<handle>` | Profile: stats, heatmap, rating graph, difficulty chart, top tags, badges, recent solves, duel record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
@@ -437,7 +437,7 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   failing never breaks the Arena.
 - **Slash commands** (code: `src/lib/discord-bot.ts` and, for the interactive ones, `src/lib/discord-play.ts`; endpoint
   `src/app/api/discord/interactions/route.ts`): `/gitgud` (roll / ✔ solved / reroll / abandon buttons), `/gimme` (make it my quest / another), `/duel`
-  (accept / decline / cancel, pings the opponent), `/graph` (rating history, solved by difficulty, top topics or solves per week, drawn as a PNG by `/api/graph/<chart>?handle=`), `/rank`, `/board`, `/daily`, `/profile`, `/contests`, `/wrapup`, `/link`, `/pings`. Replies about yourself
+  (accept / decline / cancel, pings the opponent), `/graph` (rating history, solved by difficulty, top topics or solves per week, drawn as a PNG by `/api/graph/<chart>?handle=`), `/board` (the website's four scoreboards: GIT GUD points with a `period`, Codeforces rating with season gain, streaks, duels; older board names still work), `/rank`, `/daily`, `/profile`, `/contests`, `/wrapup`, `/store`, `/ide` (a button to open a problem in PXL IDE), `/help` (a button to the Help page), `/link`, `/pings`. The pinned guide groups them like the site's menus (play, compete, ranks, code). Replies about yourself
   are private except gitguds and duels, which are public (only their owner can press their buttons); buttons check who presses them. Replies are sent directly when ready within ~2 s; slower ones (e.g. Codeforces lag) say "thinking…" and are edited in. They use the same functions as the website, so a gitgud or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
   Endpoint URL*); unsigned or forged requests are refused. Commands that read data answer "thinking…" first and edit in the reply. After changing
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.

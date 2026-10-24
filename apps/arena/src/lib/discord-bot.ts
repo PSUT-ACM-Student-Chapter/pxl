@@ -1,9 +1,9 @@
 import "server-only";
 import { and, asc, eq, gte, inArray } from "drizzle-orm";
 import { db, minidivs, users } from "@/db";
-import { SCOREBOARDS } from "@/components/sections";
 import { atcoderUpcoming } from "./atcoder";
-import { board, type BoardId, profile } from "./boards";
+import { board, type BoardId, profile, seasonGains } from "./boards";
+import { problemFromLink } from "./ide";
 import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE } from "./discord";
@@ -45,6 +45,19 @@ const INTEGER = 4;
 const BOOLEAN = 5;
 const USER = 6;
 const ratingOption = (name: string, description: string, required = false) => ({ type: INTEGER, name, description, required, min_value: 800, max_value: 3500 });
+/** The four scoreboards (same as the website) and the GIT GUD points periods. */
+const BOARD_CHOICES = [
+  { id: "gp", name: "GIT GUD points", icon: "★", unit: "GP", hint: "Points from gitguds: harder, faster, no rerolls and combos pay more." },
+  { id: "rating", name: "Codeforces rating", icon: "▲", unit: "", hint: "Codeforces rating, with this season's gain." },
+  { id: "streak", name: "Streaks", icon: "▶", unit: "days", hint: "Days in a row with at least one new solve." },
+  { id: "duel", name: "Duels", icon: "⚔", unit: "", hint: "Duel rating from 1v1 races (everyone starts at 1200)." },
+] as const;
+const PERIOD_CHOICES = [
+  { id: "week", name: "This week", board: "gg-week" },
+  { id: "month", name: "This month", board: "gg-month" },
+  { id: "all", name: "All time", board: "gg-all" },
+] as const;
+
 const topicOption = { type: STRING, name: "topic", description: "A topic (optional)", required: false, choices: GIMME_TOPICS.map((t) => ({ name: t, value: t })) };
 
 export const COMMANDS = [
@@ -52,7 +65,10 @@ export const COMMANDS = [
   {
     name: "board",
     description: "The top 10 of a scoreboard",
-    options: [{ type: STRING, name: "name", description: "Which scoreboard", required: true, choices: SCOREBOARDS.map((b) => ({ name: b.label.toLowerCase(), value: b.id })) }],
+    options: [
+      { type: STRING, name: "name", description: "Which scoreboard", required: true, choices: BOARD_CHOICES.map((b) => ({ name: b.name, value: b.id })) },
+      { type: STRING, name: "period", description: "GIT GUD points: this week (default), this month or all time", required: false, choices: PERIOD_CHOICES.map((p) => ({ name: p.name, value: p.id })) },
+    ],
   },
   { name: "daily", description: "Today's Daily Gud problems and their first bloods" },
   {
@@ -87,6 +103,8 @@ export const COMMANDS = [
     ],
   },
   { name: "store", description: "Your GIT GUD point wallet and the store's cosmetics and perks" },
+  { name: "ide", description: "Open a Codeforces problem in PXL IDE (with its sample tests if anyone imported them)", options: [{ type: STRING, name: "problem", description: "A problem link or code, e.g. 1754A", required: true }] },
+  { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
 ];
@@ -154,15 +172,34 @@ const num = (i: Interaction, name: string) => {
 };
 
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "store"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "store", "ide", "help"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
-const UNITS: Record<string, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "", duel: "", rating: "", zzz: "days", pace: "this week" };
+// /board shows the same four scoreboards as the website's HIGH SCORES page.
 
-/** Commands that answer instantly (no database): /link and /pings. */
+/** Commands that answer instantly (no database): /link, /pings, /ide and /help. */
 export async function quickReply(i: Interaction): Promise<Reply | null> {
   const name = i.data?.name ?? i.data?.custom_id;
   const user = i.member?.user ?? i.user;
   if (!user) return null;
+
+  if (name === "ide") {
+    const key = problemFromLink(opt(i, "problem") ?? "");
+    if (!key)
+      return { flags: EPHEMERAL, content: "That isn't a Codeforces problem. Paste a link like codeforces.com/problemset/problem/1754/A, or a code like **1754A**." };
+    return {
+      flags: EPHEMERAL,
+      content: `⌨ **${key.replace("-", "")}** in PXL IDE: write it, run the samples, then submit on Codeforces.`,
+      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open in PXL IDE", url: `${SITE}/ide/open?problem=${key}`, emoji: { name: "⌨️" } }] }],
+    };
+  }
+
+  if (name === "help") {
+    return {
+      flags: EPHEMERAL,
+      content: "Got an idea for the Arena or found a bug? Tell the committee on the Help page. You'll see when they pick it up or reply.",
+      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open Help", url: `${SITE}/help`, emoji: { name: "🆘" } }] }],
+    };
+  }
 
   if (name === "link") {
     const token = linkToken(user.id, user.global_name || user.username);
@@ -263,13 +300,18 @@ export async function slowReply(i: Interaction): Promise<Reply> {
     const p = await profile(handle);
     if (!p) return { content: `No Arena member with the handle **${md(handle)}**.` };
     const m = p.member;
-    const monthBoard = await board("gg-month");
+    const [monthBoard, gains] = await Promise.all([board("gg-month"), seasonGains()]);
     const monthRank = monthBoard.findIndex((r) => r.id === m.id) + 1 || null;
+    const gain = gains.get(m.id);
     const fields = [
-      { name: "Weekly GG", value: p.weekRank ? `#${p.weekRank} · ${p.gp.week} GP` : `${p.gp.week} GP`, inline: true },
-      { name: "Monthly GG", value: monthRank ? `#${monthRank} · ${p.gp.month} GP` : `${p.gp.month} GP`, inline: true },
+      { name: "GP this week", value: p.weekRank ? `#${p.weekRank} · ${p.gp.week} GP` : `${p.gp.week} GP`, inline: true },
+      { name: "GP this month", value: monthRank ? `#${monthRank} · ${p.gp.month} GP` : `${p.gp.month} GP`, inline: true },
       { name: "Streak", value: `${p.streak} day${p.streak === 1 ? "" : "s"} (best ${p.bestStreak})`, inline: true },
-      { name: "Rating", value: m.cfRating != null ? `${m.cfRating} (max ${m.cfMaxRating ?? m.cfRating}) · ${m.cfRank ?? ""}` : "unrated", inline: true },
+      {
+        name: "Rating",
+        value: m.cfRating != null ? `${m.cfRating} (max ${m.cfMaxRating ?? m.cfRating}) · ${m.cfRank ?? ""}${gain ? ` · ${gain > 0 ? "+" : ""}${gain} this season` : ""}` : "unrated",
+        inline: true,
+      },
       { name: "Solved", value: String(p.totalSolved), inline: true },
       { name: "Duels", value: `${m.duelRating} · ${m.duelWins}W ${m.duelLosses}L ${m.duelDraws}D`, inline: true },
     ];
@@ -288,19 +330,27 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   }
 
   if (name === "board") {
-    const id = opt(i, "name") as BoardId;
-    const meta = SCOREBOARDS.find((b) => b.id === id);
+    // Older registrations sent board ids like gg-month; map them to the four boards.
+    const raw = opt(i, "name") ?? "gp";
+    const old: Record<string, [string, string]> = { "gg-week": ["gp", "week"], "gg-month": ["gp", "month"], "gg-all": ["gp", "all"], improved: ["rating", "week"], pace: ["gp", "week"], zzz: ["gp", "week"] };
+    const [view, oldPeriod] = old[raw] ?? [raw, undefined];
+    const meta = BOARD_CHOICES.find((b) => b.id === view);
     if (!meta) return { content: "Unknown scoreboard." };
-    const rows = (await board(id)).slice(0, 10);
-    const unit = UNITS[id] ?? "";
-    const value = (v: number) => `${id === "improved" && v > 0 ? "+" : ""}${v}${unit ? ` ${unit}` : ""}`;
+    const period = PERIOD_CHOICES.find((p) => p.id === (opt(i, "period") ?? oldPeriod)) ?? PERIOD_CHOICES[0];
+    const id: BoardId = view === "gp" ? period.board : (view as BoardId);
+    const [rows, gains] = await Promise.all([board(id).then((r) => r.slice(0, 10)), view === "rating" ? seasonGains() : null]);
+    const value = (r: { id: string; value: number }) => {
+      const g = gains?.get(r.id);
+      const unit = meta.unit === "days" && r.value === 1 ? "day" : meta.unit;
+      return `${r.value}${unit ? ` ${unit}` : ""}${g ? ` (${g > 0 ? "+" : ""}${g} this season)` : ""}`;
+    };
     return {
       embeds: [
         {
-          title: `${meta.icon} ${meta.label}`,
-          url: `${SITE}/leaderboard?board=${id}`,
+          title: `${meta.icon} ${meta.name.toUpperCase()}${view === "gp" ? ` · ${period.name.toUpperCase()}` : ""}`,
+          url: `${SITE}/leaderboard?view=${view}${view === "gp" ? `&period=${period.id}` : ""}`,
           color: COLOR.amber,
-          description: rows.length ? rows.map((r, n) => `\`${String(n + 1).padStart(2)}\` **${md(r.handle)}** · ${value(r.value)}`).join("\n") : "Nobody here yet. Be the first!",
+          description: rows.length ? rows.map((r, n) => `\`${String(n + 1).padStart(2)}\` **${md(r.handle)}** · ${value(r)}`).join("\n") : "Nobody here yet. Be the first!",
           footer: { text: meta.hint },
         },
       ],
@@ -374,30 +424,35 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. Your **/gimme** picks, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
+Type these in <#${arena}>. They follow the website's menus: **play**, **compete**, **ranks** and **code**. Your **/gimme** picks, **/store**, **/ide**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
-**\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every morning, the weekly winners and Arena announcements.
+**\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every midnight, the weekly winners and Arena announcements.
 
-## 🧠 Practice
-**\`/gitgud\`** \`rating\` \`topic\` Your gitgud: a problem to solve for GP. Roll one, then **✔ I solved it** to cash in GP, **🔁 Reroll** or **✖ Abandon**.
+## ▶ Play
+**\`/gitgud\`** \`rating\` \`topic\` Your gitgud: a problem to solve for GP. Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
 **\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
+**\`/duel\`** \`@opponent\` \`rating\` \`minutes\` A 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.
 
-## ⚔️ Compete
-**\`/duel\`** \`@opponent\` \`rating\` \`minutes\` Challenge someone to a 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.
-**\`/rank\`** \`@member\` Weekly and monthly rank, GP, streak, rating and duel record.
-**\`/board\`** \`name\` The top 10 of any scoreboard: GIT GUD points, rating, duels, streaks, most improved…
-**\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
-
-## 🛒 Rewards
-**\`/store\`** Your GIT GUD point wallet, and the store's frames, avatar skins, name glows, titles and perks. Spending never lowers your scoreboard points.
-
-## 📅 Around the club
+## 🏁 Compete
 **\`/contests\`** Upcoming Codeforces rounds, AtCoder contests and Mini Divs, in your own time zone.
 **\`/wrapup\`** Last week's story: top gitgudders, most solves, hardest solve.`,
-    `## 📡 What PXL posts by itself
+    `## 🏆 Ranks
+**\`/board\`** \`name\` \`period\` The top 10 of a scoreboard: **GIT GUD points** (this week, this month or all time), **Codeforces rating** (with this season's gain), **streaks** or **duels**.
+**\`/rank\`** \`@member\` Where you (or someone) stand: GP this week and month, streak, rating, duels.
+**\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
+**\`/graph\`** \`chart\` Rating, difficulty, topics or activity, as a picture.
+
+## ⌨ Code
+**\`/ide\`** \`problem\` Open a Codeforces problem in PXL IDE (paste its link or a code like 1754A), with its sample tests if anyone imported them.
+
+## 🛒 You
+**\`/store\`** Your GP wallet and the store's frames, avatar skins, name glows, titles and perks. Spending never lowers your scoreboard points.
+**\`/help\`** Suggest an add-on or report a bug to the committee.
+
+## 📡 What PXL posts by itself
 In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. Talk about any of them in the post's thread.
 
 -# Everything here is also on the website: ${SITE} · Your progress is the same in both places.`,
