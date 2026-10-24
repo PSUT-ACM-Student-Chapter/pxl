@@ -21,7 +21,7 @@ export default function PrivacyPage() {
 
         <h2 className="label">Students</h2>
         <ul className="list-disc space-y-1 pl-5">
-          <li>We store your ratings, the difficulty you chose, your optional comments, and the <em>day</em> you submitted.</li>
+          <li>We store your ratings, the difficulty you chose, your two written comments, and the <em>day</em> you submitted.</li>
           <li>
             We do <strong>not</strong> store your name, email, student ID, IP address, device details, or the time of day.
           </li>

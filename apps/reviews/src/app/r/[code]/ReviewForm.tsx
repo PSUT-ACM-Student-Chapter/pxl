@@ -6,7 +6,7 @@ import { submitReview } from "@/app/actions";
 import { AlreadyReviewedMessage } from "@/components/AlreadyReviewed";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
-import { CRITERIA, DIFFICULTY } from "@/lib/criteria";
+import { COMMENT_MAX, COMMENT_MIN, COMMENTS, CRITERIA, commentIssue, DIFFICULTY } from "@/lib/criteria";
 import { useKeptForm } from "@/lib/use-kept-form";
 
 const LABELS = ["", "bad", "meh", "ok", "good", "great"];
@@ -20,10 +20,12 @@ function Question({
   name,
   missing,
   children,
+  prompt = "↑ PICK ONE",
 }: {
   name: string;
   missing: boolean;
   children: React.ReactNode;
+  prompt?: string;
 }) {
   return (
     <fieldset
@@ -32,7 +34,11 @@ function Question({
       className={`space-y-2 ${missing ? "bg-signal/5 outline-3 outline-offset-4 outline-signal outline-solid" : ""}`}
     >
       {children}
-      {missing && <p className="font-pixel text-[9px] text-signal">↑ PICK ONE</p>}
+      {missing && (
+        <p id={`${name}-missing`} className="font-pixel text-[9px] text-signal">
+          {prompt}
+        </p>
+      )}
     </fieldset>
   );
 }
@@ -65,7 +71,10 @@ export function ReviewForm({ code }: { code: string }) {
 
   function checkBeforeSubmit(e: React.FormEvent<HTMLFormElement>) {
     const data = new FormData(e.currentTarget);
-    const gaps = REQUIRED.filter((name) => !data.get(name));
+    const gaps = [
+      ...REQUIRED.filter((name) => !data.get(name)),
+      ...COMMENTS.filter((c) => commentIssue(String(data.get(c.key) ?? ""))).map((c) => c.key),
+    ];
     setMissing(gaps);
     if (gaps.length) {
       e.preventDefault();
@@ -85,8 +94,11 @@ export function ReviewForm({ code }: { code: string }) {
     <form
       onSubmit={checkBeforeSubmit}
       onChange={(e) => {
-        const name = (e.target as EventTarget & { name?: string }).name ?? "";
-        if (missing.includes(name)) setMissing(missing.filter((m) => m !== name));
+        const target = e.target as EventTarget & { name?: string; value?: string };
+        const name = target.name ?? "";
+        // A written answer clears its warning once it's long enough; a rating as soon as it's picked.
+        const isComment = COMMENTS.some((c) => c.key === name);
+        if (missing.includes(name) && (!isComment || !commentIssue(target.value))) setMissing(missing.filter((m) => m !== name));
       }}
       noValidate
       className="space-y-6"
@@ -114,14 +126,27 @@ export function ReviewForm({ code }: { code: string }) {
       </Window>
 
       <Window title="NOTES.TXT" bodyClassName="paper-lines space-y-4 p-5">
-        <div className="space-y-2">
-          <label htmlFor="liked" className="label block">What went well? (optional)</label>
-          <textarea id="liked" name="liked" rows={3} maxLength={1000} className="field" />
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="improve" className="label block">What could be better? (optional)</label>
-          <textarea id="improve" name="improve" rows={3} maxLength={1000} className="field" />
-        </div>
+        {COMMENTS.map((c) => (
+          <Question key={c.key} name={c.key} missing={missing.includes(c.key)} prompt={`↑ WRITE AT LEAST ${COMMENT_MIN} CHARACTERS`}>
+            <label htmlFor={c.key} className="label block">
+              {c.label} <span className="text-signal">(required)</span>
+            </label>
+            <p id={`${c.key}-hint`} className="text-sm text-ink/70">
+              {c.hint}
+            </p>
+            <textarea
+              id={c.key}
+              name={c.key}
+              rows={3}
+              required
+              minLength={COMMENT_MIN}
+              maxLength={COMMENT_MAX}
+              aria-invalid={missing.includes(c.key)}
+              aria-describedby={`${c.key}-hint${missing.includes(c.key) ? ` ${c.key}-missing` : ""}`}
+              className="field"
+            />
+          </Question>
+        ))}
         <p className="font-term text-lg text-ink/70">
           Tip: don&apos;t write your name or anything that identifies you — comments are shared with the trainer.
         </p>
@@ -129,7 +154,7 @@ export function ReviewForm({ code }: { code: string }) {
 
       {missing.length > 0 && (
         <p role="alert" className="crt px-4 py-3 text-xl !text-amber">
-          ! {missing.length} question{missing.length > 1 ? "s" : ""} still need an answer (marked in red above).
+          ! {missing.length} answer{missing.length > 1 ? "s" : ""} still missing (marked in red above). Every rating and both written answers are needed.
         </p>
       )}
 

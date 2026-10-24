@@ -14,6 +14,23 @@ export const DIFFICULTY = [
   { key: "too_hard", label: "Too hard" },
 ] as const;
 
+// The two written answers every review must include (so the trainer always
+// gets something to act on). A short sentence at least: "ok" doesn't count.
+export const COMMENTS = [
+  { key: "liked", label: "What was nice?", hint: "Something the trainer should keep doing." },
+  { key: "improve", label: "What could be better?", hint: "One thing that would make the next lecture better." },
+] as const;
+export const COMMENT_MIN = 10;
+export const COMMENT_MAX = 1000;
+
+/** Why a written answer can't be sent yet, or null if it's fine. */
+export function commentIssue(text: string | null | undefined): "empty" | "short" | null {
+  const t = (text ?? "").trim();
+  if (!t) return "empty";
+  if (t.length < COMMENT_MIN) return "short";
+  return null;
+}
+
 export const LEVELS = ["level_0", "level_1", "level_2"] as const;
 export type Level = (typeof LEVELS)[number];
 

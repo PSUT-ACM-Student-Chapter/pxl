@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
 import { getOrCreateAnonId, hasReviewed, submissionKey } from "@/lib/anon";
-import { acceptingReviews } from "@/lib/criteria";
+import { acceptingReviews, COMMENT_MAX, COMMENT_MIN } from "@/lib/criteria";
 import { grantPass, hasPass, lectureForLiveCode, normalizeCode } from "@/lib/live-code";
 import { isOffensive } from "@/lib/moderation";
 import { hit, isLimited } from "@/lib/rate-limit";
@@ -24,11 +24,12 @@ export async function joinLecture(_prev: JoinState, formData: FormData): Promise
 }
 
 const rating = z.coerce.number().int().min(1).max(5);
-const text = z
+// Both written answers are required (a short sentence at least).
+const comment = z
   .string()
   .trim()
-  .max(1000)
-  .transform((s) => (s.length ? s : null));
+  .min(COMMENT_MIN)
+  .max(COMMENT_MAX);
 
 // Keep in sync with CRITERIA in lib/criteria.ts.
 const ReviewInput = z.object({
@@ -38,8 +39,8 @@ const ReviewInput = z.object({
   interactivity: rating,
   overall: rating,
   difficulty: z.enum(["too_easy", "just_right", "too_hard"]),
-  liked: text,
-  improve: text,
+  liked: comment,
+  improve: comment,
 });
 
 export type ReviewState = { error?: string; duplicate?: boolean; needsCode?: boolean };
@@ -48,7 +49,12 @@ const DUPLICATE: ReviewState = { duplicate: true };
 
 export async function submitReview(_prev: ReviewState, formData: FormData): Promise<ReviewState> {
   const parsed = ReviewInput.safeParse(Object.fromEntries(formData));
-  if (!parsed.success) return { error: "Please rate every category before submitting." };
+  if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path[0];
+    if (field === "liked" || field === "improve")
+      return { error: `Write what was nice and what could be better (at least ${COMMENT_MIN} characters each) before submitting.` };
+    return { error: "Please rate every category before submitting." };
+  }
   const input = parsed.data;
 
   const [lecture] = await db.select().from(lectures).where(eq(lectures.code, input.code.toUpperCase()));
