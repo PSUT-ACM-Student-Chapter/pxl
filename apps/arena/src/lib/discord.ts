@@ -486,7 +486,7 @@ async function resultEvents() {
         embeds: [
           {
             title: weekly ? "🏆 This week's top gitgudders" : "👑 This month's top gitgudders",
-            url: weekly ? `${SITE}/wrapup` : `${SITE}/leaderboard?board=gg-month`,
+            url: weekly ? `${SITE}/wrapup` : `${SITE}/leaderboard?view=gp&period=month`,
             color: COLOR.phosphor,
             description: top.map((r, i) => `${medals[i] ?? `${i + 1}.`} **${md(r.handle ?? "?")}** · ${r.points} GP`).join("\n"),
             footer: { text: weekly ? "Read the full weekly wrap-up on the Arena." : "A new month of GIT GUD starts now." },
