@@ -26,7 +26,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
         </div>
       </div>
 
-      <Window title="NEW_FILE.EXE">
+      <Window title="NEW_FILE.EXE" tour="ide-new">
         <form action={newFile} className="flex flex-wrap items-end gap-3">
           <div className="min-w-0 flex-1">
             <label htmlFor="nf-title" className="label block">
@@ -77,7 +77,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
         </p>
       </Window>
 
-      <Window title={`MY_FILES (${files.length})`}>
+      <Window title={`MY_FILES (${files.length})`} tour="ide-files">
         {files.length === 0 ? (
           <Empty action={{ href: "/gitgud", label: "PICK A PROBLEM ▶" }}>no files yet. name one above, paste a Codeforces link, or open a problem from GIT GUD.</Empty>
         ) : (

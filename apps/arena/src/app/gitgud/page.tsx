@@ -56,8 +56,14 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
       <WithSideMenu
         menu={
           <>
-            <SideMenu label="Git gud sections" groups={MENU} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges} />
-            {me.cfHandle && <PlayerStatus combo={me.questCombo} week={gp} />}
+            <div data-tour="gg-menu">
+              <SideMenu label="Git gud sections" groups={MENU} current={tab} href={(id) => `/gitgud?tab=${id}`} badges={badges} />
+            </div>
+            {me.cfHandle && (
+              <div data-tour="gg-stats">
+                <PlayerStatus combo={me.questCombo} week={gp} />
+              </div>
+            )}
           </>
         }
       >
@@ -158,7 +164,7 @@ async function QuestTab({
           {wake.problem && <QuestThis problemKey={wake.problem.key} compact />}
         </div>
       )}
-      <Window title="GIT_GUD.EXE">
+      <Window title="GIT_GUD.EXE" tour="gg-roll">
         <GitGud
           quest={
             active && {
@@ -177,7 +183,7 @@ async function QuestTab({
           serverNow={now}
         />
       </Window>
-      <Window title="GITGUD_LOG.TXT">
+      <Window title="GITGUD_LOG.TXT" tour="gg-log">
         {recent.length === 0 ? (
           <Empty>no finished gitguds yet. roll one above and solve it on Codeforces.</Empty>
         ) : (

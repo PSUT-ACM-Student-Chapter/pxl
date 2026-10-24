@@ -7,5 +7,9 @@ export const metadata: Metadata = { title: "LIVE · PXL Arena" };
 export default async function LivePage() {
   await liveTick().catch(() => {});
   const view = await liveView();
-  return <LiveTerminal initial={view} />;
+  return (
+    <div data-tour="live">
+      <LiveTerminal initial={view} />
+    </div>
+  );
 }

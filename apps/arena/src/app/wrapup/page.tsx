@@ -58,7 +58,7 @@ export default async function WrapupPage({ searchParams }: PageProps<"/wrapup">)
         </div>
       </div>
 
-      <Window title={`WRAP_UPS.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4">
+      <Window title={`WRAP_UPS.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4" tour="wrapup">
         <MonthNav month={shown} first={firstMonth} last={lastMonth} path="/wrapup" />
         {weeks.length === 0 ? (
           <p className="font-term text-xl text-ink/70">&gt; no weeks started in this month yet.</p>

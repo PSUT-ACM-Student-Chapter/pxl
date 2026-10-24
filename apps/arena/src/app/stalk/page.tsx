@@ -82,7 +82,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
         </div>
       </div>
 
-      <Window title="STALK.EXE">
+      <Window title="STALK.EXE" tour="stalk">
         <form method="get" action="/stalk" className="flex flex-wrap items-end gap-3">
           <div>
             <label className="label block" htmlFor="handle">Handle</label>

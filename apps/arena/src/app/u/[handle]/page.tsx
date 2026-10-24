@@ -103,7 +103,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
   return (
     <div className="space-y-6">
       {/* Player card: rank-colored band, avatar with cosmetics, level and rank progress, the duel button. */}
-      <section className="window overflow-hidden">
+      <section className="window overflow-hidden" data-tour="profile-card">
         <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
         <div className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
           <div className="relative justify-self-center">
@@ -193,7 +193,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
       <ProfileRefresher handle={member.cfHandle!} stale={!member.cfSyncedAt || isStale(member.cfSyncedAt)} />
 
-      <Window title="ACTIVITY.MAP">
+      <Window title="ACTIVITY.MAP" tour="profile-activity">
         <Heatmap perDay={p.perDay} />
       </Window>
 
@@ -228,7 +228,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         </Window>
       </div>
 
-      <Window title={`BADGE_CABINET · ${earned} EARNED`}>
+      <Window title={`BADGE_CABINET · ${earned} EARNED`} tour="profile-badges">
         <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />
       </Window>
 

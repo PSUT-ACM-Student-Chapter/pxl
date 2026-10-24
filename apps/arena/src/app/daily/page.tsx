@@ -35,11 +35,11 @@ export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
     <div className="space-y-6">
       <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">DAILY GUD</h1>
 
-      <Window title={`TODAY · DAILY_GUD #${now.number}`}>
+      <Window title={`TODAY · DAILY_GUD #${now.number}`} tour="daily-today">
         <DailyGud view={now} signedIn={Boolean(user?.cfHandle)} serverNow={now.serverNow} />
       </Window>
 
-      <Window title={`DAILY_GUD.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4">
+      <Window title={`DAILY_GUD.CAL · ${monthLabel(shown)}`} bodyClassName="space-y-4 p-3 sm:p-4" tour="daily-cal">
         <MonthNav month={shown} first={firstMonth} last={thisMonth} path="/daily" />
         <DailyCalendar month={shown} rounds={rounds} today={today} />
         <p className="font-term text-lg text-ink/75">&gt; each day shows who took FIRST BLOOD on the 800 · 1200 · 1600 · 2000 problems. open a day for the full results.</p>

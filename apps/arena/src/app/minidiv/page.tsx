@@ -28,7 +28,7 @@ export default async function MinidivPage() {
       </div>
 
       <div className="space-y-6">
-        <Window title="HOST.EXE">
+        <Window title="HOST.EXE" tour="div-host">
           {me.cfHandle ? (
             <>
               <CreateForm counts={COUNTS} durations={DURATIONS} />
@@ -45,7 +45,7 @@ export default async function MinidivPage() {
           )}
         </Window>
 
-        <Window title="ROUNDS.LOG">
+        <Window title="ROUNDS.LOG" tour="div-rounds">
           {rows.length === 0 ? (
             <Empty mood="happy">no Mini Divs yet. host the first one with the form here!</Empty>
           ) : (

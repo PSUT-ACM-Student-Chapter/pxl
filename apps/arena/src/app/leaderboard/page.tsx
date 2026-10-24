@@ -125,7 +125,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </p>
       )}
 
-      <nav aria-label="Scoreboards" className="-mx-4 overflow-x-auto px-4 pb-1">
+      <nav aria-label="Scoreboards" className="-mx-4 overflow-x-auto px-4 pb-1" data-tour="lb-tabs">
         <ul className="flex min-w-max gap-2 md:min-w-0 md:flex-wrap">
           {(Object.keys(VIEWS) as View[]).map((v) => (
             <li key={v}>
@@ -142,7 +142,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </ul>
       </nav>
 
-      <section className="window" aria-labelledby="board-title">
+      <section className="window" aria-labelledby="board-title" data-tour="lb-board">
         <header className="window-bar flex-wrap">
           <h2 id="board-title">
             {meta.label}
@@ -183,7 +183,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </div>
 
         {/* Your standing, pinned to the bottom while you scroll the board. */}
-        <div className="sticky bottom-14 border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
+        <div data-tour="lb-you" className="sticky bottom-14 border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
           {!user ? (
             <>
               <Link href="/login" className="chip chip-dark align-middle">
@@ -224,7 +224,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       </section>
 
       {notYet.length > 0 && (
-        <section aria-labelledby="not-yet" className="window">
+        <section aria-labelledby="not-yet" className="window" data-tour="lb-notyet">
           <header className="window-bar">
             <h2 id="not-yet">NOT ON THIS BOARD YET · {notYet.length}</h2>
           </header>

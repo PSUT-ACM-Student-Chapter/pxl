@@ -98,7 +98,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
       )}
 
       <div className="grid gap-6 md:grid-cols-2">
-        <Window title="NEW_CHALLENGE.EXE">
+        <Window title="NEW_CHALLENGE.EXE" tour="duel-new">
           <ChallengeForm
             members={members.filter((m) => m.handle).map((m) => ({ handle: m.handle!, name: m.name }))}
             defaultOpponent={typeof vs === "string" ? vs : undefined}
@@ -136,7 +136,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
             </Window>
           )}
 
-          <Window title="MY_DUELS.LOG">
+          <Window title="MY_DUELS.LOG" tour="duel-mine">
             {history.length === 0 ? (
               <Empty action={{ href: "/leaderboard?view=rating", label: "FIND SOMEONE AT YOUR RATING ▶" }}>no duels yet. challenge someone near your rating!</Empty>
             ) : (

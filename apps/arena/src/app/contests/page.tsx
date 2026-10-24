@@ -53,7 +53,7 @@ export default async function ContestsPage() {
         </div>
       </div>
 
-      <Window title="REMINDERS.CFG">
+      <Window title="REMINDERS.CFG" tour="contests-cal">
         <p className="mb-3">
           Subscribe once and your phone&apos;s calendar reminds you <strong>1 hour</strong> and <strong>10 minutes</strong> before
           every <strong>Codeforces</strong> round, <strong>AtCoder</strong> contest and PSUT Mini Div. New contests appear
@@ -71,7 +71,7 @@ export default async function ContestsPage() {
         </p>
       </Window>
 
-      <Window title="CODEFORCES.ROUNDS">
+      <Window title="CODEFORCES.ROUNDS" tour="contests-cf">
         {rounds.length === 0 ? (
           <p className="font-term text-xl text-ink/70">&gt; no rounds announced for the next two weeks.</p>
         ) : (

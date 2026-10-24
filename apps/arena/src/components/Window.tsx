@@ -3,14 +3,17 @@ export function Window({
   children,
   className = "",
   bodyClassName = "p-5 sm:p-6",
+  tour,
 }: {
   title: string;
   children: React.ReactNode;
   className?: string;
   bodyClassName?: string;
+  /** Marks the window for PXL's tour (data-tour). */
+  tour?: string;
 }) {
   return (
-    <section className={`window ${className}`}>
+    <section className={`window ${className}`} data-tour={tour}>
       <header className="window-bar">
         <span aria-hidden>▣</span>
         <span>{title}</span>
