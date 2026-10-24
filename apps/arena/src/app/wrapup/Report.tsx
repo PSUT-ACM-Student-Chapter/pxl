@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import type { wrapup } from "@/lib/wrapup";
 
 export type Wrapup = Awaited<ReturnType<typeof wrapup>>;
@@ -10,7 +10,7 @@ const MEDALS = ["bg-amber", "bg-beige", "bg-beige-dark"];
 
 export function Who({ handle, rating }: { handle: string; rating: number | null }) {
   return (
-    <Link href={`/u/${handle}`} className="font-semibold hover:underline" style={{ color: rankColor(rating) }}>
+    <Link href={`/u/${handle}`} className="font-semibold hover:underline" style={{ color: rankInk(rating) }}>
       {handle}
     </Link>
   );

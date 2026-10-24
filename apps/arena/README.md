@@ -127,6 +127,17 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
 - **Handle verification:** submit a compile error to a problem we pick within 10 minutes. One handle per account.
 - Admins: emails in `ADMIN_EMAILS` become admins on sign-in; admins can promote others in `/admin`.
 
+### Look and feel
+- **Top bar:** four menus (play, compete, ranks, code), search, colors, help and your account (profile, store, settings,
+  admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
+  Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
+- **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
+- **Colors:** light, dark, or follow the device (the ◐ button, kept in a cookie). Colors come from the semantic tokens in
+  `globals.css`, so every page follows; the IDE editor has its own light and dark syntax colors.
+- **Designs:** `<html data-design>` picks the look: A refined retro, B arcade (launcher home, XP bar), C clean modern.
+  `DEFAULT_DESIGN` in `src/lib/design.ts` is the one everyone sees; `DESIGN_PREVIEW=1` adds a switcher to compare.
+- **Focus mode** in the PXL IDE hides the site around the editor. Empty pages show PXL with the next step.
+
 ## Privacy rules (do not break these)
 
 - **The Arena never connects to the PXL Reviews database, and Reviews never uses Arena logins.** Separate repos,
@@ -267,6 +278,7 @@ Names and purpose only — values live in Vercel and in the password manager of 
 | `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` — used for OAuth redirects and absolute links |
 | `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com/`) |
 | `DEV_LOGIN` | dev only | `1` enables the fake login locally; ignored in production |
+| `DESIGN_PREVIEW` | no | `1` shows the design switcher (A / B / C) so the committee can compare the redesigns; leave unset in production |
 
 `NEXT_PUBLIC_*` values are baked in at build time: redeploy after changing them.
 

@@ -2,12 +2,18 @@
 
 Components used by more than one page. Page-specific components live next to their page in `src/app`.
 Everything is styled with Tailwind classes and the theme tokens in `src/app/globals.css` (retro "pixel OS" look).
+Use the semantic colors so light/dark mode and the designs keep working: `bg-panel` (window bodies), `bg-surface`
+(cards and fields), `text-title` (headings), `bg-console` (always-dark strips), `text-glow` (light text on navy),
+`var(--color-shadow)` in hard shadows, and `rankInk()` (not `rankColor()`) for rank-colored text.
 
 | Component | What | Client component? |
 | --- | --- | --- |
 | `nav/` | The top bar and its pieces: `Dropdown` (the play / compete / ranks / code menus and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (light / dark / follow device), `MobileTabs` (the bottom tab bar on phones), `DesignSwitcher` (only with `DESIGN_PREVIEW=1`) | yes |
 | `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, scoreboards, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds the GIT GUD tabs and scoreboards | no |
 | `Cosmetics.tsx` | Store cosmetics next to a name: the name glow class and the « title » chip (frames and skins are drawn by `Avatar`) |
+| `BoardTabs.tsx` | The scoreboards as one row of tabs (grouped), scrolling sideways on phones | no |
+| `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
+| `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |
 | `Window.tsx` | The pixel "window" frame with a title bar used around almost every section | no |
 | `Pxl.tsx` | PXL, the chapter mascot, drawn as pixel art in several moods | no |
 | `Avatar.tsx` | Deterministic pixel "space invader" avatar from a handle | no |

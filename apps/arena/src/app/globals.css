@@ -539,6 +539,32 @@ summary.chip::-webkit-details-marker {
   border-top: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
 }
 
+/* Codeforces rank colors for text (rankInk in scoring.ts). */
+:root {
+  --rank-unrated: var(--color-ink);
+  --rank-newbie: #808080;
+  --rank-pupil: #008000;
+  --rank-specialist: #03a89e;
+  --rank-expert: #0000ff;
+  --rank-cm: #aa00aa;
+  --rank-master: #ff8c00;
+  --rank-gm: #ff0000;
+}
+
+/* The PXL IDE editor's colors (Editor.tsx). */
+:root {
+  --code-bg: #fffdf7;
+  --code-muted: #6b6e80;
+  --code-keyword: #7a2fa8;
+  --code-type: #0b6b8f;
+  --code-string: #a3361f;
+  --code-number: #116644;
+  --code-comment: #6b6e80;
+  --code-function: #1d4fbf;
+  --code-meta: #9a5b00;
+  --code-def: #13162b;
+}
+
 /* ───────────────────────── Dark mode ─────────────────────────
  * The same tokens, darker. "system" follows the device setting.
  * `paper` stays light on purpose: it's the text color on navy bars.
@@ -554,6 +580,23 @@ summary.chip::-webkit-details-marker {
   --color-acm-dark: #6cc0f2;
   --color-grape: #8f7ee0;
   --color-shadow: #000000;
+  --rank-newbie: #a3a6b4;
+  --rank-pupil: #5fd06b;
+  --rank-specialist: #3fd6cb;
+  --rank-expert: #8f9cff;
+  --rank-cm: #e07ce0;
+  --rank-master: #ffaa4d;
+  --rank-gm: #ff6b6b;
+  --code-bg: #10131f;
+  --code-muted: #8c90a6;
+  --code-keyword: #d49bff;
+  --code-type: #5fd0f2;
+  --code-string: #f2a37a;
+  --code-number: #8be0a4;
+  --code-comment: #8c90a6;
+  --code-function: #8fb4ff;
+  --code-meta: #ffc66d;
+  --code-def: #e4e6f0;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
@@ -567,6 +610,23 @@ summary.chip::-webkit-details-marker {
     --color-acm-dark: #6cc0f2;
     --color-grape: #8f7ee0;
     --color-shadow: #000000;
+    --rank-newbie: #a3a6b4;
+    --rank-pupil: #5fd06b;
+    --rank-specialist: #3fd6cb;
+    --rank-expert: #8f9cff;
+    --rank-cm: #e07ce0;
+    --rank-master: #ffaa4d;
+    --rank-gm: #ff6b6b;
+    --code-bg: #10131f;
+    --code-muted: #8c90a6;
+    --code-keyword: #d49bff;
+    --code-type: #5fd0f2;
+    --code-string: #f2a37a;
+    --code-number: #8be0a4;
+    --code-comment: #8c90a6;
+    --code-function: #8fb4ff;
+    --code-meta: #ffc66d;
+    --code-def: #e4e6f0;
   }
 }
 /* Bright fills keep dark text in dark mode, and so do "light islands" (charts). */

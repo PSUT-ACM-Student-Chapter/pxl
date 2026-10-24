@@ -152,6 +152,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
+            {/* Phones: every page in one menu (the bottom tabs cover the main ones). */}
+            <nav aria-label="Site" className="font-term text-xl md:hidden">
+              <Dropdown label="☰ menu" items={groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` })))} />
+            </nav>
             <nav aria-label="Site" className="hidden items-center gap-x-5 font-term text-xl md:flex">
               {groups.map((g) => (
                 <Dropdown key={g.label} label={g.label} items={g.items} />

@@ -8,7 +8,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 
 | URL | File | Sign-in | What |
 | --- | --- | --- | --- |
-| `/` | `page.tsx` | optional | Home: GIT GUD teaser, weekly leaders, solve ticker, badge unlocks. Triggers a background sync if data is 15+ min old |
+| `/` | `page.tsx`, `_home/` | optional | Home. Members get "Today" (Daily Gud, gitgud, week, duels, next round) in their design's layout (`_home/TodayRetro`, `Launcher`, `Dashboard`); others get the welcome. Both end with the solve ticker and badge unlocks. Triggers a background sync if data is 15+ min old |
 | `/leaderboard` | `leaderboard/page.tsx` | optional | All boards (`?board=<id>`, `?scope=batch:<year>`) |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
 | `/gitgud` | `gitgud/page.tsx` | required | Sections quest, daily, training, gimme, upsolve, retry (`practice-tabs.tsx`), in a vertical `SideMenu` (PLAY, PRACTICE) with YOUR STATS under it; `?tab=` picks the section |

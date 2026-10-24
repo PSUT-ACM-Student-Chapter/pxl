@@ -45,6 +45,17 @@ export function rankColor(rating: number | null | undefined) {
   return "#ff0000";
 }
 
+/**
+ * The rank color for text on the page: a CSS variable (globals.css), so dark
+ * mode can use lighter shades that stay readable. Charts and the PNG graphs
+ * use rankColor's exact hex instead.
+ */
+export function rankInk(rating: number | null | undefined) {
+  const r = rating ?? 0;
+  const tier = !r ? "unrated" : r < 1200 ? "newbie" : r < 1400 ? "pupil" : r < 1600 ? "specialist" : r < 1900 ? "expert" : r < 2100 ? "cm" : r < 2400 ? "master" : "gm";
+  return `var(--rank-${tier})`;
+}
+
 // ---------------------------------------------------------------------------
 // Calendar helpers in Amman time. Weeks start on Sunday (the PSUT week).
 // ---------------------------------------------------------------------------

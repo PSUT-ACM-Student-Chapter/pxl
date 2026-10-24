@@ -1,7 +1,7 @@
 import { Avatar } from "@/components/Avatar";
 import { TitleChip } from "@/components/Cosmetics";
 import { Window } from "@/components/Window";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import { ownedItems, storeCatalog, wallet } from "@/lib/store";
 import { SLOT_LABELS, type Slot } from "@/lib/store-catalog";
 import { StoreButtons } from "./StoreButtons";
@@ -65,7 +65,7 @@ function Preview({ item, me }: { item: Awaited<ReturnType<typeof storeCatalog>>[
   if (item.kind === "skin") return <Avatar seed={me.cfHandle} size={48} equipped={{ skin: item.id }} />;
   if (item.kind === "effect")
     return (
-      <span className={`w-20 shrink-0 truncate font-semibold ${item.className}`} style={{ color: rankColor(me.cfRating) }}>
+      <span className={`w-20 shrink-0 truncate font-semibold ${item.className}`} style={{ color: rankInk(me.cfRating) }}>
         {me.cfHandle}
       </span>
     );

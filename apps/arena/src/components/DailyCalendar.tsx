@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { DailyMonth, DailyRoundTier } from "@/lib/daily";
-import { dailyNumber, DAILY_EPOCH, DAILY_TIERS, rankColor } from "@/lib/scoring";
+import { DAILY_EPOCH, DAILY_TIERS, dailyNumber, rankInk } from "@/lib/scoring";
 import { hms } from "./format";
 
 const WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -82,7 +82,7 @@ function DayCell({ day, tiers, live }: { day: string; tiers: DailyRoundTier[]; l
               >
                 <span className="w-8 shrink-0 font-pixel text-[7px] text-ink/70">{tier}</span>
                 {t?.first ? (
-                  <span className="truncate font-semibold" style={{ color: rankColor(t.first.rating) }}>
+                  <span className="truncate font-semibold" style={{ color: rankInk(t.first.rating) }}>
                     {t.first.handle}
                   </span>
                 ) : (

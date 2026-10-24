@@ -17,7 +17,7 @@ import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges"
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
-import { comboMultiplier, rankColor } from "@/lib/scoring";
+import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
 import { tagColor } from "@/lib/tag-colors";
 import { toggleShowcase } from "./actions";
 
@@ -111,10 +111,10 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             <span className="absolute -right-2 -bottom-2 border-2 border-ink bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
           </div>
           <div className="min-w-0 space-y-1 text-center sm:text-left">
-            <p className="font-term text-lg capitalize" style={{ color: rankColor(member.cfRating) }}>
+            <p className="font-term text-lg capitalize" style={{ color: rankInk(member.cfRating) }}>
               {member.cfRank ?? "unrated"}
             </p>
-            <h1 className={`truncate font-pixel text-lg leading-relaxed sm:text-2xl ${effectClass(member.equipped)}`} style={{ color: rankColor(member.cfRating) }}>
+            <h1 className={`truncate font-pixel text-lg leading-relaxed sm:text-2xl ${effectClass(member.equipped)}`} style={{ color: rankInk(member.cfRating) }}>
               {member.cfHandle}
             </h1>
             <TitleChip equipped={member.equipped} className="inline-block" />
@@ -274,7 +274,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
                   </span>
                   <span className="min-w-0 flex-1 truncate">
                     vs{" "}
-                    <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankColor(d.opponentRating) }}>
+                    <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankInk(d.opponentRating) }}>
                       {d.opponent}
                     </Link>{" "}
                     · {d.problemRating}

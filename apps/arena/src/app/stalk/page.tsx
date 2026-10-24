@@ -5,7 +5,7 @@ import { db, solves, users } from "@/db";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import * as cf from "@/lib/cf";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Stalk · PXL Arena" };
@@ -120,7 +120,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
       {data && !("error" in data) && (
         <Window title={`${data.handle.toUpperCase()}.SOLVED`}>
           <p className="mb-3 font-term text-xl">
-            &gt; <span className="font-semibold" style={{ color: rankColor(data.rating) }}>{data.handle}</span> · {rows.length} of {data.solves.length} solved problems
+            &gt; <span className="font-semibold" style={{ color: rankInk(data.rating) }}>{data.handle}</span> · {rows.length} of {data.solves.length} solved problems
             {data.member ? (
               <>
                 {" "}<Link href={`/u/${data.handle}`} className="chip ml-1 align-middle">ARENA PROFILE ▶</Link>
@@ -135,7 +135,7 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
             <ul className="divide-y-2 divide-ink/10">
               {shown.map((s) => (
                 <li key={s.key} className="flex items-center gap-3 py-1.5 text-sm">
-                  <span className="w-12 shrink-0 font-term text-lg" style={{ color: s.rating ? rankColor(s.rating) : undefined }}>{s.rating ?? "?"}</span>
+                  <span className="w-12 shrink-0 font-term text-lg" style={{ color: s.rating ? rankInk(s.rating) : undefined }}>{s.rating ?? "?"}</span>
                   <a href={cf.problemUrl(s.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
                     {s.key.replace("-", "")} · {s.name}
                   </a>

@@ -3,7 +3,7 @@ import { Avatar } from "./Avatar";
 import { effectClass } from "./Cosmetics";
 import { SleepChip } from "./BoardTable";
 import { formatValue, unitLabel } from "./format";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import type { Row } from "@/lib/boards";
 
 // Pedestal heights and colors for 1st, 2nd, 3rd (arcade trophy colors).
@@ -42,7 +42,7 @@ export function Podium({ rows, unit, highlight }: { rows: Row[]; unit: string; h
             <Link
               href={`/u/${r.handle}`}
               className={`mt-2 max-w-full truncate font-semibold hover:underline ${effectClass(r.equipped)}`}
-              style={{ color: rankColor(r.rating) }}
+              style={{ color: rankInk(r.rating) }}
             >
               {r.handle}
             </Link>

@@ -17,7 +17,7 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { dailySolvedToday, dailyView } from "@/lib/daily";
 import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
-import { comboMultiplier, DAILY_TIERS, isDoubleWeek, rankColor, TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
+import { comboMultiplier, DAILY_TIERS, isDoubleWeek, rankInk, TRAINING_MODES, type TrainingMode } from "@/lib/scoring";
 import { activeTraining, trainingHighscores } from "@/lib/training";
 import { Gimme, Retry, Upsolve } from "./practice-tabs";
 import { StoreTab } from "./StoreTab";
@@ -293,7 +293,7 @@ async function TrainingTab({
             {top.map((t, i) => (
               <li key={t.handle} className="flex items-center gap-3 py-1.5 text-sm">
                 <span className="w-6 font-pixel text-[10px]">{i + 1}</span>
-                <Link href={`/u/${t.handle}`} className="min-w-0 flex-1 truncate font-semibold hover:underline" style={{ color: rankColor(t.rating) }}>
+                <Link href={`/u/${t.handle}`} className="min-w-0 flex-1 truncate font-semibold hover:underline" style={{ color: rankInk(t.rating) }}>
                   {t.handle}
                 </Link>
                 <span className="font-term text-lg text-ink/75">peak {t.peak || "-"}</span>

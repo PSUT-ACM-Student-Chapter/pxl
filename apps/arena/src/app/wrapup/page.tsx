@@ -4,7 +4,7 @@ import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { Pxl } from "@/components/Pxl";
 import { RouteDialog } from "@/components/RouteDialog";
 import { Window } from "@/components/Window";
-import { ammanMidnight, dayKey, rankColor, weekStart } from "@/lib/scoring";
+import { ammanMidnight, dayKey, rankInk, weekStart } from "@/lib/scoring";
 import { firstWrapupMonth, weeksInMonth, wrapup } from "@/lib/wrapup";
 import { type Wrapup, WrapupReport } from "./Report";
 
@@ -160,7 +160,7 @@ function Cell({ label, children }: { label: string; children: React.ReactNode })
 function Name({ handle, rating, extra }: { handle: string; rating: number | null; extra: string }) {
   return (
     <span className="flex min-w-0 items-baseline gap-1.5">
-      <span className="truncate font-semibold" style={{ color: rankColor(rating) }}>
+      <span className="truncate font-semibold" style={{ color: rankInk(rating) }}>
         {handle}
       </span>
       <span className="shrink-0 text-ink/70">{extra}</span>

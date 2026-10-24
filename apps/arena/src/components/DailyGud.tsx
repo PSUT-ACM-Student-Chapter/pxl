@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { type ActionResult, solvedDaily } from "@/app/quest-actions";
 import type { DailyView } from "@/lib/daily";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
 
@@ -73,7 +73,7 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
                   {first ? (
                     <>
                       <span className="bg-signal px-1 font-pixel text-[8px] text-white">FIRST BLOOD</span>{" "}
-                      <Link href={`/u/${first.handle}`} className="font-semibold hover:underline" style={{ color: rankColor(first.rating) }}>
+                      <Link href={`/u/${first.handle}`} className="font-semibold hover:underline" style={{ color: rankInk(first.rating) }}>
                         {first.handle}
                       </Link>{" "}
                       <span className="text-ink/75">{hms(first.seconds)}</span>

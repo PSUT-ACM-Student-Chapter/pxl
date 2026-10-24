@@ -7,7 +7,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { hms } from "@/components/format";
 import { Window } from "@/components/Window";
 import type { MinidivView } from "@/lib/minidiv";
-import { rankColor } from "@/lib/scoring";
+import { rankInk } from "@/lib/scoring";
 
 type Action = (form: FormData) => Promise<void>;
 
@@ -97,7 +97,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
           </div>
           <ul className="mt-4 flex flex-wrap gap-2">
             {view.standings.map((s) => (
-              <li key={s.userId} className="border-2 border-ink bg-surface px-2 py-0.5 text-sm font-semibold" style={{ color: rankColor(s.rating) }}>
+              <li key={s.userId} className="border-2 border-ink bg-surface px-2 py-0.5 text-sm font-semibold" style={{ color: rankInk(s.rating) }}>
                 {s.handle}
               </li>
             ))}
@@ -140,7 +140,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
                 <tr key={s.userId} className={i === 0 && s.solved ? "bg-amber/20" : ""}>
                   <td className="p-2 font-pixel text-[10px]">{i + 1}</td>
                   <td className="p-2">
-                    <Link href={`/u/${s.handle}`} className="font-semibold hover:underline" style={{ color: rankColor(s.rating) }}>{s.handle}</Link>
+                    <Link href={`/u/${s.handle}`} className="font-semibold hover:underline" style={{ color: rankInk(s.rating) }}>{s.handle}</Link>
                   </td>
                   <td className="p-2 text-center font-semibold">{s.solved}</td>
                   <td className="p-2 text-center text-ink/70">{Math.floor(s.penalty / 60)}</td>
