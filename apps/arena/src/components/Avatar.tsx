@@ -5,8 +5,9 @@
 
 import { type Equipped, equippedItem } from "@/lib/store-catalog";
 
-const INKS = ["var(--color-acm)", "var(--color-navy)", "var(--color-grape)", "var(--color-signal)", "var(--color-acm-dark)", "var(--color-crt)"];
-const PAPERS = ["var(--color-paper)", "var(--color-sky)", "var(--color-beige)", "var(--color-amber)", "var(--color-phosphor)"];
+// Fixed colors (not the theme tokens): an avatar looks the same in light and dark mode.
+const INKS = ["#0085ca", "#0b1f4b", "#5b4b9a", "#d7263d", "#005f91", "#0f2a1a"];
+const PAPERS = ["#f5f0e3", "#cfe8f7", "#d9c9a0", "#f2b134", "#3ddc5f"];
 
 /** Small deterministic PRNG (FNV-1a seed → mulberry32). */
 function rng(seed: string) {
@@ -54,7 +55,7 @@ export function Avatar({ seed, size = 32, label, equipped }: { seed: string; siz
   const frame = equippedItem(equipped, "frame");
   const ink = skin?.ink ?? sprited.ink;
   const paper = skin?.paper ?? sprited.paper;
-  const eyeFill = skin?.eyes ?? "var(--color-paper)";
+  const eyeFill = skin?.eyes ?? "#f5f0e3";
   const { cells, eyes } = sprited;
   const svg = (
     <svg
@@ -62,7 +63,7 @@ export function Avatar({ seed, size = 32, label, equipped }: { seed: string; siz
       width={size}
       height={size}
       shapeRendering="crispEdges"
-      className="shrink-0 border-2 border-line"
+      className="shrink-0 border-2 border-[#13162b]"
       style={{ background: paper }}
       role={label ? "img" : undefined}
       aria-label={label}

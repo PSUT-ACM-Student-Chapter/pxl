@@ -8,7 +8,7 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 
 | Component | What | Client component? |
 | --- | --- | --- |
-| `nav/` | The top bar and its pieces: `Dropdown` (the play / compete / ranks / code menus and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (light / dark / follow device), `MobileTabs` (the bottom tab bar on phones) | yes |
+| `nav/` | The top bar and its pieces: `Dropdown` (the play / compete / ranks / code menus and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (one button for light or dark; follows the device until pressed), `MobileTabs` (the bottom tab bar on phones) | yes |
 | `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds the GIT GUD tabs and scoreboards | no |
 | `Cosmetics.tsx` | Store cosmetics next to a name: the name glow class and the « title » chip (frames and skins are drawn by `Avatar`) |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
