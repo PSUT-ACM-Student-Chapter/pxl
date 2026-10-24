@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { heartsNow, leaks, PXL_HEARTS, PXL_REGEN_MS, pxlPrompt, spendHeart } from "./pxl-core";
+import { heartsNow, leaks, PXL_HEARTS, PXL_REGEN_MS, pxlPrompt, spendHeart, tryInOrder } from "./pxl-core";
 
 const T = Date.parse("2026-10-24T12:00:00Z");
 
@@ -32,4 +32,20 @@ test("student material is fenced, and the verdict is read strictly", () => {
   assert.equal(leaks(" yes."), true);
   assert.equal(leaks("NO"), false);
   assert.equal(leaks("No, yes is wrong"), false);
+});
+
+test("falls through to the next AI service when one fails", async () => {
+  const failed: string[] = [];
+  const answer = await tryInOrder(
+    ["gemini", "groq"],
+    async (b) => {
+      if (b === "gemini") throw new Error("429 quota");
+      return `answer from ${b}`;
+    },
+    (b) => failed.push(b),
+  );
+  assert.equal(answer, "answer from groq");
+  assert.deepEqual(failed, ["gemini"]);
+  await assert.rejects(() => tryInOrder([], async () => "x"), /No AI service/);
+  await assert.rejects(() => tryInOrder(["a"], async () => { throw new Error("down"); }), /down/);
 });

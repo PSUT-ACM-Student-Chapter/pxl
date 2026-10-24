@@ -1,5 +1,7 @@
 import "server-only";
-import { generateText } from "ai";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createGroq } from "@ai-sdk/groq";
+import { generateText, type LanguageModel } from "ai";
 import { and, count, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { db, duels, minidivPlayers, minidivs, pxlUsage, users } from "@/db";
 import { dailyView } from "./daily";
@@ -14,16 +16,44 @@ import {
   type PxlRequest,
   SAFE_FALLBACK,
   spendHeart,
+  tryInOrder,
 } from "./pxl-core";
 import { getKv, setKv } from "./sync";
 
 // Ask PXL: the Arena's tutor in PXL IDE (see pxl-core.ts for the prompts and
-// hearts). Answers come from a small hosted model through the Vercel AI
-// Gateway (authenticated by the deployment's OIDC token; spend is capped by
-// the Gateway budget). Every draft is checked for giving away a solution
-// before the student sees it. Only counts are stored, never questions or code.
+// hearts). Answers come from free AI tiers: Google Gemini first, then Groq as
+// a backup when Gemini's daily limit runs out, each used only when its key is
+// set. (PXL_USE_GATEWAY=1 adds the paid Vercel AI Gateway as a last resort.)
+// Every draft is checked for giving away a solution before the student sees
+// it. Only counts are stored, never questions or code.
 
-const MODEL = process.env.PXL_MODEL || "anthropic/claude-haiku-5.5";
+type Brain = { name: string; model: LanguageModel };
+
+function brains(): Brain[] {
+  const out: Brain[] = [];
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+    const id = process.env.PXL_GEMINI_MODEL || "gemini-3.5-flash-lite";
+    out.push({ name: `Google ${id}`, model: createGoogleGenerativeAI()(id) });
+  }
+  if (process.env.GROQ_API_KEY) {
+    const id = process.env.PXL_GROQ_MODEL || "openai/gpt-oss-120b";
+    out.push({ name: `Groq ${id}`, model: createGroq()(id) });
+  }
+  if (process.env.PXL_USE_GATEWAY === "1") {
+    const id = process.env.PXL_MODEL || "anthropic/claude-haiku-5.5";
+    out.push({ name: `AI Gateway ${id}`, model: id });
+  }
+  return out;
+}
+
+/** One model call, on the first AI service that answers. */
+function generate(options: Omit<Parameters<typeof generateText>[0], "model">) {
+  return tryInOrder(
+    brains(),
+    (b) => generateText({ ...options, model: b.model } as Parameters<typeof generateText>[0]),
+    (b, e) => console.error(`[pxl] ${b.name} failed, trying the next one:`, (e as Error).message),
+  );
+}
 // Development only: canned answers, so the IDE panel can be tried without the Gateway.
 const MOCK = process.env.NODE_ENV !== "production" && process.env.PXL_AI_MOCK === "1";
 
@@ -48,6 +78,7 @@ export async function pxlHearts(userId: string) {
  */
 export async function pxlLock(userId: string, problemKey: string | null): Promise<string | null> {
   if (!(await pxlEnabled())) return "Ask PXL is switched off by the committee for now.";
+  if (!MOCK && !brains().length) return "Ask PXL isn't set up yet. The committee is on it!";
   const [[duel], [div], live] = await Promise.all([
     db
       .select({ n: count() })
@@ -106,8 +137,7 @@ export async function askPxl(userId: string, r: PxlRequest): Promise<Answer> {
   } else {
     try {
       const history = (r.history ?? []).map((t) => ({ role: t.role, content: t.text }));
-      const draft = await generateText({
-        model: MODEL,
+      const draft = await generate({
         instructions: PXL_INSTRUCTIONS,
         messages: [...history, { role: "user" as const, content: pxlPrompt(r) }],
         maxOutputTokens: 600,
@@ -118,13 +148,12 @@ export async function askPxl(userId: string, r: PxlRequest): Promise<Answer> {
       tokensOut += draft.usage.outputTokens ?? 0;
       text = draft.text.trim();
       // The second opinion: does this give the solution away?
-      const check = await generateText({ model: MODEL, prompt: leakCheckPrompt(text), maxOutputTokens: 5, reasoning: "none", timeout: 15_000 });
+      const check = await generate({ prompt: leakCheckPrompt(text), maxOutputTokens: 5, reasoning: "none", timeout: 15_000 });
       tokensIn += check.usage.inputTokens ?? 0;
       tokensOut += check.usage.outputTokens ?? 0;
       if (leaks(check.text)) {
         blocked = true;
-        const retry = await generateText({
-          model: MODEL,
+        const retry = await generate({
           instructions: PXL_INSTRUCTIONS,
           prompt: `${pxlPrompt(r)}\n\n(Your last draft gave too much away. Reply with one short conceptual hint and one guiding question. No code at all.)`,
           maxOutputTokens: 250,
@@ -137,7 +166,11 @@ export async function askPxl(userId: string, r: PxlRequest): Promise<Answer> {
       }
     } catch (e) {
       console.error("[pxl] the model call failed", (e as Error).message);
-      return { ok: false, error: "PXL can't think right now (the AI service didn't answer). Your heart wasn't used. Try again in a bit.", status: 503 };
+      return {
+        ok: false,
+        error: "PXL can't think right now: the free AI services are busy or out of today's quota. Your heart wasn't used. Try again in a bit.",
+        status: 503,
+      };
     }
   }
 
@@ -173,5 +206,5 @@ export async function pxlStats() {
     q(month),
     db.select({ mode: pxlUsage.mode, n: count() }).from(pxlUsage).where(and(gte(pxlUsage.at, month), inArray(pxlUsage.mode, ["chat", "explain", "hint", "selection"]))).groupBy(pxlUsage.mode),
   ]);
-  return { today, last30, modes, model: MODEL, enabled: await pxlEnabled() };
+  return { today, last30, modes, brains: brains().map((b) => b.name), enabled: await pxlEnabled() };
 }

@@ -10,8 +10,7 @@ import { PrepareRunnerForm } from "../forms";
 /** The PXL IDE: the code runner (a Vercel Sandbox) and how much it's used. */
 export async function Ide() {
   const [status, usage, pxl] = await Promise.all([runnerStatus(), ideUsage(), pxlStats()]);
-  // Claude Haiku 5.5 list prices on the AI Gateway: $0.10 / 1M input tokens, $0.50 / 1M output.
-  const cost = (t: { tokensIn: number; tokensOut: number }) => ((t.tokensIn * 0.1 + t.tokensOut * 0.5) / 1e6).toFixed(2);
+  const tokens = (t: { tokensIn: number; tokensOut: number }) => `${Math.round((t.tokensIn + t.tokensOut) / 1000)}k`;
   const { today, last30, langs } = usage;
   return (
     <div className="space-y-6">
@@ -34,14 +33,20 @@ export async function Ide() {
         <p className="mb-3 text-sm">
           PXL explains errors, failing tests and highlighted code in the IDE, with hints only: a second check replaces any answer that gives a solution away. It&apos;s
           off during duels, Mini Divs, live Codeforces rounds and on today&apos;s Daily Gud. Each member has {PXL_HEARTS} hearts (one back every{" "}
-          {PXL_REGEN_MS / 60_000} minutes) and at most {PXL_DAILY_CAP} answers a day. Answers come from <code>{pxl.model}</code> through the Vercel AI Gateway; the
-          monthly budget there is the hard spending cap. Questions and code are never stored, only counts.
+          {PXL_REGEN_MS / 60_000} minutes) and at most {PXL_DAILY_CAP} answers a day. Answers come from free AI tiers, tried in this order:{" "}
+          {pxl.brains.length ? pxl.brains.map((b) => <code key={b} className="mr-1">{b}</code>) : "none yet"}. Questions and code are never stored, only counts.
         </p>
+        {pxl.brains.length === 0 && (
+          <p role="alert" className="mb-3 border-2 border-line bg-amber px-3 py-2 text-sm">
+            No AI key is set, so PXL tells members it isn&apos;t set up yet. Create a free key at Google AI Studio and add it in Vercel as{" "}
+            <code>GOOGLE_GENERATIVE_AI_API_KEY</code> (Production, sensitive), then redeploy. Optional backup: a free Groq key as <code>GROQ_API_KEY</code>.
+          </p>
+        )}
         <ul className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4">
           {[
             { label: "ANSWERS TODAY", value: pxl.today.n, hint: `${pxl.today.people} members` },
             { label: "ANSWERS (30 DAYS)", value: pxl.last30.n, hint: `${pxl.last30.people} members` },
-            { label: "COST (30 DAYS)", value: `$${cost(pxl.last30)}`, hint: "estimate from tokens" },
+            { label: "TOKENS (30 DAYS)", value: tokens(pxl.last30), hint: "free tier: counts toward the daily limits" },
             { label: "LEAKS STOPPED", value: pxl.last30.blocked, hint: "answers rewritten (30 days)" },
           ].map((t) => (
             <li key={t.label} className="border-[3px] border-line bg-surface p-3">

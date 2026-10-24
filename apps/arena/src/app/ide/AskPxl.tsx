@@ -189,7 +189,7 @@ export function AskPxl({ fileId, language, code, request }: { fileId: string; la
             </p>
             <p className="text-xs text-ink/70">
               Tip: press <strong>Ask PXL</strong> on an error or a failing test, or select some code and press <strong>Explain selection</strong>. Each answer
-              costs a heart; they refill over time.
+              costs a heart; they refill over time. Your question and code go to Google&apos;s free AI, so leave out anything personal.
             </p>
           </div>
         )}
