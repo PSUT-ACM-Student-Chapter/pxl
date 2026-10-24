@@ -77,7 +77,7 @@ export function Dropdown({
           ▾
         </span>
         {dot && (
-          <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-ink bg-signal">
+          <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-line bg-signal">
             <span className="sr-only"> (something new)</span>
           </span>
         )}
@@ -85,7 +85,7 @@ export function Dropdown({
       <div
         id={id}
         hidden={!open}
-        className={`absolute top-full z-40 mt-2 w-64 border-[3px] border-ink bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)] ${align === "right" ? "right-0" : "left-0"}`}
+        className={`absolute top-full z-40 mt-2 w-64 border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)] ${align === "right" ? "right-0" : "left-0"}`}
       >
         <ul>
           {items.map((i) => {
@@ -94,7 +94,7 @@ export function Dropdown({
               <>
                 <span className="flex items-center gap-2 font-sans text-sm font-semibold">
                   {i.label}
-                  {i.badge ? <span className="border border-ink bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
+                  {i.badge ? <span className="border border-line bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
                   {i.dot && !i.badge ? <span aria-hidden className="h-2 w-2 bg-signal" /> : null}
                 </span>
                 {i.hint && <span className="block font-sans text-xs text-ink/70">{i.hint}</span>}

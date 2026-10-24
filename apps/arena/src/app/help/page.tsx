@@ -40,9 +40,9 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
           ) : (
             <ul className="space-y-3">
               {mine.map((f) => (
-                <li key={f.id} className="border-2 border-ink bg-surface p-3 text-sm">
+                <li key={f.id} className="border-2 border-line bg-surface p-3 text-sm">
                   <p className="flex flex-wrap items-center gap-2">
-                    <span className={`border-2 border-ink px-1.5 font-pixel text-[7px] leading-relaxed ${STATUS_COLOR[f.status]}`}>{FEEDBACK_STATUSES[f.status]}</span>
+                    <span className={`border-2 border-line px-1.5 font-pixel text-[7px] leading-relaxed ${STATUS_COLOR[f.status]}`}>{FEEDBACK_STATUSES[f.status]}</span>
                     <span className="font-term text-base text-ink/70">
                       {FEEDBACK_KINDS[f.kind]} · {when.format(f.createdAt)}
                     </span>

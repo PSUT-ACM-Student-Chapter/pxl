@@ -11,14 +11,13 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 | `nav/` | The top bar and its pieces: `Dropdown` (the play / compete / ranks / code menus and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (light / dark / follow device), `MobileTabs` (the bottom tab bar on phones) | yes |
 | `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds the GIT GUD tabs and scoreboards | no |
 | `Cosmetics.tsx` | Store cosmetics next to a name: the name glow class and the « title » chip (frames and skins are drawn by `Avatar`) |
-| `BoardTabs.tsx` | The scoreboards as one row of tabs (grouped), scrolling sideways on phones | no |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
 | `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |
 | `Window.tsx` | The pixel "window" frame with a title bar used around almost every section | no |
 | `Pxl.tsx` | PXL, the chapter mascot, drawn as pixel art in several moods | no |
 | `Avatar.tsx` | Deterministic pixel "space invader" avatar from a handle | no |
 | `Handle.tsx` | A handle in its Codeforces rank color, linking to the profile | no |
-| `BoardTable.tsx`, `Podium.tsx` | Leaderboard table (with sleep chips and rank movement) and top-3 podium | no |
+| `BoardTable.tsx`, `Podium.tsx` | Scoreboard rows (big type, rank movement, your row highlighted) and the top-3 podium | no |
 | `Ticker.tsx` | The CRT ticker of recent solves on the home page | no |
 | `Heatmap.tsx`, `DifficultyChart.tsx`, `Columns.tsx` | Profile charts (keyboard-focusable, with text/table alternatives) | no |
 | `RatingChart.tsx` | Codeforces rating history with crosshair, ranges and table view | yes |

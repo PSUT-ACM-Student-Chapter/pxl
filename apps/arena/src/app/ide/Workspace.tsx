@@ -7,7 +7,7 @@ import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { parseSamples } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
 import { Editor, type Jump } from "./Editor";
-import { FocusToggle } from "./FocusToggle";
+import { ThemeToggle } from "@/components/nav/ThemeToggle";
 
 type Test = { input: string; expected: string };
 type File = { id: string; title: string; language: Language; code: string; stdin: string; tests: Test[]; problemKey: string | null; shareToken: string | null };
@@ -27,7 +27,7 @@ function problemUrl(key: string) {
 }
 
 /** The PXL IDE: editor, input, output and sample tests for one file, saved as you type. */
-export function Workspace({ file }: { file: File }) {
+export function Workspace({ file, theme }: { file: File; theme: "system" | "light" | "dark" }) {
   const [title, setTitle] = useState(file.title);
   const [language, setLanguage] = useState<Language>(file.language);
   const [code, setCode] = useState(file.code);
@@ -97,55 +97,61 @@ export function Workspace({ file }: { file: File }) {
   const shareUrl = share ? `${process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com"}/ide/s/${share}` : null;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
+    // The IDE always takes the whole screen (globals.css hides the site's top bar, footer and tabs around it).
+    <div className="ide-workspace flex min-h-[calc(100dvh-1.5rem)] flex-col gap-3 lg:h-[calc(100dvh-1.5rem)] lg:min-h-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <Link href="/" className="grid h-9 w-9 shrink-0 rotate-45 place-items-center border-2 border-line bg-acm" aria-label="Back to the PXL Arena">
+          <span className="-rotate-45 font-pixel text-[7px] text-white">acm</span>
+        </Link>
         <label className="sr-only" htmlFor="ide-title">
           File name
         </label>
-        <input id="ide-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} className="field !w-auto min-w-0 flex-1 font-semibold" />
+        <input id="ide-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} className="field !w-auto min-w-40 flex-1 !py-1.5 font-semibold" />
         <label className="sr-only" htmlFor="ide-lang">
           Language
         </label>
-        <select id="ide-lang" value={language} onChange={(e) => switchLanguage(e.target.value as Language)} className="field !w-auto">
+        <select id="ide-lang" value={language} onChange={(e) => switchLanguage(e.target.value as Language)} className="field !w-auto !py-1.5">
           {Object.entries(LANGUAGES).map(([id, l]) => (
             <option key={id} value={id}>
               {l.label}
             </option>
           ))}
         </select>
-        <span aria-live="polite" className="font-term text-base text-ink/70">
+        <span aria-live="polite" className="w-20 text-sm text-ink/75">
           {saved === "saved" ? "✓ saved" : saved === "saving" ? "saving…" : saved === "error" ? "⚠ not saved" : "…"}
         </span>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => run("run")} disabled={Boolean(running)} className="btn" aria-busy={running === "run"}>
+        <button type="button" onClick={() => run("run")} disabled={Boolean(running)} className="btn !px-4 !py-2.5" aria-busy={running === "run"} title="Ctrl/⌘ + Enter">
           {running === "run" ? "RUNNING…" : "▶ RUN"}
         </button>
-        <button type="button" onClick={() => run("tests")} disabled={Boolean(running) || tests.length === 0} className="btn btn-ghost" aria-busy={running === "tests"}>
-          {running === "tests" ? "TESTING…" : `✔ RUN TESTS (${tests.length})`}
+        <button
+          type="button"
+          onClick={() => run("tests")}
+          disabled={Boolean(running) || tests.length === 0}
+          className="btn btn-ghost !px-4 !py-2.5"
+          aria-busy={running === "tests"}
+        >
+          {running === "tests" ? "TESTING…" : `✔ TESTS (${tests.length})`}
         </button>
-        <span className="font-term text-base text-ink/70">Ctrl/⌘ + Enter runs · Tab indents · Esc then Tab leaves the editor</span>
-        <span className="ml-auto flex flex-wrap gap-2">
-          <FocusToggle />
+        <span className="flex flex-wrap items-center gap-2 lg:ml-auto">
           {file.problemKey && (
             <a href={problemUrl(file.problemKey)} target="_blank" rel="noreferrer" className="chip">
-              PROBLEM {file.problemKey.replace("-", "")} ↗
+              {file.problemKey.replace("-", "")} ↗
             </a>
           )}
           <button type="button" onClick={download} className="chip" title={`Save as ${downloadName(title, language, code)}`}>
-            ⇩ DOWNLOAD .{language === "cpp" ? "CPP" : language === "java" ? "JAVA" : "PY"}
+            ⇩ .{language === "cpp" ? "CPP" : language === "java" ? "JAVA" : "PY"}
           </button>
           <button type="button" onClick={toggleShare} className="chip">
-            {share ? "STOP SHARING" : "🔗 SHARE (READ-ONLY)"}
+            {share ? "STOP SHARING" : "🔗 SHARE"}
           </button>
           <Link href="/ide" className="chip">
             MY FILES
           </Link>
+          <ThemeToggle initial={theme} />
         </span>
       </div>
       {shareUrl && (
-        <p className="flex flex-wrap items-center gap-2 border-2 border-ink bg-sky px-3 py-2 text-sm">
+        <p className="flex flex-wrap items-center gap-2 border-2 border-line bg-sky px-3 py-2 text-sm">
           Anyone with this link can read and copy this file:
           <code className="break-all bg-surface px-1">{shareUrl}</code>
           <button type="button" className="chip" onClick={() => navigator.clipboard?.writeText(shareUrl)}>
@@ -154,21 +160,25 @@ export function Workspace({ file }: { file: File }) {
         </p>
       )}
 
-      <div className="ide-panes grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" diagnostics={diagnostics} jump={jump} />
+      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,34rem)]">
+        <div className="flex min-h-[60dvh] flex-col gap-1 lg:min-h-0">
+          <div className="min-h-0 flex-1">
+            <Editor value={code} language={language} onChange={setCode} onRun={() => run("run")} label="Code" diagnostics={diagnostics} jump={jump} />
+          </div>
+          <p className="text-xs text-ink/75">Ctrl/⌘ + Enter runs · Tab indents · Esc, then Tab leaves the editor</p>
+        </div>
 
-        <div className="space-y-4">
+        <div className="space-y-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
           <div>
             <label htmlFor="ide-stdin" className="label block">
               Input (for ▶ RUN)
             </label>
-            <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={6} spellCheck={false} className="field mt-1 font-mono text-sm" />
+            <textarea id="ide-stdin" value={stdin} onChange={(e) => setStdin(e.target.value)} rows={5} spellCheck={false} className="field mt-1 font-mono text-sm" />
           </div>
           <Output result={result} diagnostics={diagnostics} onPick={goTo} />
+          <Tests fileId={file.id} problemKey={file.problemKey} tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
         </div>
       </div>
-
-      <Tests fileId={file.id} problemKey={file.problemKey} tests={tests} setTests={setTests} results={result?.mode === "tests" && result.data.ok ? result.data.runs : null} />
     </div>
   );
 }
@@ -176,7 +186,7 @@ export function Workspace({ file }: { file: File }) {
 function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "tests"; data: RunResult } | null; diagnostics: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
   if (!result) return <div className="border-[3px] border-dashed border-ink/30 p-3 font-term text-lg text-ink/70">&gt; output appears here</div>;
   const d = result.data;
-  if (!d.ok) return <p role="alert" className="border-[3px] border-ink bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
+  if (!d.ok) return <p role="alert" className="border-[3px] border-line bg-signal px-3 py-2 font-term text-lg text-white">{d.error}</p>;
   const first = d.runs[0];
   const v = VERDICT[first.verdict];
   return (
@@ -184,7 +194,7 @@ function Output({ result, diagnostics, onPick }: { result: { mode: "run" | "test
       {result.mode === "run" ? (
         <>
           <p className="flex flex-wrap items-center gap-2">
-            <span className={`border-2 border-ink px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>
+            <span className={`border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>
             {first.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{first.ms} ms · exit {first.exitCode}</span>}
           </p>
           <Problems list={diagnostics} onPick={onPick} />
@@ -218,7 +228,7 @@ function ImportSamples({ problemKey, onImport }: { problemKey: string | null; on
     else setMessage("No sample tests found in that. Copy the whole problem page (Ctrl/⌘ + A first), then paste again.");
   };
   return (
-    <div className="space-y-2 border-[3px] border-ink bg-sky/40 p-3 text-sm">
+    <div className="space-y-2 border-[3px] border-line bg-sky/40 p-3 text-sm">
       <ol className="list-decimal space-y-1 pl-5">
         <li>
           {problemKey ? (
@@ -284,7 +294,7 @@ function Pane({ title, text }: { title: string; text: string }) {
   return (
     <div>
       <p className="label">{title}</p>
-      <pre className="mt-1 max-h-64 overflow-auto border-2 border-ink bg-crt p-2 font-mono text-xs whitespace-pre-wrap text-phosphor">{text}</pre>
+      <pre className="mt-1 max-h-64 overflow-auto border-2 border-line bg-crt p-2 font-mono text-xs whitespace-pre-wrap text-phosphor">{text}</pre>
     </div>
   );
 }
@@ -310,7 +320,6 @@ function Tests({
         <h2 id="ide-tests" className="font-pixel text-[10px] text-title">
           TESTS
         </h2>
-        <p className="text-sm text-ink/75">Import the problem&apos;s samples (or add tests by hand), then press ✔ RUN TESTS.</p>
         <span className="ml-auto flex flex-wrap gap-2">
           <button type="button" onClick={() => setImporting(!importing)} aria-expanded={importing} className="chip">
             ⇩ IMPORT {problemKey ? "FROM CODEFORCES" : "SAMPLES"}
@@ -336,16 +345,16 @@ function Tests({
           const r = results?.[n];
           const v = r ? VERDICT[r.verdict] : null;
           return (
-            <li key={n} className="border-[3px] border-ink bg-surface p-3">
+            <li key={n} className="border-[3px] border-line bg-surface p-3">
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <span className="font-pixel text-[9px]">TEST {n + 1}</span>
-                {v && <span className={`border-2 border-ink px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>}
+                {v && <span className={`border-2 border-line px-1.5 font-pixel text-[8px] leading-relaxed ${v.color}`}>{v.label}</span>}
                 {r && r.verdict !== "compile-error" && <span className="font-term text-base text-ink/75">{r.ms} ms</span>}
                 <button type="button" onClick={() => setTests(tests.filter((_, i) => i !== n))} className="chip chip-danger ml-auto">
                   REMOVE
                 </button>
               </div>
-              <div className="grid gap-3 md:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor={`t-in-${n}`} className="label block">
                     Input
@@ -358,9 +367,9 @@ function Tests({
                   </label>
                   <textarea id={`t-ex-${n}`} value={t.expected} onChange={(e) => update(n, { expected: e.target.value })} rows={4} spellCheck={false} className="field mt-1 font-mono text-xs" />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <p className="label">Your output</p>
-                  <pre className={`mt-1 h-[6.5rem] overflow-auto border-2 p-2 font-mono text-xs whitespace-pre-wrap ${r?.verdict === "accepted" ? "border-phosphor bg-phosphor/10" : r ? "border-signal bg-signal/5" : "border-ink/20 bg-panel"}`}>
+                  <pre className={`mt-1 max-h-[6.5rem] min-h-12 overflow-auto border-2 p-2 font-mono text-xs whitespace-pre-wrap ${r?.verdict === "accepted" ? "border-phosphor bg-phosphor/10" : r ? "border-signal bg-signal/5" : "border-ink/20 bg-panel"}`}>
                     {r ? r.stdout || r.stderr || "(nothing printed)" : "—"}
                   </pre>
                 </div>

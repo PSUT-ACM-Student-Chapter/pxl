@@ -26,7 +26,7 @@ own README (linked in the [repo map](#repo-map)).
 | Page | What it does |
 | --- | --- |
 | `/` | Members: **Today** (Daily Gud, your gitgud, this week and level, duels, next round, streak). Everyone: the live feed of solves and badge unlocks |
-| `/leaderboard` | Boards: **weekly / monthly / all-time GIT GUD points**, **streaks**, **most improved** (season), **duels**, **CF rating**, plus **below pace** and **ZZZ** (sleepers) — filterable by **batch** |
+| `/leaderboard` | Four scoreboards: **GIT GUD points** (this week, this month or all time), **Codeforces rating** (with each member's gain this season), **streaks** and **duels**, filterable by **batch**, then everyone not on the board yet. (Discord's `/board` still offers the older boards, below pace and ZZZ included.) |
 | `/u/<handle>` | Profile: stats, heatmap, rating graph, difficulty chart, top tags, badges, recent solves, duel record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
@@ -137,7 +137,7 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
   semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
 - **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light
   window frames.
-- **Focus mode** in the PXL IDE hides the site around the editor. Empty pages show PXL with the next step.
+- **The PXL IDE is full screen:** a file takes the whole window (its own bar has the way back, run, tests and colors); the editor fills the height with input, output and tests beside it. Empty pages show PXL with the next step.
 
 ## Privacy rules (do not break these)
 

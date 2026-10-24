@@ -134,10 +134,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
-        <header className="site-header sticky top-0 z-30 border-b-[3px] border-ink bg-navy text-paper">
+        <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
           <div className="mx-auto flex max-w-6xl items-center gap-x-5 gap-y-2 px-4 py-2.5">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
-              <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-ink bg-acm">
+              <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
                 <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
               </span>
               <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline sm:text-xs">
@@ -164,7 +164,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               <HelpLink className="nav-link relative hidden border-b-[3px] border-transparent pb-0.5 hover:text-phosphor sm:inline">
                 help ?
                 {replies > 0 && (
-                  <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-ink bg-signal">
+                  <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-line bg-signal">
                     <span className="sr-only"> (a new reply)</span>
                   </span>
                 )}
@@ -199,7 +199,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <div className="checker" aria-hidden />
         {announcement && (
           // Set by admins in /admin → ANNOUNCEMENT.
-          <aside aria-label="Announcement" className={`announcement border-b-[3px] border-ink ${ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky"}`}>
+          <aside aria-label="Announcement" className={`announcement border-b-[3px] border-line ${ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky"}`}>
             <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
               <span aria-hidden>📣</span>
               <span className="min-w-0 flex-1">{announcement.text}</span>
@@ -214,7 +214,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
           {children}
         </main>
-        <footer className="site-footer border-t-[3px] border-ink bg-console px-4 py-4 text-center font-term text-lg text-phosphor">
+        <footer className="site-footer border-t-[3px] border-line bg-console px-4 py-4 text-center font-term text-lg text-phosphor">
           <p>
             PSUT ACM apps: <span className="text-paper">ARENA</span> ·{" "}
             <a href={REVIEWS_URL} rel="noreferrer noopener" className="underline hover:text-paper">

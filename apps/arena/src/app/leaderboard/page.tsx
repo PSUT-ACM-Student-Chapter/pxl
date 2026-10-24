@@ -1,17 +1,40 @@
 import Link from "next/link";
-import { BoardTable, SleepChip } from "@/components/BoardTable";
+import { redirect } from "next/navigation";
+import { Avatar } from "@/components/Avatar";
+import { BoardTable } from "@/components/BoardTable";
+import { Empty } from "@/components/Empty";
 import { formatValue, unitLabel } from "@/components/format";
 import { Podium } from "@/components/Podium";
-import { Pxl } from "@/components/Pxl";
 import { ScopeSelect } from "@/components/ScopeSelect";
-import { SCOREBOARDS } from "@/components/sections";
-import { BoardTabs } from "@/components/BoardTabs";
 import { currentUser } from "@/lib/auth";
-import { batches, board, BOARDS, type BoardId, lastSyncedLabel, rankMoves, resetsAt } from "@/lib/boards";
+import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains } from "@/lib/boards";
+import { rankInk } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
-import { Empty } from "@/components/Empty";
 
-const UNITS: Record<BoardId, string> = { "gg-week": "GP", "gg-month": "GP", "gg-all": "GP", streak: "days", improved: "delta", duel: "", rating: "", zzz: "days", pace: "this week" };
+// Four scoreboards, one page: GIT GUD points (this week, month or all time),
+// Codeforces rating (with this season's gain), streaks and duels. Everyone who
+// isn't on the board yet is listed underneath, so nobody is left out.
+
+const VIEWS = {
+  gp: { label: "GIT GUD POINTS", icon: "★", unit: "GP", blurb: "Points from gitguds: harder, faster, no rerolls and combos pay more." },
+  rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
+  streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
+  duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
+} as const;
+type View = keyof typeof VIEWS;
+const PERIODS = { week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
+type Period = keyof typeof PERIODS;
+
+// Older links (?board=gg-month, improved, zzz…) land on the matching view.
+const OLD: Record<string, { view: View; period?: Period }> = {
+  "gg-week": { view: "gp", period: "week" },
+  "gg-month": { view: "gp", period: "month" },
+  "gg-all": { view: "gp", period: "all" },
+  improved: { view: "rating" },
+  pace: { view: "gp" },
+  zzz: { view: "gp" },
+};
+
 const PAGE = 25;
 
 function countdown(to: Date) {
@@ -30,178 +53,197 @@ function parseScope(scope: unknown): { batch?: number; value: string } {
 }
 
 export default async function LeaderboardPage({ searchParams }: PageProps<"/leaderboard">) {
-  await syncIfStale();
   const sp = await searchParams;
-  const id = (BOARDS.find((b) => b.id === sp.board)?.id ?? "gg-week") as BoardId;
+  const old = typeof sp.board === "string" ? OLD[sp.board] : undefined;
+  if (old) {
+    const q = new URLSearchParams({ view: old.view, ...(old.period ? { period: old.period } : {}), ...(typeof sp.scope === "string" ? { scope: sp.scope } : {}) });
+    redirect(`/leaderboard?${q}`);
+  }
+  await syncIfStale();
+  const view: View = typeof sp.view === "string" && sp.view in VIEWS ? (sp.view as View) : typeof sp.board === "string" && sp.board in VIEWS ? (sp.board as View) : "gp";
+  const period: Period = typeof sp.period === "string" && sp.period in PERIODS ? (sp.period as Period) : "week";
+  const id: BoardId = view === "gp" ? PERIODS[period].board : view;
   const scope = parseScope(sp.scope);
   const filters = { batch: scope.batch };
   const showAll = sp.all === "1";
-  const [user, rows, years, synced, moves] = await Promise.all([
+
+  const [user, rawRows, years, synced, moves, members, gains] = await Promise.all([
     currentUser(),
     board(id, filters),
     batches(),
     lastSyncedLabel(),
     rankMoves(id, filters),
+    arenaMembers(filters),
+    view === "rating" ? seasonGains() : null,
   ]);
-  const meta = BOARDS.find((b) => b.id === id)!;
-  const unit = UNITS[id];
+  // The rating board shows this season's gain next to each rating.
+  const rows = gains
+    ? rawRows.map((r) => {
+        const g = gains.get(r.id);
+        return g ? { ...r, detail: `${r.detail} · ${g >= 0 ? "+" : ""}${g} this season` } : r;
+      })
+    : rawRows;
+  const meta = VIEWS[view];
+  const unit = meta.unit;
   const reset = resetsAt(id);
-  const usePodium = id !== "zzz" && rows.length > 0;
+  const onBoard = new Set(rows.map((r) => r.id));
+  const notYet = members.filter((m) => !onBoard.has(m.id));
 
   const href = (patch: Record<string, string | undefined>) => {
     const q = new URLSearchParams();
-    const next = { board: id, scope: scope.value === "all" ? undefined : scope.value, ...patch };
+    const next = { view, period: view === "gp" ? period : undefined, scope: scope.value === "all" ? undefined : scope.value, ...patch };
     for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, v);
     return `/leaderboard?${q}`;
   };
 
-  // The viewer's own standing and the gap to the person right above.
   const myIndex = user ? rows.findIndex((r) => r.id === user.id) : -1;
   const me = myIndex >= 0 ? rows[myIndex] : null;
   const above = myIndex > 0 ? rows[myIndex - 1] : null;
+  const usePodium = rows.length > 0;
   const tableStart = usePodium ? 3 : 0;
   const tableRows = rows.slice(tableStart, showAll ? undefined : PAGE);
   const meHiddenBelow = me && !showAll && myIndex >= PAGE;
-
-  const scopeOptions = [
-    { value: "all", label: "All PSUT" },
-    ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" })),
-  ];
+  const scopeOptions = [{ value: "all", label: "All PSUT" }, ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" }))];
+  const howToEnter =
+    view === "gp" ? "Solve a gitgud to get on this board." : view === "rating" ? "Play a rated Codeforces round." : view === "streak" ? "Solve a problem today." : "Finish a duel.";
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HIGH SCORES</h1>
-          <p className="font-term text-xl text-acm-dark">
-            &gt; {meta.blurb}
-            {reset && <span className="text-signal"> resets in {countdown(reset)}.</span>}
-          </p>
+          <p className="text-base text-ink/80">{meta.blurb}</p>
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <Link href="/wrapup" className="btn btn-ghost">
-            WEEKLY WRAP-UP ▶
-          </Link>
-          {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
-        </div>
+        {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
       </div>
 
-      <BoardTabs
-        current={id}
-        href={(b) => href({ board: b })}
-        groups={[
-          { title: "GIT GUD POINTS", items: SCOREBOARDS.slice(0, 3) },
-          { title: "CLASSIC", items: SCOREBOARDS.slice(3, 5) },
-          { title: "HABITS", items: SCOREBOARDS.slice(5) },
-        ]}
-      />
-      <div className="space-y-5">
-        <div>
-          <section className="window" aria-labelledby="board-title">
-            <header className="window-bar">
-              <span aria-hidden>{SCOREBOARDS.find((b) => b.id === id)?.icon}</span>
-              <h2 id="board-title">{SCOREBOARDS.find((b) => b.id === id)?.label}</h2>
-              <span className="dots" aria-hidden>
-                <i />
-                <i />
-              </span>
-            </header>
-            <div className="p-4 sm:p-6">
-              {id === "zzz" && (
-                <div className="mb-4 flex items-end gap-3">
-                  <Pxl mood="sleep" size={56} />
-                  <span className="zzz font-pixel text-xs text-acm-dark">z z Z</span>
-                </div>
-              )}
-
-              {usePodium && (
-                <div className="mx-auto mb-6 max-w-xl">
-                  <Podium rows={rows} unit={unit} highlight={user?.id} />
-                </div>
-              )}
-
-              {rows.length === 0 ? (
-                <Empty action={{ href: "/gitgud", label: "ROLL A GITGUD ▶" }}>nobody here yet. be the first!</Empty>
-              ) : (
-                tableRows.length > 0 && (
-                  <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
-                )
-              )}
-
-              {!showAll && rows.length > PAGE && (
-                <Link href={href({ all: "1" })} className="chip mt-4">
-                  SHOW ALL {rows.length} ▼
-                </Link>
-              )}
-            </div>
-
-            {/* Your standing, pinned to the bottom of the window */}
-            <div className="sticky bottom-14 border-t-[3px] border-ink bg-navy md:bottom-0 px-4 py-3 font-term text-xl text-paper">
-              {!user ? (
-                <>
-                  &gt; <Link href="/login" className="chip chip-dark align-middle">SIGN IN</Link> to see where you stand
-                </>
-              ) : !user.cfHandle ? (
-                <>
-                  &gt; <Link href="/me" className="chip chip-dark align-middle">LINK YOUR HANDLE</Link> to get on the scoreboard
-                </>
-              ) : me ? (
-                <span className="flex flex-wrap items-baseline gap-x-3">
-                  <span className="font-pixel text-xs text-amber">YOU #{myIndex + 1}</span>
-                  <span>
-                    {formatValue(me.value, unit)} {unitLabel(unit)}
-                  </span>
-                  <span className="text-glow">
-                    {id === "zzz"
-                      ? "PXL is worried. solve one problem to escape!"
-                      : !above
-                        ? "you're on top. defend it!"
-                        : above.value === me.value
-                          ? `tied with ${above.handle}`
-                          : `${formatValue(above.value - me.value, unit === "delta" ? "" : unit)} ${unitLabel(unit)} behind ${above.handle}`}
-                  </span>
-                  {meHiddenBelow && (
-                    <Link href={`${href({ all: "1" })}#me`} className="chip chip-dark ml-auto">
-                      FIND ME ▼
-                    </Link>
-                  )}
-                </span>
-              ) : id === "zzz" ? (
-                <>&gt; you&apos;re wide awake. nice.</>
-              ) : (
-                <>
-                  &gt;{" "}
-                  {id === "gg-week" || id === "gg-month" || id === "gg-all"
-                    ? "solve a gitgud to enter. roll one on the GIT GUD page!"
-                    : id === "duel"
-                      ? "no duels yet. challenge someone!"
-                      : id === "rating"
-                        ? "play a rated Codeforces contest to appear here."
-                        : "not on this scoreboard yet."}
-                </>
-              )}
-            </div>
-          </section>
-          {rows.some((r) => r.sleepDays != null) && (
-            <p className="mt-3 flex flex-wrap items-center gap-2 font-term text-lg text-ink/70">
-              <SleepChip days={7} /> = no solves in that many days.{" "}
-              <Link href={href({ board: "zzz" })} className="chip">
-                SEE WHO&apos;S ASLEEP ▶
+      <nav aria-label="Scoreboards" className="-mx-4 overflow-x-auto px-4 pb-1">
+        <ul className="flex min-w-max gap-2 md:min-w-0 md:flex-wrap">
+          {(Object.keys(VIEWS) as View[]).map((v) => (
+            <li key={v}>
+              <Link
+                href={href({ view: v, period: v === "gp" ? period : undefined, all: undefined })}
+                aria-current={v === view ? "page" : undefined}
+                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${v === view ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
+              >
+                <span aria-hidden>{VIEWS[v].icon}</span>
+                {VIEWS[v].label}
               </Link>
-            </p>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      <section className="window" aria-labelledby="board-title">
+        <header className="window-bar flex-wrap">
+          <h2 id="board-title">
+            {meta.label}
+            {view === "gp" ? ` · ${PERIODS[period].label.toUpperCase()}` : ""}
+          </h2>
+          {view === "gp" && (
+            <span role="group" aria-label="Period" className="ml-auto flex gap-1 font-sans">
+              {(Object.keys(PERIODS) as Period[]).map((p) => (
+                <Link
+                  key={p}
+                  href={href({ period: p, all: undefined })}
+                  aria-current={p === period ? "page" : undefined}
+                  className={`border-2 border-line px-2.5 py-1 text-xs font-semibold tracking-normal ${p === period ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/60"}`}
+                >
+                  {PERIODS[p].label}
+                </Link>
+              ))}
+            </span>
+          )}
+        </header>
+        <div className="p-4 sm:p-6">
+          {reset && <p className="mb-4 text-sm text-ink/80">Resets in {countdown(reset)}.</p>}
+          {usePodium && (
+            <div className="mx-auto mb-6 max-w-xl">
+              <Podium rows={rows} unit={unit} highlight={user?.id} />
+            </div>
+          )}
+          {rows.length === 0 ? (
+            <Empty action={view === "gp" ? { href: "/gitgud", label: "ROLL A GITGUD ▶" } : undefined}>nobody here yet. {howToEnter.toLowerCase()}</Empty>
+          ) : (
+            tableRows.length > 0 && <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
+          )}
+          {!showAll && rows.length > PAGE && (
+            <Link href={href({ all: "1" })} className="chip mt-4">
+              SHOW ALL {rows.length} ▼
+            </Link>
           )}
         </div>
 
-        <details className="text-xs text-ink/75">
-          <summary className="chip">HOW SCORING WORKS</summary>
-          <p className="mt-2">
-            GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5,
-            then × speed (×1.5 within an hour, ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in
-            the month&apos;s last 7 days. ▲▼ = rank change since midnight on the weekly board, since a week ago on the monthly and all-time
-            ones. <SleepChip days={7} /> = no solves in that many days (they&apos;re on the ZZZ scoreboard). {synced}
-          </p>
-        </details>
-      </div>
+        {/* Your standing, pinned to the bottom while you scroll the board. */}
+        <div className="sticky bottom-14 border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
+          {!user ? (
+            <>
+              <Link href="/login" className="chip chip-dark align-middle">
+                SIGN IN
+              </Link>{" "}
+              to see where you stand.
+            </>
+          ) : !user.cfHandle ? (
+            <>
+              <Link href="/me" className="chip chip-dark align-middle">
+                LINK YOUR HANDLE
+              </Link>{" "}
+              to get on the scoreboards.
+            </>
+          ) : me ? (
+            <span className="flex flex-wrap items-baseline gap-x-3">
+              <span className="font-pixel text-xs text-amber">YOU #{myIndex + 1}</span>
+              <span>
+                {formatValue(me.value, unit)} {unitLabel(unit)}
+              </span>
+              <span className="text-glow">
+                {!above
+                  ? "you're on top. defend it!"
+                  : above.value === me.value
+                    ? `tied with ${above.handle}`
+                    : `${formatValue(above.value - me.value, unit)} ${unitLabel(unit)} behind ${above.handle}`}
+              </span>
+              {meHiddenBelow && (
+                <Link href={`${href({ all: "1" })}#me`} className="chip chip-dark ml-auto">
+                  FIND ME ▼
+                </Link>
+              )}
+            </span>
+          ) : (
+            <>Not on this board yet. {howToEnter}</>
+          )}
+        </div>
+      </section>
+
+      {notYet.length > 0 && (
+        <section aria-labelledby="not-yet" className="window">
+          <header className="window-bar">
+            <h2 id="not-yet">NOT ON THIS BOARD YET · {notYet.length}</h2>
+          </header>
+          <div className="space-y-3 p-4 sm:p-6">
+            <p className="text-sm text-ink/80">Everyone in the arena counts. {howToEnter}</p>
+            <ul className="flex flex-wrap gap-2">
+              {notYet.map((m) => (
+                <li key={m.id}>
+                  <Link href={`/u/${m.handle}`} className="flex items-center gap-2 border-2 border-ink/20 bg-surface px-2 py-1 text-sm font-semibold hover:border-line">
+                    <Avatar seed={m.handle} size={22} equipped={m.equipped} />
+                    <span style={{ color: rankInk(m.rating) }}>{m.handle}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+
+      <details className="text-sm text-ink/80">
+        <summary className="chip">HOW SCORING WORKS</summary>
+        <p className="mt-2 max-w-prose">
+          GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5, then × speed (×1.5 within an hour,
+          ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in the month&apos;s last 7 days. ▲▼ = rank change since midnight this
+          week, since a week ago for the month and all time. {synced}
+        </p>
+      </details>
     </div>
   );
 }

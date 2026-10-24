@@ -27,6 +27,8 @@
   --color-title: #0b1f4b; /* headings */
   --color-console: #13162b; /* always-dark strips (footer, terminals) */
   --color-shadow: #13162b; /* the hard pixel shadow */
+  --color-line: #13162b; /* borders: ink in light mode, a softer line in dark */
+  --color-control: #13162b; /* borders of things you use (fields, chips, buttons): always 3:1 or more */
   --color-glow: #cfe8f7; /* light text on navy and terminal panels (never darkens) */
 
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
@@ -55,7 +57,7 @@ body {
 /* Retro-OS window, kept light: a title row instead of a filled title bar. */
 .window {
   background: var(--color-panel);
-  border: 2px solid var(--color-ink);
+  border: 2px solid var(--color-line);
   box-shadow: 3px 3px 0 0 var(--color-shadow);
 }
 .window-bar {
@@ -89,7 +91,7 @@ body {
   font-family: var(--font-term);
   text-shadow: 0 0 6px color-mix(in srgb, var(--color-phosphor) 60%, transparent);
   position: relative;
-  border: 3px solid var(--color-ink);
+  border: 3px solid var(--color-line);
 }
 .crt::after {
   content: "";
@@ -104,7 +106,7 @@ body {
   height: 14px;
   background-image: conic-gradient(var(--color-acm) 25%, var(--color-paper) 0 50%, var(--color-acm) 0 75%, var(--color-paper) 0);
   background-size: 14px 14px;
-  border-block: 3px solid var(--color-ink);
+  border-block: 3px solid var(--color-line);
 }
 
 .btn {
@@ -115,7 +117,7 @@ body {
   font-family: var(--font-pixel);
   font-size: 0.7rem;
   padding: 0.8rem 1.1rem;
-  border: 3px solid var(--color-ink);
+  border: 3px solid var(--color-control);
   box-shadow: var(--shadow-pixel);
   background: var(--color-acm);
   color: white;
@@ -166,7 +168,7 @@ body {
   letter-spacing: 0.02em;
   color: var(--color-ink);
   background: var(--color-panel);
-  border: 2px solid var(--color-ink);
+  border: 2px solid var(--color-control);
   box-shadow: var(--shadow-pixel-sm);
   cursor: pointer;
   text-decoration: none;
@@ -208,7 +210,7 @@ summary.chip::-webkit-details-marker {
   width: 100%;
   color: var(--color-ink);
   background: var(--color-surface);
-  border: 3px solid var(--color-ink);
+  border: 3px solid var(--color-control);
   padding: 0.6rem 0.75rem;
   font-family: var(--font-sans);
   box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.08);
@@ -348,6 +350,11 @@ summary.chip::-webkit-details-marker {
   letter-spacing: 0.03em;
 }
 
+/* Small red text reads better a shade darker on the light backgrounds. */
+.text-signal {
+  color: #b81d31;
+}
+
 /* Codeforces rank colors for text (rankInk in scoring.ts). */
 :root {
   --rank-unrated: var(--color-ink);
@@ -397,99 +404,181 @@ summary.chip::-webkit-details-marker {
 }
 
 /* ───────────────────────── Dark mode ─────────────────────────
- * The same tokens, darker. "system" follows the device setting.
- * `paper` stays light on purpose: it's the text color on navy bars.
+ * The same tokens, darker. "system" follows the device setting; both use the
+ * same values. `paper` stays light on purpose: it's the text on navy bars.
  */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-ink: #e4e6f0;
-  --color-page: #0b0e1b;
-  --color-panel: #141829;
-  --color-surface: #1b2033;
-  --color-sky: #1c3352;
-  --color-title: #9fd8ff;
-  --color-acm-dark: #6cc0f2;
-  --color-grape: #8f7ee0;
-  --color-shadow: #000000;
-  --rank-newbie: #a3a6b4;
-  --rank-pupil: #5fd06b;
-  --rank-specialist: #3fd6cb;
-  --rank-expert: #8f9cff;
-  --rank-cm: #e07ce0;
-  --rank-master: #ffaa4d;
-  --rank-gm: #ff6b6b;
-  --code-bg: #10131f;
-  --code-muted: #8c90a6;
-  --code-keyword: #d49bff;
-  --code-type: #5fd0f2;
-  --code-string: #f2a37a;
-  --code-number: #8be0a4;
-  --code-comment: #8c90a6;
-  --code-function: #8fb4ff;
-  --code-meta: #ffc66d;
-  --code-def: #e4e6f0;
-  --chart-label: #a3a7bd;
-  --chart-grid: rgb(228 230 240 / 0.09);
-  --chart-cursor: rgb(228 230 240 / 0.4);
-  --chart-line: #9fd8ff;
-  --band-newbie: #23262f;
-  --band-pupil: #18301c;
-  --band-specialist: #123230;
-  --band-expert: #1c2347;
-  --band-cm: #33193a;
-  --band-master: #3a2a14;
-  --band-gm: #3d1a1d;
-  --band-legendary: #4a1a1d;
-  --heat-1: #1d3a5a;
-  --heat-2: #1f6497;
-  --heat-3: #2f98dc;
-  --heat-4: #9fd8ff;
+  /* Layers: page (deepest) → panel (windows) → surface (cards, fields). */
+  --color-page: #090c17;
+  --color-panel: #10142a;
+  --color-surface: #171c35;
+  --color-ink: #e7e9f3;
+  --color-line: #343c5e;
+  --color-control: #6e78a6;
+  --color-title: #a9dcff;
+  --color-sky: #1a3152;
+  --color-navy: #0c1532;
+  --color-acm-dark: #74c4f4;
+  --color-grape: #9a8ae6;
+  --color-amber: #e8ab35;
+  --color-phosphor: #3ccb5c;
+  --color-beige: #d2c294;
+  --color-shadow: #03050c;
+  --rank-newbie: #a8abba;
+  --rank-pupil: #63d46f;
+  --rank-specialist: #43d9ce;
+  --rank-expert: #95a2ff;
+  --rank-cm: #e384e3;
+  --rank-master: #ffad52;
+  --rank-gm: #ff7070;
+  --code-bg: #0d1124;
+  --code-muted: #8e93ad;
+  --code-keyword: #d6a0ff;
+  --code-type: #66d4f4;
+  --code-string: #f5a97f;
+  --code-number: #90e3a9;
+  --code-comment: #8e93ad;
+  --code-function: #93b8ff;
+  --code-meta: #ffc970;
+  --code-def: #e7e9f3;
+  --chart-label: #a7abc2;
+  --chart-grid: rgb(231 233 243 / 0.08);
+  --chart-cursor: rgb(231 233 243 / 0.4);
+  --chart-line: #a9dcff;
+  --band-newbie: #1f2230;
+  --band-pupil: #16301c;
+  --band-specialist: #10312f;
+  --band-expert: #1b2249;
+  --band-cm: #32183b;
+  --band-master: #3a2913;
+  --band-gm: #3e191d;
+  --band-legendary: #4b191e;
+  --heat-1: #1b3a5c;
+  --heat-2: #1e649a;
+  --heat-3: #2f9ae0;
+  --heat-4: #a9dcff;
+}
+/* Selected text in the Arena's blue. */
+:root[data-theme="dark"] ::selection {
+  background: color-mix(in srgb, var(--color-acm) 45%, transparent);
+  color: var(--color-ink);
+}
+/* Small red and blue text needs a lighter shade on dark panels. */
+:root[data-theme="dark"] .text-signal,
+:root[data-theme="dark"] .chip-danger {
+  color: #ff707f;
+}
+:root[data-theme="dark"] .text-acm {
+  color: #5dbdf5;
+}
+/* The checker strip and halftone dots, dimmed so they don't glare. */
+:root[data-theme="dark"] .checker {
+  background-image: conic-gradient(#1d5f9a 25%, #1a2142 0 50%, #1d5f9a 0 75%, #1a2142 0);
+}
+:root[data-theme="dark"] body {
+  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 9%, transparent) 1.2px, transparent 1.3px);
+}
+:root[data-theme="dark"] .field::placeholder {
+  color: color-mix(in srgb, var(--color-ink) 45%, transparent);
+}
+/* Announcement bars: a tinted strip instead of a bright one. */
+:root[data-theme="dark"] .announcement.bg-phosphor {
+  background: #12301d;
+  --color-ink: #c3f5cf;
+  color: var(--color-ink);
+}
+:root[data-theme="dark"] .announcement.bg-amber {
+  background: #33260c;
+  --color-ink: #ffe3a8;
+  color: var(--color-ink);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-    --color-ink: #e4e6f0;
-    --color-page: #0b0e1b;
-    --color-panel: #141829;
-    --color-surface: #1b2033;
-    --color-sky: #1c3352;
-    --color-title: #9fd8ff;
-    --color-acm-dark: #6cc0f2;
-    --color-grape: #8f7ee0;
-    --color-shadow: #000000;
-    --rank-newbie: #a3a6b4;
-    --rank-pupil: #5fd06b;
-    --rank-specialist: #3fd6cb;
-    --rank-expert: #8f9cff;
-    --rank-cm: #e07ce0;
-    --rank-master: #ffaa4d;
-    --rank-gm: #ff6b6b;
-    --code-bg: #10131f;
-    --code-muted: #8c90a6;
-    --code-keyword: #d49bff;
-    --code-type: #5fd0f2;
-    --code-string: #f2a37a;
-    --code-number: #8be0a4;
-    --code-comment: #8c90a6;
-    --code-function: #8fb4ff;
-    --code-meta: #ffc66d;
-    --code-def: #e4e6f0;
-    --chart-label: #a3a7bd;
-    --chart-grid: rgb(228 230 240 / 0.09);
-    --chart-cursor: rgb(228 230 240 / 0.4);
-    --chart-line: #9fd8ff;
-    --band-newbie: #23262f;
-    --band-pupil: #18301c;
-    --band-specialist: #123230;
-    --band-expert: #1c2347;
-    --band-cm: #33193a;
-    --band-master: #3a2a14;
-    --band-gm: #3d1a1d;
-    --band-legendary: #4a1a1d;
-    --heat-1: #1d3a5a;
-    --heat-2: #1f6497;
-    --heat-3: #2f98dc;
-    --heat-4: #9fd8ff;
+    /* Layers: page (deepest) → panel (windows) → surface (cards, fields). */
+    --color-page: #090c17;
+    --color-panel: #10142a;
+    --color-surface: #171c35;
+    --color-ink: #e7e9f3;
+    --color-line: #343c5e;
+    --color-control: #6e78a6;
+    --color-title: #a9dcff;
+    --color-sky: #1a3152;
+    --color-navy: #0c1532;
+    --color-acm-dark: #74c4f4;
+    --color-grape: #9a8ae6;
+    --color-amber: #e8ab35;
+    --color-phosphor: #3ccb5c;
+    --color-beige: #d2c294;
+    --color-shadow: #03050c;
+    --rank-newbie: #a8abba;
+    --rank-pupil: #63d46f;
+    --rank-specialist: #43d9ce;
+    --rank-expert: #95a2ff;
+    --rank-cm: #e384e3;
+    --rank-master: #ffad52;
+    --rank-gm: #ff7070;
+    --code-bg: #0d1124;
+    --code-muted: #8e93ad;
+    --code-keyword: #d6a0ff;
+    --code-type: #66d4f4;
+    --code-string: #f5a97f;
+    --code-number: #90e3a9;
+    --code-comment: #8e93ad;
+    --code-function: #93b8ff;
+    --code-meta: #ffc970;
+    --code-def: #e7e9f3;
+    --chart-label: #a7abc2;
+    --chart-grid: rgb(231 233 243 / 0.08);
+    --chart-cursor: rgb(231 233 243 / 0.4);
+    --chart-line: #a9dcff;
+    --band-newbie: #1f2230;
+    --band-pupil: #16301c;
+    --band-specialist: #10312f;
+    --band-expert: #1b2249;
+    --band-cm: #32183b;
+    --band-master: #3a2913;
+    --band-gm: #3e191d;
+    --band-legendary: #4b191e;
+    --heat-1: #1b3a5c;
+    --heat-2: #1e649a;
+    --heat-3: #2f9ae0;
+    --heat-4: #a9dcff;
+  }
+  /* Selected text in the Arena's blue. */
+  :root[data-theme="system"] ::selection {
+    background: color-mix(in srgb, var(--color-acm) 45%, transparent);
+    color: var(--color-ink);
+  }
+  /* Small red and blue text needs a lighter shade on dark panels. */
+  :root[data-theme="system"] .text-signal,
+  :root[data-theme="system"] .chip-danger {
+    color: #ff707f;
+  }
+  :root[data-theme="system"] .text-acm {
+    color: #5dbdf5;
+  }
+  /* The checker strip and halftone dots, dimmed so they don't glare. */
+  :root[data-theme="system"] .checker {
+    background-image: conic-gradient(#1d5f9a 25%, #1a2142 0 50%, #1d5f9a 0 75%, #1a2142 0);
+  }
+  :root[data-theme="system"] body {
+    background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 9%, transparent) 1.2px, transparent 1.3px);
+  }
+  :root[data-theme="system"] .field::placeholder {
+    color: color-mix(in srgb, var(--color-ink) 45%, transparent);
+  }
+  /* Announcement bars: a tinted strip instead of a bright one. */
+  :root[data-theme="system"] .announcement.bg-phosphor {
+    background: #12301d;
+    --color-ink: #c3f5cf;
+    color: var(--color-ink);
+  }
+  :root[data-theme="system"] .announcement.bg-amber {
+    background: #33260c;
+    --color-ink: #ffe3a8;
+    color: var(--color-ink);
   }
 }
 /* Bright fills keep dark text in dark mode. */
@@ -505,18 +594,17 @@ summary.chip::-webkit-details-marker {
   }
 }
 
-/* ───────────────────────── Focus mode (PXL IDE) ───────────────────────── */
-:root[data-focus="on"] :is(.site-header, .site-footer, .checker, .announcement, .mobile-tabs) {
+/* ───────────────────────── PXL IDE: full screen ─────────────────────────
+ * A file in the IDE always gets the whole screen: the site's top bar, footer
+ * and tab bar step aside (the IDE has its own bar with a way back).
+ */
+:root:has(.ide-workspace) :is(.site-header, .site-footer, .checker, .announcement, .mobile-tabs) {
   display: none;
 }
-:root[data-focus="on"] main {
+:root:has(.ide-workspace) main {
   max-width: none;
   padding: 0.75rem 1rem;
 }
-/* The editor takes the screen's height in focus mode. */
-:root[data-focus="on"] .ide-panes > :first-child {
-  height: calc(100vh - 9rem);
-}
-:root[data-focus="on"] body {
+:root:has(.ide-workspace) body {
   padding-bottom: 0;
 }

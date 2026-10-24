@@ -52,7 +52,7 @@ export default async function MinidivPage() {
             <ul className="divide-y-2 divide-ink/10">
               {rows.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center gap-3 py-2">
-                  <span className={`w-20 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${STATUS[r.status]}`}>{r.status.toUpperCase()}</span>
+                  <span className={`w-20 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${STATUS[r.status]}`}>{r.status.toUpperCase()}</span>
                   <div className="min-w-0 flex-1">
                     <Link href={`/minidiv/${r.id}`} className="font-semibold hover:underline">{r.title}</Link>
                     <div className="text-xs text-ink/75">

@@ -98,7 +98,7 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
   return (
     <div className="min-w-0">
       <h2 className="mb-1.5 font-pixel text-[8px] tracking-widest text-ink/70">YOUR STATS</h2>
-      <div className="border-[3px] border-ink bg-surface p-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+      <div className="border-[3px] border-line bg-surface p-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
         <dl className="space-y-1">
           {stats.map((s) => (
             <div key={s.label} title={s.hint} className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -115,9 +115,6 @@ function PlayerStatus({ combo, week }: { combo: number; week: { gp: number; n: n
             ×2 DOUBLE GP WEEK
           </p>
         )}
-        <Link href="/leaderboard" className="chip mt-2 w-full justify-center">
-          SCOREBOARDS ▶
-        </Link>
       </div>
     </div>
   );
@@ -144,7 +141,7 @@ async function QuestTab({
     <div className="space-y-6">
       {wake && (
         // A gentle nudge, not a whole window: one line and a warm-up problem.
-        <div className="flex flex-wrap items-center gap-3 border-[3px] border-ink bg-amber/30 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3 border-[3px] border-line bg-amber/30 px-3 py-2">
           <Pxl mood="sleep" size={36} animate={false} />
           <p className="min-w-0 flex-1 font-term text-lg leading-snug">
             zzz… {wake.days == null ? "you haven't solved anything yet." : `${wake.days} days since your last solve.`} PXL missed you.
@@ -187,7 +184,7 @@ async function QuestTab({
           <ul className="divide-y-2 divide-ink/10">
             {recent.map((q) => (
               <li key={q.id} className="flex items-center gap-2 py-1.5 text-sm">
-                <span className={`w-16 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${STATUS[q.status] ?? ""}`}>{q.status.toUpperCase()}</span>
+                <span className={`w-16 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${STATUS[q.status] ?? ""}`}>{q.status.toUpperCase()}</span>
                 <a href={problemUrl(q.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
                   {q.problemKey.replace("-", "")} · {q.problemName}
                 </a>

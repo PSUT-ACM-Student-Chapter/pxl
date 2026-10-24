@@ -32,7 +32,7 @@ export function ChallengeForm({
         </datalist>
       </div>
       {fixedProblem && (
-        <div className="border-2 border-ink bg-amber/40 p-3 text-sm">
+        <div className="border-2 border-line bg-amber/40 p-3 text-sm">
           <input type="hidden" name="problem" value={fixedProblem.key} />
           <input type="hidden" name="rating" value={fixedProblem.rating} />
           <strong>Your gitgud problem:</strong> {fixedProblem.key.replace("-", "")} · {fixedProblem.name} ({fixedProblem.rating}). You&apos;ve

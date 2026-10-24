@@ -113,7 +113,7 @@ export default async function ContestsPage() {
               const running = c.start <= now;
               return (
                 <li key={c.id} className="flex flex-wrap items-center gap-3 py-2">
-                  <span className={`w-12 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${KIND[c.kind]}`}>{c.kind === "other" ? "AC" : c.kind}</span>
+                  <span className={`w-12 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${KIND[c.kind]}`}>{c.kind === "other" ? "AC" : c.kind}</span>
                   <div className="min-w-0 flex-1">
                     <a href={`https://atcoder.jp/contests/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
                       {c.name}

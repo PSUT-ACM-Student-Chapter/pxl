@@ -92,7 +92,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             <legend className="label">Must have tags (+)</legend>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
-                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-acm has-[:checked]:text-white">
+                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-line bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-acm has-[:checked]:text-white">
                   <input type="checkbox" name="t" value={t} defaultChecked={want.includes(t)} className="sr-only" />
                   {t}
                 </label>
@@ -103,7 +103,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             <summary className="chip">EXCLUDE TAGS (~)</summary>
             <div className="mt-2 flex flex-wrap gap-2">
               {tags.slice(0, 24).map((t) => (
-                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-ink bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-signal has-[:checked]:text-white">
+                <label key={t} className="flex cursor-pointer items-center gap-1 border-2 border-line bg-surface px-2 py-0.5 text-sm has-[:checked]:bg-signal has-[:checked]:text-white">
                   <input type="checkbox" name="x" value={t} defaultChecked={ban.includes(t)} className="sr-only" />
                   {t}
                 </label>

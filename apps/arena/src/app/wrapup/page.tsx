@@ -52,9 +52,6 @@ export default async function WrapupPage({ searchParams }: PageProps<"/wrapup">)
           </div>
         </div>
         <div className="flex flex-wrap gap-3">
-          <Link href="/daily" className="btn btn-ghost">
-            DAILY CALENDAR ▶
-          </Link>
           <Link href={`/wrapup?week=${lastWeek}`} scroll={false} className="btn">
             ▶ LAST WEEK
           </Link>
@@ -119,7 +116,7 @@ function WeekTable({ keys, weeks, thisWeek }: { keys: string[]; weeks: Wrapup[];
                 href={`/wrapup?week=${keys[i]}`}
                 scroll={false}
                 aria-label={`Week of ${weekRange(w)}${live ? " (in progress)" : ""}: ${summary}. Open the full wrap-up.`}
-                className={`grid grid-cols-2 items-center gap-x-3 gap-y-1.5 border-2 border-ink px-3 py-2.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-shadow)] focus-visible:-translate-y-0.5 ${COLUMNS} ${
+                className={`grid grid-cols-2 items-center gap-x-3 gap-y-1.5 border-2 border-line px-3 py-2.5 hover:-translate-y-0.5 hover:shadow-[3px_3px_0_0_var(--color-shadow)] focus-visible:-translate-y-0.5 ${COLUMNS} ${
                   live ? "bg-sky" : "bg-surface hover:bg-panel"
                 }`}
               >

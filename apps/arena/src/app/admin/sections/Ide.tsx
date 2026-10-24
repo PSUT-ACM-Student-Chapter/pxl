@@ -33,7 +33,7 @@ export async function Ide() {
             { label: "RUN TIME (30 DAYS)", value: `${Math.round(last30.ms / 60000)} min`, hint: "wall-clock, incl. compiling" },
             { label: "FILES", value: usage.files, hint: "saved by members" },
           ].map((t) => (
-            <li key={t.label} className="border-[3px] border-ink bg-surface p-3">
+            <li key={t.label} className="border-[3px] border-line bg-surface p-3">
               <span className="block font-pixel text-[8px] tracking-widest text-ink/70">{t.label}</span>
               <span className="mt-1 block font-pixel text-lg text-title">{t.value}</span>
               <span className="block font-term text-base text-ink/75">{t.hint}</span>

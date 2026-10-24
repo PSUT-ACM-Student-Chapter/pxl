@@ -64,7 +64,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
           <button className="btn">+ NEW FILE</button>
         </form>
         {link === "bad" && (
-          <p role="alert" className="mt-3 border-2 border-ink bg-signal px-3 py-2 text-sm text-white">
+          <p role="alert" className="mt-3 border-2 border-line bg-signal px-3 py-2 text-sm text-white">
             That doesn&apos;t look like a Codeforces problem link. Paste one like codeforces.com/problemset/problem/1754/A or codeforces.com/contest/1754/problem/A.
           </p>
         )}
@@ -84,7 +84,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
           <ul className="divide-y-2 divide-ink/10">
             {files.map((f) => (
               <li key={f.id} className="flex flex-wrap items-center gap-3 py-2">
-                <span className="w-16 shrink-0 border-2 border-ink bg-sky text-center font-pixel text-[7px] leading-relaxed">{f.language.toUpperCase()}</span>
+                <span className="w-16 shrink-0 border-2 border-line bg-sky text-center font-pixel text-[7px] leading-relaxed">{f.language.toUpperCase()}</span>
                 <Link href={`/ide/${f.id}`} className="min-w-0 flex-1 truncate font-semibold hover:underline">
                   {f.title}
                 </Link>

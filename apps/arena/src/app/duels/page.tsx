@@ -138,7 +138,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
 
           <Window title="MY_DUELS.LOG">
             {history.length === 0 ? (
-              <Empty action={{ href: "/leaderboard?board=rating", label: "FIND SOMEONE AT YOUR RATING ▶" }}>no duels yet. challenge someone near your rating!</Empty>
+              <Empty action={{ href: "/leaderboard?view=rating", label: "FIND SOMEONE AT YOUR RATING ▶" }}>no duels yet. challenge someone near your rating!</Empty>
             ) : (
               <ul className="divide-y-2 divide-ink/10">
                 {history.map((d) => {
@@ -147,7 +147,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                   const delta = d.challengerId === me.id ? d.challengerDelta : d.opponentDelta;
                   return (
                     <li key={d.id} className="flex items-center gap-3 py-1.5 text-sm">
-                      <span className={`w-14 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${won ? "bg-phosphor" : d.winnerId ? "bg-signal text-white" : "bg-beige"}`}>
+                      <span className={`w-14 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${won ? "bg-phosphor" : d.winnerId ? "bg-signal text-white" : "bg-beige"}`}>
                         {won ? "WIN" : d.winnerId ? "LOSS" : "DRAW"}
                       </span>
                       <span className="flex-1 truncate">

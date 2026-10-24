@@ -23,10 +23,10 @@ export function DailyList({ t }: { t: Today }) {
     <ul className="space-y-1.5">
       {t.daily.tiers.map((d) => (
         <li key={d.tier} className="flex items-center gap-2 text-sm">
-          <span aria-hidden className={`grid h-6 w-6 shrink-0 place-items-center border-2 border-ink font-sans text-xs font-bold ${d.mine ? "bg-phosphor" : "bg-surface"}`}>
+          <span aria-hidden className={`grid h-6 w-6 shrink-0 place-items-center border-2 border-line font-sans text-xs font-bold ${d.mine ? "bg-phosphor" : "bg-surface"}`}>
             {d.mine ? "✓" : ""}
           </span>
-          <span className={`shrink-0 border border-ink px-1 font-sans text-xs font-semibold ${TIER_COLOR[d.tier] ?? "bg-sky"}`}>{d.tier}</span>
+          <span className={`shrink-0 border border-line px-1 font-sans text-xs font-semibold ${TIER_COLOR[d.tier] ?? "bg-sky"}`}>{d.tier}</span>
           <Link href="/daily" className="min-w-0 flex-1 truncate hover:underline">
             {d.name}
           </Link>
@@ -92,7 +92,7 @@ export function DuelList({ t }: { t: Today }) {
     <ul className="space-y-1.5 text-sm">
       {t.duels.map((d) => (
         <li key={d.id} className="flex items-center gap-2">
-          <span className={`shrink-0 border border-ink px-1 font-sans text-xs font-semibold ${d.status === "active" ? "bg-signal text-white" : d.incoming ? "bg-amber" : "bg-sky"}`}>
+          <span className={`shrink-0 border border-line px-1 font-sans text-xs font-semibold ${d.status === "active" ? "bg-signal text-white" : d.incoming ? "bg-amber" : "bg-sky"}`}>
             {d.status === "active" ? "LIVE" : d.incoming ? "FOR YOU" : "SENT"}
           </span>
           <span className="min-w-0 flex-1 truncate">vs {d.vs}</span>

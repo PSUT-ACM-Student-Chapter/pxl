@@ -15,7 +15,7 @@ export async function StoreTab({ me }: { me: Me }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-ink bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-[3px] border-line bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
         <div>
           <p className="font-pixel text-[8px] tracking-widest text-ink/70">YOUR WALLET</p>
           <p className="font-pixel text-xl text-title">{w.balance} GP</p>
@@ -37,7 +37,7 @@ export async function StoreTab({ me }: { me: Me }) {
                 const slot = item.kind === "perk" ? null : item.kind;
                 const on = slot ? me.equipped[slot] === item.id : false;
                 return (
-                  <li key={item.id} className={`flex flex-col gap-3 border-[3px] border-ink bg-surface p-3 ${on ? "shadow-[3px_3px_0_0_var(--color-acm)]" : "shadow-[3px_3px_0_0_var(--color-shadow)]"}`}>
+                  <li key={item.id} className={`flex flex-col gap-3 border-[3px] border-line bg-surface p-3 ${on ? "shadow-[3px_3px_0_0_var(--color-acm)]" : "shadow-[3px_3px_0_0_var(--color-shadow)]"}`}>
                     <div className="flex min-h-16 items-center gap-3">
                       <Preview item={item} me={me} />
                       <div className="min-w-0">
@@ -71,7 +71,7 @@ function Preview({ item, me }: { item: Awaited<ReturnType<typeof storeCatalog>>[
     );
   if (item.kind === "title") return <TitleChip equipped={{ title: item.id }} className="shrink-0" />;
   return (
-    <span aria-hidden className={`grid h-12 w-12 shrink-0 place-items-center border-2 border-ink font-pixel text-[10px] ${item.perk === "discord-role" ? "bg-amber" : "bg-sky"}`}>
+    <span aria-hidden className={`grid h-12 w-12 shrink-0 place-items-center border-2 border-line font-pixel text-[10px] ${item.perk === "discord-role" ? "bg-amber" : "bg-sky"}`}>
       {item.perk === "discord-role" ? "@" : "★+1"}
     </span>
   );

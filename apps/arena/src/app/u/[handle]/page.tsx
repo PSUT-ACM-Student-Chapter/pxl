@@ -32,7 +32,7 @@ function isStale(d: Date) {
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
-    <div className="border-[3px] border-ink bg-surface px-3 py-2 shadow-[3px_3px_0_0_var(--color-shadow)]">
+    <div className="border-[3px] border-line bg-surface px-3 py-2 shadow-[3px_3px_0_0_var(--color-shadow)]">
       <div className="label text-ink/75">{label}</div>
       <div className="mt-1 font-pixel text-base text-title">{value}</div>
       {sub && <div className="mt-0.5 truncate text-xs text-ink/75">{sub}</div>}
@@ -108,7 +108,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
         <div className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
           <div className="relative justify-self-center">
             <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
-            <span className="absolute -right-2 -bottom-2 border-2 border-ink bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
+            <span className="absolute -right-2 -bottom-2 border-2 border-line bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
           </div>
           <div className="min-w-0 space-y-1 text-center sm:text-left">
             <p className="font-term text-lg capitalize" style={{ color: rankInk(member.cfRating) }}>
@@ -125,12 +125,12 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
               {p.weekRank && (
-                <Link href="/leaderboard" className="border-2 border-ink bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
+                <Link href="/leaderboard" className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
                   #{p.weekRank} THIS WEEK
                 </Link>
               )}
-              {p.streak > 0 && <span className="border-2 border-ink bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">{p.streak}-DAY STREAK</span>}
-              <span className="border-2 border-ink bg-surface px-1.5 py-0.5 font-pixel text-[8px]">
+              {p.streak > 0 && <span className="border-2 border-line bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">{p.streak}-DAY STREAK</span>}
+              <span className="border-2 border-line bg-surface px-1.5 py-0.5 font-pixel text-[8px]">
                 {member.duelWins}W {member.duelLosses}L
               </span>
             </div>
@@ -268,7 +268,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               {p.recentDuels.map((d) => (
                 <li key={d.id} className="flex items-center gap-3 py-1.5 text-sm">
                   <span
-                    className={`w-12 shrink-0 border-2 border-ink text-center font-pixel text-[8px] ${d.result === "win" ? "bg-phosphor" : d.result === "loss" ? "bg-signal text-white" : "bg-beige"}`}
+                    className={`w-12 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${d.result === "win" ? "bg-phosphor" : d.result === "loss" ? "bg-signal text-white" : "bg-beige"}`}
                   >
                     {d.result.toUpperCase()}
                   </span>
