@@ -91,3 +91,20 @@ export const leaks = (verdict: string) => /^\W*yes\b/i.test(verdict.trim());
 /** When even the rewrite says too much, this is what the student sees. */
 export const SAFE_FALLBACK =
   "Hmm, my answer gave away too much, and that would spoil the fun! Try this: write a tiny test case by hand, run it, and compare each step with what you expect. Where does it first go wrong?";
+
+/**
+ * Try each AI service in order until one answers (the free tiers have daily
+ * limits, so a busy day falls through to the next). Throws the last error.
+ */
+export async function tryInOrder<B, T>(brains: B[], run: (brain: B) => Promise<T>, onFail?: (brain: B, error: unknown) => void): Promise<T> {
+  let last: unknown = new Error("No AI service is set up for PXL.");
+  for (const brain of brains) {
+    try {
+      return await run(brain);
+    } catch (e) {
+      last = e;
+      onFail?.(brain, e);
+    }
+  }
+  throw last;
+}
