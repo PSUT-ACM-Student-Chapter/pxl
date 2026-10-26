@@ -1,5 +1,5 @@
 import { Window } from "@/components/Window";
-import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl, reminderClock, SITE } from "@/lib/discord";
+import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl, roundEventsError } from "@/lib/discord";
 import { COMMANDS } from "@/lib/discord-bot";
 import { DiscordCommandsForm, DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";
 
@@ -18,15 +18,14 @@ export async function Discord() {
   const bot = hasToken ? await botIdentity().catch((e: Error) => ({ error: e.message })) : null;
   const ok = bot && !("error" in bot) ? bot : null;
   const guilds = ok ? await botGuilds().catch(() => []) : [];
-  const tickAgo = await reminderClock();
-  const clockOk = tickAgo !== null && tickAgo <= 15;
+  const eventsError = await roundEventsError();
   const channelLink = (id: string | null) => (config.guildId && id ? `https://discord.com/channels/${config.guildId}/${id}` : null);
 
   return (
     <div className="space-y-6">
       <p className="text-sm">
         The Arena posts to the club&apos;s Discord through the <strong>PXL</strong> bot: admin announcements in <strong>#arena-announcements</strong>, and Daily Gud
-        drops, first bloods, winners, duels, Mini Divs and Codeforces / AtCoder round reminders in <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
+        drops, first bloods, winners, duels, Mini Divs and Codeforces / AtCoder rounds in <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
       </p>
 
       <Step n={1} title="BOT TOKEN" done={Boolean(ok)}>
@@ -60,7 +59,8 @@ export async function Discord() {
           <>
             <p className="text-sm">
               Opens Discord to add PXL to a server you manage. It asks for exactly what it needs: create the two channels and set their permissions, post messages and
-              embeds, and (later) slash commands. You can take <strong>Manage Channels</strong> and <strong>Manage Roles</strong> away again after step 4.
+              embeds, list contest rounds under the server&apos;s Events, and (later) slash commands. Invited PXL before contest events existed? Invite it again
+              with this button (it keeps its roles), or give its role <strong>Manage Events</strong>. You can take <strong>Manage Channels</strong> and <strong>Manage Roles</strong> away again after step 4.
             </p>
             <a href={inviteUrl(ok.appId)} target="_blank" rel="noreferrer" className="btn">
               ▶ INVITE PXL TO DISCORD ↗
@@ -133,10 +133,13 @@ export async function Discord() {
       <Step n={5} title="WHAT TO POST, WHO TO PING" done={Boolean(config.arenaChannelId)}>
         <DiscordEventsForm events={config.events} labels={DISCORD_EVENTS} pings={config.pings} pingLabels={DISCORD_PINGS} />
         <p className="text-xs text-ink/75">
-          Posts go out on the reminder clock (step 8) and the sync; first bloods right away when someone presses ✔. Round reminders: when a round is announced
-          (Codeforces doesn&apos;t publish when registration opens, so this is the first moment we can know), the day before, and 1 hour before. Announcements are
-          posted from ANNOUNCEMENT with &quot;Also post in #arena-announcements&quot;.
+          Posts go out with the sync (Vercel&apos;s daily job at 04:00 Amman and the GitHub schedule every ~30 minutes); first bloods right away
+          when someone presses ✔. Rounds: 📣 when a round is announced (Codeforces doesn&apos;t publish when registration opens, so this is the first moment we
+          can know), a ☀ digest of the day&apos;s rounds each morning (the ping), and each round as a Discord event in the next 14 days: members who mark it
+          &quot;Interested&quot; get Discord&apos;s own reminder when it starts. Announcements are posted from ANNOUNCEMENT with &quot;Also post in
+          #arena-announcements&quot;.
         </p>
+        {eventsError && <p className="font-term text-xl text-signal">&gt; round events: {eventsError}</p>}
       </Step>
 
       <Step n={6} title="TEST" done={false}>
@@ -159,33 +162,6 @@ export async function Discord() {
         <p className="text-xs text-ink/75">
           Commands: {COMMANDS.map((c) => `/${c.name}`).join(", ")}. Members connect their Arena account with /link (needed for /rank about themselves) and turn
           @Arena pings on or off with /pings or the welcome&apos;s button.
-        </p>
-      </Step>
-
-      <Step n={8} title="REMINDER CLOCK" done={clockOk}>
-        <p className="mb-3 text-sm">
-          The 1-hour reminders and the midnight Daily Gud post need something to wake the Arena every few minutes. Vercel&apos;s free plan only runs a job once a day
-          and GitHub&apos;s schedule is hours late, so use a free scheduler such as <strong>cron-job.org</strong>:
-        </p>
-        <ol className="mb-3 list-decimal space-y-1 pl-5 text-sm">
-          <li>
-            In your Terminal (in the arena folder) run <code>openssl rand -hex 24</code>, then <code>vercel env add TICK_SECRET production</code> and paste that value
-            (sensitive). Redeploy.
-          </li>
-          <li>
-            On cron-job.org, create a job: URL <code className="break-all">{SITE}/api/cron/tick</code>, every 5 minutes, and under Advanced add the header{" "}
-            <code>Authorization</code> = <code>Bearer &lt;the same value&gt;</code>.
-          </li>
-          <li>Come back here: this step turns ✓ once it has run in the last 15 minutes.</li>
-        </ol>
-        <p className={`font-term text-xl ${clockOk ? "" : "text-signal"}`}>
-          &gt;{" "}
-          {tickAgo === null
-            ? "the clock hasn't run yet."
-            : clockOk
-              ? `last tick ${tickAgo} min ago. reminders will be on time.`
-              : `last tick ${tickAgo} min ago: too long, reminders may be late.`}
-          {!process.env.TICK_SECRET && " (TICK_SECRET isn't set yet.)"}
         </p>
       </Step>
     </div>

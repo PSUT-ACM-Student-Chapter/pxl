@@ -2,11 +2,10 @@
 
 | Endpoint | Method | Auth | Caching | What |
 | --- | --- | --- | --- | --- |
-| `/api/cron/sync` | GET | `Authorization: Bearer $CRON_SECRET` | none | The scheduler entry point: `syncAll()` (light, or full with `?daily=1`), then polls unwatched duels and Mini Divs, refreshes the contest list and sweeps the last finished round for `/live`. Called by GitHub Actions every 30 min and Vercel Cron daily. `maxDuration = 120` |
+| `/api/cron/sync` | GET | `Authorization: Bearer $CRON_SECRET` | none | The scheduler entry point: `syncAll()` (light, or full with `?daily=1`), then polls unwatched duels and Mini Divs, refreshes the contest list and sweeps the last finished round for `/live`, then `discordTick()` (Discord posts, the morning contest digest, round events). Called by GitHub Actions every 30 min and Vercel Cron daily. `maxDuration = 120` |
 | `/api/graph/<chart>?handle=` | GET | public (hidden members 404) | `s-maxage=600` | A member's chart as a PNG for the PXL bot's `/graph`: `rating`, `difficulty`, `tags`, `activity` |
 | `/api/discord/interactions` | POST | Discord signature (Ed25519) | — | The PXL bot's slash commands and buttons |
 | `/api/pxl` | GET / POST | member, same origin, hearts | — | Ask PXL: GET `?fileId=` returns hearts and whether PXL is locked; POST asks (`mode`: chat, explain, hint, selection) and returns the answer |
-| `/api/cron/tick` | GET | `Bearer TICK_SECRET` (or `CRON_SECRET`) | — | The PXL bot's heartbeat for an external scheduler every few minutes: refreshes the contest list and posts what's due (round announced / day before / 1 hour before, the Daily Gud drop, first bloods) |
 | `/api/search?q=` | GET | anyone (your files only when signed in) | — | Command palette results: `{ members, problems, files }` |
 | `/api/ide/run` | POST | member, same origin, run limits | — | Runs PXL IDE code in the sandbox: `{ language, code, inputs: [{ input, expected? }] }` |
 | `/api/live` | GET | public | CDN `s-maxage=3` | Data for `/live`; each call may advance the live poller by a few members (at most every ~4 s overall) |
