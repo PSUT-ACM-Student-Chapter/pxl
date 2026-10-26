@@ -16,6 +16,7 @@ database or network access and are safe to import from client components and uni
 | `theme.ts` | Light, dark or follow-the-device colors, from the member's `pxl-theme` cookie |
 | `level.ts` | Arena level from all-time GP (each level needs 100 GP more) and the next Codeforces rank, for the profile card and the home page |
 | `pxl.ts`, `pxl-core.ts` | Ask PXL, the IDE's AI tutor: hearts, prompts and the leak check (`pxl-core`, shared and tested); fair-play locks, the model calls (Gemini free tier, then Groq; optionally the AI Gateway), usage counts and the admin switch (`pxl`) |
+| `stalk.ts` | What someone has solved (members from the database, any other handle live from Codeforces) for `/stalk` and the bot's `/stalk` |
 | `search.ts` | The command palette's search: members, problems (by name, key or link) and your IDE files |
 | `today.ts` | The home page's "Today" for a member: Daily Gud, gitgud, week, streak, level, open duels, next round |
 | `feedback.ts` | Help: saving add-on ideas and bug reports (5 a day per member), the member's own list, the admin inbox and status/reply updates |

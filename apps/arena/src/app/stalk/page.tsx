@@ -1,50 +1,21 @@
-import { and, eq } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { db, solves, users } from "@/db";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import * as cf from "@/lib/cf";
 import { rankInk } from "@/lib/scoring";
+import { filterSolves, type Solve, stalk } from "@/lib/stalk";
 import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Stalk · PXL Arena" };
 
-// TLE's ;stalk: what has someone solved? Members come from our database;
-// any other Codeforces handle is fetched live (one API call).
+// TLE's ;stalk: what has someone solved? (Also the PXL bot's /stalk.)
 
-type Solve = { key: string; name: string; rating: number | null; tags: string[]; at: Date };
 const PAGE = 50;
 
 function ago(d: Date) {
   const days = Math.floor((Date.now() - d.getTime()) / 86400_000);
   return days === 0 ? "today" : days === 1 ? "yesterday" : days < 60 ? `${days}d ago` : d.toLocaleDateString("en-GB", { month: "short", year: "numeric" });
-}
-
-async function load(handle: string): Promise<{ handle: string; rating: number | null; member: boolean; solves: Solve[] } | { error: string }> {
-  const [m] = await db.select().from(users).where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.hidden, false), eq(users.banned, false)));
-  if (m?.cfHandle) {
-    // Private group problems (seen through the member's API key) are counted but never listed.
-    const rows = await db.select().from(solves).where(and(eq(solves.userId, m.id), eq(solves.private, false)));
-    return {
-      handle: m.cfHandle,
-      rating: m.cfRating,
-      member: true,
-      solves: rows.map((r) => ({ key: r.problemKey, name: r.problemName, rating: r.problemRating, tags: r.tags, at: r.solvedAt })),
-    };
-  }
-  try {
-    const [info] = await cf.userInfo([handle]);
-    const subs = await cf.userStatus(info.handle);
-    const first = new Map<string, Solve>();
-    for (const s of subs.filter((x) => x.verdict === "OK" && x.problem.contestId).sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds)) {
-      const key = cf.problemKey(s.problem);
-      if (!first.has(key)) first.set(key, { key, name: s.problem.name, rating: s.problem.rating ?? null, tags: s.problem.tags ?? [], at: new Date(s.creationTimeSeconds * 1000) });
-    }
-    return { handle: info.handle, rating: info.rating ?? null, member: false, solves: [...first.values()] };
-  } catch (e) {
-    return { error: cf.missingHandle(e) ? `No Codeforces user called "${handle}".` : "Codeforces didn't answer. Try again in a minute." };
-  }
 }
 
 export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
@@ -55,15 +26,13 @@ export default async function StalkPage({ searchParams }: PageProps<"/stalk">) {
   const to = Number(sp.to) || 4000;
   const tag = typeof sp.tag === "string" ? sp.tag : "";
   const page = Math.max(1, Number(sp.page) || 1);
-  const data = handle && cf.HANDLE_RE.test(handle) ? await load(handle) : null;
+  const data = handle && cf.HANDLE_RE.test(handle) ? await stalk(handle) : null;
 
   let rows: Solve[] = [];
   let tags: string[] = [];
   if (data && !("error" in data)) {
     tags = [...new Set(data.solves.flatMap((s) => s.tags))].filter((t) => t !== "*special").sort();
-    rows = data.solves
-      .filter((s) => (s.rating ?? 0) >= from && (s.rating ?? 0) <= to && (!tag || s.tags.includes(tag)))
-      .sort((a, b) => (sort === "hardest" ? (b.rating ?? 0) - (a.rating ?? 0) || b.at.getTime() - a.at.getTime() : b.at.getTime() - a.at.getTime()));
+    rows = filterSolves(data.solves, { sort, from, to, tag });
   }
   const pages = Math.max(1, Math.ceil(rows.length / PAGE));
   const shown = rows.slice((page - 1) * PAGE, page * PAGE);

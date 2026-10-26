@@ -12,6 +12,8 @@ import { GRAPH_KINDS } from "./graph-kinds";
 import { ownedItems, storeCatalog, wallet } from "./store";
 import { equippedItem, SLOT_LABELS } from "./store-catalog";
 import { contestsState } from "./live";
+import * as cf from "./cf";
+import { filterSolves, stalk } from "./stalk";
 import { weekStart } from "./scoring";
 import { wrapup } from "./wrapup";
 
@@ -86,6 +88,18 @@ export const COMMANDS = [
       { type: STRING, name: "chart", description: "Which chart", required: true, choices: GRAPH_KINDS.map((k) => ({ name: k.label, value: k.id })) },
       { type: USER, name: "member", description: "Someone else (leave empty for you)", required: false },
       { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
+    ],
+  },
+  {
+    name: "stalk",
+    description: "What has someone been solving? Works for any Codeforces handle",
+    options: [
+      { type: USER, name: "member", description: "A Discord member who linked their account (leave empty for you)", required: false },
+      { type: STRING, name: "handle", description: "Or any Codeforces handle", required: false },
+      { type: STRING, name: "sort", description: "Most recent (default) or hardest first", required: false, choices: [{ name: "Most recent", value: "recent" }, { name: "Hardest", value: "hardest" }] },
+      { ...ratingOption("from", "Only problems rated at least this"), min_value: 0 },
+      ratingOption("to", "Only problems rated at most this"),
+      topicOption,
     ],
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
@@ -288,6 +302,44 @@ export async function slowReply(i: Interaction): Promise<Reply> {
     };
   }
 
+  if (name === "stalk") {
+    let handle = opt(i, "handle")?.trim() ?? null;
+    if (!handle) {
+      const target = await memberByDiscord(opt(i, "member") ?? self.id);
+      if (!target?.cfHandle) return { content: opt(i, "member") ? "That member hasn't linked their Arena account yet. Try their `handle` instead." : linkHint };
+      handle = target.cfHandle;
+    }
+    if (!cf.HANDLE_RE.test(handle)) return { content: `**${md(handle)}** isn't a Codeforces handle.` };
+    const data = await stalk(handle);
+    if ("error" in data) return { content: data.error };
+    const sort = opt(i, "sort") === "hardest" ? "hardest" : "recent";
+    const from = num(i, "from") ?? 0;
+    const to = num(i, "to") ?? 4000;
+    const tag = opt(i, "topic") ?? "";
+    const rows = filterSolves(data.solves, { sort, from, to, tag });
+    const q = new URLSearchParams({ handle: data.handle, sort, ...(from ? { from: String(from) } : {}), ...(to < 4000 ? { to: String(to) } : {}), ...(tag ? { tag } : {}) });
+    const filters = [from || to < 4000 ? `${from || 800}–${to < 4000 ? to : "∞"}` : "", tag].filter(Boolean).join(" · ");
+    return {
+      embeds: [
+        {
+          title: `🔍 ${data.handle} · ${sort === "hardest" ? "hardest" : "latest"} solves`,
+          url: `${SITE}/stalk?${q}`,
+          color: COLOR.acm,
+          description: rows.length
+            ? rows
+                .slice(0, 10)
+                .map((r) => `\`${String(r.rating ?? "?").padStart(4)}\` [${r.key.replace("-", "")} · ${md(r.name)}](${cf.problemUrl(r.key)}) <t:${Math.floor(r.at.getTime() / 1000)}:R>`)
+                .join("\n")
+            : "Nothing matches. Try fewer filters.",
+          footer: {
+            text: `${rows.length} of ${data.solves.length} solved problems${filters ? ` · ${filters}` : ""}${data.member ? "" : " · not in the Arena (live from Codeforces)"}`,
+          },
+        },
+      ],
+      components: [{ type: 1, components: [{ type: 2, style: 5, label: rows.length > 10 ? `See all ${rows.length} on the Arena` : "Open on the Arena", url: `${SITE}/stalk?${q}`, emoji: { name: "🔍" } }] }],
+    };
+  }
+
   if (name === "rank" || name === "profile") {
     const handleOpt = opt(i, "handle");
     const memberOpt = opt(i, "member");
@@ -444,6 +496,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/rank\`** \`@member\` Where you (or someone) stand: GP this week and month, streak, rating, duels.
 **\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
 **\`/graph\`** \`chart\` Rating, difficulty, topics or activity, as a picture.
+**\`/stalk\`** \`@member\` or \`handle\` What someone has been solving: latest or hardest, by rating and topic. Works for any Codeforces handle.
 
 ## ⌨ Code
 **\`/ide\`** \`problem\` Open a Codeforces problem in PXL IDE (paste its link or a code like 1754A), with its sample tests if anyone imported them.
