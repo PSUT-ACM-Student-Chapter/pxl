@@ -297,6 +297,7 @@ Names and purpose only — values live in Vercel and in the password manager of 
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client ("PXL Arena") |
 | `ADMIN_EMAILS` | yes | Comma-separated emails that become admins on sign-in (bootstrap admins) |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | no | Free Gemini key (Google AI Studio) for Ask PXL. Sensitive. Without it (and without `GROQ_API_KEY`) PXL is off |
+| `TICK_SECRET` | no | Secret for `/api/cron/tick`, the frequent heartbeat a free external scheduler (e.g. cron-job.org, every 5 minutes) calls for on-time contest reminders and the midnight Daily Gud post. Only that endpoint accepts it. Sensitive |
 | `GROQ_API_KEY` | no | Free Groq key, Ask PXL's backup when Gemini's daily limit runs out. Sensitive |
 | `DISCORD_BOT_TOKEN` | no | The PXL Discord bot's token (Developer Portal → app → Bot). Without it nothing is posted to Discord. Set it as **sensitive** in Vercel; never commit it |
 | `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` (Vercel Cron sends it automatically; GitHub Actions has it as a secret) |
@@ -448,7 +449,7 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
 | --- | --- | --- |
 | `#arena-announcements` | Admin announcements (`/admin` → ANNOUNCEMENT → "Also post in #arena-announcements", optionally pinging @Arena) | Only the bot and server admins; members read and react |
 | `#arena-commands` | The pinned guide to every command (`/admin` → DISCORD → Publish the commands guide; pressing it again edits it in place) | Only the bot |
-| `#arena` | Daily Gud drop at midnight (Amman), first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs | Only the bot; members react and discuss in each post's thread |
+| `#arena` | Daily Gud drop at midnight (Amman), first bloods, weekly/monthly GIT GUD winners, finished duels, new and finished Mini Divs, and Codeforces / AtCoder rounds: 📣 when announced (Codeforces doesn't publish when registration opens), ⏰ the day before, 🚨 1 hour before (can ping @Arena). Rounds starting together share a post; times show in each reader's time zone. On-time posting needs the reminder clock (`/admin` → DISCORD → step 8: a free scheduler calling `/api/cron/tick` every 5 minutes with `TICK_SECRET`) | Only the bot; members react and discuss in each post's thread |
 
 - **Setup** is a step-by-step page at `/admin` → DISCORD: token check, invite link (with exactly the permissions it needs), server, a button that creates the
   `PXL ARENA` category and both channels with their permissions (run it again to repair them), which events to post, and test messages.

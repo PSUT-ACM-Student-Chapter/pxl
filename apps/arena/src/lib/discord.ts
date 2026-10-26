@@ -1,7 +1,10 @@
 import "server-only";
 import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
-import { dailyProblems, dailySolves, db, duels, minidivs, users, weeklyResults } from "@/db";
+import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
+import { atcoderUpcoming } from "./atcoder";
+import { doneKeys, dueReminders, length, type Round, type Stage, STAGES } from "./contest-reminders";
+import { contestsState } from "./live";
 import { getKv, setKv } from "./sync";
 import { dailyNumber, dailyWindow } from "./scoring";
 
@@ -29,6 +32,7 @@ export const DISCORD_EVENTS = {
   results: "Weekly and monthly GIT GUD winners",
   duels: "Finished duels",
   minidivs: "New and finished Mini Divs",
+  contests: "Codeforces & AtCoder rounds (announced, the day before, 1 hour before)",
 } as const;
 export type DiscordEvent = keyof typeof DISCORD_EVENTS;
 
@@ -37,6 +41,7 @@ export const DISCORD_PINGS = {
   announcements: "Announcements",
   daily: "Daily Gud drop (a daily reminder not to slack)",
   results: "Weekly and monthly winners",
+  contests: "A round starts in 1 hour",
 } as const;
 export type DiscordPing = keyof typeof DISCORD_PINGS;
 
@@ -66,8 +71,8 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guideMessageIds: [],
   welcomeMessageId: null,
   storeRoles: {},
-  events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true },
-  pings: { announcements: true, daily: true, results: true },
+  events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true },
+  pings: { announcements: true, daily: true, results: true, contests: true },
 };
 
 export function discordConfigured() {
@@ -404,8 +409,100 @@ export async function discordTick() {
   if (on.results) jobs.push(resultEvents());
   if (on.duels) jobs.push(duelEvents());
   if (on.minidivs) jobs.push(minidivEvents());
+  if (on.contests) jobs.push(contestEvents());
   const results = await Promise.allSettled(jobs);
   for (const r of results) if (r.status === "rejected") console.error("[discord] tick", r.reason);
+}
+
+/** Minutes since /api/cron/tick last ran (null if never): the admin's "reminder clock" check. */
+export async function reminderClock() {
+  const at = Number((await getKv("cron:tick-at")) ?? 0);
+  return at ? Math.round((Date.now() - at) / 60_000) : null;
+}
+
+/** Upcoming Codeforces and AtCoder rounds, as the reminders see them. */
+async function upcomingRounds(): Promise<Round[]> {
+  const [cf, atcoder] = await Promise.all([contestsState().catch(() => null), atcoderUpcoming().catch(() => [])]);
+  return [
+    ...(cf?.upcoming ?? []).map((c) => ({
+      key: `cf:${c.id}`,
+      site: "Codeforces" as const,
+      name: c.name,
+      start: c.start,
+      durationSec: c.durationSec,
+      url: `https://codeforces.com/contests/${c.id}`,
+      registerUrl: `https://codeforces.com/contestRegistration/${c.id}`,
+    })),
+    ...atcoder.map((c) => ({
+      key: `atc:${c.id}`,
+      site: "AtCoder" as const,
+      name: c.name,
+      start: c.start,
+      durationSec: c.durationSec,
+      url: `https://atcoder.jp/contests/${c.id}`,
+      registerUrl: `https://atcoder.jp/contests/${c.id}`,
+    })),
+  ];
+}
+
+const STAGE_TEXT: Record<Stage, (site: string) => string> = {
+  new: (site) => `📣 New ${site} round`,
+  day: (site) => `⏰ Tomorrow on ${site}`,
+  hour: (site) => `🚨 Starting in 1 hour on ${site}`,
+};
+
+/**
+ * Contest reminders: when a round is announced (registration links), the day
+ * before, and an hour before (which can ping @Arena). The first run only
+ * remembers what's already announced, so turning this on doesn't flood the channel.
+ */
+async function contestEvents() {
+  const rounds = await upcomingRounds();
+  if (!rounds.length) return;
+  const doneKey = (k: string) => `discord:done:contest:${k}`;
+  if (!(await getKv("discord:contests-primed"))) {
+    await Promise.all(rounds.map((r) => setKv(doneKey(`new:${r.key}`), "1")));
+    await setKv("discord:contests-primed", "1");
+  }
+  const keys = rounds.flatMap((r) => STAGES.map((st) => `${st}:${r.key}`));
+  const rows = await db.select({ key: kv.key }).from(kv).where(inArray(kv.key, keys.map(doneKey)));
+  const done = new Set(rows.map((r) => r.key.slice("discord:done:contest:".length)));
+  for (const group of dueReminders(rounds, Date.now(), done)) {
+    // Remember first, so a failed post is skipped rather than repeated.
+    await Promise.all(group.rounds.flatMap((r) => doneKeys(group.stage, r)).map((k) => setKv(doneKey(k), "1")));
+    const sites = [...new Set(group.rounds.map((r) => r.site))].join(" & ");
+    const t = Math.floor(group.start / 1000);
+    const embed: Embed = {
+      title: STAGE_TEXT[group.stage](sites),
+      url: group.rounds.length === 1 ? group.rounds[0].url : `${SITE}/contests`,
+      color: group.stage === "hour" ? COLOR.signal : group.stage === "day" ? COLOR.amber : COLOR.acm,
+      description: [
+        ...group.rounds.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`),
+        "",
+        // Discord shows these in each reader's own time zone.
+        `Starts <t:${t}:F> (<t:${t}:R>)`,
+      ].join("\n"),
+      footer: {
+        text:
+          group.stage === "hour"
+            ? "Good luck! Follow PSUT live on the Arena."
+            : group.stage === "day"
+              ? "Register now so you don't miss it."
+              : `Register on ${sites} before the round starts. Add every round to your calendar from the Arena.`,
+      },
+    };
+    const buttons = [
+      ...group.rounds.slice(0, 3).map((r) => ({ type: 2, style: 5, label: group.rounds.length > 1 ? `Register · ${r.name.slice(0, 40)}` : "Register", url: r.registerUrl })),
+      group.stage === "hour" && group.rounds.some((r) => r.site === "Codeforces")
+        ? { type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }
+        : { type: 2, style: 5, label: "Add to my calendar", url: `${SITE}/contests`, emoji: { name: "📅" } },
+    ];
+    await postToDiscord(
+      "arena",
+      { content: group.stage === "hour" ? "A round starts in 1 hour!" : undefined, embeds: [embed], components: [{ type: 1, components: buttons }] },
+      group.stage === "hour" ? "contests" : undefined,
+    );
+  }
 }
 
 async function dailyEvents(drop: boolean, firstBlood: boolean) {
