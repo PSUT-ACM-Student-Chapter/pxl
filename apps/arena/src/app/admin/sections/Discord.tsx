@@ -24,8 +24,8 @@ export async function Discord() {
   return (
     <div className="space-y-6">
       <p className="text-sm">
-        The Arena posts to the club&apos;s Discord through the <strong>PXL</strong> bot: admin announcements in <strong>#arena-announcements</strong>, and Daily Gud
-        drops, first bloods, winners, duels, Mini Divs and Codeforces / AtCoder rounds in <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
+        The Arena posts to the club&apos;s Discord through the <strong>PXL</strong> bot: admin announcements and Codeforces / AtCoder rounds in <strong>#arena-announcements</strong>, and Daily
+        Gud drops, first bloods, winners, duels and Mini Divs in <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
       </p>
 
       <Step n={1} title="BOT TOKEN" done={Boolean(ok)}>
