@@ -506,7 +506,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/help\`** Suggest an add-on or report a bug to the committee.
 
 ## 📡 What PXL posts by itself
-In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. In <#${announce}>: **Codeforces / AtCoder rounds** when they're announced, and a ☀ digest of the day's rounds each morning (pings @Arena). Every round is also under the server's **Events**: mark it *Interested* and Discord reminds you when it starts. Talk about any of them in the post's thread.
+In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. In <#${announce}>: **Codeforces / AtCoder rounds** when they're announced, a ☀ digest of the day's rounds each morning, and 🚨 1 hour before each round (both ping @Arena). Every round is also under the server's **Events**: mark it *Interested* and Discord reminds you when it starts. Talk about any of them in the post's thread.
 
 -# Everything here is also on the website: ${SITE} · Your progress is the same in both places.`,
   ];
