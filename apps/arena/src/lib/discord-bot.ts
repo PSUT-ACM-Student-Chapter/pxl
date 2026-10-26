@@ -453,7 +453,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/help\`** Suggest an add-on or report a bug to the committee.
 
 ## 📡 What PXL posts by itself
-In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. Talk about any of them in the post's thread.
+In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**, and **Codeforces / AtCoder rounds**: when they're announced, the day before, and 1 hour before (pings @Arena). Talk about any of them in the post's thread.
 
 -# Everything here is also on the website: ${SITE} · Your progress is the same in both places.`,
   ];
