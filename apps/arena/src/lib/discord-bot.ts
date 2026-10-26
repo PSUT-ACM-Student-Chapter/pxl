@@ -473,7 +473,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 // ---------------------------------------------------------------------------
 
 /** The commands guide, as Discord markdown (each message under Discord's 2000-character limit). */
-function guideMessages(arena: string) {
+function guideMessages(arena: string, announce: string) {
   return [
     `# 🎮 PXL Arena commands
 Type these in <#${arena}>. They follow the website's menus: **play**, **compete**, **ranks** and **code**. Your **/gimme** picks, **/store**, **/ide**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
@@ -506,7 +506,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/help\`** Suggest an add-on or report a bug to the committee.
 
 ## 📡 What PXL posts by itself
-In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**, and **Codeforces / AtCoder rounds**: when they're announced, and a ☀ digest of the day's rounds each morning (pings @Arena). Every round is also under the server's **Events**: mark it *Interested* and Discord reminds you when it starts. Talk about any of them in the post's thread.
+In <#${arena}>: the **Daily Gud** at midnight Amman time (pings @Arena), 🩸 **first bloods**, the **weekly and monthly winners** (pings @Arena), finished **duels** and **Mini Divs**. In <#${announce}>: **Codeforces / AtCoder rounds** when they're announced, and a ☀ digest of the day's rounds each morning (pings @Arena). Every round is also under the server's **Events**: mark it *Interested* and Discord reminds you when it starts. Talk about any of them in the post's thread.
 
 -# Everything here is also on the website: ${SITE} · Your progress is the same in both places.`,
   ];
@@ -522,7 +522,7 @@ export async function publishGuide() {
   if (!config.guildId) throw new Error("Pick the server first.");
   if (!config.guideChannelId) config = await setupChannels(config.guildId);
   const channel = config.guideChannelId!;
-  const messages = guideMessages(config.arenaChannelId!);
+  const messages = guideMessages(config.arenaChannelId!, config.announceChannelId ?? config.arenaChannelId!);
   const old = config.guideMessageIds;
   const exists = await Promise.all(old.map((id) => api(`/channels/${channel}/messages/${id}`).then(() => true, () => false)));
   const inPlace = old.length === messages.length && exists.every(Boolean);

@@ -443,7 +443,7 @@ async function upcomingRounds(): Promise<Round[]> {
 }
 
 /**
- * Contest rounds: 📣 when a round is announced (registration links), a ☀
+ * Contest rounds, in #arena-announcements: 📣 when a round is announced (registration links), a ☀
  * morning digest of the day's rounds (which can ping @Arena), and a Discord
  * scheduled event per round, so members who mark "Interested" get Discord's own
  * reminder when it starts. The first run only remembers what's already
@@ -485,7 +485,7 @@ async function announceRounds(rounds: Round[]) {
       footer: { text: `Register on ${sites} before it starts. Mark it "Interested" under the server's Events for a reminder.` },
     };
     const buttons = [...roundButtons(group.rounds).slice(0, 4), { type: 2, style: 5, label: "Add to my calendar", url: `${SITE}/contests`, emoji: { name: "📅" } }];
-    await postToDiscord("arena", { embeds: [embed], components: [{ type: 1, components: buttons }] });
+    await postToDiscord("announce", { embeds: [embed], components: [{ type: 1, components: buttons }] });
   }
 }
 
@@ -511,7 +511,7 @@ async function contestDigest(rounds: Round[]) {
   const live = today.some((r) => r.site === "Codeforces") ? [{ type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }] : [];
   const buttons = [...roundButtons(today).slice(0, 5 - live.length), ...live];
   await once(`contest-digest:${day}`, () =>
-    postToDiscord("arena", { content: `${today.length === 1 ? "A round" : `${today.length} rounds`} today. Good luck!`, embeds: [embed], components: [{ type: 1, components: buttons }] }, "contests"),
+    postToDiscord("announce", { content: `${today.length === 1 ? "A round" : `${today.length} rounds`} today. Good luck!`, embeds: [embed], components: [{ type: 1, components: buttons }] }, "contests"),
   );
 }
 
