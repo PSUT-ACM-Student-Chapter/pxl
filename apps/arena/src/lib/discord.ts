@@ -3,7 +3,9 @@ import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
-import { ammanClock, DIGEST_HOUR, length, newRounds, type Round, roundEvent, todaysRounds } from "./contest-reminders";
+import { start } from "workflow/api";
+import { roundReminder } from "@/workflows/round-reminder";
+import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
 import { getKv, setKv } from "./sync";
 import { dailyNumber, dailyWindow } from "./scoring";
@@ -32,7 +34,7 @@ export const DISCORD_EVENTS = {
   results: "Weekly and monthly GIT GUD winners",
   duels: "Finished duels",
   minidivs: "New and finished Mini Divs",
-  contests: "Codeforces & AtCoder rounds (announced, a morning digest, and Discord events)",
+  contests: "Codeforces & AtCoder rounds (announced, a morning digest, 1 hour before, and Discord events)",
 } as const;
 export type DiscordEvent = keyof typeof DISCORD_EVENTS;
 
@@ -42,6 +44,7 @@ export const DISCORD_PINGS = {
   daily: "Daily Gud drop (a daily reminder not to slack)",
   results: "Weekly and monthly winners",
   contests: "Today's rounds (the morning digest)",
+  contestHour: "A round starts in 1 hour",
 } as const;
 export type DiscordPing = keyof typeof DISCORD_PINGS;
 
@@ -72,7 +75,7 @@ const DEFAULT_CONFIG: DiscordConfig = {
   welcomeMessageId: null,
   storeRoles: {},
   events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true },
-  pings: { announcements: true, daily: true, results: true, contests: true },
+  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true },
 };
 
 export function discordConfigured() {
@@ -444,14 +447,14 @@ async function upcomingRounds(): Promise<Round[]> {
 
 /**
  * Contest rounds, in #arena-announcements: 📣 when a round is announced (registration links), a ☀
- * morning digest of the day's rounds (which can ping @Arena), and a Discord
+ * morning digest of the day's rounds, 🚨 1 hour before (both can ping @Arena), and a Discord
  * scheduled event per round, so members who mark "Interested" get Discord's own
  * reminder when it starts. The first run only remembers what's already
  * announced, so turning this on doesn't flood the channel.
  */
 async function contestEvents(guildId: string | null) {
   const rounds = await upcomingRounds();
-  const jobs = await Promise.allSettled([announceRounds(rounds), contestDigest(rounds), guildId ? syncRoundEvents(guildId, rounds) : null]);
+  const jobs = await Promise.allSettled([announceRounds(rounds), contestDigest(rounds), scheduleReminders(rounds), guildId ? syncRoundEvents(guildId, rounds) : null]);
   for (const r of jobs) if (r.status === "rejected") console.error("[discord] contests", r.reason);
 }
 
@@ -513,6 +516,54 @@ async function contestDigest(rounds: Round[]) {
   await once(`contest-digest:${day}`, () =>
     postToDiscord("announce", { content: `${today.length === 1 ? "A round" : `${today.length} rounds`} today. Good luck!`, embeds: [embed], components: [{ type: 1, components: buttons }] }, "contests"),
   );
+}
+
+/** Start one sleeping reminder per round (once; it follows the round if its time moves). */
+async function scheduleReminders(rounds: Round[]) {
+  const key = (k: string) => `discord:reminder:${k}`;
+  const now = Date.now();
+  const due = rounds.filter((r) => r.start > now);
+  if (!due.length) return;
+  const rows = await db.select({ key: kv.key }).from(kv).where(inArray(kv.key, due.map((r) => key(r.key))));
+  const started = new Set(rows.map((r) => r.key));
+  for (const r of due) {
+    if (started.has(key(r.key))) continue;
+    const run = await start(roundReminder, [r.key]);
+    await setKv(key(r.key), run.runId);
+  }
+}
+
+/**
+ * One check by a round's reminder (a workflow step): sleep until an hour
+ * before, post "starting in 1 hour" (once per start time, so Div. 1 and Div. 2
+ * share it), or stop.
+ */
+export async function remindRound(key: string): Promise<{ sleepUntil: number } | null> {
+  if (!discordConfigured()) return null;
+  const config = await getDiscordConfig();
+  if (!config.events.contests) return null;
+  const rounds = await upcomingRounds();
+  const now = Date.now();
+  const plan = reminderPlan(rounds.find((r) => r.key === key), now);
+  if (plan.kind === "sleep") return { sleepUntil: plan.until };
+  if (plan.kind === "stop") return null;
+  const round = rounds.find((r) => r.key === key)!;
+  const together = rounds.filter((r) => r.start === round.start);
+  await once(`contest:hour:${round.start}`, async () => {
+    const sites = [...new Set(together.map((r) => r.site))].join(" & ");
+    const t = Math.floor(round.start / 1000);
+    const embed: Embed = {
+      title: `🚨 Starting in 1 hour on ${sites}`,
+      url: together.length === 1 ? round.url : `${SITE}/contests`,
+      color: COLOR.signal,
+      description: [...together.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`), "", `Starts <t:${t}:t> (<t:${t}:R>)`].join("\n"),
+      footer: { text: "Not registered yet? There's still time. Good luck!" },
+    };
+    const live = together.some((r) => r.site === "Codeforces") ? [{ type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }] : [];
+    const buttons = [...roundButtons(together).slice(0, 4 - live.length), ...live];
+    await postToDiscord("announce", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
+  });
+  return null;
 }
 
 const EVENTS_KEY = "discord:round-events";

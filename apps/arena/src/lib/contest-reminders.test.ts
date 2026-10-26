@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ammanClock, length, newRounds, type Round, roundEvent, todaysRounds } from "./contest-reminders";
+import { ammanClock, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 
 const NOW = Date.parse("2026-10-26T12:00:00Z");
 const H = 3600_000;
@@ -38,6 +38,16 @@ test("a round as a Discord event", () => {
   assert.equal(e.scheduled_end_time, new Date(NOW + 30 * H + 8100_000).toISOString());
   assert.equal(e.entity_metadata.location, "https://codeforces.com/contests/2278");
   assert.match(e.description, /Register: https:\/\/codeforces.com\/contestRegistration\/2278/);
+});
+
+test("the 1-hour reminder sleeps, posts, or stops", () => {
+  assert.deepEqual(reminderPlan(round("a", 5), NOW), { kind: "sleep", until: NOW + 4 * H });
+  // Moved earlier: sleeps to the new time; already inside the hour: posts now.
+  assert.deepEqual(reminderPlan(round("a", 1.5), NOW), { kind: "sleep", until: NOW + 0.5 * H });
+  assert.deepEqual(reminderPlan(round("a", 1), NOW), { kind: "post" });
+  assert.deepEqual(reminderPlan(round("a", 0.25), NOW), { kind: "post" });
+  assert.deepEqual(reminderPlan(round("a", -0.1), NOW), { kind: "stop" });
+  assert.deepEqual(reminderPlan(undefined, NOW), { kind: "stop" });
 });
 
 test("lengths read naturally", () => {

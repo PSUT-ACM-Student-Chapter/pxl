@@ -1,8 +1,9 @@
 // What the PXL bot posts about Codeforces and AtCoder rounds: an announcement
 // when a round first appears (Codeforces doesn't publish when registration
-// opens, so "first seen" is the signal), and a morning digest of the rounds
-// starting in the next 24 hours. The 1-hour nudge comes from Discord itself:
-// each round is also a Discord scheduled event members can mark "Interested".
+// opens, so "first seen" is the signal), a morning digest of the rounds
+// starting in the next 24 hours, and a post 1 hour before each round (a
+// durable workflow sleeps until then: src/workflows/round-reminder.ts). Each
+// round is also a Discord scheduled event members can mark "Interested".
 // Pure, so it can be tested; src/lib/discord.ts does the posting.
 
 export type Round = { key: string; site: "Codeforces" | "AtCoder"; name: string; start: number; durationSec: number; url: string; registerUrl: string };
@@ -10,6 +11,21 @@ export type Round = { key: string; site: "Codeforces" | "AtCoder"; name: string;
 const HOUR = 3600_000;
 /** The digest goes out with the first job after this hour (Amman); the daily Vercel job runs at 04:00. */
 export const DIGEST_HOUR = 3;
+
+/** How long before a round the reminder goes out. */
+export const REMIND_BEFORE = HOUR;
+
+/**
+ * What a round's reminder should do now: sleep until an hour before (the
+ * round may have moved since it last looked), post, or stop (the round is
+ * gone, or it's already started).
+ */
+export function reminderPlan(round: Round | undefined, now: number): { kind: "sleep"; until: number } | { kind: "post" } | { kind: "stop" } {
+  if (!round || round.start <= now) return { kind: "stop" };
+  const at = round.start - REMIND_BEFORE;
+  // Within a couple of minutes counts as on time (the wake-up is never exact).
+  return at - now > 2 * 60_000 ? { kind: "sleep", until: at } : { kind: "post" };
+}
 
 /** Rounds not announced yet, grouped by start time (Div. 1 and Div. 2 share a post). */
 export function newRounds(rounds: Round[], now: number, announced: Set<string>) {
