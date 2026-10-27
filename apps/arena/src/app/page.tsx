@@ -7,7 +7,9 @@ import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
 import { cachedLiveContests } from "@/lib/live";
+import { LOOKS } from "@/lib/looks";
 import { syncIfStale } from "@/lib/sync";
+import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
 import { TodayRetro } from "./_home/TodayRetro";
 
@@ -16,13 +18,16 @@ import { TodayRetro } from "./_home/TodayRetro";
 // with what PSUT is solving right now.
 export default async function Home() {
   await syncIfStale();
-  const [user, ticker, members, live, unlocks] = await Promise.all([
+  const [user, ticker, members, live, unlocks, look] = await Promise.all([
     currentUser(),
     recentSolves(20),
     memberCount(),
     cachedLiveContests(),
     recentUnlocks(8),
+    currentLook(),
   ]);
+  // On holidays PXL says so (src/lib/looks.ts).
+  const greeting = look.on ? LOOKS[look.look].greeting : undefined;
   const today = user?.cfHandle ? await todayFor(user.id) : null;
 
   return (
@@ -34,7 +39,7 @@ export default async function Home() {
       )}
 
       {today && user?.cfHandle ? (
-        <TodayRetro handle={user.cfHandle} t={today} />
+        <TodayRetro handle={user.cfHandle} t={today} greeting={greeting} />
       ) : (
         <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
           <div className="space-y-5">
@@ -70,8 +75,8 @@ export default async function Home() {
             <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
           </div>
           <div className="flex flex-col items-center gap-3">
-            <div className="crt max-w-64 px-4 py-2 text-xl break-all">
-              <span>PXL: {user?.cfHandle ? `ready, ${user.cfHandle}?` : "ready player 1?"}</span>
+            <div className="crt max-w-64 px-4 py-2 text-xl break-words">
+              <span>PXL: {greeting ?? (user?.cfHandle ? `ready, ${user.cfHandle}?` : "ready player 1?")}</span>
               <span className="blink">_</span>
             </div>
             <Pxl size={180} mood="happy" />

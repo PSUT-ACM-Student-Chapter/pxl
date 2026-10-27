@@ -306,21 +306,12 @@ summary.chip::-webkit-details-marker {
   }
 }
 
-/* ───────────────────────── Seasons ─────────────────────────
- * <html data-season> picks PXL's outfit and what drifts behind the page.
+/* ───────────────────────── Seasons and holidays ─────────────────────────
+ * <html data-look> (set from src/lib/looks.ts) shows PXL's outfit for the day
+ * and what drifts behind the page; the layout's <style> picks which.
  */
 .pxl-outfit {
   display: none;
-}
-:root[data-season="fall"] .pxl-outfit-fall,
-:root[data-season="winter"] .pxl-outfit-winter,
-:root[data-season="spring"] .pxl-outfit-spring,
-:root[data-season="summer"] .pxl-outfit-summer {
-  display: inline;
-}
-/* Room above PXL for a hat, leaf or flower (4 of his 18 rows tall). */
-:root:is([data-season="fall"], [data-season="winter"], [data-season="spring"]) .pxl {
-  margin-top: calc(var(--pxl-size) * 0.25px);
 }
 
 /* Behind everything (z-index -1), so it only shows between windows. */
@@ -332,7 +323,7 @@ summary.chip::-webkit-details-marker {
   overflow: hidden;
   pointer-events: none;
 }
-:root[data-season] .season-sky {
+:root[data-look] .season-sky {
   display: block;
 }
 .season-flake {
@@ -348,11 +339,14 @@ summary.chip::-webkit-details-marker {
   animation: season-sway 4s ease-in-out infinite alternate;
 }
 /* Snow needs an outline to show on the pale sky. */
-.season-winter .season-flake {
+.look-winter .season-flake,
+.look-christmas .season-flake,
+.look-independence-day .season-flake,
+.look-army-day .season-flake {
   filter: drop-shadow(1px 1px 0 rgb(11 31 75 / 0.35));
 }
 /* Summer light floats up instead. */
-.season-summer .season-flake {
+.look-summer .season-flake {
   top: auto;
   bottom: -24px;
   opacity: 0.6;
@@ -392,7 +386,7 @@ summary.chip::-webkit-details-marker {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-season] .season-sky {
+  :root[data-look] .season-sky {
     display: none;
   }
 }
@@ -700,32 +694,16 @@ summary.chip::-webkit-details-marker {
   padding-bottom: 0;
 }
 
-/* The checker strip under the top bar takes the season's color (last, so it
+/* The checker strip under the top bar takes the look's colors (last, so it
  * wins over the dark-mode strip above). */
-:root[data-season="fall"] {
-  --season-check: #d9772b;
-  --season-check-dark: #8a4a1c;
+:root[data-look] .checker {
+  background-image: conic-gradient(var(--look-check) 25%, var(--color-paper) 0 50%, var(--look-check) 0 75%, var(--color-paper) 0);
 }
-:root[data-season="winter"] {
-  --season-check: #7fb8e0;
-  --season-check-dark: #3d6488;
-}
-:root[data-season="spring"] {
-  --season-check: #e889a9;
-  --season-check-dark: #8a4a63;
-}
-:root[data-season="summer"] {
-  --season-check: #f2b134;
-  --season-check-dark: #8a6620;
-}
-:root[data-season] .checker {
-  background-image: conic-gradient(var(--season-check) 25%, var(--color-paper) 0 50%, var(--season-check) 0 75%, var(--color-paper) 0);
-}
-:root[data-theme="dark"][data-season] .checker {
-  background-image: conic-gradient(var(--season-check-dark) 25%, #1a2142 0 50%, var(--season-check-dark) 0 75%, #1a2142 0);
+:root[data-theme="dark"][data-look] .checker {
+  background-image: conic-gradient(var(--look-check-dark) 25%, #1a2142 0 50%, var(--look-check-dark) 0 75%, #1a2142 0);
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="system"][data-season] .checker {
-    background-image: conic-gradient(var(--season-check-dark) 25%, #1a2142 0 50%, var(--season-check-dark) 0 75%, #1a2142 0);
+  :root[data-theme="system"][data-look] .checker {
+    background-image: conic-gradient(var(--look-check-dark) 25%, #1a2142 0 50%, var(--look-check-dark) 0 75%, #1a2142 0);
   }
 }

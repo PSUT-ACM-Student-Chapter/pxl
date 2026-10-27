@@ -1,14 +1,21 @@
-import type { Season } from "@/lib/season";
+import { type Look, LOOKS, type Sprite } from "@/lib/looks";
 
-// A few things drifting behind the page: leaves in fall, snow in winter, petals
-// in spring, specks of sunlight in summer. Pure CSS, behind every window, and
-// gone for members who prefer less motion (or switch it off in the footer).
+// A few things drifting behind the page: leaves in fall, snow in winter, bats
+// for Halloween, stars and crescents in Ramadan… Pure CSS, behind every window,
+// and gone for members who prefer less motion (or switch it off in the footer).
 
-const SPRITES: Record<Season, { rows: string[]; colors: string[] }> = {
-  fall: { rows: ["...XX", "..XXX", ".XXX.", "XXX..", "Y...."], colors: ["#e07b24", "#c4452b", "#e2a43a"] },
-  winter: { rows: ["..X..", "X.X.X", ".XXX.", "X.X.X", "..X.."], colors: ["#ffffff"] },
-  spring: { rows: [".X.", "XXX", ".X."], colors: ["#f4a6c0", "#f7c6d6", "#ffffff"] },
-  summer: { rows: [".X.", "XXX", ".X."], colors: ["#f2d046", "#f2b134"] },
+const SPRITES: Record<Sprite, string[]> = {
+  leaf: ["...XX", "..XXX", ".XXX.", "XXX..", "Y...."],
+  snow: ["..X..", "X.X.X", ".XXX.", "X.X.X", "..X.."],
+  petal: [".X.", "XXX", ".X."],
+  light: [".X.", "XXX", ".X."],
+  star: ["..X..", "..X..", "XXXXX", ".XXX.", ".X.X."],
+  crescent: [".XX", "X..", "X..", "X..", ".XX"],
+  confetti: ["XX", "XX"],
+  bat: ["X.....X", "XX.X.XX", "XXXXXXX", "...X..."],
+  pumpkin: ["..Y..", ".XXX.", "XXXXX", ".XXX."],
+  heart: [".X.X.", "XXXXX", ".XXX.", "..X.."],
+  question: ["XXX", "..X", ".X.", "...", ".X."],
 };
 
 // Fixed positions and timings (no randomness, so the server and browser agree).
@@ -29,23 +36,23 @@ const FLAKES = [
   { left: 98, delay: -9, duration: 24, size: 10, sway: -22 },
 ];
 
-function Sprite({ season, color }: { season: Season; color: string }) {
-  const { rows } = SPRITES[season];
+function SpriteSvg({ sprite, color }: { sprite: Sprite; color: string }) {
+  const rows = SPRITES[sprite];
   return (
     <svg viewBox={`0 0 ${rows[0].length} ${rows.length}`} shapeRendering="crispEdges" className="h-full w-full">
       {rows.flatMap((row, y) =>
         [...row].map((c, x) =>
-          c === "." ? null : <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={c === "Y" ? "#7a4a21" : color} />,
+          c === "." ? null : <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={c === "Y" ? (sprite === "leaf" ? "#7a4a21" : "#3a8a3a") : color} />,
         ),
       )}
     </svg>
   );
 }
 
-export function SeasonSky({ season }: { season: Season }) {
-  const { colors } = SPRITES[season];
+export function LookSky({ look }: { look: Look }) {
+  const { sprites, colors } = LOOKS[look];
   return (
-    <div className={`season-sky season-${season}`} aria-hidden>
+    <div className={`season-sky look-${look}`} aria-hidden>
       {FLAKES.map((f, i) => (
         <span
           key={i}
@@ -53,7 +60,7 @@ export function SeasonSky({ season }: { season: Season }) {
           style={{ left: `${f.left}%`, width: f.size, height: f.size, animationDelay: `${f.delay}s`, animationDuration: `${f.duration}s` } as React.CSSProperties}
         >
           <span className="season-sway" style={{ "--sway": `${f.sway}px`, animationDelay: `${f.delay / 3}s` } as React.CSSProperties}>
-            <Sprite season={season} color={colors[i % colors.length]} />
+            <SpriteSvg sprite={sprites[i % sprites.length]} color={colors[i % colors.length]} />
           </span>
         </span>
       ))}

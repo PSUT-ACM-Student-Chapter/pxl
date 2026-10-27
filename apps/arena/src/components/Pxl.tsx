@@ -40,9 +40,10 @@ const MOUTHS: Record<Mood, [number, number][]> = {
   sleep: [[7, 8], [8, 8]],
 };
 
-// What PXL wears each season: [x, y, color] pixels, some above his head
-// (negative y; the SVG doesn't clip them). Every outfit is drawn, and CSS shows
-// the one matching <html data-season>, so PXL dresses up wherever he appears.
+// What PXL wears for each season and holiday (src/lib/looks.ts): pixel rows
+// placed at [x, y], some above his head (negative y; the SVG doesn't clip
+// them). Every outfit is drawn, and CSS shows today's, so PXL dresses up
+// wherever he appears.
 const OUTFIT_ROWS: Record<string, { at: [number, number]; rows: string[] }[]> = {
   // A leaf that landed on his head.
   fall: [{ at: [8, -3], rows: ["...O", ".ORO", "OOO.", "T..."] }],
@@ -60,6 +61,53 @@ const OUTFIT_ROWS: Record<string, { at: [number, number]; rows: string[] }[]> = 
   spring: [{ at: [9, -4], rows: [".P.", "PYP", ".P.", ".GL"] }],
   // Gold-rimmed sunglasses.
   summer: [{ at: [3, 3], rows: ["GGGGGGGGGG", "GHNNGGNNNG", ".NNN..NNN."] }],
+  // A fanoos (lantern) and a crescent.
+  ramadan: [
+    { at: [9, -6], rows: [".G.", "GGG", "GYG", "GYG", "GYG", "GGG"] },
+    { at: [4, -5], rows: [".GG", "G..", "G..", ".GG"] },
+  ],
+  // A white cap with gold stitching.
+  "eid-al-fitr": [{ at: [3, -2], rows: [".WWWWWWWW.", "WGWWGWWGWW"] }],
+  "eid-al-adha": [{ at: [3, -2], rows: [".WWWWWWWW.", "WGWWGWWGWW"] }],
+  // A crescent and a star.
+  "hijri-new-year": [{ at: [8, -6], rows: [".GG...", "G....Y", "G.....", "G.....", ".GG..."] }],
+  mawlid: [{ at: [8, -6], rows: [".GG...", "G....Y", "G.....", "G.....", ".GG..."] }],
+  "isra-miraj": [{ at: [8, -6], rows: [".GG...", "G....Y", "G.....", "G.....", ".GG..."] }],
+  // A red-and-white shmagh with a black agal.
+  "independence-day": [
+    { at: [1, -3], rows: ["...MWMWMWMW...", "..KKKKKKKKKK..", ".MWMWMWMWMWMW."] },
+    { at: [0, 0], rows: ["MW", "WM", "MW", "WM", ".M"] },
+    { at: [14, 0], rows: ["WM", "MW", "WM", "MW", "M."] },
+  ],
+  "army-day": [
+    { at: [1, -3], rows: ["...MWMWMWMW...", "..KKKKKKKKKK..", ".MWMWMWMWMWMW."] },
+    { at: [0, 0], rows: ["MW", "WM", "MW", "WM", ".M"] },
+    { at: [14, 0], rows: ["WM", "MW", "WM", "MW", "M."] },
+  ],
+  // A hard hat.
+  "labour-day": [
+    { at: [3, -3], rows: ["...GGGG...", ".GGGGGGGG."] },
+    { at: [2, -1], rows: ["GGGGGGGGGGGG"] },
+  ],
+  // A heart.
+  "mothers-day": [{ at: [9, -5], rows: [".Q.Q.", "QQQQQ", ".QQQ.", "..Q.."] }],
+  // A party hat.
+  "new-year": [{ at: [6, -7], rows: ["..Y..", "..R..", ".BRB.", ".RBR.", "RBRBR", "BRBRB"] }],
+  // A Santa hat.
+  christmas: [
+    {
+      at: [2, -6],
+      rows: ["........RRWW", ".......RRR..", ".....RRRRR..", "...RRRRRRRR.", "..RRRRRRRRRR", "WWWWWWWWWWWW"],
+    },
+  ],
+  // A witch's hat.
+  halloween: [
+    { at: [3, -7], rows: ["........U.", ".......UU.", "......UUU.", "....UUUU..", "...UUUUUU.", "...OOOOOO.", "UUUUUUUUUU"] },
+  ],
+  // A jester's hat.
+  "april-fools": [
+    { at: [2, -6], rows: ["G..........G", ".R........B.", ".RR......BB.", "..RRR..BBB..", "..RRRRBBBB..", "RRRRRRBBBBBB"] },
+  ],
 };
 const OUTFIT_COLORS: Record<string, string> = {
   O: "#e07b24",
@@ -74,6 +122,10 @@ const OUTFIT_COLORS: Record<string, string> = {
   K: "#13162b",
   H: "#cfe8f7",
   N: "#3a3f5c",
+  U: "#5a3a8f",
+  M: "#ce1126",
+  B: "#0085ca",
+  Q: "#e0457b",
 };
 const OUTFITS = Object.entries(OUTFIT_ROWS).map(([season, parts]) => ({
   season,
