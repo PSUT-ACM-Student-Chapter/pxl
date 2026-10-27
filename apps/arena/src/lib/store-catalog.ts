@@ -5,7 +5,7 @@
 // Event items (`event`) are only for sale on those holidays (see looks.ts);
 // whoever bought one keeps it forever.
 
-import { type Holiday, LOOKS } from "./looks";
+import { type Holiday, LOOK_FX } from "./look-fx";
 
 export type Slot = "frame" | "skin" | "effect" | "title";
 export type Equipped = Partial<Record<Slot, string>>;
@@ -106,7 +106,7 @@ STORE_ITEMS.push(
 
 /** "Halloween", "Eid al-Fitr or Eid al-Adha"… for an event item. */
 export function eventLabel(event: Holiday[]) {
-  return event.map((h) => LOOKS[h].label).join(" or ");
+  return event.map((h) => LOOK_FX[h].label).join(" or ");
 }
 
 export const SLOT_LABELS: Record<Slot | "perk", string> = { frame: "FRAMES", skin: "AVATAR SKINS", effect: "NAME GLOWS", title: "TITLES", perk: "PERKS" };

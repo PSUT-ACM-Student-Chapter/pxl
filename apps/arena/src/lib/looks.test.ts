@@ -65,3 +65,14 @@ test("event badges and store items point at real holidays", async () => {
   for (const item of STORE_ITEMS) for (const h of item.event ?? []) assert.ok((HOLIDAYS as readonly string[]).includes(h), `${item.id}: ${h}`);
   assert.equal(new Set(STORE_ITEMS.map((i) => i.id)).size, STORE_ITEMS.length);
 });
+
+test("every look has its effects, an outfit and room for it", async () => {
+  const { LOOK_FX, LOOK_NAMES, OUTFITS, headroom, outfitCss } = await import("./look-fx");
+  for (const look of LOOK_NAMES) {
+    assert.ok(LOOK_FX[look].sprites.length && LOOK_FX[look].colors.length, look);
+    assert.ok(OUTFITS.find((o) => o.look === look)!.pixels.length, look);
+  }
+  assert.equal(headroom("halloween"), 7);
+  assert.equal(headroom("summer"), 0);
+  assert.match(outfitCss("christmas"), /\.pxl-outfit-christmas\{display:inline\}.*\* 0\.375px/);
+});

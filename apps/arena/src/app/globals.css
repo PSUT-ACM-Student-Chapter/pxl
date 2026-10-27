@@ -307,87 +307,34 @@ summary.chip::-webkit-details-marker {
 }
 
 /* ───────────────────────── Seasons and holidays ─────────────────────────
- * <html data-look> (set from src/lib/looks.ts) shows PXL's outfit for the day
- * and what drifts behind the page; the layout's <style> picks which.
+ * <html data-look> is today's look. src/lib/look-fx.ts draws the effects and
+ * the sound dock; the layout's <style> shows PXL's outfit.
  */
 .pxl-outfit {
   display: none;
 }
-
-/* Behind everything (z-index -1), so it only shows between windows. */
-.season-sky {
+/* The dock sits above the phone tab bar, and stays out of the IDE. */
+@media (max-width: 767px) {
+  :root {
+    --lookfx-bottom: 4.5rem;
+  }
+}
+:root:has(.ide-workspace) .lookfx-dock {
   display: none;
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
-  pointer-events: none;
 }
-:root[data-look] .season-sky {
-  display: block;
-}
-.season-flake {
-  position: absolute;
-  top: -24px;
-  opacity: 0.8;
-  animation: season-fall linear infinite;
-}
-.season-sway {
-  display: block;
-  width: 100%;
-  height: 100%;
-  animation: season-sway 4s ease-in-out infinite alternate;
-}
-/* Snow needs an outline to show on the pale sky. */
-.look-winter .season-flake,
-.look-christmas .season-flake,
-.look-independence-day .season-flake,
-.look-army-day .season-flake {
-  filter: drop-shadow(1px 1px 0 rgb(11 31 75 / 0.35));
-}
-/* Summer light floats up instead. */
-.look-summer .season-flake {
-  top: auto;
-  bottom: -24px;
-  opacity: 0.6;
-  animation-name: season-rise;
-}
-/* Phones: half as many. */
-@media (max-width: 640px) {
-  .season-flake:nth-child(even) {
-    display: none;
+/* April Fools: the big headings can't sit still. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-look="april-fools"] main h1 {
+    animation: fools 3s ease-in-out infinite;
   }
 }
-@keyframes season-fall {
-  to {
-    transform: translateY(calc(100vh + 48px));
-  }
-}
-@keyframes season-rise {
-  0% {
-    transform: translateY(0);
-    opacity: 0;
-  }
-  15%,
-  70% {
-    opacity: 0.6;
-  }
+@keyframes fools {
+  0%,
   100% {
-    transform: translateY(calc(-100vh - 48px));
-    opacity: 0;
+    transform: rotate(-1.5deg);
   }
-}
-@keyframes season-sway {
-  from {
-    transform: translateX(calc(var(--sway) * -0.5)) rotate(-25deg);
-  }
-  to {
-    transform: translateX(calc(var(--sway) * 0.5)) rotate(25deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  :root[data-look] .season-sky {
-    display: none;
+  50% {
+    transform: rotate(1.5deg);
   }
 }
 

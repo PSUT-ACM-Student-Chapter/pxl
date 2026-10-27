@@ -9,12 +9,12 @@ import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { PxlTour } from "@/components/PxlTour";
-import { LookSky } from "@/components/LookSky";
-import { LookToggle } from "@/components/nav/LookToggle";
+import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { dailySolvedToday } from "@/lib/daily";
+import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
 import { currentLook, currentTheme } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
@@ -139,9 +139,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}
     >
       <body className="flex min-h-full flex-col pb-14 font-sans antialiased md:pb-0">
-        {/* Today's look: PXL's outfit, the checker colors and room above PXL for a hat. */}
-        <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}:root[data-look] .pxl-outfit-${look.look}{display:inline}:root[data-look] .pxl{margin-top:calc(var(--pxl-size) * ${LOOKS[look.look].headroom / 16}px)}`}</style>
-        <LookSky look={look.look} />
+        {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
+        <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}${outfitCss(look.look)}`}</style>
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
@@ -267,8 +266,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               privacy
             </Link>{" "}
             ·{" "}
-            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink> ·{" "}
-            <LookToggle look={look.look} initialOn={look.on} />
+            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
           </p>
         </footer>
         <MobileTabs
@@ -281,6 +279,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           ]}
         />
         <CommandPalette pages={PAGES} />
+        <LookFx look={look.look} on={look.on} />
         <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
       </body>
     </html>

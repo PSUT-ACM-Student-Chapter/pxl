@@ -3,7 +3,7 @@ import { TitleChip } from "@/components/Cosmetics";
 import { Window } from "@/components/Window";
 import { rankInk } from "@/lib/scoring";
 import { ownedItems, storeCatalog, wallet } from "@/lib/store";
-import { LOOKS } from "@/lib/looks";
+import { LOOK_FX } from "@/lib/look-fx";
 import { eventLabel, SLOT_LABELS, type Slot } from "@/lib/store-catalog";
 import { StoreButtons } from "./StoreButtons";
 
@@ -16,7 +16,7 @@ export async function StoreTab({ me }: { me: Me }) {
   const limited = catalog.filter((i) => i.limited && !i.hidden);
   const event = limited[0]?.event?.find((h) => limited.every((i) => i.event?.includes(h)));
   const groups = [
-    ...(limited.length ? [{ kind: "limited" as const, title: `${event ? `${LOOKS[event].icon} ${LOOKS[event].label.toUpperCase()}` : "HOLIDAY"} EXCLUSIVES · LIMITED TIME`, items: limited }] : []),
+    ...(limited.length ? [{ kind: "limited" as const, title: `${event ? `${LOOK_FX[event].icon} ${LOOK_FX[event].label.toUpperCase()}` : "HOLIDAY"} EXCLUSIVES · LIMITED TIME`, items: limited }] : []),
     ...(["frame", "skin", "effect", "title", "perk"] as const).map((kind) => ({
       kind,
       title: SLOT_LABELS[kind],
