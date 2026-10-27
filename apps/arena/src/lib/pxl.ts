@@ -11,6 +11,7 @@ import {
   codeLeak,
   heartsNow,
   leakCheckPrompt,
+  dailyNote,
   leaks,
   mentionsProblem,
   PXL_DAILY_CAP,
@@ -144,9 +145,9 @@ function studentText(r: PxlRequest, title = "") {
 }
 
 /** The leak check: the fixed rule first, then a second opinion that fails closed. */
-async function judge(text: string, request: string, usage: { in: number; out: number }) {
+async function judge(text: string, request: string, daily: string, usage: { in: number; out: number }) {
   if (codeLeak(text)) return true;
-  const check = await generate({ prompt: leakCheckPrompt(text, request), maxOutputTokens: 400, reasoning: "low", timeout: 15_000 });
+  const check = await generate({ prompt: leakCheckPrompt(text, request, daily), maxOutputTokens: 400, reasoning: "low", timeout: 15_000 });
   usage.in += check.usage.inputTokens ?? 0;
   usage.out += check.usage.outputTokens ?? 0;
   return leaks(check.text);
@@ -188,8 +189,11 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
   } else {
     try {
       const prompt = pxlPrompt(r);
+      const today = await dailyView();
+      const daily = Date.now() < today.end ? dailyNote(today.tiers.map((t) => ({ key: t.problemKey, name: t.problemName }))) : "";
+      const instructions = PXL_INSTRUCTIONS + daily;
       const draft = await generate({
-        instructions: PXL_INSTRUCTIONS,
+        instructions,
         messages: [...pxlHistory(r.history ?? [], signedBy(userId)), { role: "user" as const, content: prompt }],
         maxOutputTokens: 600,
         reasoning: "low",
@@ -198,10 +202,10 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
       usage.in += draft.usage.inputTokens ?? 0;
       usage.out += draft.usage.outputTokens ?? 0;
       text = draft.text.trim();
-      if (await judge(text, prompt, usage)) {
+      if (await judge(text, prompt, daily, usage)) {
         blocked = true;
         const retry = await generate({
-          instructions: PXL_INSTRUCTIONS,
+          instructions,
           prompt: `${prompt}\n\n(Your last draft gave too much away. Reply with one short conceptual hint and one guiding question. No code at all.)`,
           maxOutputTokens: 250,
           reasoning: "none",
@@ -210,7 +214,7 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
         usage.in += retry.usage.inputTokens ?? 0;
         usage.out += retry.usage.outputTokens ?? 0;
         // The retry gets the same check; if it still says too much, the student gets the safe nudge.
-        text = /```/.test(retry.text) || (await judge(retry.text.trim(), prompt, usage)) ? SAFE_FALLBACK : retry.text.trim();
+        text = /```/.test(retry.text) || (await judge(retry.text.trim(), prompt, daily, usage)) ? SAFE_FALLBACK : retry.text.trim();
       }
       if (!text) text = SAFE_FALLBACK;
     } catch (e) {
