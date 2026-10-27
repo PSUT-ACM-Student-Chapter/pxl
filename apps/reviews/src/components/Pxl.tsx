@@ -1,3 +1,5 @@
+import { OUTFITS } from "@/lib/look-fx";
+
 // PXL — the PSUT ACM mascot: a beige retro computer with a green CRT face.
 // Drawn as pixel art on a 16×18 grid so it stays crisp at any size.
 
@@ -61,7 +63,9 @@ export function Pxl({
       shapeRendering="crispEdges"
       role="img"
       aria-label="PXL, the PSUT ACM mascot"
-      className={`${animate ? "pxl-bob" : ""} ${className}`}
+      overflow="visible"
+      style={{ "--pxl-size": size } as React.CSSProperties}
+      className={`pxl ${animate ? "pxl-bob" : ""} ${className}`}
     >
       {BODY.flatMap((row, y) =>
         [...row].map((c, x) =>
@@ -78,6 +82,14 @@ export function Pxl({
           <rect key={`m${x}-${y}`} x={x} y={y} width={1} height={1} />
         ))}
       </g>
+      {/* Seasonal and holiday outfits (look-fx.ts): CSS shows today's. */}
+      {OUTFITS.map((o) => (
+        <g key={o.look} className={`pxl-outfit pxl-outfit-${o.look}`}>
+          {o.pixels.map(([x, y, fill], i) => (
+            <rect key={i} x={x} y={y} width={1} height={1} fill={fill} />
+          ))}
+        </g>
+      ))}
     </svg>
   );
 }

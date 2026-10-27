@@ -33,6 +33,10 @@ export default function PrivacyPage() {
             To prevent spam we briefly count requests per network using a scrambled key; these counters are deleted
             after 10–15 minutes.
           </li>
+          <li>
+            Whether you turned the seasonal effects or sounds on or off is saved in your own browser only. It&apos;s
+            never sent to us.
+          </li>
           <li>Trainers see averages and comments, never who wrote them. Don&apos;t put your name in a comment.</li>
           <li>
             Comments with offensive language are held for the committee to review before a trainer can see them.
