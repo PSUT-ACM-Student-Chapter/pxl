@@ -196,3 +196,8 @@ body {
     animation: none;
   }
 }
+
+/* PXL's seasonal outfits stay hidden until look-fx.ts shows today's. */
+.pxl-outfit {
+  display: none;
+}
