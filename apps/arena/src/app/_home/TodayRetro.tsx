@@ -5,7 +5,7 @@ import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";
 
 /** A (refined retro): a short greeting, then today's cards. */
-export function TodayRetro({ handle, t }: { handle: string; t: Today }) {
+export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; greeting?: string }) {
   return (
     <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -16,6 +16,7 @@ export function TodayRetro({ handle, t }: { handle: string; t: Today }) {
           <p className="font-term text-xl text-acm-dark">
             &gt; {t.streak ? `${t.streak}-day streak. keep it alive.` : "start a streak: solve anything today."} level {t.level.level}, {t.wallet} GP to spend.
           </p>
+          {greeting && <p className="font-term text-xl text-title">PXL: {greeting}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           <TourButton />

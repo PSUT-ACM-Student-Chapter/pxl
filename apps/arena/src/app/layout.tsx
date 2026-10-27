@@ -9,11 +9,14 @@ import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { PxlTour } from "@/components/PxlTour";
+import { LookSky } from "@/components/LookSky";
+import { LookToggle } from "@/components/nav/LookToggle";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { dailySolvedToday } from "@/lib/daily";
-import { currentTheme } from "@/lib/theme";
+import { LOOKS } from "@/lib/looks";
+import { currentLook, currentTheme } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
 import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
@@ -71,8 +74,9 @@ const PAGES = [
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, incoming, live, announcement, purse, replies, dailyDone] = await Promise.all([
+  const [theme, look, incoming, live, announcement, purse, replies, dailyDone] = await Promise.all([
     currentTheme(),
+    currentLook(),
     user ? incomingChallenges(user.id) : 0,
     cachedLiveContests(),
     getAnnouncement(),
@@ -131,9 +135,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       data-theme={theme}
+      data-look={look.on ? look.look : undefined}
       className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}
     >
       <body className="flex min-h-full flex-col pb-14 font-sans antialiased md:pb-0">
+        {/* Today's look: PXL's outfit, the checker colors and room above PXL for a hat. */}
+        <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}:root[data-look] .pxl-outfit-${look.look}{display:inline}:root[data-look] .pxl{margin-top:calc(var(--pxl-size) * ${LOOKS[look.look].headroom / 16}px)}`}</style>
+        <LookSky look={look.look} />
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
@@ -259,7 +267,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               privacy
             </Link>{" "}
             ·{" "}
-            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
+            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink> ·{" "}
+            <LookToggle look={look.look} initialOn={look.on} />
           </p>
         </footer>
         <MobileTabs
