@@ -18,7 +18,7 @@ export type PxlAsk = {
   n: number;
 };
 
-type Message = { role: "user" | "assistant" | "error"; text: string };
+type Message = { role: "user" | "assistant" | "error"; text: string; sig?: string };
 
 /** Answers are plain text with `code` and ``` blocks; render just that (no HTML from the model). */
 function PxlText({ text }: { text: string }) {
@@ -118,7 +118,7 @@ export function AskPxl({ fileId, language, code, request }: { fileId: string; la
       const history: PxlTurn[] = messages
         .filter((m): m is Message & { role: "user" | "assistant" } => m.role !== "error")
         .slice(-PXL_LIMITS.history)
-        .map((m) => ({ role: m.role, text: m.text }));
+        .map((m) => ({ role: m.role, text: m.text, sig: m.sig }));
       setMessages((m) => [...m, { role: "user", text: shown }]);
       setBusy(true);
       try {
@@ -129,7 +129,7 @@ export function AskPxl({ fileId, language, code, request }: { fileId: string; la
         });
         const d = await res.json().catch(() => ({ ok: false, error: "PXL didn't answer. Try again." }));
         if (d.ok) {
-          setMessages((m) => [...m, { role: "assistant", text: d.text }]);
+          setMessages((m) => [...m, { role: "assistant", text: d.text, sig: d.sig }]);
           setStatus((s) => ({ hearts: d.hearts, nextAt: d.nextAt, lock: s?.lock ?? null }));
         } else {
           setMessages((m) => [...m, { role: "error", text: d.error }]);
