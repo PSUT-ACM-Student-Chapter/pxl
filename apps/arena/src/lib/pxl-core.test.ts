@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { codeLeak, heartsNow, leakCheckPrompt, leaks, mentionsProblem, PXL_HEARTS, PXL_REGEN_MS, pxlHistory, pxlPrompt, spendHeart, tryInOrder } from "./pxl-core";
+import { codeLeak, dailyNote, heartsNow, leakCheckPrompt, leaks, mentionsProblem, PXL_HEARTS, PXL_REGEN_MS, pxlHistory, pxlPrompt, spendHeart, tryInOrder } from "./pxl-core";
 
 const T = Date.parse("2026-10-24T12:00:00Z");
 
@@ -155,4 +155,13 @@ test("today's Daily Gud is spotted from any file", () => {
     assert.equal(hit(t), true, t);
   for (const t of ["17541A is different", "21754A", "1754B", "1754 Apples", "technical", "int n = 1754;\nchar c = 'B';", "5 4"]) assert.equal(hit(t), false, t);
   assert.equal(hit("nothing", "", "title: 1754A · Technical Support"), true);
+});
+
+test("PXL and the leak check know today's Daily Gud, for problems described without a name", () => {
+  const note = dailyNote([{ key: "1472-D", name: "Even-Odd Game" }, { key: "1882-A", name: null }]);
+  assert.match(note, /1472D "Even-Odd Game", 1882A\./);
+  assert.match(note, /in their own words/);
+  assert.equal(dailyNote([]), "");
+  assert.match(leakCheckPrompt("sort it descending", "alice and bob…", note), /Any hint about the approach to one of those counts/);
+  assert.doesNotMatch(leakCheckPrompt("x", "y"), /Daily Gud/);
 });
