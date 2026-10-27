@@ -2,6 +2,7 @@ import "server-only";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db, purchases, quests, users } from "@/db";
 import { api, discordConfigured, getDiscordConfig, saveDiscordConfig } from "./discord";
+import { holidaysOn } from "./looks";
 import { getKv, setKv } from "./sync";
 import { type Equipped, type PerkItem, type Slot, STORE_ITEMS, type StoreItem, storeItem } from "./store-catalog";
 
@@ -20,10 +21,18 @@ async function settings(): Promise<Settings> {
   }
 }
 
-/** Every item with its current price and whether it's for sale (admins can change both). */
-export async function storeCatalog() {
+/**
+ * Every item with its current price and whether it's for sale (admins can change
+ * both). Event items are only for sale on their holidays (`limited` while they are).
+ */
+export async function storeCatalog(now = Date.now()) {
   const s = await settings();
-  return STORE_ITEMS.map((i) => ({ ...i, price: s[i.id]?.price ?? i.price, hidden: Boolean(s[i.id]?.hidden) }));
+  const today = holidaysOn(now);
+  return STORE_ITEMS.map((i) => {
+    const inSeason = !i.event || i.event.some((h) => today.includes(h));
+    const adminHidden = Boolean(s[i.id]?.hidden);
+    return { ...i, price: s[i.id]?.price ?? i.price, adminHidden, hidden: adminHidden || !inSeason, limited: Boolean(i.event) && inSeason };
+  });
 }
 export type CatalogItem = Awaited<ReturnType<typeof storeCatalog>>[number];
 
@@ -60,7 +69,7 @@ type Result = { ok: true; message: string } | { ok: false; error: string };
  */
 export async function buy(userId: string, itemId: string): Promise<Result> {
   const item = (await storeCatalog()).find((i) => i.id === itemId);
-  if (!item || item.hidden) return { ok: false, error: "That item isn't for sale." };
+  if (!item || item.hidden) return { ok: false, error: item?.event ? "That one is only sold on its holiday. Come back then!" : "That item isn't for sale." };
   const outcome = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`store:${userId}`}))`);
     const [owned] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.userId, userId), eq(purchases.itemId, itemId)));

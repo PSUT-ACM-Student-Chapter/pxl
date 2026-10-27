@@ -1,6 +1,6 @@
 import { Window } from "@/components/Window";
 import { recentPurchases, salesByItem, storeCatalog } from "@/lib/store";
-import { SLOT_LABELS, storeItem } from "@/lib/store-catalog";
+import { eventLabel, SLOT_LABELS, storeItem } from "@/lib/store-catalog";
 import { refundPurchase, saveStoreItem } from "../actions";
 import { ConfirmButton } from "../forms";
 
@@ -27,10 +27,16 @@ export async function Store() {
           </thead>
           <tbody className="divide-y-2 divide-ink/10 bg-surface">
             {catalog.map((i) => (
-              <tr key={i.id} className={i.hidden ? "opacity-60" : ""}>
+              <tr key={i.id} className={i.adminHidden ? "opacity-60" : ""}>
                 <td className="p-2">
                   <span className="font-semibold">{i.name}</span>
                   <span className="block text-xs text-ink/70">{i.description}</span>
+                  {i.event && (
+                    <span className="block text-xs font-semibold text-acm-dark">
+                      Limited: only sold during {eventLabel(i.event)}
+                      {i.limited ? " (on sale now)" : ""}
+                    </span>
+                  )}
                 </td>
                 <td className="p-2 font-term text-base">{SLOT_LABELS[i.kind].toLowerCase()}</td>
                 <td className="p-2 font-pixel text-[10px] text-title">{sales.get(i.id) ?? 0}</td>
@@ -43,7 +49,7 @@ export async function Store() {
                     <input id={`price-${i.id}`} name="price" type="number" min={0} max={100000} defaultValue={i.price} className="field w-24 !py-1.5" />
                     <span className="font-term text-base">GP</span>
                     <label className="flex items-center gap-1 text-xs">
-                      <input type="checkbox" name="hidden" defaultChecked={i.hidden} className="h-4 w-4" /> hidden
+                      <input type="checkbox" name="hidden" defaultChecked={i.adminHidden} className="h-4 w-4" /> hidden
                     </label>
                     <button className="chip">SAVE</button>
                   </form>
