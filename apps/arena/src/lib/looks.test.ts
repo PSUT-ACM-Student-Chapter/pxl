@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holidayOf, pickLook, seasonOf } from "./looks";
+import { holidayOf, holidaysOn, pickLook, seasonOf } from "./looks";
 
 const at = (d: string) => Date.parse(`${d}T12:00:00+03:00`);
 
@@ -47,4 +47,21 @@ test("the cookie can switch the effects off or preview a look", () => {
   assert.deepEqual(pickLook("off", at("2026-10-27")), { on: false, look: "halloween" });
   assert.deepEqual(pickLook("ramadan", at("2026-10-27")), { on: true, look: "ramadan" });
   assert.deepEqual(pickLook("junk", at("2026-10-20")), { on: true, look: "fall" });
+});
+
+test("a day can hold two holidays", () => {
+  assert.deepEqual(holidaysOn(at("2026-03-21")), ["eid-al-fitr", "mothers-day"]);
+  assert.deepEqual(holidaysOn(at("2026-10-20")), []);
+});
+
+test("event badges and store items point at real holidays", async () => {
+  const { EVENT_DAY_BADGES, EVENT_SOLVE_BADGES, FAMILY_BY_ID } = await import("./badge-catalog");
+  const { STORE_ITEMS } = await import("./store-catalog");
+  const { HOLIDAYS } = await import("./looks");
+  for (const [family, hs] of Object.entries({ ...EVENT_DAY_BADGES, ...EVENT_SOLVE_BADGES })) {
+    assert.ok(FAMILY_BY_ID.has(family), family);
+    for (const h of hs) assert.ok((HOLIDAYS as readonly string[]).includes(h), h);
+  }
+  for (const item of STORE_ITEMS) for (const h of item.event ?? []) assert.ok((HOLIDAYS as readonly string[]).includes(h), `${item.id}: ${h}`);
+  assert.equal(new Set(STORE_ITEMS.map((i) => i.id)).size, STORE_ITEMS.length);
 });

@@ -258,7 +258,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
         name: SLOT_LABELS[kind].toLowerCase().replace(/^./, (c) => c.toUpperCase()),
         value: forSale
           .filter((it) => it.kind === kind)
-          .map((it) => `${owned.has(it.id) ? "✅" : "▫️"} ${md(it.name)} · ${it.price} GP`)
+          .map((it) => `${owned.has(it.id) ? "✅" : it.limited ? "⏳" : "▫️"} ${md(it.name)} · ${it.price} GP`)
           .join("\n"),
         inline: true,
       }))

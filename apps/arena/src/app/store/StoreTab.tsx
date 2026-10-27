@@ -3,7 +3,8 @@ import { TitleChip } from "@/components/Cosmetics";
 import { Window } from "@/components/Window";
 import { rankInk } from "@/lib/scoring";
 import { ownedItems, storeCatalog, wallet } from "@/lib/store";
-import { SLOT_LABELS, type Slot } from "@/lib/store-catalog";
+import { LOOKS } from "@/lib/looks";
+import { eventLabel, SLOT_LABELS, type Slot } from "@/lib/store-catalog";
 import { StoreButtons } from "./StoreButtons";
 
 type Me = { id: string; cfHandle: string; cfRating: number | null; equipped: Partial<Record<Slot, string>> };
@@ -11,7 +12,17 @@ type Me = { id: string; cfHandle: string; cfRating: number | null; equipped: Par
 /** The GIT GUD store: spend GIT GUD points on cosmetics and perks. */
 export async function StoreTab({ me }: { me: Me }) {
   const [w, owned, catalog] = await Promise.all([wallet(me.id), ownedItems(me.id), storeCatalog()]);
-  const groups = (["frame", "skin", "effect", "title", "perk"] as const).map((kind) => ({ kind, items: catalog.filter((i) => i.kind === kind && (!i.hidden || owned.has(i.id))) }));
+  // Holiday items on sale right now get their own window at the top.
+  const limited = catalog.filter((i) => i.limited && !i.hidden);
+  const event = limited[0]?.event?.find((h) => limited.every((i) => i.event?.includes(h)));
+  const groups = [
+    ...(limited.length ? [{ kind: "limited" as const, title: `${event ? `${LOOKS[event].icon} ${LOOKS[event].label.toUpperCase()}` : "HOLIDAY"} EXCLUSIVES · LIMITED TIME`, items: limited }] : []),
+    ...(["frame", "skin", "effect", "title", "perk"] as const).map((kind) => ({
+      kind,
+      title: SLOT_LABELS[kind],
+      items: catalog.filter((i) => i.kind === kind && !(i.limited && !i.hidden) && (!i.hidden || owned.has(i.id))),
+    })),
+  ];
 
   return (
     <div className="space-y-6">
@@ -30,7 +41,10 @@ export async function StoreTab({ me }: { me: Me }) {
 
       {groups.map((g) =>
         g.items.length ? (
-          <Window key={g.kind} title={SLOT_LABELS[g.kind]}>
+          <Window key={g.kind} title={g.title}>
+            {g.kind === "limited" && (
+              <p className="mb-4 text-sm text-ink/80">Only sold during the holiday. Gone after that until next year, but whatever you buy is yours forever.</p>
+            )}
             <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {g.items.map((item) => {
                 const isOwned = owned.has(item.id);
@@ -43,6 +57,7 @@ export async function StoreTab({ me }: { me: Me }) {
                       <div className="min-w-0">
                         <p className="font-pixel text-[9px] leading-relaxed">{item.name}</p>
                         <p className="text-xs text-ink/75">{item.description}</p>
+                        {item.event && g.kind !== "limited" && <p className="text-xs font-semibold text-acm-dark">Limited: {eventLabel(item.event)}</p>}
                       </div>
                     </div>
                     <div className="mt-auto flex items-end justify-between gap-2">

@@ -67,9 +67,14 @@ export const LOOKS: Record<Look, LookInfo> = {
   "april-fools": { label: "April Fools", icon: "🃏", greeting: "Your rating dropped 500 points. (April Fools!)", sprites: ["question"], colors: CONFETTI, check: ["#9a8ae6", "#4f4580"], headroom: 6 },
 };
 
+const FORMATS = {
+  gregory: new Intl.DateTimeFormat("en-u-ca-gregory", { timeZone: "Asia/Amman", month: "numeric", day: "numeric" }),
+  "islamic-umalqura": new Intl.DateTimeFormat("en-u-ca-islamic-umalqura", { timeZone: "Asia/Amman", month: "numeric", day: "numeric" }),
+};
+
 /** Day and month in Amman, on the Gregorian and Hijri calendars. */
-function ammanDate(now: number, calendar: "gregory" | "islamic-umalqura") {
-  const parts = new Intl.DateTimeFormat(`en-u-ca-${calendar}`, { timeZone: "Asia/Amman", month: "numeric", day: "numeric" }).formatToParts(new Date(now));
+function ammanDate(now: number, calendar: keyof typeof FORMATS) {
+  const parts = FORMATS[calendar].formatToParts(new Date(now));
   const get = (t: string) => Number(parts.find((p) => p.type === t)!.value);
   return { month: get("month"), day: get("day") };
 }
@@ -100,11 +105,16 @@ const DATES: [Holiday, "gregory" | "islamic-umalqura", number, number, number][]
   ["ramadan", "islamic-umalqura", 9, 1, 30],
 ];
 
+/** Every holiday on this day in Amman, most important first. */
+export function holidaysOn(now: number): Holiday[] {
+  const dates = { gregory: ammanDate(now, "gregory"), "islamic-umalqura": ammanDate(now, "islamic-umalqura") };
+  const hits = DATES.filter(([, cal, month, from, to]) => dates[cal].month === month && dates[cal].day >= from && dates[cal].day <= to);
+  return [...new Set(hits.map((h) => h[0]))];
+}
+
 /** Today's holiday in Amman, if any. */
 export function holidayOf(now: number): Holiday | null {
-  const dates = { gregory: ammanDate(now, "gregory"), "islamic-umalqura": ammanDate(now, "islamic-umalqura") };
-  const hit = DATES.find(([, cal, month, from, to]) => dates[cal].month === month && dates[cal].day >= from && dates[cal].day <= to);
-  return hit ? hit[0] : null;
+  return holidaysOn(now)[0] ?? null;
 }
 
 /**

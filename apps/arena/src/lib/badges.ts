@@ -1,7 +1,8 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
-import { FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
+import { EVENT_DAY_BADGES, EVENT_PER_YEAR, EVENT_SOLVE_BADGES, EVENTS_FROM, FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
+import { holidaysOn } from "./looks";
 import { gitGudBoard, seasonStart } from "./boards";
 import { completeDailyFromSolves, dailyStats } from "./daily";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
@@ -236,6 +237,25 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   const letters = new Map<number, Set<string>>();
   for (const s of mine) letters.set(s.contestId, (letters.get(s.contestId) ?? new Set()).add(s.problemIndex[0]));
   v["full-house"] = [...letters.values()].some((set) => "ABCDEF".split("").every((l) => set.has(l))) ? 1 : 0;
+
+  // Events: which holidays each solve since launch fell on (worked out once per Amman day).
+  const eventDays = mine.filter((s) => s.solvedAt >= EVENTS_FROM).map((s) => dayKey(s.solvedAt));
+  const holidaysByDay = new Map<string, string[]>();
+  for (const day of new Set(eventDays)) holidaysByDay.set(day, holidaysOn(Date.parse(`${day}T12:00:00+03:00`)));
+  // Per year for the "in one Ramadan" kind, otherwise the total.
+  const eventScore = (family: string, keys: string[]) => {
+    if (!EVENT_PER_YEAR.has(family)) return keys.length;
+    const perYear = new Map<string, number>();
+    for (const k of keys) perYear.set(k.slice(0, 4), (perYear.get(k.slice(0, 4)) ?? 0) + 1);
+    return Math.max(0, ...perYear.values());
+  };
+  for (const [family, hs] of Object.entries(EVENT_DAY_BADGES)) {
+    v[family] = eventScore(family, [...holidaysByDay].filter(([, on]) => on.some((h) => hs.includes(h))).map(([day]) => day));
+  }
+  for (const [family, hs] of Object.entries(EVENT_SOLVE_BADGES)) {
+    v[family] = eventScore(family, eventDays.filter((day) => holidaysByDay.get(day)!.some((h) => hs.includes(h))));
+  }
+  v["holiday-hopper"] = new Set([...holidaysByDay.values()].flat()).size;
 
   return { values: v, details: d };
 }

@@ -4,7 +4,7 @@
 // streak, max rating…) with ascending tier targets. Earning tier i stores the
 // badge id `${family}:${i}`. Progress bars, tiers and rarity all follow from that.
 
-export type Category = "growth" | "habits" | "topics" | "contests" | "gitgud" | "duels" | "club" | "secret";
+export type Category = "growth" | "habits" | "topics" | "contests" | "gitgud" | "duels" | "club" | "events" | "secret";
 
 export type Tier = { target: number; label?: string; desc: string };
 
@@ -28,6 +28,7 @@ export const CATEGORIES: { id: Category; name: string; blurb: string }[] = [
   { id: "gitgud", name: "Git gud", blurb: "Gitguds and the Daily Gud." },
   { id: "duels", name: "Duels", blurb: "Fight your friends." },
   { id: "club", name: "Club", blurb: "Awarded by the PSUT ACM committee." },
+  { id: "events", name: "Events", blurb: "Only earned on holidays and special days. Miss it, wait a year." },
   { id: "secret", name: "Secret", blurb: "Find them yourself." },
 ];
 
@@ -155,6 +156,22 @@ export const FAMILIES: Family[] = [
   // Club (automatic one; the rest are admin-awarded club badges)
   { id: "founding-member", name: "FOUNDING MEMBER", icon: "◉", category: "club", tiers: [{ target: 1, desc: "Joined PXL Arena in its first month" }] },
 
+  // Events: solves on holidays (Amman dates, see looks.ts and EVENT_BADGES below)
+  { id: "ramadan-nights", name: "RAMADAN NIGHTS", icon: "☾", category: "events", tiers: [
+    { target: 7, desc: "Solve on 7 different days of one Ramadan" },
+    { target: 15, desc: "Solve on 15 different days of one Ramadan" },
+    { target: 25, label: "Every night", desc: "Solve on 25 different days of one Ramadan" },
+  ] },
+  { id: "eid-al-fitr", name: "EID AL-FITR", icon: "✺", category: "events", tiers: [{ target: 1, desc: "Solve a problem during Eid al-Fitr" }] },
+  { id: "eid-al-adha", name: "EID AL-ADHA", icon: "✹", category: "events", tiers: [{ target: 1, desc: "Solve a problem between the Day of Arafah and the end of Eid al-Adha" }] },
+  { id: "blessed-days", name: "BLESSED DAYS", icon: "☪", category: "events", tiers: t3(1, 3, 6, (n) => `Solve on ${n === 1 ? "the Hijri New Year, the Mawlid or Isra and Mi'raj" : `${n} of these days (Hijri New Year, Mawlid, Isra and Mi'raj)`}`) },
+  { id: "for-jordan", name: "FOR JORDAN", icon: "✪", category: "events", tiers: t3(1, 3, 6, (n) => `Solve on ${n === 1 ? "Independence Day or Army Day" : `${n} national days (Independence Day, Army Day)`}`) },
+  { id: "spooky-solver", name: "SPOOKY SOLVER", icon: "🎃", category: "events", tiers: t3(1, 5, 13, (n) => `Solve ${n} problem${n === 1 ? "" : "s"} in one Halloween week (Oct 24–31)`) },
+  { id: "santas-helper", name: "SANTA'S HELPER", icon: "🎄", category: "events", tiers: t3(1, 10, 25, (n) => `Solve ${n} problem${n === 1 ? "" : "s"} in one Christmas week (Dec 20–30)`) },
+  { id: "new-year-solve", name: "FIRST SOLVE OF THE YEAR", icon: "🎆", category: "events", tiers: [{ target: 1, desc: "Solve a problem on New Year's Eve or New Year's Day" }] },
+  { id: "no-joke", name: "NO JOKE", icon: "🃏", category: "events", hidden: true, tiers: [{ target: 1, desc: "Solve a problem on April Fools' Day" }] },
+  { id: "holiday-hopper", name: "HOLIDAY HOPPER", icon: "✦", category: "events", tiers: t3(3, 7, 12, (n) => `Solve during ${n} different holidays`) },
+
   // Secret
   { id: "lucky-7", name: "LUCKY 7", icon: "7", category: "secret", hidden: true, tiers: [{ target: 777, desc: "Reach 777 solves" }] },
   { id: "off-by-one", name: "OFF BY ONE", icon: "±", category: "secret", hidden: true, tiers: [{ target: 1, desc: "In a duel, fail on test 1, then get accepted" }] },
@@ -163,6 +180,29 @@ export const FAMILIES: Family[] = [
 ];
 
 export const FAMILY_BY_ID = new Map(FAMILIES.map((f) => [f.id, f]));
+
+/**
+ * Event badges only count solves from the Arena's launch on, so they really
+ * are earned on the day (not from old Codeforces history).
+ */
+export const EVENTS_FROM = new Date("2026-10-12T00:00:00+03:00");
+/** Badges counted within one year's event (one Ramadan, one Halloween week…); the rest add up across years. */
+export const EVENT_PER_YEAR = new Set(["ramadan-nights", "spooky-solver", "santas-helper"]);
+
+/** Event badges counted in *days* solved on these holidays (the rest count problems). */
+export const EVENT_DAY_BADGES: Record<string, string[]> = {
+  "ramadan-nights": ["ramadan"],
+  "eid-al-fitr": ["eid-al-fitr"],
+  "eid-al-adha": ["eid-al-adha"],
+  "blessed-days": ["hijri-new-year", "mawlid", "isra-miraj"],
+  "for-jordan": ["independence-day", "army-day"],
+  "new-year-solve": ["new-year"],
+  "no-joke": ["april-fools"],
+};
+export const EVENT_SOLVE_BADGES: Record<string, string[]> = {
+  "spooky-solver": ["halloween"],
+  "santas-helper": ["christmas"],
+};
 
 /** Codeforces tags per topic family. */
 export const TOPIC_TAGS: Record<string, string[]> = {
