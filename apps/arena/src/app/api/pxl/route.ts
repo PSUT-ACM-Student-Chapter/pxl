@@ -21,7 +21,7 @@ const body = z.object({
   test: z.object({ input: text(PXL_LIMITS.test), expected: text(PXL_LIMITS.test), got: text(PXL_LIMITS.test), verdict: text(40), stderr: text(PXL_LIMITS.test).optional() }).optional(),
   selection: text(PXL_LIMITS.code).optional(),
   history: z
-    .array(z.object({ role: z.enum(["user", "assistant"]), text: text(PXL_LIMITS.message * 2) }))
+    .array(z.object({ role: z.enum(["user", "assistant"]), text: text(PXL_LIMITS.message * 2), sig: z.string().max(100).optional() }))
     .max(PXL_LIMITS.history)
     .optional(),
 });
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   if (!me) return Response.json({ ok: false, error: "Sign in first." }, { status: 401 });
   const fileId = new URL(request.url).searchParams.get("fileId") ?? "";
   const file = await getFile(fileId, me.id);
-  const [hearts, lock] = await Promise.all([pxlHearts(me.id), pxlLock(me.id, file?.problemKey ?? null)]);
+  const [hearts, lock] = await Promise.all([pxlHearts(me.id), pxlLock(me.id, file?.problemKey ?? null, file ? [file.title, file.code] : [])]);
   return Response.json({ ok: true, ...hearts, lock }, { headers: { "cache-control": "private, no-store" } });
 }
 
@@ -53,6 +53,6 @@ export async function POST(request: Request) {
   // The file decides which problem this is (for the Daily Gud lock); it must be yours.
   const file = await getFile(fileId, me.id);
   if (!file) return Response.json({ ok: false, error: "That file isn't yours." }, { status: 403 });
-  const answer = await askPxl(me.id, { ...r, problem: file.problemKey });
+  const answer = await askPxl(me.id, { ...r, problem: file.problemKey }, file.title);
   return answer.ok ? Response.json(answer) : Response.json({ ok: false, error: answer.error }, { status: answer.status });
 }
