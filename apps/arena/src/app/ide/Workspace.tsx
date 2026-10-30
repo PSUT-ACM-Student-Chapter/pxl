@@ -504,14 +504,18 @@ function Tests({
     return () => window.removeEventListener("message", onMessage);
   }, [take]);
   useEffect(() => {
-    const { hash, pathname, search } = window.location;
-    if (!hash.startsWith(SAMPLES_HASH)) return;
-    history.replaceState(null, "", pathname + search);
-    try {
-      take(JSON.parse(decodeURIComponent(hash.slice(SAMPLES_HASH.length))));
-    } catch {
-      setNote("Those samples didn't come through. Try the bookmark again.");
-    }
+    // After mount (not during the effect), and only once: the fragment is cleared as it's read.
+    const t = setTimeout(() => {
+      const { hash, pathname, search } = window.location;
+      if (!hash.startsWith(SAMPLES_HASH)) return;
+      history.replaceState(null, "", pathname + search);
+      try {
+        take(JSON.parse(decodeURIComponent(hash.slice(SAMPLES_HASH.length))));
+      } catch {
+        setNote("Those samples didn't come through. Try the bookmark again.");
+      }
+    });
+    return () => clearTimeout(t);
   }, [take]);
   const startImport = () => {
     setNote(null);
