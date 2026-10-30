@@ -88,3 +88,57 @@ export function parseSamples({ html, text }: { html?: string; text?: string }): 
     .filter((s) => s.input.length <= LIMITS.inputChars && s.expected.length <= LIMITS.inputChars)
     .slice(0, LIMITS.tests);
 }
+
+// ---------------------------------------------------------------------------
+// One-click import, the way cph and Competitive Companion do it: the member's
+// own browser reads the problem page and hands the samples over. Here the
+// reader is the PXL ⇩ bookmark (no extension to install) and the receiver is
+// the IDE tab, which opened the problem and gets a postMessage back. If the
+// bookmark is clicked on a page the IDE didn't open, it brings the samples to
+// /ide/open in the page's URL fragment (never sent to a server).
+// ---------------------------------------------------------------------------
+
+/** The message the bookmark sends; `#pxl-samples=` carries the same JSON. */
+export type SamplesMessage = { pxl: "samples"; url: string; tests: { input: string; expected: string }[] };
+export const SAMPLES_HASH = "#pxl-samples=";
+/** Added to the problem link the IDE opens, so the bookmark knows to answer the IDE tab. */
+export const IMPORT_MARK = "#pxl-import";
+
+/** Codeforces and its mirrors (m1., mirror. …): the only pages samples are taken from. */
+export const isCodeforces = (origin: string) => /^https:\/\/([a-z0-9-]+\.)?codeforces\.com$/i.test(origin);
+
+/** "1754-A" from a Codeforces problem link (problemset, contest or gym), or null. */
+export function problemKeyFromUrl(url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!isCodeforces(u.origin)) return null;
+  const m = u.pathname.match(/^\/(?:problemset\/problem\/(\d+)\/([A-Z]\d?)|(?:contest|gym)\/(\d+)\/problem\/([A-Z]\d?))\/?$/i);
+  return m ? `${m[1] ?? m[3]}-${(m[2] ?? m[4]).toUpperCase()}` : null;
+}
+
+/** What the bookmark sent, checked and tidied like pasted samples; null if it isn't a samples message. */
+export function readSamplesMessage(data: unknown): { problemKey: string | null; tests: Sample[] } | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Partial<SamplesMessage>;
+  if (d.pxl !== "samples" || typeof d.url !== "string" || !Array.isArray(d.tests)) return null;
+  const tests = d.tests
+    .filter((t): t is Sample => !!t && typeof t.input === "string" && typeof t.expected === "string")
+    .map((t) => ({ input: tidy(t.input), expected: tidy(t.expected) }))
+    .filter((t) => (t.input || t.expected) && t.input.length <= LIMITS.inputChars && t.expected.length <= LIMITS.inputChars)
+    .slice(0, LIMITS.tests);
+  return { problemKey: problemKeyFromUrl(d.url), tests };
+}
+
+/**
+ * The PXL ⇩ bookmark for this Arena. On a Codeforces problem it reads each
+ * sample's <pre> (innerText keeps the line breaks in old and new markup) and
+ * sends them to the IDE tab that opened it, or opens the problem in PXL IDE.
+ */
+export function bookmarklet(arena: string) {
+  const js = `(()=>{const A=${JSON.stringify(arena)};const q=c=>[...document.querySelectorAll('.sample-test .'+c+' pre')].map(p=>p.innerText);const i=q('input'),o=q('output');if(!i.length){alert('PXL: no sample tests here. Open a Codeforces problem first.');return}const m={pxl:'samples',url:location.href,tests:i.map((x,k)=>({input:x,expected:o[k]||''}))};if(location.hash==='${IMPORT_MARK}'&&window.opener){window.opener.postMessage(m,A);window.close();return}location.href=A+'/ide/open?from='+encodeURIComponent(location.href.split('#')[0])+'${SAMPLES_HASH}'+encodeURIComponent(JSON.stringify(m))})()`;
+  return `javascript:${encodeURIComponent(js)}`;
+}

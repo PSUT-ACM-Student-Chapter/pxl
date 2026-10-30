@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
-import { parseSamples } from "@/lib/ide-samples";
+import { bookmarklet, IMPORT_MARK, isCodeforces, parseSamples, readSamplesMessage, SAMPLES_HASH } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
 import { AskPxl, type PxlAsk } from "./AskPxl";
 import { Editor, type Jump } from "./Editor";
@@ -276,6 +276,7 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
               problemKey={file.problemKey}
               tests={tests}
               setTests={setTests}
+              onImported={() => setPane("tests")}
               results={result?.mode === "tests" && result.data.ok ? result.data.runs : null}
               onAsk={(n, t, r) =>
                 askPxl({
@@ -342,9 +343,28 @@ function Output({
   );
 }
 
+/** The PXL ⇩ bookmark, to drag to the bookmarks bar (React won't render a javascript: link, so it's set directly). */
+function Bookmark() {
+  const ref = useRef<HTMLAnchorElement>(null);
+  useEffect(() => ref.current?.setAttribute("href", bookmarklet(window.location.origin)), []);
+  return (
+    <a
+      ref={ref}
+      href="#"
+      onClick={(e) => e.preventDefault()}
+      draggable
+      title="Drag me to your bookmarks bar"
+      className="chip cursor-grab"
+    >
+      PXL ⇩
+    </a>
+  );
+}
+
 /**
- * Codeforces blocks automated fetches, so the member copies the problem page
- * in their own browser and pastes it here; the samples are read from that.
+ * Codeforces blocks automated fetches, so the member's own browser reads the
+ * samples, like cph's Competitive Companion: the PXL ⇩ bookmark on the problem
+ * page sends them straight back here. Pasting the copied page still works.
  */
 function ImportSamples({ problemKey, onImport }: { problemKey: string | null; onImport: (tests: Test[]) => void }) {
   const [message, setMessage] = useState<string | null>(null);
@@ -355,29 +375,38 @@ function ImportSamples({ problemKey, onImport }: { problemKey: string | null; on
     else setMessage("No sample tests found in that. Copy the whole problem page (Ctrl/⌘ + A first), then paste again.");
   };
   return (
-    <div className="space-y-2 border-2 border-line bg-sky/40 p-3 text-sm">
-      <ol className="list-decimal space-y-1 pl-5">
-        <li>
-          {problemKey ? (
-            <a href={problemUrl(problemKey)} target="_blank" rel="noreferrer" className="font-semibold underline">
-              Open the problem on Codeforces ↗
-            </a>
-          ) : (
-            "Open the problem on Codeforces."
-          )}
-        </li>
-        <li>
-          Press <kbd>Ctrl/⌘ + A</kbd>, then <kbd>Ctrl/⌘ + C</kbd> to copy the whole page.
-        </li>
-        <li>
-          Come back, click the box below and press <kbd>Ctrl/⌘ + V</kbd>. The samples replace this file&apos;s tests
-          {problemKey ? ", and everyone who opens this problem in PXL IDE gets them too" : ""}.
-        </li>
-      </ol>
-      <label htmlFor="ide-import" className="sr-only">
-        Paste the problem page here
-      </label>
-      <textarea id="ide-import" onPaste={onPaste} rows={2} value="" onChange={() => {}} placeholder="Paste the problem page here" className="field font-mono text-xs" />
+    <div className="space-y-3 border-2 border-line bg-sky/40 p-3 text-sm">
+      <p>
+        {problemKey ? "The problem opened in a new tab: click" : "Open the problem on Codeforces and click"} your <strong>PXL ⇩</strong> bookmark there. The samples land here
+        {problemKey ? ", and everyone who opens this problem in PXL IDE gets them too" : ""}.
+      </p>
+      <p className="flex flex-wrap items-center gap-2 text-xs text-ink/80">
+        No bookmark yet? Drag this to your bookmarks bar once: <Bookmark />
+      </p>
+      <details className="text-xs">
+        <summary className="cursor-pointer font-semibold">Or paste the page instead</summary>
+        <ol className="mt-2 list-decimal space-y-1 pl-5">
+          <li>
+            {problemKey ? (
+              <a href={problemUrl(problemKey)} target="_blank" rel="noreferrer" className="font-semibold underline">
+                Open the problem on Codeforces ↗
+              </a>
+            ) : (
+              "Open the problem on Codeforces."
+            )}
+          </li>
+          <li>
+            Press <kbd>Ctrl/⌘ + A</kbd>, then <kbd>Ctrl/⌘ + C</kbd> to copy the whole page.
+          </li>
+          <li>
+            Come back, click the box below and press <kbd>Ctrl/⌘ + V</kbd>.
+          </li>
+        </ol>
+        <label htmlFor="ide-import" className="sr-only">
+          Paste the problem page here
+        </label>
+        <textarea id="ide-import" onPaste={onPaste} rows={2} value="" onChange={() => {}} placeholder="Paste the problem page here" className="field mt-2 font-mono text-xs" />
+      </details>
       {message && (
         <p role="alert" className="font-semibold text-signal">
           {message}
@@ -434,6 +463,7 @@ function Tests({
   problemKey,
   tests,
   setTests,
+  onImported,
   results,
   onAsk,
 }: {
@@ -441,11 +471,58 @@ function Tests({
   problemKey: string | null;
   tests: Test[];
   setTests: (t: Test[]) => void;
+  onImported: () => void;
   results: (RunResult & { ok: true })["runs"] | null;
   onAsk: (n: number, t: Test, r: (RunResult & { ok: true })["runs"][number]) => void;
 }) {
   const update = (n: number, patch: Partial<Test>) => setTests(tests.map((t, i) => (i === n ? { ...t, ...patch } : t)));
   const [importing, setImporting] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  // Samples from the PXL ⇩ bookmark: a message from the Codeforces tab this
+  // file opened, or the fragment /ide/open brought along.
+  const take = useCallback(
+    (data: unknown) => {
+      const msg = readSamplesMessage(data);
+      if (!msg) return;
+      if (problemKey && msg.problemKey !== problemKey) {
+        setNote(`Those samples are for ${msg.problemKey?.replace("-", "") ?? "another page"}, but this file is for ${problemKey.replace("-", "")}. Nothing changed.`);
+        return;
+      }
+      if (!msg.tests.length) return setNote("No sample tests came through. Try the bookmark again on the problem page.");
+      setTests(msg.tests);
+      setImporting(false);
+      setNote(`⇩ Imported ${msg.tests.length} sample test${msg.tests.length === 1 ? "" : "s"}.`);
+      onImported();
+      if (problemKey) shareSamplesAction(fileId, msg.tests).catch(() => {});
+    },
+    [fileId, problemKey, setTests, onImported],
+  );
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => isCodeforces(e.origin) && take(e.data);
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [take]);
+  useEffect(() => {
+    // After mount (not during the effect), and only once: the fragment is cleared as it's read.
+    const t = setTimeout(() => {
+      const { hash, pathname, search } = window.location;
+      if (!hash.startsWith(SAMPLES_HASH)) return;
+      history.replaceState(null, "", pathname + search);
+      try {
+        take(JSON.parse(decodeURIComponent(hash.slice(SAMPLES_HASH.length))));
+      } catch {
+        setNote("Those samples didn't come through. Try the bookmark again.");
+      }
+    });
+    return () => clearTimeout(t);
+  }, [take]);
+  const startImport = () => {
+    setNote(null);
+    // Keep window.opener (no noopener) so the bookmark can answer this tab.
+    if (!importing && problemKey) window.open(problemUrl(problemKey) + IMPORT_MARK, "_blank");
+    setImporting(!importing);
+  };
   return (
     <section aria-labelledby="ide-tests" className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -453,7 +530,7 @@ function Tests({
           Sample tests
         </h2>
         <span className="ml-auto flex flex-wrap gap-2">
-          <button type="button" onClick={() => setImporting(!importing)} aria-expanded={importing} className="chip">
+          <button type="button" onClick={startImport} aria-expanded={importing} className="chip">
             ⇩ IMPORT {problemKey ? "FROM CODEFORCES" : "SAMPLES"}
           </button>
           <button type="button" disabled={tests.length >= LIMITS.tests} onClick={() => setTests([...tests, { input: "", expected: "" }])} className="chip">
@@ -470,6 +547,11 @@ function Tests({
             if (problemKey) shareSamplesAction(fileId, found).catch(() => {});
           }}
         />
+      )}
+      {note && (
+        <p role="status" className="text-sm font-semibold">
+          {note}
+        </p>
       )}
       {tests.length === 0 && (
         <p className="border-2 border-dashed border-line/30 px-4 py-6 text-center text-sm text-ink/70">No tests yet. Press ⇩ Import to grab the problem&apos;s samples.</p>
