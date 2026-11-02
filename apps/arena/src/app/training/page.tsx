@@ -123,7 +123,7 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
               </p>
               <div className="mt-auto grid grid-cols-2 gap-2 pt-1">
                 <Link href={`/training/${t.slug}${q}`} className="btn justify-center px-2 text-center">LECTURES</Link>
-                <Link href={`/training/${t.slug}/resources${q}`} className="btn btn-ghost justify-center px-2 text-center">RESOURCES</Link>
+                <Link href={`/training/${t.slug}?tab=resources${q.replace("?", "&")}`} className="btn btn-ghost justify-center px-2 text-center">RESOURCES</Link>
                 {manage.includes(t.slug) && (
                   <Link href={`/training/${t.slug}/manage${q}`} className="btn btn-ghost col-span-2 justify-center text-center">✎ {semester.isCurrent ? "TRAINER PANEL" : "EDIT ARCHIVE"}</Link>
                 )}

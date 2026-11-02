@@ -4,8 +4,7 @@ import { rankInk } from "@/lib/scoring";
 import type { Semester } from "@/lib/semesters";
 import type { Track } from "@/lib/tracks";
 
-// The top of a track's pages: name, level, trainers, archive note, and the
-// LECTURES / RESOURCES tabs (each is its own page, so neither gets crowded).
+// The top of a track's page: name, level, trainers and the archive note.
 
 type Trainer = { userId: string; handle: string | null; name: string; rating: number | null };
 
@@ -16,8 +15,6 @@ export function TrackHeader({
   trainers,
   mine,
   manage,
-  tab,
-  counts,
 }: {
   track: Track;
   semester: Semester;
@@ -25,13 +22,7 @@ export function TrackHeader({
   trainers: Trainer[];
   mine: boolean;
   manage: boolean;
-  tab: "lectures" | "resources";
-  counts: { lectures: number; resources: number };
 }) {
-  const tabs = [
-    { id: "lectures", label: `📚 LECTURES (${counts.lectures})`, href: `/training/${track.slug}${q}` },
-    { id: "resources", label: `🔗 RESOURCES (${counts.resources})`, href: `/training/${track.slug}/resources${q}` },
-  ] as const;
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -75,18 +66,6 @@ export function TrackHeader({
           : "to be announced"}
       </p>
 
-      <nav aria-label={`${track.name} sections`} className="flex flex-wrap gap-2 border-b-[3px] border-line">
-        {tabs.map((t) => (
-          <Link
-            key={t.id}
-            href={t.href}
-            aria-current={t.id === tab ? "page" : undefined}
-            className={`-mb-[3px] border-[3px] border-line px-4 py-2 font-pixel text-[10px] ${t.id === tab ? "border-b-transparent bg-panel" : "bg-surface hover:bg-beige"}`}
-          >
-            {t.label}
-          </Link>
-        ))}
-      </nav>
     </>
   );
 }
