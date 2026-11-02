@@ -235,7 +235,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
               {notYet.map((m) => (
                 <li key={m.id}>
                   <Link href={`/u/${m.handle}`} className="flex items-center gap-2 border-2 border-ink/20 bg-surface px-2 py-1 text-sm font-semibold hover:border-line">
-                    <Avatar seed={m.handle} size={22} equipped={m.equipped} />
+                    <Avatar seed={m.handle} size={22} />
                     <span style={{ color: rankInk(m.rating) }}>{m.handle}</span>
                   </Link>
                 </li>

@@ -2,6 +2,9 @@ import { CATEGORIES, FAMILIES, type Family, ROMAN, tierColor, tierName } from "@
 
 // The badge cabinet on a profile: one card per family, grouped by category.
 
+/** Badges a member can pin to the top of their profile. */
+export const SHOWCASE_MAX = 3;
+
 type Club = { slug: string; name: string; icon: string; description: string };
 export type BadgeData = {
   values: Record<string, number>;
@@ -34,7 +37,7 @@ function PinButton({ badge, pinned, action }: { badge: string; pinned: boolean; 
       <button
         className={`px-1 font-term text-lg leading-none ${pinned ? "text-amber [text-shadow:1px_1px_0_var(--color-ink)]" : "text-ink/60 hover:text-ink"}`}
         aria-label={pinned ? "Unpin from showcase" : "Pin to showcase"}
-        title={pinned ? "Unpin from showcase" : "Pin to showcase (max 3, or 4 with the store's extra slot)"}
+        title={pinned ? "Unpin from showcase" : `Pin to showcase (max ${SHOWCASE_MAX})`}
       >
         {pinned ? "★" : "☆"}
       </button>

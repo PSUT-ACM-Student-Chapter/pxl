@@ -190,14 +190,6 @@ const STEPS: Step[] = [
     member: true,
   },
   {
-    section: "YOU · STORE",
-    title: "Spend your GP",
-    text: "Frames, avatar skins, name glows, titles and perks. Spending never lowers your scoreboard points.",
-    path: "/store",
-    targets: ["store-wallet"],
-    member: true,
-  },
-  {
     section: "YOU · SETTINGS",
     title: "Your settings",
     text: "Your batch (needed for the batch boards), hiding yourself from public pages, and your Codeforces handle above.",

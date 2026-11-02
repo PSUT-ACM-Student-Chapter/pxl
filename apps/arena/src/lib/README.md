@@ -13,7 +13,6 @@ database or network access and are safe to import from client components and uni
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons (same gitgud and duel functions as the website) |
 | `tag-colors.ts`, `graph-kinds.ts` | A fixed color per Codeforces topic (site and Discord charts), and the charts `/api/graph` can draw (each for a member, all of PSUT, or a round) |
 | `chart-data.ts` | **Pure.** The numbers behind the TLE bot's `;plot` charts: performance (with Codeforces' new-account boosts undone), extremes, solve speed, total-solved curve, gitgud deltas, rating bands. Tested in `chart-data.test.ts` |
-| `store-catalog.ts`, `store.ts` | The GIT GUD store: the items (cosmetics and perks), wallet (earned minus spent GP), buying, equipping, refunds and the Discord role it sells |
 | `theme.ts` | Light, dark or follow-the-device colors, from the member's `pxl-theme` cookie |
 | `level.ts` | Arena level from all-time GP (each level needs 100 GP more) and the next Codeforces rank, for the profile card and the home page |
 | `pxl.ts`, `pxl-core.ts` | Ask PXL, the IDE's AI tutor: hearts, prompts and the leak check (`pxl-core`, shared and tested); fair-play locks, the model calls (Gemini free tier, then Groq; optionally the AI Gateway), usage counts and the admin switch (`pxl`) |

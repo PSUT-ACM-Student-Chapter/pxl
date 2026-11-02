@@ -338,28 +338,6 @@ summary.chip::-webkit-details-marker {
   }
 }
 
-/* Store name glows: the handle keeps its rank color, the glow is extra. */
-.fx-gold {
-  text-shadow: 0 0 6px rgba(242, 177, 52, 0.95), 0 0 1px #b8860b;
-}
-.fx-neon {
-  text-shadow: 0 0 6px rgba(61, 220, 95, 0.95), 0 0 2px rgba(61, 220, 95, 0.8);
-}
-.fx-fire {
-  text-shadow: 0 0 4px rgba(255, 140, 0, 0.95), 0 -2px 8px rgba(215, 38, 61, 0.8);
-}
-/* Holiday-only glows (store-catalog.ts). */
-.fx-spooky {
-  text-shadow: 0 0 6px rgba(123, 92, 196, 0.95), 0 0 2px rgba(224, 123, 36, 0.9);
-}
-.fx-lantern {
-  text-shadow: 0 0 8px rgba(242, 177, 52, 0.9), 0 0 2px rgba(255, 220, 130, 0.9);
-}
-.fx-pixel {
-  text-shadow: 2px 2px 0 var(--color-ink);
-}
-
-
 /* ───────────────────────── Accessibility ───────────────────────── */
 
 /* Fingers need bigger targets than mouse pointers. */

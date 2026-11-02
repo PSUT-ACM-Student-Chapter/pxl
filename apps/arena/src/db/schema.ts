@@ -73,7 +73,7 @@ export const users = pgTable(
     discordId: text("discord_id").unique(),
     discordLinkedAt: timestamp("discord_linked_at", { withTimezone: true }),
 
-    // Store cosmetics the member has on (frame, avatar skin, name effect, title): item ids from src/lib/store-catalog.ts.
+    // Unused: cosmetics from the GIT GUD store, which was removed. Dropped in a later migration.
     equipped: jsonb("equipped").$type<Partial<Record<"frame" | "skin" | "effect" | "title", string>>>().notNull().default({}),
     // When the member last opened /help: replies newer than this light the dot on "help".
     helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
@@ -244,11 +244,7 @@ export const duelEvents = pgTable(
 );
 
 /** Small key/value store: sync bookkeeping and admin settings. */
-/**
- * Store purchases (cosmetics and perks bought with GIT GUD points). A member's
- * wallet is the GP they earned minus what they spent here; leaderboards keep
- * counting earned GP, so buying never lowers anyone's rank.
- */
+/** Unused: purchases from the GIT GUD store, which was removed. Dropped in a later migration. */
 export const purchases = pgTable(
   "purchases",
   {

@@ -30,9 +30,8 @@ own README (linked in the [repo map](#repo-map)).
 | `/u/<handle>` | Profile: stats, heatmap, rating graph, difficulty chart, top tags, badges, recent solves, duel record |
 | `/duels` | Challenge someone, incoming/outgoing challenges, your history, Arena feed |
 | `/duels/<id>` | Live duel: countdown, problem link, both scoreboards, judge feed, resign, rematch |
-| `/gitgud` | **Gitgud**, **Gimme** and **Upsolve** (contest leftovers, then problems you tried and never got accepted), in a side menu, plus your combo and weekly GP. The Daily Gud is on `/daily` and the store on `/store` |
+| `/gitgud` | **Gitgud**, **Gimme** and **Upsolve** (contest leftovers, then problems you tried and never got accepted), in a side menu, plus your combo and weekly GP. The Daily Gud is on `/daily` |
 | `/daily` | The Daily Gud: today's four problems to play, then the calendar of every round with its four first bloods (click a day for its full results) |
-| `/store` | Spend your GIT GUD points on avatar frames, skins, name glows, titles, a badge slot and the Gold Gitgudder Discord role (your account menu links here) |
 | `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
 | `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a calendar feed |
@@ -82,13 +81,6 @@ rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per rer
 | `/wrapup` | `;wrapup` | Weekly wrap-up: top gitgudders, most solves, biggest rating gains, hardest solve, Daily Gud first bloods, duels and Mini Divs. |
 | `/stalk` | `;stalk` | Filterable solved list for members (database) or any Codeforces handle (live). |
 | Profile → GIT_GUD.STATS | `;gitgudplot` | GP per week, quests by rating, time to solve per rating. |
-
-### Store (`/store`)
-Members spend GIT GUD points on **cosmetics and perks only**: avatar frames, avatar skins, name glows, titles, an extra pinned-badge
-slot and a gold **Gold Gitgudder** Discord role. Nothing in it changes scores, rerolls or abandons. The **wallet** is all GP earned
-minus GP spent; the scoreboards keep counting earned GP, so buying never lowers a rank. One of each item per member; cosmetics show
-on the profile, scoreboards, podium, top bar and the bot's `/rank` / `/profile`. Items live in `src/lib/store-catalog.ts`; admins
-change prices, hide items and refund purchases in `/admin` → STORE. In Discord, `/store` shows your wallet.
 
 ### PXL IDE (`/ide`)
 Write, run and test **C++ 20, Java 21 and Python 3** in the browser, then submit on Codeforces. Files are saved per member
@@ -146,12 +138,12 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
 - Admins: emails in `ADMIN_EMAILS` become admins on sign-in; admins can promote others in `/admin`.
 
 ### Look and feel
-- **Top bar:** four menus (play, compete, ranks, code), search, colors, help and your account (profile, store, settings,
+- **Top bar:** four menus (play, compete, ranks, code), search, colors, help and your account (profile, settings,
   admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
   Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
 - **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
 - **PXL's tour** (`src/components/PxlTour.tsx`): for anyone who's lost, PXL walks through the real pages (home, Git gud,
-  Daily Gud, Duels, Mini Div, Live, Contests, Wrap-up, Scoreboards, Stalk, PXL IDE, profile, Store, Settings, Help, then search
+  Daily Gud, Duels, Mini Div, Live, Contests, Wrap-up, Scoreboards, Stalk, PXL IDE, profile, Settings, Help, then search
   and colors). Each step opens its page, scrolls to the part it explains (marked `data-tour="…"`, e.g. `Window`'s `tour` prop)
   and spotlights it. Signed-out visitors get only the public pages. Start it with **🗺 Tour with PXL** on the home page, Help,
   the account or ☰ menu, or "tour" in Ctrl/⌘+K; first-time visitors to the home page get a one-time offer.
@@ -461,7 +453,7 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   failing never breaks the Arena.
 - **Slash commands** (code: `src/lib/discord-bot.ts` and, for the interactive ones, `src/lib/discord-play.ts`; endpoint
   `src/app/api/discord/interactions/route.ts`): `/gitgud` (roll / ✔ solved / reroll / abandon buttons), `/gimme` (make it my quest / another), `/duel`
-  (accept / decline / cancel, pings the opponent), `/graph` (rating history, solved by difficulty, top topics or solves per week, drawn as a PNG by `/api/graph/<chart>?handle=`), `/board` (the website's four scoreboards: GIT GUD points with a `period`, Codeforces rating with season gain, streaks, duels; older board names still work), `/rank`, `/daily`, `/profile`, `/stalk` (anyone's latest or hardest solves, by rating and topic; any Codeforces handle, like the site's `/stalk`), `/contests`, `/wrapup`, `/store`, `/ide` (a button to open a problem in PXL IDE), `/help` (a button to the Help page), `/link`, `/pings`. The pinned guide groups them like the site's menus (play, compete, ranks, code). Replies about yourself
+  (accept / decline / cancel, pings the opponent), `/graph` (rating history, solved by difficulty, top topics or solves per week, drawn as a PNG by `/api/graph/<chart>?handle=`), `/board` (the website's four scoreboards: GIT GUD points with a `period`, Codeforces rating with season gain, streaks, duels; older board names still work), `/rank`, `/daily`, `/profile`, `/stalk` (anyone's latest or hardest solves, by rating and topic; any Codeforces handle, like the site's `/stalk`), `/contests`, `/wrapup`, `/ide` (a button to open a problem in PXL IDE), `/help` (a button to the Help page), `/link`, `/pings`. The pinned guide groups them like the site's menus (play, compete, ranks, code). Replies about yourself
   are private except gitguds and duels, which are public (only their owner can press their buttons); buttons check who presses them. Replies are sent directly when ready within ~2 s; slower ones (e.g. Codeforces lag) say "thinking…" and are edited in. They use the same functions as the website, so a gitgud or duel is the same in both places. Discord sends them, signed, to `https://arena.psutacm.com/api/discord/interactions` (the app's *Interactions
   Endpoint URL*); unsigned or forged requests are refused. Commands that read data answer "thinking…" first and edit in the reply. After changing
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.

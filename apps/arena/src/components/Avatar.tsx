@@ -1,9 +1,6 @@
 // Generated pixel-art avatar: a symmetric 8×8 "space invader" in the chapter's
 // palette, derived from the handle so each member always gets the same one.
 // (Codeforces userpics are often rate-limited, and this matches the theme.)
-// Store cosmetics: an equipped skin recolors it, an equipped frame adds a ring.
-
-import { type Equipped, equippedItem } from "@/lib/store-catalog";
 
 // Fixed colors (not the theme tokens): an avatar looks the same in light and dark mode.
 const INKS = ["#0085ca", "#0b1f4b", "#5b4b9a", "#d7263d", "#005f91", "#0f2a1a"];
@@ -49,15 +46,9 @@ function sprite(seed: string) {
   return { ink, paper, cells: cells.filter(([x, y]) => !isEye(x, y)), eyes };
 }
 
-export function Avatar({ seed, size = 32, label, equipped }: { seed: string; size?: number; label?: string; equipped?: Equipped | null }) {
-  const sprited = sprite(seed);
-  const skin = equippedItem(equipped, "skin");
-  const frame = equippedItem(equipped, "frame");
-  const ink = skin?.ink ?? sprited.ink;
-  const paper = skin?.paper ?? sprited.paper;
-  const eyeFill = skin?.eyes ?? "#f5f0e3";
-  const { cells, eyes } = sprited;
-  const svg = (
+export function Avatar({ seed, size = 32, label }: { seed: string; size?: number; label?: string }) {
+  const { ink, paper, cells, eyes } = sprite(seed);
+  return (
     <svg
       viewBox="-1 -1 10 10"
       width={size}
@@ -73,15 +64,8 @@ export function Avatar({ seed, size = 32, label, equipped }: { seed: string; siz
         <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={ink} />
       ))}
       {eyes.map(([x, y]) => (
-        <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} fill={eyeFill} />
+        <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} fill="#f5f0e3" />
       ))}
     </svg>
-  );
-  if (!frame) return svg;
-  const ring = Math.max(2, Math.round(size / 16));
-  return (
-    <span className="inline-flex shrink-0" style={{ padding: ring, background: frame.ring, boxShadow: frame.glow }} title={frame.name}>
-      {svg}
-    </span>
   );
 }

@@ -14,7 +14,7 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
             TODAY, {handle.toUpperCase()}
           </h1>
           <p className="font-term text-xl text-acm-dark">
-            &gt; {t.streak ? `${t.streak}-day streak. keep it alive.` : "start a streak: solve anything today."} level {t.level.level}, {t.wallet} GP to spend.
+            &gt; {t.streak ? `${t.streak}-day streak. keep it alive.` : "start a streak: solve anything today."} level {t.level.level}, {t.gp} GP all time.
           </p>
           {greeting && <p className="font-term text-xl text-title">PXL: {greeting}</p>}
         </div>

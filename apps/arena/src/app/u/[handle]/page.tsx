@@ -3,8 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db, duels, memberKinds, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
-import { effectClass, TitleChip } from "@/components/Cosmetics";
-import { type BadgeData, Badges, Showcase } from "@/components/Badges";
+import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
@@ -85,7 +84,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     holders: rar.holders,
     members: rar.members,
     clubs,
-    showcase: member.showcase.filter((b) => earnedSet.has(b)),
+    showcase: member.showcase.filter((b) => earnedSet.has(b)).slice(0, SHOWCASE_MAX),
   };
   const earned = earnedSet.size;
   const doneQuests = await db
@@ -106,22 +105,21 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
   return (
     <div className="space-y-6">
-      {/* Player card: rank-colored band, avatar with cosmetics, level and rank progress, the duel button. */}
+      {/* Player card: rank-colored band, avatar, level and rank progress, the duel button. */}
       <section className="window overflow-hidden" data-tour="profile-card">
         <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
         <div className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
           <div className="relative justify-self-center">
-            <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
+            <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} />
             <span className="absolute -right-2 -bottom-2 border-2 border-line bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
           </div>
           <div className="min-w-0 space-y-1 text-center sm:text-left">
             <p className="font-term text-lg capitalize" style={{ color: rankInk(member.cfRating) }}>
               {member.cfRank ?? "unrated"}
             </p>
-            <h1 className={`truncate font-pixel text-lg leading-relaxed sm:text-2xl ${effectClass(member.equipped)}`} style={{ color: rankInk(member.cfRating) }}>
+            <h1 className="truncate font-pixel text-lg leading-relaxed sm:text-2xl" style={{ color: rankInk(member.cfRating) }}>
               {member.cfHandle}
             </h1>
-            <TitleChip equipped={member.equipped} className="inline-block" />
             <p className="text-sm">
               {member.name}
               {member.batch ? ` · batch ${member.batch}` : ""}
@@ -154,7 +152,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               </div>
             )}
             {isMe && badgeData.showcase.length === 0 && earned > 0 && (
-              <p className="pt-1 text-xs text-ink/75">Tip: pin up to 3 badges (4 with the store&apos;s extra slot) with ☆ in your badge cabinet below.</p>
+              <p className="pt-1 text-xs text-ink/75">Tip: pin up to 3 badges with ☆ in your badge cabinet below.</p>
             )}
             {member.hidden && <p className="text-sm text-signal">Hidden: only you can see this page.</p>}
           </div>
