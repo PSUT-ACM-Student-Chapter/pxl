@@ -14,6 +14,8 @@ import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { discordName } from "@/lib/discord";
+import { currentSemester } from "@/lib/semesters";
+import { trainingRoles } from "@/lib/tracks";
 import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
@@ -54,6 +56,9 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
   const isMe = viewer?.id === member.id;
   // Their Discord username, so members can message them (signed-in viewers only).
   const discord = viewer && member.discordId ? await discordName(member.discordId) : null;
+  // Head of training / trainer / student this semester, so members know who to ask.
+  const semester = await currentSemester();
+  const roles = await trainingRoles(member.id, semester.id);
 
   // Head-to-head record between the viewer and this member.
   let h2h: { w: number; l: number; d: number } | null = null;
@@ -129,6 +134,24 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               {member.batch ? ` · batch ${member.batch}` : ""}
               {member.kind !== "student" && <KindLabel slug={member.kind} />}
             </p>
+            {(roles.head || roles.trains.length > 0 || roles.studies.length > 0) && (
+              <p className="flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
+                {roles.head && (
+                  <Link href="/training" className="border-2 border-line bg-grape px-1.5 py-0.5 font-pixel text-[8px] text-white hover:brightness-110">HEAD OF TRAINING</Link>
+                )}
+                {roles.trains.map((t) => (
+                  <Link key={`t-${t.slug}`} href={`/training/${t.slug}`} className="border-2 border-line bg-phosphor px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
+                    TRAINER · {t.name.toUpperCase()}
+                  </Link>
+                ))}
+                {roles.studies.map((t) => (
+                  <Link key={`s-${t.slug}`} href={`/training/${t.slug}`} className="border-2 border-line bg-sky px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
+                    STUDENT · {t.name.toUpperCase()}
+                  </Link>
+                ))}
+                <span className="font-term text-base text-ink/60">{semester.name}</span>
+              </p>
+            )}
             {discord && member.discordId && (
               <p className="flex flex-wrap items-center justify-center gap-2 text-sm sm:justify-start">
                 <span className="text-ink/70">Discord:</span>
@@ -136,7 +159,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
                 <a href={`https://discord.com/users/${member.discordId}`} target="_blank" rel="noreferrer" className="chip" title="Opens their Discord profile, where you can send a message">
                   MESSAGE ↗
                 </a>
-                <CopyButton text={discord} label="COPY" />
+                <CopyButton text={discord} label="COPY" className="chip" />
               </p>
             )}
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">

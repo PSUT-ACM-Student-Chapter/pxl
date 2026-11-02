@@ -50,6 +50,9 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
               "Not on the weekly board yet: solve a gitgud."
             )}
           </p>
+          <p className="mt-1 text-sm">
+            {t.streak ? `🔥 ${t.streak}-day streak` : "No streak yet: solve anything today."}
+          </p>
           <div className="mt-3">
             <LevelMeter t={t} />
           </div>
@@ -60,11 +63,46 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
         <Window title="NEXT ROUND">
           <NextRound t={t} />
         </Window>
-        <Window title="STREAK">
-          <p className="font-pixel text-2xl text-title">{t.streak}</p>
-          <p className="text-sm">{t.streak === 1 ? "day" : "days"} in a row with a new solve.</p>
+        <Window title={`TRAINING · ${t.training.semester.toUpperCase()}`}>
+          <TrainingBox t={t} />
         </Window>
       </div>
     </section>
   );
 }
+
+const lectureFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
+
+/** Your training tracks this semester and each one's next lecture (or where to find the tracks). */
+function TrainingBox({ t }: { t: Today }) {
+  const { tracks, head } = t.training;
+  if (!tracks.length) {
+    return (
+      <div className="space-y-2 text-sm">
+        <p>{head ? "You're head of training this semester." : "You're not in a training track this semester. Every track's lectures are open to everyone."}</p>
+        <Link href="/training" className="chip">BROWSE TRACKS ▶</Link>
+      </div>
+    );
+  }
+  return (
+    <ul className="space-y-2.5 text-sm">
+      {tracks.map((tr) => (
+        <li key={`${tr.role}-${tr.slug}`}>
+          <Link href={`/training/${tr.slug}`} className="font-semibold hover:underline">
+            {tr.name}
+          </Link>{" "}
+          <span className="text-ink/70">· {tr.role === "trainer" ? "you train it" : "your track"}</span>
+          {tr.next ? (
+            <Link href={`/training/${tr.slug}/lecture/${tr.next.id}`} className="mt-1 block border-2 border-line bg-amber/30 px-2 py-1 hover:bg-amber/50">
+              <span className="block truncate font-semibold">{tr.next.title}</span>
+              <span className="font-term text-base text-ink/75">{lectureFmt.format(tr.next.at)}</span>
+            </Link>
+          ) : (
+            <span className="block text-ink/70">No upcoming lecture posted yet.</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+

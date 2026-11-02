@@ -78,8 +78,37 @@ export async function Training() {
           <HeadOfTrainingForm />
         </div>
       </Window>
+      <Window title="TRACKS.TBL">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[30rem] text-sm">
+            <thead>
+              <tr className="text-left font-pixel text-[8px] text-ink/70">
+                <th className="py-1 pr-2">TRACK</th>
+                <th className="py-1 pr-2">TRAINERS</th>
+                <th className="py-1 pr-2 text-right">STUDENTS</th>
+                <th className="py-1 pr-2 text-right">LECTURES</th>
+                <th className="py-1">DISCORD</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y-2 divide-ink/10">
+              {list.map((t) => (
+                <tr key={t.slug}>
+                  <td className="py-1.5 pr-2">
+                    <a href={`#track-${t.slug}`} className="font-semibold hover:underline">L{Math.max(0, t.position - 1)} · {t.name}</a>
+                  </td>
+                  <td className={`py-1.5 pr-2 ${t.trainers.length ? "" : "text-signal"}`}>{t.trainers.length ? t.trainers.map((tr) => tr.handle ?? tr.name).join(", ") : "none yet"}</td>
+                  <td className="py-1.5 pr-2 text-right font-term text-lg">{t.students}</td>
+                  <td className="py-1.5 pr-2 text-right font-term text-lg">{t.lectures}</td>
+                  <td className="py-1.5">{t.discordChannelId ? "✓" : <span className="text-ink/70">not posted</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Window>
       {list.map((t) => (
-        <Window key={t.slug} title={`${t.name.toUpperCase()}.TRK`}>
+        <section key={t.slug} id={`track-${t.slug}`} className="scroll-mt-24">
+        <Window title={`${t.name.toUpperCase()}.TRK`}>
           <div className="space-y-5">
             <p className="font-term text-lg text-ink/75">
               &gt; {t.lectures} lectures · {t.resources} resources · {t.students} students ·{" "}
@@ -107,9 +136,15 @@ export async function Training() {
               )}
             </div>
             <TrainerForm track={t.slug} />
-            <TrackSettingsForm track={t.slug} description={t.description ?? ""} channel={t.discordChannelId} channels={channels} />
+            <details>
+              <summary className="chip cursor-pointer">DESCRIPTION &amp; DISCORD CHANNEL…</summary>
+              <div className="mt-3">
+                <TrackSettingsForm track={t.slug} description={t.description ?? ""} channel={t.discordChannelId} channels={channels} />
+              </div>
+            </details>
           </div>
         </Window>
+        </section>
       ))}
     </div>
   );
