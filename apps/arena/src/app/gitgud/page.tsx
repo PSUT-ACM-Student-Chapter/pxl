@@ -15,7 +15,8 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
 import { comboMultiplier, isDoubleWeek } from "@/lib/scoring";
-import { Gimme, Retry, Upsolve } from "./practice-tabs";
+import { Suspense } from "react";
+import { Gimme, Retry, RetryLoading, Upsolve } from "./practice-tabs";
 import { Sheet } from "./sheet-tab";
 import { Empty } from "@/components/Empty";
 
@@ -88,7 +89,10 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
               // Contest leftovers, then problems you tried and never got accepted.
               <>
                 <Upsolve userId={me.id} />
-                <Retry userId={me.id} handle={me.cfHandle!} />
+                {/* Codeforces can be slow: show the rest of the page first, then stream this in. */}
+                <Suspense fallback={<RetryLoading />}>
+                  <Retry userId={me.id} handle={me.cfHandle!} />
+                </Suspense>
               </>
             )}
         </section>
