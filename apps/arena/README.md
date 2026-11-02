@@ -141,7 +141,7 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
 - Admins: emails in `ADMIN_EMAILS` become admins on sign-in; admins can promote others in `/admin`.
 
 ### Look and feel
-- **Top bar:** four menus (play, compete, ranks, code), search, colors, help and your account (profile, settings,
+- **Top bar:** full width: the logo at the left edge, four menus (▶ play, ⚔ compete, ▤ ranks, ⌨ code) spread in the middle from 1024px up (a ☰ menu below that), then search, colors, help and your account (profile, settings,
   admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
   Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
 - **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
