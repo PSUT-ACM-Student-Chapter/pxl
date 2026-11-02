@@ -13,8 +13,8 @@ export function Item({ item, author, now, children }: { item: TrackItem; author?
     <article id={`item-${item.id}`} className="scroll-mt-24 border-2 border-line bg-surface p-3 sm:p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h3 className="min-w-0 font-semibold">
-          {item.pinned && <span className="mr-1.5 chip align-middle">📌 PINNED</span>}
-          {upcoming && <span className="mr-1.5 chip bg-amber align-middle">UPCOMING</span>}
+          {item.pinned && <span className="mr-1.5 inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-surface">📌 PINNED</span>}
+          {upcoming && <span className="mr-1.5 inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-amber">UPCOMING</span>}
           {item.title}
         </h3>
         <span className="font-term text-lg text-ink/70">
@@ -48,8 +48,8 @@ export function LectureRow({ item, number, href, now }: { item: TrackItem; numbe
     <a href={href} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2 hover:bg-beige/60">
         <span className="w-8 shrink-0 text-right font-pixel text-[9px] text-ink/60">#{number}</span>
         <span className="min-w-0 flex-1 font-semibold">
-          {item.pinned && <span className="mr-1.5 chip align-middle">📌</span>}
-          {upcoming && <span className="mr-1.5 chip bg-amber align-middle">UPCOMING</span>}
+          {item.pinned && <span className="mr-1.5 inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-surface">📌</span>}
+          {upcoming && <span className="mr-1.5 inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-amber">UPCOMING</span>}
           {item.title}
         </span>
         <span className="font-term text-lg text-ink/70">
