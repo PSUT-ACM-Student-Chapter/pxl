@@ -9,7 +9,7 @@ import { serverNow } from "@/lib/clock";
 import { rankInk } from "@/lib/scoring";
 import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { canManage, getTrack, myTrackSlugs, trackContent, trainersOf } from "@/lib/tracks";
-import { Item } from "../Item";
+import { Item, LectureRow } from "../Item";
 
 export async function generateMetadata({ params }: PageProps<"/training/[track]">): Promise<Metadata> {
   const track = await getTrack((await params).track);
@@ -32,6 +32,10 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
   ]);
   const upcoming = content.lectures.filter((l) => l.happensAt && l.happensAt.getTime() > now).sort((a, b) => a.happensAt!.getTime() - b.happensAt!.getTime());
   const lectures = content.lectures.filter((l) => !upcoming.includes(l));
+  // Lecture numbers in teaching order (oldest is #1).
+  const order = [...content.lectures].sort((a, b) => (a.happensAt ?? a.createdAt).getTime() - (b.happensAt ?? b.createdAt).getTime());
+  const number = new Map(order.map((l, i) => [l.id, i + 1]));
+  const lectureHref = (id: string) => `/training/${track.slug}/lecture/${id}`;
 
   return (
     <div className="space-y-6">
@@ -88,18 +92,18 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
         <div className="min-w-0 space-y-6">
           {upcoming.length > 0 && (
             <Window title="NEXT_LECTURE.TXT">
-              <div className="space-y-3">
-                {upcoming.map((l) => <Item key={l.id} item={l} author={l.author} now={now} />)}
-              </div>
+              <ul className="divide-y-2 divide-ink/10">
+                {upcoming.map((l) => <LectureRow key={l.id} item={l} number={number.get(l.id)!} href={lectureHref(l.id)} now={now} />)}
+              </ul>
             </Window>
           )}
           <Window title="LECTURES.LOG">
             {lectures.length === 0 ? (
               <Empty>{semester.isCurrent ? "no lectures here yet. the trainers will post them as the track goes." : "no lectures were recorded for this track that semester."}</Empty>
             ) : (
-              <div className="space-y-3">
-                {lectures.map((l) => <Item key={l.id} item={l} author={l.author} now={now} />)}
-              </div>
+              <ul className="divide-y-2 divide-ink/10">
+                {lectures.map((l) => <LectureRow key={l.id} item={l} number={number.get(l.id)!} href={lectureHref(l.id)} now={now} />)}
+              </ul>
             )}
           </Window>
         </div>

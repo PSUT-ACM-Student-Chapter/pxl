@@ -158,7 +158,7 @@ export async function membersByHandles(handles: string[]) {
   return { found, missing: handles.filter((h) => !got.has(h)) };
 }
 
-/** Where a lecture lives on the Arena (lectures are posted in the current semester). */
+/** A lecture's own page on the Arena (the Discord post links there). */
 export function itemUrl(slug: string, id: string) {
-  return `${SITE}/training/${slug}#item-${id}`;
+  return `${SITE}/training/${slug}/lecture/${id}`;
 }

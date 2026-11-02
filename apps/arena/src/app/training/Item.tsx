@@ -38,3 +38,27 @@ export function Item({ item, author, now, children }: { item: TrackItem; author?
     </article>
   );
 }
+
+const shortFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE });
+
+/** A lecture as one compact row in a track's list; its page has the notes and links. */
+export function LectureRow({ item, number, href, now }: { item: TrackItem; number: number; href: string; now: number }) {
+  const upcoming = item.happensAt && item.happensAt.getTime() > now;
+  return (
+    <li>
+      <a href={href} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2 hover:bg-beige/60">
+        <span className="w-8 shrink-0 text-right font-pixel text-[9px] text-ink/60">#{number}</span>
+        <span className="min-w-0 flex-1 font-semibold">
+          {item.pinned && <span className="mr-1.5 chip align-middle">📌</span>}
+          {upcoming && <span className="mr-1.5 chip bg-amber align-middle">UPCOMING</span>}
+          {item.title}
+        </span>
+        <span className="font-term text-lg text-ink/70">
+          {shortFmt.format(item.happensAt ?? item.createdAt)}
+          {item.links.length ? ` · ${item.links.length} link${item.links.length === 1 ? "" : "s"}` : ""}
+        </span>
+        <span className="chip">OPEN ▶</span>
+      </a>
+    </li>
+  );
+}
