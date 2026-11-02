@@ -7,6 +7,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { rankInk } from "@/lib/scoring";
+import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { canManage, getTrack, myTrackSlugs, trackContent, trainersOf } from "@/lib/tracks";
 import { Item } from "../Item";
 
@@ -16,11 +17,19 @@ export async function generateMetadata({ params }: PageProps<"/training/[track]"
 }
 
 /** One track: announcements, lectures (newest first) and resources. Read-only for members. */
-export default async function TrackPage({ params }: PageProps<"/training/[track]">) {
+export default async function TrackPage({ params, searchParams }: PageProps<"/training/[track]">) {
   const me = await requireUser();
   const track = await getTrack((await params).track);
   if (!track) notFound();
-  const [content, trainers, mine, manage, now] = await Promise.all([trackContent(track.slug), trainersOf(track.slug), myTrackSlugs(me.id), canManage(me, track.slug), serverNow()]);
+  const semester = await semesterFor((await searchParams).semester);
+  const q = semesterQuery(semester);
+  const [content, trainers, mine, manage, now] = await Promise.all([
+    trackContent(track.slug, semester.id),
+    trainersOf(semester.id, track.slug),
+    myTrackSlugs(me.id, semester.id),
+    canManage(me, track.slug, semester),
+    serverNow(),
+  ]);
   const upcoming = content.lectures.filter((l) => l.happensAt && l.happensAt.getTime() > now).sort((a, b) => a.happensAt!.getTime() - b.happensAt!.getTime());
   const lectures = content.lectures.filter((l) => !upcoming.includes(l));
 
@@ -31,17 +40,23 @@ export default async function TrackPage({ params }: PageProps<"/training/[track]
           <Pxl mood="wow" size={56} />
           <div>
             <p className="font-term text-lg text-ink/70">
-              <Link href="/training" className="hover:underline">TRAINING</Link> / LEVEL {Math.max(0, track.position - 1)}
+              <Link href={`/training${q}`} className="hover:underline">TRAINING · {semester.name.toUpperCase()}</Link> / LEVEL {Math.max(0, track.position - 1)}
             </p>
             <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">{track.name.toUpperCase()}</h1>
             {track.description && <p className="font-term text-xl text-acm-dark">&gt; {track.description}</p>}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {mine.includes(track.slug) && <span className="chip bg-acm text-white">YOUR TRACK</span>}
-          {manage && <Link href={`/training/${track.slug}/manage`} className="btn">✎ TRAINER PANEL</Link>}
+          {mine.includes(track.slug) && <span className="chip bg-acm text-white">{semester.isCurrent ? "YOUR TRACK" : "YOU WERE HERE"}</span>}
+          {manage && <Link href={`/training/${track.slug}/manage${q}`} className="btn">✎ {semester.isCurrent ? "TRAINER PANEL" : "EDIT ARCHIVE"}</Link>}
         </div>
       </div>
+
+      {!semester.isCurrent && (
+        <p className="border-2 border-line bg-amber/40 px-3 py-2 font-term text-lg">
+          &gt; archive: {track.name} in {semester.name}. Read-only. <Link href={`/training/${track.slug}`} className="underline">This semester ▶</Link>
+        </p>
+      )}
 
       <p className="text-sm">
         <span className="text-ink/70">Trainers: </span>
@@ -80,7 +95,7 @@ export default async function TrackPage({ params }: PageProps<"/training/[track]
           )}
           <Window title="LECTURES.LOG">
             {lectures.length === 0 ? (
-              <Empty>no lectures here yet. the trainers will post them as the track goes.</Empty>
+              <Empty>{semester.isCurrent ? "no lectures here yet. the trainers will post them as the track goes." : "no lectures were recorded for this track that semester."}</Empty>
             ) : (
               <div className="space-y-3">
                 {lectures.map((l) => <Item key={l.id} item={l} author={l.author} now={now} />)}

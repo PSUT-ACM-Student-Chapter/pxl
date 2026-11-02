@@ -33,3 +33,13 @@ test("lecture times are Amman time, both ways", () => {
 test("handle lists", () => {
   assert.deepEqual(handleList("Tourist, barakat.  tourist;Dark"), ["tourist", "barakat.", "dark"]);
 });
+
+test("semester names and slugs", async () => {
+  const { nextSemesterName, semesterSlug } = await import("./track-input");
+  assert.equal(semesterSlug("Fall 2026"), "fall-2026");
+  assert.equal(semesterSlug("  Summer 2027 (short)! "), "summer-2027-short");
+  assert.equal(nextSemesterName("Fall 2026"), "Spring 2027");
+  assert.equal(nextSemesterName("Spring 2027"), "Summer 2027");
+  assert.equal(nextSemesterName("summer 2027"), "Fall 2027");
+  assert.equal(nextSemesterName("Marathon"), "");
+});

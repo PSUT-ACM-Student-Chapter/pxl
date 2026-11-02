@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { rankInk } from "@/lib/scoring";
 import { linksText, toAmmanInput } from "@/lib/track-input";
+import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { canManage, getTrack, roster, trackContent } from "@/lib/tracks";
 import { deleteItem, removeStudent } from "../../actions";
 import { ConfirmSubmit, ItemForm, StudentsForm } from "../../forms";
@@ -16,11 +17,13 @@ export const metadata: Metadata = { title: "Trainer panel · PXL Arena" };
 const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
 
 /** The trainer panel: post and edit the track's content, and keep the list of students. Trainers of this track and admins only. */
-export default async function ManagePage({ params }: PageProps<"/training/[track]/manage">) {
+export default async function ManagePage({ params, searchParams }: PageProps<"/training/[track]/manage">) {
   const me = await requireUser();
   const track = await getTrack((await params).track);
-  if (!track || !(await canManage(me, track.slug))) notFound();
-  const [content, students, now] = await Promise.all([trackContent(track.slug), roster(track.slug), serverNow()]);
+  const semester = await semesterFor((await searchParams).semester);
+  if (!track || !(await canManage(me, track.slug, semester))) notFound();
+  const q = semesterQuery(semester);
+  const [content, students, now] = await Promise.all([trackContent(track.slug, semester.id), roster(track.slug, semester.id), serverNow()]);
   const items = [...content.announcements, ...content.lectures, ...content.resources];
   const active = students.filter((s) => s.week > 0).length;
 
@@ -29,16 +32,16 @@ export default async function ManagePage({ params }: PageProps<"/training/[track
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="font-term text-lg text-ink/70">
-            <Link href="/training" className="hover:underline">TRAINING</Link> / <Link href={`/training/${track.slug}`} className="hover:underline">{track.name.toUpperCase()}</Link> /
+            <Link href={`/training${q}`} className="hover:underline">TRAINING · {semester.name.toUpperCase()}</Link> / <Link href={`/training/${track.slug}${q}`} className="hover:underline">{track.name.toUpperCase()}</Link> /
           </p>
-          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">TRAINER PANEL</h1>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">{semester.isCurrent ? "TRAINER PANEL" : `ARCHIVE · ${semester.name.toUpperCase()}`}</h1>
           <p className="font-term text-xl text-acm-dark">&gt; post lectures and resources for {track.name}, and keep an eye on your students.</p>
         </div>
-        <Link href={`/training/${track.slug}`} className="btn btn-ghost">VIEW AS A MEMBER ▶</Link>
+        <Link href={`/training/${track.slug}${q}`} className="btn btn-ghost">VIEW AS A MEMBER ▶</Link>
       </div>
 
       <Window title="NEW_POST.EXE">
-        <ItemForm track={track.slug} discord={Boolean(track.discordChannelId)} />
+        <ItemForm track={track.slug} semester={semester.slug} discord={semester.isCurrent && Boolean(track.discordChannelId)} />
       </Window>
 
       <Window title={`POSTS (${items.length})`}>
@@ -55,6 +58,7 @@ export default async function ManagePage({ params }: PageProps<"/training/[track
                     <div className="mt-3">
                       <ItemForm
                         track={track.slug}
+                        semester={semester.slug}
                         discord={false}
                         initial={{
                           id: it.id,
@@ -70,6 +74,7 @@ export default async function ManagePage({ params }: PageProps<"/training/[track
                   </details>
                   <form action={deleteItem}>
                     <input type="hidden" name="track" value={track.slug} />
+                    <input type="hidden" name="semester" value={semester.slug} />
                     <input type="hidden" name="id" value={it.id} />
                     <ConfirmSubmit message={`Delete "${it.title}"? Members won't see it anymore.`}>DELETE</ConfirmSubmit>
                   </form>
@@ -82,7 +87,7 @@ export default async function ManagePage({ params }: PageProps<"/training/[track
 
       <Window title={`STUDENTS (${students.length})`}>
         <div className="space-y-4">
-          <StudentsForm track={track.slug} />
+          <StudentsForm track={track.slug} semester={semester.slug} />
           {students.length > 0 && (
             <>
               <p className="font-term text-lg text-ink/75">&gt; {active} of {students.length} solved something in the last 7 days.</p>
@@ -116,6 +121,7 @@ export default async function ManagePage({ params }: PageProps<"/training/[track
                         <td className="py-1.5 text-right">
                           <form action={removeStudent}>
                             <input type="hidden" name="track" value={track.slug} />
+                    <input type="hidden" name="semester" value={semester.slug} />
                             <input type="hidden" name="user" value={s.id} />
                             <ConfirmSubmit message={`Remove ${s.handle} from ${track.name}?`}>REMOVE</ConfirmSubmit>
                           </form>

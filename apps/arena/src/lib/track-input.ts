@@ -63,3 +63,17 @@ export function toAmmanInput(d: Date) {
 export function handleList(text: string) {
   return [...new Set(text.split(/[\s,;]+/).map((h) => h.trim().toLowerCase()).filter(Boolean))];
 }
+
+/** A semester's URL id from its name: "Fall 2026" → "fall-2026". */
+export function semesterSlug(name: string) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+}
+
+/** The PSUT semester after `name` (Fall → Spring → Summer → Fall), to prefill the form; "" if it isn't one of those. */
+export function nextSemesterName(name: string) {
+  const m = /^(fall|spring|summer)\s+(\d{4})$/i.exec(name.trim());
+  if (!m) return "";
+  const year = Number(m[2]);
+  const season = m[1].toLowerCase();
+  return season === "fall" ? `Spring ${year + 1}` : season === "spring" ? `Summer ${year}` : `Fall ${year}`;
+}

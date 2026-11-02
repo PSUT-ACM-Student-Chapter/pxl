@@ -5,6 +5,7 @@ import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
   addHeadOfTraining,
+  startNewSemester,
   addToAllowlist,
   assignTrainers,
   type AdminState,
@@ -488,12 +489,43 @@ export function HeadOfTrainingForm() {
   const [state, action] = useActionState<AdminState, FormData>(addHeadOfTraining, undefined);
   return (
     <form action={action} className="space-y-2">
-      <Field label="Add a head of training (Codeforces handle)" htmlFor="head-handles" hint="They can do everything a trainer can, on all three tracks: post, edit and delete, and manage every track's students.">
+      <Field label="Add a head of training (Codeforces handle)" htmlFor="head-handles" hint="For this semester. They can do everything a trainer can on all three tracks (posts and students), and post the site-wide announcement.">
         <div className="flex flex-wrap gap-2">
           <input id="head-handles" name="handles" required placeholder="handle" className="field min-w-0 flex-1" />
           <SubmitButton>+ ADD</SubmitButton>
         </div>
       </Field>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** Start the next semester (the current one goes to the archive). */
+export function NewSemesterForm({ suggested, current }: { suggested: string; current: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(startNewSemester, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="New semester" htmlFor="sem-name" hint="Like Spring 2027 or Summer 2027.">
+          <input id="sem-name" name="name" required maxLength={40} defaultValue={suggested} className="field" />
+        </Field>
+        <Field label="Starts on" htmlFor="sem-starts" hint="The season on the scoreboards restarts from this day.">
+          <input id="sem-starts" name="starts" type="date" required className="field" />
+        </Field>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="copyTrainers" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" /> Keep the same trainers on each track
+      </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="copyHeads" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" /> Keep the same head of training
+      </label>
+      <p className="text-xs text-ink/70">
+        Students start empty: trainers add the new semester&apos;s students. {current}&apos;s lectures, resources, trainers and students stay in the archive on /training, read-only.
+      </p>
+      <Field label="Type the new semester's name to confirm" htmlFor="sem-confirm">
+        <input id="sem-confirm" name="confirm" required autoComplete="off" className="field" />
+      </Field>
+      <SubmitButton>▶ START THE NEW SEMESTER</SubmitButton>
       <Result state={state} />
     </form>
   );

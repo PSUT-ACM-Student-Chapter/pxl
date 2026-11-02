@@ -38,7 +38,7 @@ export const users = pgTable(
       .default("student")
       .references(() => memberKinds.slug, { onUpdate: "cascade" }),
     isAdmin: boolean("is_admin").notNull().default(false),
-    // Head of training: trainer powers on every training track (set from /admin → TRAINING).
+    // Unused since heads became per semester (semester_heads); dropped in a later migration.
     headOfTraining: boolean("head_of_training").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
@@ -633,16 +633,54 @@ export const trainings = pgTable(
 );
 
 // ---------------------------------------------------------------------------
-// Training tracks: the club's lecture series per level (Beginner, Intermediate,
-// Skillful). Admins pick each track's trainers; trainers post lectures,
-// resources and announcements (links only) and keep a list of their students.
-// Every member can read every track.
+// Training: the club's lecture series per level (tracks: Beginner = level 0,
+// Intermediate, Skillful), run once per semester. Tracks are permanent;
+// trainers, students, the head of training and every post belong to one
+// semester, so each semester stays in the archive when the next one starts
+// (/admin → TRAINING → START A NEW SEMESTER). Every member reads everything.
 // ---------------------------------------------------------------------------
+
+export const semesters = pgTable(
+  "semesters",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // URL id, e.g. "fall-2026".
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    // Set when the next semester starts.
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    // Exactly one semester is current: new trainers, students and posts go there.
+    isCurrent: boolean("is_current").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("semesters_one_current_idx").on(t.isCurrent).where(sql`${t.isCurrent}`)],
+);
+
+// New rows default to the current semester (a SQL function, see migration 0018).
+const semesterId = () =>
+  uuid("semester_id")
+    .notNull()
+    .default(sql`current_semester_id()`)
+    .references(() => semesters.id, { onDelete: "restrict" });
+
+/** The head(s) of training of each semester: trainer powers on every track. */
+export const semesterHeads = pgTable(
+  "semester_heads",
+  {
+    semesterId: semesterId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.semesterId, t.userId] })],
+);
 
 export const tracks = pgTable("tracks", {
   slug: text("slug").primaryKey(),
   name: text("name").notNull(),
-  // Display order (Beginner first).
+  // Display order (Beginner first); the level shown is position − 1.
   position: integer("position").notNull().default(0),
   description: text("description"),
   // Where PXL posts this track's new lectures (null = not posted).
@@ -653,6 +691,7 @@ export const tracks = pgTable("tracks", {
 export const trackTrainers = pgTable(
   "track_trainers",
   {
+    semesterId: semesterId(),
     trackSlug: text("track_slug")
       .notNull()
       .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
@@ -661,12 +700,13 @@ export const trackTrainers = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.trackSlug, t.userId] }), index("track_trainers_user_idx").on(t.userId)],
+  (t) => [primaryKey({ columns: [t.semesterId, t.trackSlug, t.userId] }), index("track_trainers_user_idx").on(t.userId)],
 );
 
 export const trackStudents = pgTable(
   "track_students",
   {
+    semesterId: semesterId(),
     trackSlug: text("track_slug")
       .notNull()
       .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
@@ -677,7 +717,7 @@ export const trackStudents = pgTable(
     addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
     addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.trackSlug, t.userId] }), index("track_students_user_idx").on(t.userId)],
+  (t) => [primaryKey({ columns: [t.semesterId, t.trackSlug, t.userId] }), index("track_students_user_idx").on(t.userId)],
 );
 
 export const trackItemKindEnum = pgEnum("track_item_kind", ["lecture", "resource", "announcement"]);
@@ -688,6 +728,7 @@ export const trackItems = pgTable(
   "track_items",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    semesterId: semesterId(),
     trackSlug: text("track_slug")
       .notNull()
       .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
@@ -703,5 +744,6 @@ export const trackItems = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("track_items_track_idx").on(t.trackSlug, t.kind, t.createdAt)],
+  (t) => [index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt)],
 );
+

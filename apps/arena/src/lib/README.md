@@ -37,7 +37,8 @@ database or network access and are safe to import from client components and uni
 | `quests.ts` | GIT GUD quests: roll, reroll, abandon, "I solved it", completion after syncs |
 | `daily.ts` | Daily Gud: picks the four problems once per day, records solves, results view |
 | `training.ts` | Training was retired from the site; this keeps `bestTraining` so the two training badges still count past runs |
-| `tracks.ts`, `track-input.ts` | Training tracks: reading tracks and their posts, `canManage` (admins, the head of training, or that track's trainers), each trainer's students with their recent solves. `track-input.ts` (**pure**, tested) reads what trainers type: links (http/https only), lecture times in Amman time, handle lists |
+| `semesters.ts` | Training semesters: the current one, the archive, heads of training, `canAnnounce` (admins and current heads post the site announcement), and `startSemester()` (archive the current one, carry trainers/heads over, restart the season) |
+| `tracks.ts`, `track-input.ts` | Training tracks (every query is for one semester): reading tracks and their posts, `canManage` (admins, the head of training, or that track's trainers), each trainer's students with their recent solves. `track-input.ts` (**pure**, tested) reads what trainers type: links (http/https only), lecture times in Amman time, handle lists |
 | `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and the tag list |
 | `tle-sheet.ts`, `sheet.ts` | The TLE Eliminators CP-31 sheet (**pure data**: 31 problems per rating, 800–1900) and the GIT GUD → TLE SHEET section: progress from `solves`, the TLE bot's `;tle` pick and `;tle_lb` board |
 | `rating-moves.ts` | **Pure.** Codeforces ranks by rating and a round's deltas, rank-ups and rank drops. Tested in `rating-moves.test.ts` |
