@@ -31,6 +31,11 @@ export async function semesterFor(slug: unknown) {
   return currentSemester();
 }
 
+export async function getSemester(id: string) {
+  const [s] = await db.select().from(semesters).where(eq(semesters.id, id));
+  return s ?? null;
+}
+
 /** "?semester=<slug>" for links to an archived semester ("" for the current one). */
 export function semesterQuery(s: Pick<Semester, "slug" | "isCurrent">, prefix: "?" | "&" = "?") {
   return s.isCurrent ? "" : `${prefix}semester=${s.slug}`;
