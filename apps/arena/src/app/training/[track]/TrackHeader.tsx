@@ -37,7 +37,7 @@ export function TrackHeader({
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {mine && <span className="chip bg-acm text-white">{semester.isCurrent ? "YOUR TRACK" : "YOU WERE HERE"}</span>}
+          {mine && <span className="inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-acm text-white">{semester.isCurrent ? "YOUR TRACK" : "YOU WERE HERE"}</span>}
           {manage && <Link href={`/training/${track.slug}/manage${q}`} className="btn">✎ {semester.isCurrent ? "TRAINER PANEL" : "EDIT ARCHIVE"}</Link>}
         </div>
       </div>

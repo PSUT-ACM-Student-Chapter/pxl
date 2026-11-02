@@ -65,7 +65,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
               {items.map((it) => (
                 <li key={it.id} id={`item-${it.id}`} className="scroll-mt-24 py-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className={`chip ${KIND_COLOR[it.kind]}`}>{it.kind === "lecture" ? `LECTURE #${number.get(it.id)}` : it.kind.toUpperCase()}</span>
+                    <span className={`inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle ${KIND_COLOR[it.kind]}`}>{it.kind === "lecture" ? `LECTURE #${number.get(it.id)}` : it.kind.toUpperCase()}</span>
                     <span className="min-w-0 flex-1 font-semibold">
                       {it.pinned && "📌 "}
                       {it.title}

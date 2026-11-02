@@ -102,8 +102,8 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
           <Window key={t.slug} title={`${t.name.toUpperCase()}.TRK`}>
             <div className="flex h-full flex-col gap-3">
               <div className="flex flex-wrap gap-2">
-                <span className={`chip ${COLORS[Math.max(0, t.position - 1) % COLORS.length]}`}>LEVEL {Math.max(0, t.position - 1)}</span>
-                {mine.includes(t.slug) && <span className="chip bg-acm text-white">{semester.isCurrent ? "YOUR TRACK" : "YOU WERE HERE"}</span>}
+                <span className={`inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle ${COLORS[Math.max(0, t.position - 1) % COLORS.length]}`}>LEVEL {Math.max(0, t.position - 1)}</span>
+                {mine.includes(t.slug) && <span className="inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-acm text-white">{semester.isCurrent ? "YOUR TRACK" : "YOU WERE HERE"}</span>}
               </div>
               {t.description && <p className="text-sm leading-relaxed">{t.description}</p>}
               <p className="font-term text-lg text-ink/75">
