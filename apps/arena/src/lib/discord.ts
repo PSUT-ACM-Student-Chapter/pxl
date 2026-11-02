@@ -8,7 +8,8 @@ import { roundReminder } from "@/workflows/round-reminder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
 import { getKv, setKv } from "./sync";
-import { dailyNumber, dailyWindow } from "./scoring";
+import { addDaysKey, ammanMidnight, dailyNumber, dailyWindow, dayKey } from "./scoring";
+import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
 
@@ -33,7 +34,7 @@ const CONFIG_KEY = "discord:config";
 export const DISCORD_EVENTS = {
   daily: "Daily Gud drop (midnight, Amman time)",
   firstBlood: "Daily Gud first bloods",
-  results: "Weekly and monthly GIT GUD winners",
+  results: "Daily, weekly and monthly GIT GUD winners",
   duels: "Finished duels",
   minidivs: "New and finished Mini Divs",
   contests: "Codeforces & AtCoder rounds (announced, a morning digest, 1 hour before, and Discord events)",
@@ -416,7 +417,7 @@ export async function discordTick() {
   const on = config.events;
   const jobs: Promise<unknown>[] = [];
   if (on.daily || on.firstBlood) jobs.push(dailyEvents(on.daily, on.firstBlood));
-  if (on.results) jobs.push(resultEvents());
+  if (on.results) jobs.push(resultEvents(), dailyGitgudders());
   if (on.duels) jobs.push(duelEvents());
   if (on.minidivs) jobs.push(minidivEvents());
   if (on.contests) jobs.push(contestEvents(config.guildId));
@@ -726,6 +727,31 @@ async function resultEvents() {
   }
 }
 
+/**
+ * Yesterday's top gitgudders (the TLE bot's midnight ;dgg post), in #arena
+ * once the day is over. No ping: it's daily. Nothing if nobody earned GP.
+ */
+async function dailyGitgudders() {
+  const today = dayKey(new Date());
+  const yesterday = addDaysKey(today, -1);
+  const top = (await gitGudBoard(ammanMidnight(yesterday), ammanMidnight(today))).slice(0, 3);
+  if (!top.length) return;
+  const medals = ["🥇", "🥈", "🥉"];
+  await once(`dgg:${yesterday}`, () =>
+    postToDiscord("arena", {
+      embeds: [
+        {
+          title: "☀ Yesterday's top gitgudders",
+          url: `${SITE}/leaderboard?view=gp&period=day`,
+          color: COLOR.amber,
+          description: top.map((r, i) => `${medals[i]} **${md(r.handle)}** · ${r.value} GP (${r.detail})`).join("\n"),
+          footer: { text: "A new day of GIT GUD started at midnight." },
+        },
+      ],
+    }),
+  );
+}
+
 async function duelEvents() {
   const c = await cursor("duels");
   const challenger = alias(users, "challenger");
@@ -860,6 +886,7 @@ export async function postRatedRound(r: RoundResult) {
       // Five full fields at most: an embed holds 6000 characters in all.
       ...fieldsOf("Everyone", all, 2),
     ],
+    image: { url: `${SITE}/api/graph/visualrank?contest=${r.contestId}` },
     footer: { text: "Upsolve the round on the Arena: GIT GUD → UPSOLVE." },
   };
   const content = r.promotions.length

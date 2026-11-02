@@ -52,6 +52,18 @@ export default async function RatingsPage({ searchParams }: PageProps<"/ratings"
               </p>
             </Window>
 
+            <Window title="BY_PLACE.PNG" bodyClassName="p-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`/api/graph/visualrank?contest=${result.contestId}`}
+                alt={`Rating change by place in ${result.contestName}, PSUT members marked`}
+                loading="lazy"
+                width={1000}
+                height={520}
+                className="h-auto w-full"
+              />
+            </Window>
+
             {result.promotions.length > 0 && (
               <Window title="RANK_UP.EXE">
                 <p className="mb-2 font-pixel text-[10px] leading-relaxed text-acm-dark">🎉 CONGRATULATIONS!</p>

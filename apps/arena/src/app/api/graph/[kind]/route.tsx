@@ -1,18 +1,30 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { ImageResponse } from "next/og";
-import { db, ratingChanges } from "@/db";
+import { db, problems, quests, ratingChanges, solves, users } from "@/db";
 import { profile } from "@/lib/boards";
+import * as cf from "@/lib/cf";
+import { type ContestSub, extremes, gitgudDeltas, performances, ratingBands, solveCurve, solveSpeeds, thin } from "@/lib/chart-data";
+import { visibleMember } from "@/lib/filters";
 import { addDaysKey, dayKey, RANKS, rankColor, weekStart } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { tagColor } from "@/lib/tag-colors";
+import { plotSvg, yearTicks } from "./plot";
 
 // GET /api/graph/<kind>?handle=<cf handle> — a member's chart as a PNG, for the
 // PXL bot's /graph command (Discord shows it inside the message). Same data
 // and colors as the profile page; hidden members get 404.
 //   rating      rating history, with the rank color bands behind it
+//   perf        performance per round (the TLE bot's ;plot perf)
+//   extreme     per round: hardest problem solved, easiest left unsolved (Codeforces call)
+//   speed       average minutes per problem rating in rounds (Codeforces call)
 //   difficulty  solves per problem rating, colored by rank
+//   scatter     every solve: when, and how hard
+//   curve       total solved over time
 //   tags        top 10 topics
 //   activity    solves per week, last 26 weeks
+//   howgud      solved gitguds by how far above the member's rating they were
+// GET /api/graph/distrib — PSUT members per 100-rating band.
+// GET /api/graph/visualrank?contest=<id> — a round's rating changes by place, PSUT members marked.
 
 
 const W = 1000;
@@ -21,12 +33,12 @@ const INK = "#13162b";
 const PAPER = "#f5f0e3";
 const NAVY = "#0b1f4b";
 
-function Frame({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
+function Frame({ title, subtitle, children }: { title: string; subtitle: React.ReactNode; children: React.ReactNode }) {
   return (
     <div style={{ width: W, height: H, display: "flex", flexDirection: "column", background: PAPER, border: `6px solid ${INK}`, fontFamily: "Geist" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: NAVY, color: PAPER, padding: "12px 20px", fontSize: 26 }}>
         <span style={{ fontWeight: 700 }}>{title}</span>
-        <span style={{ fontSize: 20, color: "#cfe8f7" }}>{subtitle}</span>
+        <span style={{ display: "flex", alignItems: "center", fontSize: 20, color: "#cfe8f7" }}>{subtitle}</span>
       </div>
       <div style={{ display: "flex", flex: 1, padding: "20px 24px 16px" }}>{children}</div>
     </div>
@@ -86,14 +98,187 @@ function ratingSvg(points: { at: number; rating: number }[]) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${bands}${ticks.join("")}<path d="${path}" fill="none" stroke="#13162b" stroke-width="2.5"/>${dots}${years.join("")}</svg>`;
 }
 
+/** An SVG chart from plotSvg inside a Frame. */
+function Plot({ svg }: { svg: string }) {
+  // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
+  return <img src={`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`} width={940} height={400} />;
+}
+
+/** Colored dots with labels, for the title bar. */
+function Legend({ items }: { items: { color: string; label: string }[] }) {
+  return (
+    <span style={{ display: "flex", alignItems: "center", gap: 18 }}>
+      {items.map((i) => (
+        <span key={i.label} style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          <span style={{ width: 14, height: 14, borderRadius: 7, background: i.color, border: "2px solid white" }} />
+          {i.label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function Note({ children }: { children: React.ReactNode }) {
+  return <div style={{ display: "flex", fontSize: 28, color: "#5b5f73" }}>{children}</div>;
+}
+
+const options = { width: W, height: H, headers: { "cache-control": "public, max-age=600, s-maxage=600" } };
+// When Codeforces didn't answer: try again in a minute, not in ten.
+const retrySoon = { width: W, height: H, headers: { "cache-control": "public, max-age=60, s-maxage=60" } };
+
 export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]">) {
   const { kind } = await ctx.params;
-  const handle = new URL(request.url).searchParams.get("handle") ?? "";
-  if (!GRAPH_KINDS.some((k) => k.id === kind) || !handle) return new Response("Not found", { status: 404 });
+  const params = new URL(request.url).searchParams;
+  const chart = GRAPH_KINDS.find((k) => k.id === kind);
+  if (!chart) return new Response("Not found", { status: 404 });
+  if (chart.scope === "club") return clubChart();
+  if (chart.scope === "round") {
+    const contest = Number(params.get("contest"));
+    return Number.isInteger(contest) && contest > 0 && contest < 100000 ? roundChart(contest) : new Response("Not found", { status: 404 });
+  }
+  const handle = params.get("handle") ?? "";
+  if (!handle) return new Response("Not found", { status: 404 });
   const p = await profile(handle);
   if (!p) return new Response("Not found", { status: 404 });
   const name = p.member.cfHandle!;
-  const options = { width: W, height: H, headers: { "cache-control": "public, max-age=600, s-maxage=600" } };
+
+  if (kind === "perf") {
+    const history = await db.select().from(ratingChanges).where(eq(ratingChanges.userId, p.member.id)).orderBy(asc(ratingChanges.at));
+    const perf = performances(history.map((h) => ({ at: h.at.getTime(), oldRating: h.oldRating, newRating: h.newRating })));
+    const best = perf.reduce((b, x) => (x.perf > b ? x.perf : b), -Infinity);
+    return new ImageResponse(
+      <Frame title={`${name} · performance`} subtitle={perf.length ? `best ${best} · last ${perf.at(-1)!.perf}` : "unrated"}>
+        {perf.length < 2 ? (
+          <Note>Not enough rated contests to draw a graph yet.</Note>
+        ) : (
+          <Plot
+            svg={plotSvg({
+              bands: true,
+              yStep: 200,
+              xTicks: yearTicks(perf[0].at, perf.at(-1)!.at),
+              series: [
+                { points: history.map((h) => [h.at.getTime(), h.newRating]), line: true, color: "#13162b", r: 0, opacity: 0.25 },
+                { points: perf.map((x) => [x.at, x.perf]), line: true, color: rankColor },
+              ],
+            })}
+          />
+        )}
+      </Frame>,
+      options,
+    );
+  }
+
+  if (kind === "extreme" || kind === "speed") {
+    let subs: ContestSub[];
+    try {
+      subs = (await cf.userStatus(name))
+        .filter((s) => s.contestId && s.contestId < 100000 && (s.author.participantType === "CONTESTANT" || s.author.participantType === "OUT_OF_COMPETITION"))
+        .map((s) => ({ contestId: s.contestId!, index: s.problem.index, rating: s.problem.rating ?? null, ok: s.verdict === "OK", relative: s.relativeTimeSeconds }));
+    } catch {
+      return new ImageResponse(<Frame title={`${name} · ${chart.label.toLowerCase()}`} subtitle=""><Note>Codeforces didn&apos;t answer. Try again in a minute.</Note></Frame>, retrySoon);
+    }
+    if (kind === "speed") {
+      const speeds = solveSpeeds(subs);
+      const solvedIn = speeds.reduce((a, s) => a + s.n, 0);
+      return new ImageResponse(
+        <Frame title={`${name} · minutes per problem in rounds`} subtitle={`${solvedIn} solved in rounds`}>
+          {speeds.length < 2 ? (
+            <Note>Not enough problems solved during rounds yet.</Note>
+          ) : (
+            <Bars data={speeds.map((s) => ({ label: String(s.rating), value: s.minutes, color: rankColor(s.rating) }))} every={speeds.length > 16 ? 2 : 1} />
+          )}
+        </Frame>,
+        options,
+      );
+    }
+    const rounds = await db.select({ contestId: ratingChanges.contestId, at: ratingChanges.at }).from(ratingChanges).where(eq(ratingChanges.userId, p.member.id)).orderBy(asc(ratingChanges.at));
+    const ids = rounds.map((r) => r.contestId);
+    const rated = ids.length
+      ? await db.select({ contestId: problems.contestId, index: problems.index, rating: problems.rating }).from(problems).where(and(inArray(problems.contestId, ids), isNotNull(problems.rating)))
+      : [];
+    const byContest = new Map<number, Map<string, number>>();
+    for (const r of rated) byContest.set(r.contestId, (byContest.get(r.contestId) ?? new Map()).set(r.index, r.rating!));
+    const points = extremes(rounds.map((r) => ({ contestId: r.contestId, at: r.at.getTime() })), byContest, subs);
+    const solvedPts = points.filter((x) => x.maxSolved != null).map((x) => [x.at, x.maxSolved!] as [number, number]);
+    const unsolvedPts = points.filter((x) => x.minUnsolved != null).map((x) => [x.at, x.minUnsolved!] as [number, number]);
+    return new ImageResponse(
+      <Frame title={`${name} · extremes`} subtitle={<Legend items={[{ color: "#f28c28", label: "hardest solved" }, { color: "#2f6fd6", label: "easiest unsolved" }]} />}>
+        {points.length < 2 ? (
+          <Note>Not enough rated contests to draw a graph yet.</Note>
+        ) : (
+          <Plot
+            svg={plotSvg({
+              bands: true,
+              yStep: 200,
+              xTicks: yearTicks(points[0].at, points.at(-1)!.at),
+              series: [
+                { points: unsolvedPts, color: "#2f6fd6", r: 5 },
+                { points: solvedPts, color: "#f28c28", r: 6 },
+              ],
+            })}
+          />
+        )}
+      </Frame>,
+      options,
+    );
+  }
+
+  if (kind === "scatter" || kind === "curve") {
+    const rows = await db
+      .select({ at: solves.solvedAt, rating: problems.rating })
+      .from(solves)
+      .leftJoin(problems, eq(problems.key, solves.problemKey))
+      .where(eq(solves.userId, p.member.id));
+    const times = rows.map((r) => r.at.getTime());
+    if (kind === "curve") {
+      const curve = solveCurve(times);
+      return new ImageResponse(
+        <Frame title={`${name} · total solved`} subtitle={`${rows.length} solved`}>
+          {curve.length < 2 ? (
+            <Note>Not enough solves to draw a graph yet.</Note>
+          ) : (
+            <Plot svg={plotSvg({ yStep: Math.max(10, Math.ceil(rows.length / 6 / 50) * 50), yPad: 0, xTicks: yearTicks(curve[0].at, curve.at(-1)!.at), series: [{ points: curve.map((c) => [c.at, c.total]), line: true, color: "#0085ca", r: 0 }] })} />
+          )}
+        </Frame>,
+        options,
+      );
+    }
+    const dots = rows.filter((r) => r.rating != null).map((r) => [r.at.getTime(), r.rating!] as [number, number]).sort((a, b) => a[0] - b[0]);
+    return new ImageResponse(
+      <Frame title={`${name} · solves by rating`} subtitle={`${dots.length} rated problems`}>
+        {dots.length < 2 ? (
+          <Note>Not enough solves to draw a graph yet.</Note>
+        ) : (
+          <Plot svg={plotSvg({ bands: true, yStep: 200, yPad: 100, xTicks: yearTicks(dots[0][0], dots.at(-1)![0]), series: [{ points: thin(dots, 4000), color: rankColor, r: 3, opacity: 0.8 }] })} />
+        )}
+      </Frame>,
+      options,
+    );
+  }
+
+  if (kind === "howgud") {
+    const done = await db
+      .select({ problemRating: quests.problemRating, ratingAtRoll: quests.ratingAtRoll })
+      .from(quests)
+      .where(and(eq(quests.userId, p.member.id), eq(quests.status, "solved")));
+    const deltas = gitgudDeltas(done);
+    return new ImageResponse(
+      <Frame title={`${name} · gitgud history`} subtitle={`${done.length} gitgud${done.length === 1 ? "" : "s"} solved · problem rating − your rating`}>
+        {!done.length ? (
+          <Note>No gitguds solved yet. Roll one on the Arena!</Note>
+        ) : (
+          <Bars
+            data={deltas.map((d) => ({
+              label: `${d.delta > 0 ? "+" : ""}${d.delta}${d.delta === -300 ? "↓" : d.delta === 500 ? "↑" : ""}`,
+              value: d.n,
+              color: d.delta < 0 ? "#9aa3b5" : d.delta === 0 ? "#0085ca" : "#3ddc5f",
+            }))}
+          />
+        )}
+      </Frame>,
+      options,
+    );
+  }
 
   if (kind === "rating") {
     const history = await db.select().from(ratingChanges).where(eq(ratingChanges.userId, p.member.id)).orderBy(asc(ratingChanges.at));
@@ -162,3 +347,59 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
     options,
   );
 }
+
+/** PSUT members per 100-rating band, colored by rank (the TLE bot's ;plot distrib). */
+async function clubChart() {
+  const rows = await db.select({ rating: users.cfRating }).from(users).where(visibleMember);
+  const bands = ratingBands(rows.map((r) => r.rating));
+  const rated = bands.reduce((a, b) => a + b.n, 0);
+  return new ImageResponse(
+    <Frame title="PSUT · rating distribution" subtitle={`${rated} rated members`}>
+      {bands.length < 2 ? (
+        <Note>Not enough rated members yet.</Note>
+      ) : (
+        <Bars data={bands.map((b) => ({ label: String(b.band), value: b.n, color: rankColor(b.band) }))} every={bands.length > 16 ? 4 : 2} />
+      )}
+    </Frame>,
+    options,
+  );
+}
+
+/** One round: every participant's rating change by place, PSUT members marked with their handle (the TLE bot's ;plot visualrank). */
+async function roundChart(contestId: number) {
+  let changes: cf.CfContestRatingChange[];
+  try {
+    changes = await cf.contestRatingChanges(contestId);
+  } catch {
+    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>Codeforces didn&apos;t answer, or that round isn&apos;t rated.</Note></Frame>, retrySoon);
+  }
+  if (!changes.length) {
+    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>No rating changes for this round (yet).</Note></Frame>, retrySoon);
+  }
+  const members = await db.select({ handle: users.cfHandle }).from(users).where(visibleMember);
+  const ours = new Set(members.map((m) => m.handle!.toLowerCase()));
+  const psut = changes.filter((c) => ours.has(c.handle.toLowerCase()));
+  const everyone = thin(changes, 3000).map((c) => [c.rank, c.newRating - c.oldRating] as [number, number]);
+  const last = changes.reduce((m, c) => Math.max(m, c.rank), 1);
+  const step = [100, 200, 500, 1000, 2000, 5000].find((s) => last / s <= 8) ?? 10000;
+  const xTicks = Array.from({ length: Math.floor(last / step) + 1 }, (_, i) => ({ at: Math.max(1, i * step), label: `#${Math.max(1, i * step)}` }));
+  const name = changes[0].contestName;
+  return new ImageResponse(
+    <Frame title={name.length > 52 ? `${name.slice(0, 50)}…` : name} subtitle={`${changes.length} rated · ${psut.length} from PSUT`}>
+      <Plot
+        svg={plotSvg({
+          zero: true,
+          yStep: 100,
+          xTicks,
+          series: [
+            { points: everyone, color: "#9aa3b5", r: 1.6, opacity: 0.6 },
+            { points: psut.map((c) => [c.rank, c.newRating - c.oldRating]), color: (d) => (d >= 0 ? "#1a9e3f" : "#d7263d"), r: 6 },
+          ],
+          labels: psut.slice(0, 15).map((c) => ({ x: c.rank, y: c.newRating - c.oldRating, text: c.handle, color: rankColor(c.newRating) })),
+        })}
+      />
+    </Frame>,
+    { ...options, headers: { "cache-control": "public, max-age=3600, s-maxage=3600" } },
+  );
+}
+
