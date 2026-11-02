@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { Empty } from "@/components/Empty";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { canManage, getTrack, myTrackSlugs, trackContent, trainersOf } from "@/lib/tracks";
-import { Item, LectureRow } from "../Item";
+import { Item, LectureRow, searchText } from "../Item";
+import { SearchSections } from "../SearchSections";
 import { TrackHeader } from "./TrackHeader";
 
 export async function generateMetadata({ params }: PageProps<"/training/[track]">): Promise<Metadata> {
@@ -34,6 +34,11 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
   const order = [...content.lectures].sort((a, b) => (a.happensAt ?? a.createdAt).getTime() - (b.happensAt ?? b.createdAt).getTime());
   const number = new Map(order.map((l, i) => [l.id, i + 1]));
   const lectureHref = (id: string) => `/training/${track.slug}/lecture/${id}`;
+  const row = (l: (typeof content.lectures)[number]) => ({
+    key: l.id,
+    text: searchText(l, number.get(l.id)),
+    node: <LectureRow item={l} number={number.get(l.id)!} href={lectureHref(l.id)} now={now} />,
+  });
 
   return (
     <div className="space-y-6">
@@ -47,22 +52,20 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
         </Window>
       )}
 
-      {upcoming.length > 0 && (
-        <Window title="UPCOMING.TXT">
-          <ul className="divide-y-2 divide-ink/10">
-            {upcoming.map((l) => <LectureRow key={l.id} item={l} number={number.get(l.id)!} href={lectureHref(l.id)} now={now} />)}
-          </ul>
-        </Window>
-      )}
-      <Window title={upcoming.length ? "PAST_LECTURES.LOG" : "LECTURES.LOG"}>
-        {lectures.length === 0 ? (
-          <Empty>{upcoming.length ? "no past lectures yet: the first one is above." : semester.isCurrent ? "no lectures here yet. the trainers will post them as the track goes." : "no lectures were recorded for this track that semester."}</Empty>
-        ) : (
-          <ul className="divide-y-2 divide-ink/10">
-            {lectures.map((l) => <LectureRow key={l.id} item={l} number={number.get(l.id)!} href={lectureHref(l.id)} now={now} />)}
-          </ul>
-        )}
-      </Window>
+      <SearchSections
+        label={`Search ${track.name} lectures`}
+        placeholder="Search lectures: title, topic, #3, slides…"
+        sections={[
+          ...(upcoming.length
+            ? [{ title: "UPCOMING.TXT", empty: "", items: upcoming.map((l) => row(l)) }]
+            : []),
+          {
+            title: upcoming.length ? "PAST_LECTURES.LOG" : "LECTURES.LOG",
+            empty: upcoming.length ? "no past lectures yet: the first one is above." : semester.isCurrent ? "no lectures here yet. the trainers will post them as the track goes." : "no lectures were recorded for this track that semester.",
+            items: lectures.map((l) => row(l)),
+          },
+        ]}
+      />
     </div>
   );
 }

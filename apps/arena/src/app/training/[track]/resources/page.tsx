@@ -1,12 +1,11 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { Empty } from "@/components/Empty";
-import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { canManage, getTrack, myTrackSlugs, trackContent, trainersOf } from "@/lib/tracks";
-import { Item } from "../../Item";
+import { Item, searchText } from "../../Item";
+import { SearchSections } from "../../SearchSections";
 import { TrackHeader } from "../TrackHeader";
 
 export async function generateMetadata({ params }: PageProps<"/training/[track]/resources">): Promise<Metadata> {
@@ -41,15 +40,18 @@ export default async function TrackResourcesPage({ params, searchParams }: PageP
         tab="resources"
         counts={{ lectures: content.lectures.length, resources: content.resources.length }}
       />
-      <Window title="RESOURCES.DIR">
-        {content.resources.length === 0 ? (
-          <Empty>{semester.isCurrent ? "no resources yet. the trainers will add sheets, videos and books here." : "no resources were recorded for this track that semester."}</Empty>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2">
-            {content.resources.map((r) => <Item key={r.id} item={r} now={now} />)}
-          </div>
-        )}
-      </Window>
+      <SearchSections
+        label={`Search ${track.name} resources`}
+        placeholder="Search resources: sheet, video, dp…"
+        sections={[
+          {
+            title: "RESOURCES.DIR",
+            layout: "grid",
+            empty: semester.isCurrent ? "no resources yet. the trainers will add sheets, videos and books here." : "no resources were recorded for this track that semester.",
+            items: content.resources.map((r) => ({ key: r.id, text: searchText(r), node: <Item item={r} now={now} /> })),
+          },
+        ]}
+      />
     </div>
   );
 }

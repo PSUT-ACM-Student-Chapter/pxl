@@ -45,8 +45,7 @@ const shortFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "nume
 export function LectureRow({ item, number, href, now }: { item: TrackItem; number: number; href: string; now: number }) {
   const upcoming = item.happensAt && item.happensAt.getTime() > now;
   return (
-    <li>
-      <a href={href} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2 hover:bg-beige/60">
+    <a href={href} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2 hover:bg-beige/60">
         <span className="w-8 shrink-0 text-right font-pixel text-[9px] text-ink/60">#{number}</span>
         <span className="min-w-0 flex-1 font-semibold">
           {item.pinned && <span className="mr-1.5 chip align-middle">📌</span>}
@@ -58,7 +57,12 @@ export function LectureRow({ item, number, href, now }: { item: TrackItem; numbe
           {item.links.length ? ` · ${item.links.length} link${item.links.length === 1 ? "" : "s"}` : ""}
         </span>
         <span className="chip">OPEN ▶</span>
-      </a>
-    </li>
+    </a>
   );
 }
+
+/** What a track search matches for an item: "#n", title, notes, link names and its date. */
+export function searchText(item: TrackItem, number?: number) {
+  return [number ? `#${number}` : "", item.title, item.body ?? "", ...item.links.map((l) => l.label), shortFmt.format(item.happensAt ?? item.createdAt)].join(" ").toLowerCase();
+}
+
