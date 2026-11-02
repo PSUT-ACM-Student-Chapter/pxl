@@ -151,8 +151,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
-          {/* Full width: logo at the left edge, the four menus spread in the middle, you at the right edge. */}
-          <div className="flex w-full items-center gap-x-5 gap-y-2 px-4 py-2.5 sm:px-6 lg:px-8">
+          {/* A little wider than the page: logo, then the four menus with room between them, you at the right. */}
+          <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 lg:gap-x-10">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
                 <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
@@ -172,7 +172,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 ]}
               />
             </nav>
-            <nav aria-label="Site" className="hidden flex-1 items-center justify-center gap-x-8 font-term text-[22px] tracking-wide lg:flex xl:gap-x-12">
+            <nav aria-label="Site" className="hidden items-center gap-x-7 font-term text-xl lg:flex">
               {groups.map((g) => (
                 <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} tour={g.label} />
               ))}
@@ -182,7 +182,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 </Link>
               )}
             </nav>
-            <div className="ml-auto flex shrink-0 items-center gap-2 font-term text-xl sm:gap-4 lg:ml-0">
+            <div className="ml-auto flex shrink-0 items-center gap-2 font-term text-xl sm:gap-3">
               <SearchButton />
               <ThemeToggle initial={theme} />
               <HelpLink tour="help" className="nav-link relative hidden border-b-[3px] border-transparent pb-0.5 hover:text-phosphor sm:inline">
