@@ -38,8 +38,6 @@ export const users = pgTable(
       .default("student")
       .references(() => memberKinds.slug, { onUpdate: "cascade" }),
     isAdmin: boolean("is_admin").notNull().default(false),
-    // Unused since heads became per semester (semester_heads); dropped in a later migration.
-    headOfTraining: boolean("head_of_training").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
     // Hidden members don't appear on public boards or profiles.
@@ -73,8 +71,6 @@ export const users = pgTable(
     discordId: text("discord_id").unique(),
     discordLinkedAt: timestamp("discord_linked_at", { withTimezone: true }),
 
-    // Unused: cosmetics from the GIT GUD store, which was removed. Dropped in a later migration.
-    equipped: jsonb("equipped").$type<Partial<Record<"frame" | "skin" | "effect" | "title", string>>>().notNull().default({}),
     // When the member last opened /help: replies newer than this light the dot on "help".
     helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
     // Ask PXL hearts: how many were left at pxlHeartsAt (they refill over time, see src/lib/pxl.ts).
@@ -241,22 +237,6 @@ export const duelEvents = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull(),
   },
   (t) => [index("duel_events_duel_idx").on(t.duelId)],
-);
-
-/** Small key/value store: sync bookkeeping and admin settings. */
-/** Unused: purchases from the GIT GUD store, which was removed. Dropped in a later migration. */
-export const purchases = pgTable(
-  "purchases",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    itemId: text("item_id").notNull(),
-    price: integer("price").notNull(),
-    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
 );
 
 /** PXL IDE files: a member's code, its stdin and test cases, optionally tied to a Codeforces problem. */
