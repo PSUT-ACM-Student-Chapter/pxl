@@ -8,25 +8,27 @@ import { logAdmin } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
 import { postLecture } from "@/lib/discord";
 import { ammanDateTime, handleList, parseLinks, TRACK_KINDS } from "@/lib/track-input";
+import { semesterFor } from "@/lib/semesters";
 import { canManage, getItem, getTrack, itemUrl, membersByHandles } from "@/lib/tracks";
 
-// The trainer panel's actions. Every one checks that the signed-in member
-// trains this track (or is an admin): the page hiding the buttons is not
-// enough, since server actions are public endpoints. All are logged.
+// The trainer panel's actions. Every one checks that the signed-in member may
+// edit this track in this semester (its trainers and heads while it's current,
+// admins always): the page hiding the buttons is not enough, since server
+// actions are public endpoints. All are logged.
 
 export type TrainingState = { error?: string; ok?: string } | undefined;
 
 const slugSchema = z.string().regex(/^[a-z0-9-]{1,40}$/);
 const uuid = z.string().uuid();
 
-/** The member, if they may edit this track. */
-async function trainerFor(slug: unknown) {
+/** The member, track and semester, if they may edit this track in that semester. */
+async function trainerFor(form: FormData) {
   const user = await requireUser();
-  const parsed = slugSchema.safeParse(slug);
+  const parsed = slugSchema.safeParse(form.get("track"));
   if (!parsed.success) return null;
-  const track = await getTrack(parsed.data);
-  if (!track || !(await canManage(user, track.slug))) return null;
-  return { user, track };
+  const [track, semester] = await Promise.all([getTrack(parsed.data), semesterFor(form.get("semester"))]);
+  if (!track || !(await canManage(user, track.slug, semester))) return null;
+  return { user, track, semester };
 }
 
 const refresh = (slug: string) => {
@@ -46,7 +48,7 @@ const itemSchema = z.object({
 
 /** Add or edit a lecture, resource or announcement (with `id`: edit). New lectures are posted to the track's Discord channel. */
 export async function saveItem(_prev: TrainingState, form: FormData): Promise<TrainingState> {
-  const ctx = await trainerFor(form.get("track"));
+  const ctx = await trainerFor(form);
   if (!ctx) return { error: "You can't edit this track." };
   const parsed = itemSchema.safeParse({
     kind: form.get("kind"),
@@ -74,7 +76,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
   if (rawId) {
     const id = uuid.safeParse(rawId);
     const item = id.success ? await getItem(id.data) : null;
-    if (!item || item.trackSlug !== ctx.track.slug) return { error: "That item doesn't exist anymore." };
+    if (!item || item.trackSlug !== ctx.track.slug || item.semesterId !== ctx.semester.id) return { error: "That item doesn't exist anymore." };
     await db.update(trackItems).set({ ...values, updatedAt: new Date() }).where(eq(trackItems.id, item.id));
     await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
     refresh(ctx.track.slug);
@@ -83,12 +85,12 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
 
   const [created] = await db
     .insert(trackItems)
-    .values({ ...values, trackSlug: ctx.track.slug, authorId: ctx.user.id })
+    .values({ ...values, semesterId: ctx.semester.id, trackSlug: ctx.track.slug, authorId: ctx.user.id })
     .returning({ id: trackItems.id });
   await logAdmin(ctx.user, `training.add.${values.kind}`, ctx.track.slug, values.title);
   refresh(ctx.track.slug);
   let note = "";
-  if (values.kind === "lecture" && ctx.track.discordChannelId) {
+  if (values.kind === "lecture" && ctx.semester.isCurrent && ctx.track.discordChannelId) {
     const posted = await postLecture(ctx.track.discordChannelId, {
       track: ctx.track.name,
       title: values.title,
@@ -103,11 +105,11 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
 }
 
 export async function deleteItem(form: FormData) {
-  const ctx = await trainerFor(form.get("track"));
+  const ctx = await trainerFor(form);
   const id = uuid.safeParse(form.get("id"));
   if (!ctx || !id.success) return;
   const item = await getItem(id.data);
-  if (!item || item.trackSlug !== ctx.track.slug) return;
+  if (!item || item.trackSlug !== ctx.track.slug || item.semesterId !== ctx.semester.id) return;
   await db.delete(trackItems).where(eq(trackItems.id, item.id));
   await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
   refresh(ctx.track.slug);
@@ -115,7 +117,7 @@ export async function deleteItem(form: FormData) {
 
 /** Add students by Codeforces handle (members with a verified handle only). */
 export async function addStudents(_prev: TrainingState, form: FormData): Promise<TrainingState> {
-  const ctx = await trainerFor(form.get("track"));
+  const ctx = await trainerFor(form);
   if (!ctx) return { error: "You can't edit this track." };
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 100);
   if (!handles.length) return { error: "Enter at least one Codeforces handle." };
@@ -123,7 +125,7 @@ export async function addStudents(_prev: TrainingState, form: FormData): Promise
   if (found.length) {
     await db
       .insert(trackStudents)
-      .values(found.map((f) => ({ trackSlug: ctx.track.slug, userId: f.id, addedBy: ctx.user.id })))
+      .values(found.map((f) => ({ semesterId: ctx.semester.id, trackSlug: ctx.track.slug, userId: f.id, addedBy: ctx.user.id })))
       .onConflictDoNothing();
     await logAdmin(ctx.user, "training.students.add", ctx.track.slug, found.map((f) => f.handle).join(", "));
   }
@@ -135,10 +137,12 @@ export async function addStudents(_prev: TrainingState, form: FormData): Promise
 }
 
 export async function removeStudent(form: FormData) {
-  const ctx = await trainerFor(form.get("track"));
+  const ctx = await trainerFor(form);
   const id = uuid.safeParse(form.get("user"));
   if (!ctx || !id.success) return;
-  await db.delete(trackStudents).where(and(eq(trackStudents.trackSlug, ctx.track.slug), eq(trackStudents.userId, id.data)));
+  await db
+    .delete(trackStudents)
+    .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug), eq(trackStudents.userId, id.data)));
   await logAdmin(ctx.user, "training.students.remove", ctx.track.slug, id.data);
   refresh(ctx.track.slug);
 }

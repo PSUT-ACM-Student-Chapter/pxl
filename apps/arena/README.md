@@ -21,6 +21,9 @@ own README (linked in the [repo map](#repo-map)).
 
 ---
 
+
+> **New semester or new committee?** Follow [`HANDOVER.md`](HANDOVER.md): starting a semester, archiving training, passing admin and the accounts on.
+
 ## Features
 
 | Page | What it does |

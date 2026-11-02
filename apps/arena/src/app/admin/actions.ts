@@ -3,10 +3,10 @@
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, solves, trackTrainers, tracks, userBadges, users } from "@/db";
+import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdmin, requireUser } from "@/lib/auth";
 import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedback";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
@@ -15,7 +15,8 @@ import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
-import { handleList } from "@/lib/track-input";
+import { ammanDateTime, handleList } from "@/lib/track-input";
+import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
 
 // Every admin action: checks the caller is an admin, does one thing, writes
@@ -292,8 +293,10 @@ const announcementSchema = z.object({
   link: z.union([z.literal(""), z.string().trim().url("The link must be a full URL (https://…).").startsWith("https://", "Use an https:// link.")]),
 });
 
+/** The site-wide banner (and optional Discord post): admins, and this semester's head(s) of training. */
 export async function setAnnouncement(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const admin = await requireUser();
+  if (!(await canAnnounce(admin))) return { error: "Only admins and the head of training can post announcements." };
   if (form.get("clear") === "1") {
     await saveAnnouncement(null);
     await logAdmin(admin, "announcement.clear");
@@ -571,7 +574,7 @@ export async function prepareIdeRunner(): Promise<AdminState> {
 
 const trackSlug = z.string().regex(/^[a-z0-9-]{1,40}$/);
 
-/** Make members trainers of a track (by Codeforces handle). Students become the "trainer" type; alumni keep theirs. */
+/** Make members trainers of a track this semester (by Codeforces handle). Students become the "trainer" type; alumni keep theirs. */
 export async function assignTrainers(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
   const slug = trackSlug.safeParse(form.get("track"));
@@ -581,7 +584,8 @@ export async function assignTrainers(_prev: AdminState, form: FormData): Promise
   if (!handles.length) return { error: "Enter at least one Codeforces handle." };
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
-    await db.insert(trackTrainers).values(found.map((f) => ({ trackSlug: track.slug, userId: f.id }))).onConflictDoNothing();
+    const semester = await currentSemester();
+    await db.insert(trackTrainers).values(found.map((f) => ({ semesterId: semester.id, trackSlug: track.slug, userId: f.id }))).onConflictDoNothing();
     await db.update(users).set({ kind: "trainer" }).where(and(inArray(users.id, found.map((f) => f.id)), eq(users.kind, "student")));
     await logAdmin(admin, "training.trainers.add", track.slug, found.map((f) => f.handle).join(", "));
   }
@@ -596,7 +600,10 @@ export async function removeTrainer(form: FormData) {
   const slug = trackSlug.safeParse(form.get("track"));
   const id = uuid.safeParse(form.get("user"));
   if (!slug.success || !id.success) return;
-  await db.delete(trackTrainers).where(and(eq(trackTrainers.trackSlug, slug.data), eq(trackTrainers.userId, id.data)));
+  const semester = await currentSemester();
+  await db
+    .delete(trackTrainers)
+    .where(and(eq(trackTrainers.semesterId, semester.id), eq(trackTrainers.trackSlug, slug.data), eq(trackTrainers.userId, id.data)));
   await logAdmin(admin, "training.trainers.remove", slug.data, id.data);
   done();
   revalidatePath("/training");
@@ -626,7 +633,7 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
   return { ok: `${track.name} saved.` };
 }
 
-/** Make members head of training: trainer powers on every track. */
+/** Make members head of training this semester: trainer powers on every track, and the site announcement. */
 export async function addHeadOfTraining(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 5);
@@ -634,13 +641,14 @@ export async function addHeadOfTraining(_prev: AdminState, form: FormData): Prom
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
     const ids = found.map((f) => f.id);
-    await db.update(users).set({ headOfTraining: true }).where(inArray(users.id, ids));
+    const semester = await currentSemester();
+    await db.insert(semesterHeads).values(ids.map((userId) => ({ semesterId: semester.id, userId }))).onConflictDoNothing();
     await db.update(users).set({ kind: "trainer" }).where(and(inArray(users.id, ids), eq(users.kind, "student")));
-    await logAdmin(admin, "training.head.add", null, found.map((f) => f.handle).join(", "));
+    await logAdmin(admin, "training.head.add", semester.name, found.map((f) => f.handle).join(", "));
   }
   done();
   revalidatePath("/training");
-  const added = found.length ? `${found.map((f) => f.handle).join(", ")} can now edit every track.` : "Nobody added.";
+  const added = found.length ? `${found.map((f) => f.handle).join(", ")} can now edit every track this semester.` : "Nobody added.";
   return missing.length ? { error: `${added} Not found on the Arena: ${missing.join(", ")}.` } : { ok: added };
 }
 
@@ -648,9 +656,35 @@ export async function removeHeadOfTraining(form: FormData) {
   const admin = await requireAdmin();
   const id = uuid.safeParse(form.get("user"));
   if (!id.success) return;
-  await db.update(users).set({ headOfTraining: false }).where(eq(users.id, id.data));
-  await logAdmin(admin, "training.head.remove", id.data);
+  const semester = await currentSemester();
+  await db.delete(semesterHeads).where(and(eq(semesterHeads.semesterId, semester.id), eq(semesterHeads.userId, id.data)));
+  await logAdmin(admin, "training.head.remove", semester.name, id.data);
   done();
   revalidatePath("/training");
+}
+
+const newSemesterSchema = z.object({
+  name: z.string().trim().min(3, "Name the semester, like Spring 2027.").max(40),
+  starts: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick the day it starts."),
+});
+
+/**
+ * Start the next semester. The current one goes to the archive (nothing is
+ * deleted); trainers and heads carry over if ticked; students don't.
+ */
+export async function startNewSemester(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const parsed = newSemesterSchema.safeParse({ name: form.get("name"), starts: form.get("starts") });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  if (String(form.get("confirm") ?? "").trim().toLowerCase() !== parsed.data.name.toLowerCase()) {
+    return { error: `Type the new semester's name (${parsed.data.name}) in the last box to confirm.` };
+  }
+  const startsAt = ammanDateTime(`${parsed.data.starts}T00:00`);
+  if (!startsAt) return { error: "Pick the day it starts." };
+  const r = await startSemester({ name: parsed.data.name, startsAt, copyTrainers: form.get("copyTrainers") === "on", copyHeads: form.get("copyHeads") === "on" });
+  if (!r.ok) return { error: r.error };
+  await logAdmin(admin, "semester.start", r.semester.name, `after ${r.previous.name}`);
+  revalidatePath("/", "layout");
+  return { ok: `${r.semester.name} has started. ${r.previous.name} is in the archive.` };
 }
 

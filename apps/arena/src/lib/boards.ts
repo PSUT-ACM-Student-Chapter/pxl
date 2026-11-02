@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
-import { db, duels, kv, problems, quests, ratingChanges, solves, users } from "@/db";
+import { db, duels, kv, problems, quests, ratingChanges, semesters, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
 import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
@@ -51,10 +51,12 @@ const base = {
   kind: users.kind,
 };
 
-/** Season start: set by an admin, otherwise the start of the current PSUT semester. */
+/** Season start: set by an admin, otherwise when the current semester started (the PSUT calendar as a fallback). */
 export async function seasonStart() {
   const [row] = await db.select().from(kv).where(eq(kv.key, "season:start"));
   if (row) return new Date(row.value);
+  const [semester] = await db.select({ startsAt: semesters.startsAt }).from(semesters).where(eq(semesters.isCurrent, true));
+  if (semester) return semester.startsAt;
   const now = new Date();
   const [y, m] = dayKey(now).split("-").map(Number);
   // Fall semester from Sep 1, spring from Feb 1, summer from Jun 15.

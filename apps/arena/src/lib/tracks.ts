@@ -1,14 +1,16 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
+import { db, semesterHeads, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
 import type { User } from "./auth";
 import { SITE } from "./discord";
 import { type TrackKind } from "./track-input";
 
 // Training tracks (Beginner, Intermediate, Skillful): what members read on
 // /training, what trainers edit in their panel (/training/<track>/manage) and
-// what admins assign under /admin → TRAINING. Every member reads every track;
-// only that track's trainers, the head of training and admins change it.
+// what admins assign under /admin → TRAINING. Everything here is for one
+// semester (see semesters.ts): past semesters are the archive. Every member
+// reads everything; a track's trainers change it during their semester, the
+// semester's head(s) of training change any track, admins change anything.
 
 export type Track = typeof tracks.$inferSelect;
 export type TrackItem = typeof trackItems.$inferSelect;
@@ -22,43 +24,61 @@ export async function getTrack(slug: string) {
   return t ?? null;
 }
 
-type Editor = Pick<User, "id" | "isAdmin" | "headOfTraining">;
+type Editor = Pick<User, "id" | "isAdmin">;
+type Sem = { id: string; isCurrent: boolean };
 
-/** Admins and the head of training can edit every track. */
-const editsAll = (user: Editor) => user.isAdmin || user.headOfTraining;
-
-/** Track slugs this user may edit: all of them for admins and the head of training, else the ones they train. */
-export async function manageableTracks(user: Editor) {
-  if (editsAll(user)) return (await allTracks()).map((t) => t.slug);
-  const rows = await db.select({ slug: trackTrainers.trackSlug }).from(trackTrainers).where(eq(trackTrainers.userId, user.id));
-  return rows.map((r) => r.slug);
-}
-
-export async function canManage(user: Editor, slug: string) {
-  if (editsAll(user)) return true;
+/** Head of training in this semester? */
+async function headIn(userId: string, semesterId: string) {
   const [row] = await db
-    .select({ slug: trackTrainers.trackSlug })
-    .from(trackTrainers)
-    .where(and(eq(trackTrainers.userId, user.id), eq(trackTrainers.trackSlug, slug)));
+    .select({ u: semesterHeads.userId })
+    .from(semesterHeads)
+    .where(and(eq(semesterHeads.semesterId, semesterId), eq(semesterHeads.userId, userId)));
   return Boolean(row);
 }
 
-/** Tracks the member is a student in. */
-export async function myTrackSlugs(userId: string) {
-  const rows = await db.select({ slug: trackStudents.trackSlug }).from(trackStudents).where(eq(trackStudents.userId, userId));
+/**
+ * Track slugs this user may edit in a semester: every track for admins and
+ * that semester's heads, else the ones they train in it. Trainers and heads
+ * edit only while their semester is current; the archive is admins-only.
+ */
+export async function manageableTracks(user: Editor, semester: Sem) {
+  if (user.isAdmin || (semester.isCurrent && (await headIn(user.id, semester.id)))) return (await allTracks()).map((t) => t.slug);
+  if (!semester.isCurrent) return [];
+  const rows = await db
+    .select({ slug: trackTrainers.trackSlug })
+    .from(trackTrainers)
+    .where(and(eq(trackTrainers.userId, user.id), eq(trackTrainers.semesterId, semester.id)));
   return rows.map((r) => r.slug);
 }
 
-/** For /training: every track with its trainers and how much is in it. */
-export async function trackOverview() {
+export async function canManage(user: Editor, slug: string, semester: Sem) {
+  return (await manageableTracks(user, semester)).includes(slug);
+}
+
+/** Tracks the member is a student in this semester. */
+export async function myTrackSlugs(userId: string, semesterId: string) {
+  const rows = await db
+    .select({ slug: trackStudents.trackSlug })
+    .from(trackStudents)
+    .where(and(eq(trackStudents.userId, userId), eq(trackStudents.semesterId, semesterId)));
+  return rows.map((r) => r.slug);
+}
+
+/** For /training: every track with its trainers and how much is in it, in one semester. */
+export async function trackOverview(semesterId: string) {
   const [list, trainers, counts, students] = await Promise.all([
     allTracks(),
-    trainersOf(),
+    trainersOf(semesterId),
     db
       .select({ slug: trackItems.trackSlug, kind: trackItems.kind, n: sql<number>`count(*)::int`, last: sql<Date | null>`max(${trackItems.createdAt})` })
       .from(trackItems)
+      .where(eq(trackItems.semesterId, semesterId))
       .groupBy(trackItems.trackSlug, trackItems.kind),
-    db.select({ slug: trackStudents.trackSlug, n: sql<number>`count(*)::int` }).from(trackStudents).groupBy(trackStudents.trackSlug),
+    db
+      .select({ slug: trackStudents.trackSlug, n: sql<number>`count(*)::int` })
+      .from(trackStudents)
+      .where(eq(trackStudents.semesterId, semesterId))
+      .groupBy(trackStudents.trackSlug),
   ]);
   return list.map((t) => ({
     ...t,
@@ -70,32 +90,23 @@ export async function trackOverview() {
   }));
 }
 
-/** The head(s) of training, for /training and the admin panel. */
-export async function headsOfTraining() {
-  return db
-    .select({ userId: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, email: users.email })
-    .from(users)
-    .where(eq(users.headOfTraining, true))
-    .orderBy(asc(users.cfHandleLower));
-}
-
-/** Trainers with their handles (one track, or all). */
-export async function trainersOf(slug?: string) {
+/** A semester's trainers with their handles (one track, or all). */
+export async function trainersOf(semesterId: string, slug?: string) {
   return db
     .select({ trackSlug: trackTrainers.trackSlug, userId: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, email: users.email })
     .from(trackTrainers)
     .innerJoin(users, eq(users.id, trackTrainers.userId))
-    .where(slug ? eq(trackTrainers.trackSlug, slug) : undefined)
+    .where(and(eq(trackTrainers.semesterId, semesterId), slug ? eq(trackTrainers.trackSlug, slug) : undefined))
     .orderBy(asc(users.cfHandleLower));
 }
 
-/** A track's lectures (newest first), resources (pinned first) and announcements (newest first). */
-export async function trackContent(slug: string) {
+/** A track's lectures (newest first), resources (pinned first) and announcements (newest first) in one semester. */
+export async function trackContent(slug: string, semesterId: string) {
   const items = await db
     .select({ item: trackItems, author: users.cfHandle })
     .from(trackItems)
     .leftJoin(users, eq(users.id, trackItems.authorId))
-    .where(eq(trackItems.trackSlug, slug))
+    .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId)))
     .orderBy(desc(trackItems.pinned), desc(sql`coalesce(${trackItems.happensAt}, ${trackItems.createdAt})`));
   const of = (kind: TrackKind) => items.filter((i) => i.item.kind === kind).map((i) => ({ ...i.item, author: i.author }));
   return { lectures: of("lecture"), resources: of("resource"), announcements: of("announcement") };
@@ -110,12 +121,12 @@ export async function getItem(id: string) {
  * A trainer's students with how they're doing: rating, solves in the last 7
  * and 30 days, total solves and their last solve.
  */
-export async function roster(slug: string) {
+export async function roster(slug: string, semesterId: string) {
   const students = await db
     .select({ id: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, addedAt: trackStudents.addedAt })
     .from(trackStudents)
     .innerJoin(users, eq(users.id, trackStudents.userId))
-    .where(eq(trackStudents.trackSlug, slug))
+    .where(and(eq(trackStudents.trackSlug, slug), eq(trackStudents.semesterId, semesterId)))
     .orderBy(asc(users.cfHandleLower));
   if (!students.length) return [];
   // ISO strings: raw sql`` can't take Date parameters with this driver.
@@ -147,7 +158,7 @@ export async function membersByHandles(handles: string[]) {
   return { found, missing: handles.filter((h) => !got.has(h)) };
 }
 
-/** Where a lecture lives on the Arena. */
+/** Where a lecture lives on the Arena (lectures are posted in the current semester). */
 export function itemUrl(slug: string, id: string) {
   return `${SITE}/training/${slug}#item-${id}`;
 }

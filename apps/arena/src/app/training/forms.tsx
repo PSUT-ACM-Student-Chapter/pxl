@@ -40,7 +40,7 @@ const KIND_LABEL: Record<TrackKind, string> = { lecture: "Lecture", resource: "R
 type Initial = { id: string; kind: TrackKind; title: string; body: string; links: string; when: string; pinned: boolean };
 
 /** Add an item, or edit one (with `initial`). */
-export function ItemForm({ track, initial, discord }: { track: string; initial?: Initial; discord: boolean }) {
+export function ItemForm({ track, semester, initial, discord }: { track: string; semester: string; initial?: Initial; discord: boolean }) {
   const [state, action, pending] = useActionState<TrainingState, FormData>(saveItem, undefined);
   const [kind, setKind] = useState<TrackKind>(initial?.kind ?? "lecture");
   const { ref, onSubmit } = useKeptForm(action, state, Boolean(initial));
@@ -48,6 +48,7 @@ export function ItemForm({ track, initial, discord }: { track: string; initial?:
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="track" value={track} />
+      <input type="hidden" name="semester" value={semester} />
       {initial && <input type="hidden" name="id" value={initial.id} />}
       <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
         <div>
@@ -90,12 +91,13 @@ export function ItemForm({ track, initial, discord }: { track: string; initial?:
   );
 }
 
-export function StudentsForm({ track }: { track: string }) {
+export function StudentsForm({ track, semester }: { track: string; semester: string }) {
   const [state, action, pending] = useActionState<TrainingState, FormData>(addStudents, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="track" value={track} />
+      <input type="hidden" name="semester" value={semester} />
       <label className="label block" htmlFor="students">Add students by Codeforces handle</label>
       <div className="flex flex-wrap gap-2">
         <input id="students" name="handles" required placeholder="handle1, handle2 handle3" className="field min-w-0 flex-1" />
