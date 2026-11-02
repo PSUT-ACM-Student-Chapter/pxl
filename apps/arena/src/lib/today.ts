@@ -5,9 +5,8 @@ import { board } from "./boards";
 import { dailyView } from "./daily";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
-import { activeQuest, weekGp } from "./quests";
+import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentStreak } from "./scoring";
-import { wallet } from "./store";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
@@ -40,11 +39,11 @@ async function openDuels(userId: string) {
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
 export async function todayFor(userId: string) {
-  const [daily, quest, week, purse, days, duelList, contests, weekBoard] = await Promise.all([
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
-    wallet(userId),
+    allTimeGp(userId),
     solveDays(userId),
     openDuels(userId),
     contestsState().catch(() => null),
@@ -56,8 +55,8 @@ export async function todayFor(userId: string) {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
     week: { gp: week.gp, solved: week.n, rank: rank >= 0 ? rank + 1 : null, players: weekBoard.length },
-    wallet: purse.balance,
-    level: levelFor(purse.earned),
+    gp,
+    level: levelFor(gp),
     streak: currentStreak(days),
     duels: duelList,
     nextContest: next ? { name: next.name, start: next.start } : null,

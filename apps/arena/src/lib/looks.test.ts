@@ -54,16 +54,13 @@ test("a day can hold two holidays", () => {
   assert.deepEqual(holidaysOn(at("2026-10-20")), []);
 });
 
-test("event badges and store items point at real holidays", async () => {
+test("event badges point at real holidays", async () => {
   const { EVENT_DAY_BADGES, EVENT_SOLVE_BADGES, FAMILY_BY_ID } = await import("./badge-catalog");
-  const { STORE_ITEMS } = await import("./store-catalog");
   const { HOLIDAYS } = await import("./looks");
   for (const [family, hs] of Object.entries({ ...EVENT_DAY_BADGES, ...EVENT_SOLVE_BADGES })) {
     assert.ok(FAMILY_BY_ID.has(family), family);
     for (const h of hs) assert.ok((HOLIDAYS as readonly string[]).includes(h), h);
   }
-  for (const item of STORE_ITEMS) for (const h of item.event ?? []) assert.ok((HOLIDAYS as readonly string[]).includes(h), `${item.id}: ${h}`);
-  assert.equal(new Set(STORE_ITEMS.map((i) => i.id)).size, STORE_ITEMS.length);
 });
 
 test("every look has its effects, an outfit and room for it", async () => {

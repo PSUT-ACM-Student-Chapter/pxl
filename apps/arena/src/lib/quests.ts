@@ -218,6 +218,15 @@ export async function recentQuests(userId: string, limit = 5) {
 }
 
 /** GP and quests solved this week (Amman), for the quest card. */
+/** All-time GIT GUD points (what levels and the all-time board count). */
+export async function allTimeGp(userId: string) {
+  const [r] = await db
+    .select({ gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int` })
+    .from(quests)
+    .where(and(eq(quests.userId, userId), eq(quests.status, "solved")));
+  return r.gp;
+}
+
 export async function weekGp(userId: string) {
   const [r] = await db
     .select({ gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int`, n: sql<number>`count(*)::int` })

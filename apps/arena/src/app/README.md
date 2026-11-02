@@ -12,7 +12,6 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/leaderboard` | `leaderboard/page.tsx` | optional | Four scoreboards (`?view=gp|rating|streak|duel`, GIT GUD points with `?period=day|week|month|all`, `?scope=batch:<year>`), then everyone not on the board yet; old `?board=` links redirect |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile, ending with MORE CHARTS (the `/api/graph` pictures, each loaded when opened); `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
 | `/gitgud` | `gitgud/page.tsx` | required | Sections gitgud, Gimme, Upsolve (contest leftovers, then tried-but-unsolved; `practice-tabs.tsx`) and TLE Sheet (the CP-31 sheet with progress, "pick one for me" and the sheet board; `sheet-tab.tsx`, `?r=<rating>`) in a `SideMenu` with YOUR STATS under it; `?tab=` picks the section, and old `?tab=daily/store/training/retry` links redirect |
-| `/store` | `store/` | required | The GIT GUD store: spend GP on cosmetics and perks (`StoreTab.tsx`, `StoreButtons.tsx`, `actions.ts`) |
 | `/daily` | `daily/page.tsx` | optional | Today's Daily Gud to play, then the calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
 | `/training` | `training/page.tsx` | required | The three training tracks (Beginner, Intermediate, Skillful): description, trainers, counts; members see YOUR TRACK on theirs |
 | `/training/<track>` | `training/[track]/page.tsx` | required | A track for members: announcements, the next lecture, past lectures, resources (`Item.tsx`) |
@@ -34,6 +33,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/privacy` | `privacy/page.tsx` | no | Privacy statement |
 | `/help` | `help/` | required | Suggest an add-on or report a bug (`HelpForm.tsx`, `actions.ts`), and your reports with their status and replies; opened from `HelpLink` in the top bar and footer (`?from=` is the page you were on) |
 | `/practice` | `practice/page.tsx` | — | Old URL: redirects to `/gitgud` keeping the query |
+| `/store` | `store/page.tsx` | — | The GIT GUD store was removed: redirects to `/gitgud` |
 | `/api/*` | [`api/`](api/README.md) | varies | JSON, calendar and cron endpoints |
 | `/auth/*` | [`auth/`](auth/README.md) | — | Sign-in / sign-out |
 

@@ -1,5 +1,4 @@
 import { Avatar } from "./Avatar";
-import { effectClass, TitleChip } from "./Cosmetics";
 import { Empty } from "./Empty";
 import { formatValue, unitLabel } from "./format";
 import { Handle } from "./Handle";
@@ -53,11 +52,10 @@ export function BoardTable({
                 <Move now={rank} before={moves.ranks.get(r.id)} since={moves.since} />
               </span>
             )}
-            <Avatar seed={r.handle} size={36} equipped={r.equipped} />
+            <Avatar seed={r.handle} size={36} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2 text-base">
-                <Handle handle={r.handle} rating={r.rating} className={`font-semibold ${effectClass(r.equipped)}`} />
-                <TitleChip equipped={r.equipped} />
+                <Handle handle={r.handle} rating={r.rating} className="font-semibold" />
                 {me && <span className="text-xs font-semibold text-acm-dark">(you)</span>}
               </div>
               <div className="truncate text-sm text-ink/75">

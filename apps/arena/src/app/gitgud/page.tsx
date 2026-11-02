@@ -23,12 +23,12 @@ import { Empty } from "@/components/Empty";
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
 // The tabs (labels, hints, icons) live in components/sections.ts. Everything
-// else (Daily Gud, the store, the IDE) has its own page in the top bar's menus.
+// else (Daily Gud, the IDE) has its own page in the top bar's menus.
 type Tab = "quest" | "gimme" | "upsolve" | "sheet";
 const MENU: MenuGroup[] = [{ title: "PLAY", items: GIT_GUD_SECTIONS }];
 
 // Old ?tab= links (Discord messages, bookmarks) go where those sections live now.
-const MOVED: Record<string, string> = { daily: "/daily", store: "/store", training: "/gitgud", retry: "/gitgud?tab=upsolve" };
+const MOVED: Record<string, string> = { daily: "/daily", training: "/gitgud", retry: "/gitgud?tab=upsolve" };
 
 const STATUS: Record<string, string> = { solved: "bg-phosphor", abandoned: "bg-signal text-white", expired: "bg-beige", void: "bg-sky" };
 

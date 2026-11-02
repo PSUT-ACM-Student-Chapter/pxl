@@ -20,7 +20,7 @@ import { currentLook, currentTheme } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
 import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
-import { wallet } from "@/lib/store";
+import { allTimeGp } from "@/lib/quests";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -59,7 +59,6 @@ const PAGES = [
   { href: "/training", label: "Training", hint: "lectures, slides and problems for each level" },
   { href: "/duels", label: "Duels", hint: "challenge someone 1v1" },
   { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
-  { href: "/store", label: "Store", hint: "spend your GP on looks and perks" },
   { href: "/live", label: "Live", hint: "watch a Codeforces round with PSUT" },
   { href: "/contests", label: "Contests", hint: "upcoming Codeforces and AtCoder rounds" },
   { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
@@ -76,13 +75,13 @@ const PAGES = [
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, purse, replies, dailyDone] = await Promise.all([
+  const [theme, look, incoming, live, announcement, gp, replies, dailyDone] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
     cachedLiveContests(),
     getAnnouncement(),
-    member ? wallet(member.id) : null,
+    member ? allTimeGp(member.id) : null,
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
   ]);
@@ -127,7 +126,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const account: NavItem[] = user
     ? [
         ...(member ? [{ href: `/u/${member.cfHandle}`, label: "Your profile", hint: member.cfHandle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-        ...(purse ? [{ href: "/store", label: "Store", hint: `${purse.balance} GP to spend` }] : []),
         { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
         { href: "/help", label: "Help", hint: replies ? "the committee replied" : "ideas and bug reports", badge: replies },
         { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
@@ -198,13 +196,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   items={account}
                   trigger={
                     <span className="flex items-center gap-2 text-glow">
-                      {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
+                      {member && <Avatar seed={member.cfHandle} size={26} />}
                       <span className="hidden sm:inline">
                         {member?.cfHandle ?? "link handle"}
                       </span>
-                      {purse && (
+                      {gp != null && (
                         <span className="hidden border border-current/50 px-1 font-sans text-xs lg:inline">
-                          {purse.balance} GP
+                          {gp} GP
                         </span>
                       )}
                       <span className="sr-only">

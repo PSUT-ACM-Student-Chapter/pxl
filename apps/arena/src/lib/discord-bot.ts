@@ -9,8 +9,6 @@ import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
 import { GRAPH_KINDS } from "./graph-kinds";
-import { ownedItems, storeCatalog, wallet } from "./store";
-import { equippedItem, SLOT_LABELS } from "./store-catalog";
 import { contestsState } from "./live";
 import * as cf from "./cf";
 import { filterSolves, stalk } from "./stalk";
@@ -118,7 +116,6 @@ export const COMMANDS = [
       { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
     ],
   },
-  { name: "store", description: "Your GIT GUD point wallet and the store's cosmetics and perks" },
   { name: "ide", description: "Open a Codeforces problem in PXL IDE (with its sample tests if anyone imported them)", options: [{ type: STRING, name: "problem", description: "A problem link or code, e.g. 1754A", required: true }] },
   { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
@@ -188,7 +185,7 @@ const num = (i: Interaction, name: string) => {
 };
 
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "store", "ide", "help"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "ide", "help"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 // /board shows the same four scoreboards as the website's HIGH SCORES page.
 
@@ -249,35 +246,6 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
-
-  if (name === "store") {
-    const m = await memberByDiscord(self.id);
-    if (!m) return { content: linkHint };
-    const [w, owned, catalog] = await Promise.all([wallet(m.id), ownedItems(m.id), storeCatalog()]);
-    const forSale = catalog.filter((it) => !it.hidden || owned.has(it.id));
-    const fields = (["frame", "skin", "effect", "title", "perk"] as const)
-      .map((kind) => ({
-        name: SLOT_LABELS[kind].toLowerCase().replace(/^./, (c) => c.toUpperCase()),
-        value: forSale
-          .filter((it) => it.kind === kind)
-          .map((it) => `${owned.has(it.id) ? "✅" : it.limited ? "⏳" : "▫️"} ${md(it.name)} · ${it.price} GP`)
-          .join("\n"),
-        inline: true,
-      }))
-      .filter((f) => f.value);
-    return {
-      embeds: [
-        {
-          title: `🛒 GIT GUD store · ${w.balance} GP to spend`,
-          url: `${SITE}/store`,
-          color: COLOR.amber,
-          description: `Earned ${w.earned} GP, spent ${w.spent}. Spending never lowers your scoreboard points. Buy and put things on in the store on the Arena.`,
-          fields,
-        },
-      ],
-      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open the store", url: `${SITE}/store`, emoji: { name: "🛒" } }] }],
-    };
-  }
 
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
@@ -378,11 +346,10 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       { name: "Duels", value: `${m.duelRating} · ${m.duelWins}W ${m.duelLosses}L ${m.duelDraws}D`, inline: true },
     ];
     if (name === "profile") fields.push({ name: "All-time GP", value: `${p.gp.all} GP · ${p.gp.done} gitguds`, inline: true });
-    const title = equippedItem(m.equipped, "title");
     return {
       embeds: [
         {
-          title: `${m.cfHandle}${title ? ` « ${title.title} »` : ""}${m.batch ? ` · batch ${m.batch}` : ""}`,
+          title: `${m.cfHandle}${m.batch ? ` · batch ${m.batch}` : ""}`,
           url: `${SITE}/u/${encodeURIComponent(m.cfHandle!)}`,
           color: COLOR.acm,
           fields,
@@ -486,7 +453,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string, announce: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. They follow the website's menus: **play**, **compete**, **ranks** and **code**. Your **/gimme** picks, **/store**, **/ide**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
+Type these in <#${arena}>. They follow the website's menus: **play**, **compete**, **ranks** and **code**. Your **/gimme** picks, **/ide**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
@@ -512,7 +479,6 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/ide\`** \`problem\` Open a Codeforces problem in PXL IDE (paste its link or a code like 1754A), with its sample tests if anyone imported them.
 
 ## 🛒 You
-**\`/store\`** Your GP wallet and the store's frames, avatar skins, name glows, titles and perks. Spending never lowers your scoreboard points.
 **\`/help\`** Suggest an add-on or report a bug to the committee.
 
 ## 📡 What PXL posts by itself
