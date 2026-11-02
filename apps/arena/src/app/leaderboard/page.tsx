@@ -22,11 +22,12 @@ const VIEWS = {
   duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
 } as const;
 type View = keyof typeof VIEWS;
-const PERIODS = { week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
+const PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
 type Period = keyof typeof PERIODS;
 
 // Older links (?board=gg-month, improved, zzz…) land on the matching view.
 const OLD: Record<string, { view: View; period?: Period }> = {
+  "gg-day": { view: "gp", period: "day" },
   "gg-week": { view: "gp", period: "week" },
   "gg-month": { view: "gp", period: "month" },
   "gg-all": { view: "gp", period: "all" },

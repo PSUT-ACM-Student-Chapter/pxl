@@ -3,10 +3,11 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } 
 import { db, duels, kv, problems, quests, ratingChanges, solves, users } from "@/db";
 import { lastSyncAt } from "./sync";
 import type { Equipped } from "./store-catalog";
-import { ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
+import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
 
 export const BOARDS = [
+  { id: "gg-day", name: "Daily gitgudders", blurb: "GIT GUD points today (since midnight, Amman time). Resets every night." },
   { id: "gg-week", name: "Weekly gitgudders", blurb: "GIT GUD points this week. Speed, no rerolls and combos multiply them." },
   { id: "gg-month", name: "Monthly gitgudders", blurb: "GIT GUD points this month. The last 7 days of the month pay double." },
   { id: "gg-all", name: "All-time gitgudders", blurb: "Every GIT GUD point ever earned. The grind never lies." },
@@ -240,6 +241,7 @@ async function ratingBoard(): Promise<Row[]> {
 
 /** How each board's rows are computed (all sorted best first). */
 const BOARD_ROWS: Record<BoardId, () => Promise<Row[]>> = {
+  "gg-day": () => gitGudBoard(todayStart()),
   "gg-week": () => gitGudBoard(weekStart()),
   "gg-month": () => gitGudBoard(monthStart()),
   "gg-all": () => gitGudBoard(),
@@ -306,8 +308,14 @@ export async function seasonGains() {
   return new Map((await improved()).map((r) => [r.id, r.value]));
 }
 
-/** When the weekly/monthly board starts over. */
+/** Midnight today in Amman: when the daily board started. */
+export function todayStart(now = new Date()) {
+  return ammanMidnight(dayKey(now));
+}
+
+/** When the daily/weekly/monthly board starts over. */
 export function resetsAt(id: BoardId) {
+  if (id === "gg-day") return ammanMidnight(addDaysKey(dayKey(new Date()), 1));
   if (id === "gg-week") return new Date(weekStart().getTime() + 7 * 86400_000);
   if (id === "gg-month") return nextMonthStart();
   return null;

@@ -62,6 +62,7 @@ const PAGES = [
   { href: "/live", label: "Live", hint: "watch a Codeforces round with PSUT" },
   { href: "/contests", label: "Contests", hint: "upcoming Codeforces and AtCoder rounds" },
   { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
+  { href: "/ratings", label: "Rating changes", hint: "who gained, lost and ranked up in each round" },
   { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
   { href: "/stalk", label: "Stalk", hint: "anyone's solved list" },
   { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
@@ -91,7 +92,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     {
       label: "play",
       items: [
-        { href: "/gitgud", label: "Git gud", hint: "gitguds, Gimme and upsolving" },
+        { href: "/gitgud", label: "Git gud", hint: "gitguds, Gimme, upsolving and the TLE sheet" },
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
         { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
         { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
@@ -103,6 +104,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/live", label: live.length ? "● Live now" : "Live", hint: live.length ? live.map((c) => c.name).join(" + ") : "watch a round with PSUT", dot: live.length > 0 },
         { href: "/contests", label: "Contests", hint: "upcoming rounds and calendars" },
         { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
+        { href: "/ratings", label: "Rating changes", hint: "every round's gains and rank-ups" },
       ],
     },
     {
@@ -273,7 +275,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/gitgud", label: "Play", icon: "▶", match: ["/gitgud", "/daily", "/duels", "/minidiv"], dot: dailyDot || incoming > 0 },
-            { href: "/leaderboard", label: "Ranks", icon: "▤", match: ["/leaderboard", "/stalk", "/contests", "/live", "/wrapup"] },
+            { href: "/leaderboard", label: "Ranks", icon: "▤", match: ["/leaderboard", "/stalk", "/contests", "/live", "/wrapup", "/ratings"] },
             { href: "/ide", label: "Code", icon: "⌨", match: ["/ide"] },
             { href: member ? `/u/${member.cfHandle}` : user ? "/me" : "/login", label: user ? "Me" : "Login", icon: "☺", match: ["/u", "/me", "/help"], dot: replies > 0 },
           ]}

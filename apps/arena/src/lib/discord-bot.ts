@@ -55,6 +55,7 @@ const BOARD_CHOICES = [
   { id: "duel", name: "Duels", icon: "⚔", unit: "", hint: "Duel rating from 1v1 races (everyone starts at 1200)." },
 ] as const;
 const PERIOD_CHOICES = [
+  { id: "day", name: "Today", board: "gg-day" },
   { id: "week", name: "This week", board: "gg-week" },
   { id: "month", name: "This month", board: "gg-month" },
   { id: "all", name: "All time", board: "gg-all" },
@@ -69,7 +70,7 @@ export const COMMANDS = [
     description: "The top 10 of a scoreboard",
     options: [
       { type: STRING, name: "name", description: "Which scoreboard", required: true, choices: BOARD_CHOICES.map((b) => ({ name: b.name, value: b.id })) },
-      { type: STRING, name: "period", description: "GIT GUD points: this week (default), this month or all time", required: false, choices: PERIOD_CHOICES.map((p) => ({ name: p.name, value: p.id })) },
+      { type: STRING, name: "period", description: "GIT GUD points: today, this week (default), this month or all time", required: false, choices: PERIOD_CHOICES.map((p) => ({ name: p.name, value: p.id })) },
     ],
   },
   { name: "daily", description: "Today's Daily Gud problems and their first bloods" },
@@ -83,11 +84,12 @@ export const COMMANDS = [
   },
   {
     name: "graph",
-    description: "Plot a chart: rating history, solved by difficulty, top topics or solves per week",
+    description: "Plot a chart: rating, performance, extremes, speed, solves, topics, gitguds, PSUT or a round",
     options: [
       { type: STRING, name: "chart", description: "Which chart", required: true, choices: GRAPH_KINDS.map((k) => ({ name: k.label, value: k.id })) },
       { type: USER, name: "member", description: "Someone else (leave empty for you)", required: false },
       { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
+      { type: INTEGER, name: "contest", description: "For \"A round\": the Codeforces contest id (e.g. 2061)", required: false, min_value: 1, max_value: 99999 },
     ],
   },
   {
@@ -280,6 +282,16 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
     if (!chart) return { content: "Unknown chart." };
+    // The version changes every 10 minutes, so Discord doesn't keep showing an old picture.
+    const v = Math.floor(Date.now() / 600_000);
+    if (chart.scope === "club") {
+      return { embeds: [{ title: "PSUT · rating distribution", url: `${SITE}/leaderboard?view=rating`, color: COLOR.acm, image: { url: `${SITE}/api/graph/${chart.id}?v=${v}` } }] };
+    }
+    if (chart.scope === "round") {
+      const contest = Number(opt(i, "contest"));
+      if (!Number.isInteger(contest) || contest < 1) return { content: "Add the round's `contest` id, e.g. `/graph chart:A round contest:2061`." };
+      return { embeds: [{ title: `Round ${contest} · rating change by place`, url: `${SITE}/ratings?round=${contest}`, color: COLOR.acm, image: { url: `${SITE}/api/graph/${chart.id}?contest=${contest}&v=${v}` } }] };
+    }
     let handle = opt(i, "handle")?.trim() ?? null;
     if (!handle) {
       const target = await memberByDiscord(opt(i, "member") ?? self.id);
@@ -288,8 +300,6 @@ export async function slowReply(i: Interaction): Promise<Reply> {
     }
     const [m] = await db.select({ handle: users.cfHandle, hidden: users.hidden }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
     if (!m?.handle || m.hidden) return { content: `No Arena member with the handle **${md(handle)}**.` };
-    // The version changes every 10 minutes, so Discord doesn't keep showing an old picture.
-    const v = Math.floor(Date.now() / 600_000);
     return {
       embeds: [
         {
@@ -384,11 +394,11 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "board") {
     // Older registrations sent board ids like gg-month; map them to the four boards.
     const raw = opt(i, "name") ?? "gp";
-    const old: Record<string, [string, string]> = { "gg-week": ["gp", "week"], "gg-month": ["gp", "month"], "gg-all": ["gp", "all"], improved: ["rating", "week"], pace: ["gp", "week"], zzz: ["gp", "week"] };
+    const old: Record<string, [string, string]> = { "gg-day": ["gp", "day"], "gg-week": ["gp", "week"], "gg-month": ["gp", "month"], "gg-all": ["gp", "all"], improved: ["rating", "week"], pace: ["gp", "week"], zzz: ["gp", "week"] };
     const [view, oldPeriod] = old[raw] ?? [raw, undefined];
     const meta = BOARD_CHOICES.find((b) => b.id === view);
     if (!meta) return { content: "Unknown scoreboard." };
-    const period = PERIOD_CHOICES.find((p) => p.id === (opt(i, "period") ?? oldPeriod)) ?? PERIOD_CHOICES[0];
+    const period = PERIOD_CHOICES.find((p) => p.id === (opt(i, "period") ?? oldPeriod)) ?? PERIOD_CHOICES.find((p) => p.id === "week")!;
     const id: BoardId = view === "gp" ? period.board : (view as BoardId);
     const [rows, gains] = await Promise.all([board(id).then((r) => r.slice(0, 10)), view === "rating" ? seasonGains() : null]);
     const value = (r: { id: string; value: number }) => {
@@ -492,10 +502,10 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/contests\`** Upcoming Codeforces rounds, AtCoder contests and Mini Divs, in your own time zone.
 **\`/wrapup\`** Last week's story: top gitgudders, most solves, hardest solve.`,
     `## 🏆 Ranks
-**\`/board\`** \`name\` \`period\` The top 10 of a scoreboard: **GIT GUD points** (this week, this month or all time), **Codeforces rating** (with this season's gain), **streaks** or **duels**.
+**\`/board\`** \`name\` \`period\` The top 10 of a scoreboard: **GIT GUD points** (today, this week, this month or all time), **Codeforces rating** (with this season's gain), **streaks** or **duels**.
 **\`/rank\`** \`@member\` Where you (or someone) stand: GP this week and month, streak, rating, duels.
 **\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
-**\`/graph\`** \`chart\` Rating, difficulty, topics or activity, as a picture.
+**\`/graph\`** \`chart\` A chart as a picture: rating, performance, extremes, solve speed, difficulty, solves over time, total solved, topics, activity, gitgud history, PSUT's rating distribution, or a round's rating changes by place (with \`contest\`).
 **\`/stalk\`** \`@member\` or \`handle\` What someone has been solving: latest or hardest, by rating and topic. Works for any Codeforces handle.
 
 ## ⌨ Code

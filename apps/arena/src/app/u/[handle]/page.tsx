@@ -18,6 +18,7 @@ import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
 import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
+import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { tagColor } from "@/lib/tag-colors";
 import { toggleShowcase } from "./actions";
 
@@ -39,6 +40,9 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
     </div>
   );
 }
+
+// Charts the profile doesn't already draw itself.
+const MORE_CHARTS = GRAPH_KINDS.filter((k) => ["perf", "extreme", "speed", "scatter", "curve", "howgud"].includes(k.id));
 
 export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) {
   const { handle } = await params;
@@ -227,6 +231,26 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
           )}
         </Window>
       </div>
+
+      <Window title="MORE_CHARTS.EXE">
+        {/* The /graph pictures (the TLE bot's ;plot). Each loads only when opened. */}
+        <div className="space-y-2">
+          {MORE_CHARTS.map((c) => (
+            <details key={c.id} className="border-2 border-line bg-surface">
+              <summary className="cursor-pointer px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige">{c.label.toUpperCase()}</summary>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`/api/graph/${c.id}?handle=${encodeURIComponent(member.cfHandle!)}`}
+                alt={`${member.cfHandle}: ${c.label}`}
+                loading="lazy"
+                width={1000}
+                height={520}
+                className="h-auto w-full border-t-2 border-line"
+              />
+            </details>
+          ))}
+        </div>
+      </Window>
 
       <Window title={`BADGE_CABINET · ${earned} EARNED`} tour="profile-badges">
         <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />

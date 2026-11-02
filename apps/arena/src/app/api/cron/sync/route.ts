@@ -1,8 +1,9 @@
-import { discordTick } from "@/lib/discord";
+import { discordTick, postRatedRound } from "@/lib/discord";
 import { pollAbandoned } from "@/lib/duels";
 import { contestsState, sweepFinishedRounds } from "@/lib/live";
 import { pollStaleMinidivs } from "@/lib/minidiv";
 import { safeEqual } from "@/lib/crypto";
+import { newRatedRounds } from "@/lib/rated-rounds";
 import { syncAll } from "@/lib/sync";
 
 export const maxDuration = 120;
@@ -23,6 +24,8 @@ export async function GET(request: Request) {
   await contestsState().catch((e) => console.error("[cron] contest list failed", e));
   // Fill in anyone /live missed during the last round.
   await sweepFinishedRounds().catch((e) => console.error("[cron] live sweep failed", e));
+  // A round's ratings came out: fill in every member, post the rank-ups.
+  await newRatedRounds(postRatedRound).catch((e) => console.error("[cron] rated rounds failed", e));
   // Post new Daily Gud drops, first bloods, winners, duels and Mini Divs to Discord.
   await discordTick().catch((e) => console.error("[cron] discord failed", e));
   return Response.json(report);

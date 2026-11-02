@@ -16,13 +16,14 @@ import { serverNow } from "@/lib/clock";
 import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
 import { comboMultiplier, isDoubleWeek } from "@/lib/scoring";
 import { Gimme, Retry, Upsolve } from "./practice-tabs";
+import { Sheet } from "./sheet-tab";
 import { Empty } from "@/components/Empty";
 
 export const metadata: Metadata = { title: "Git gud · PXL Arena" };
 
 // The tabs (labels, hints, icons) live in components/sections.ts. Everything
 // else (Daily Gud, the store, the IDE) has its own page in the top bar's menus.
-type Tab = "quest" | "gimme" | "upsolve";
+type Tab = "quest" | "gimme" | "upsolve" | "sheet";
 const MENU: MenuGroup[] = [{ title: "PLAY", items: GIT_GUD_SECTIONS }];
 
 // Old ?tab= links (Discord messages, bookmarks) go where those sections live now.
@@ -79,6 +80,8 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
               </Window>
             ) : tab === "quest" ? (
               <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={myRating} />
+            ) : tab === "sheet" ? (
+              <Sheet sp={sp} userId={me.id} cfRating={me.cfRating} />
             ) : tab === "gimme" ? (
               <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
             ) : (

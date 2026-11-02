@@ -147,6 +147,13 @@ export async function userRating(handle: string) {
   return call<CfRatingChange[]>("user.rating", { handle });
 }
 
+export type CfContestRatingChange = Omit<CfRatingChange, "contestName"> & { contestName: string; handle: string };
+
+/** Everyone's rating change in one rated round (empty until Codeforces publishes them). */
+export async function contestRatingChanges(contestId: number) {
+  return call<CfContestRatingChange[]>("contest.ratingChanges", { contestId });
+}
+
 /** The whole Codeforces problemset (a few MB; fetched by the daily sync). */
 export async function problemset() {
   return call<{ problems: CfProblem[] }>("problemset.problems");

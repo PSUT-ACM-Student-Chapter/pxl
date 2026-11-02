@@ -8,7 +8,10 @@ import { roundReminder } from "@/workflows/round-reminder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
 import { getKv, setKv } from "./sync";
-import { dailyNumber, dailyWindow } from "./scoring";
+import { addDaysKey, ammanMidnight, dailyNumber, dailyWindow, dayKey } from "./scoring";
+import { gitGudBoard } from "./boards";
+import type { RoundResult } from "./rated-rounds";
+import { type RankMove, signed } from "./rating-moves";
 
 // The PXL Discord bot, phase 1: the Arena posts to the club's Discord.
 //
@@ -31,10 +34,11 @@ const CONFIG_KEY = "discord:config";
 export const DISCORD_EVENTS = {
   daily: "Daily Gud drop (midnight, Amman time)",
   firstBlood: "Daily Gud first bloods",
-  results: "Weekly and monthly GIT GUD winners",
+  results: "Daily, weekly and monthly GIT GUD winners",
   duels: "Finished duels",
   minidivs: "New and finished Mini Divs",
   contests: "Codeforces & AtCoder rounds (announced, a morning digest, 1 hour before, and Discord events)",
+  ratings: "Rating changes after each rated round (rank-ups celebrated, in #arena-announcements)",
 } as const;
 export type DiscordEvent = keyof typeof DISCORD_EVENTS;
 
@@ -45,6 +49,7 @@ export const DISCORD_PINGS = {
   results: "Weekly and monthly winners",
   contests: "Today's rounds (the morning digest)",
   contestHour: "A round starts in 1 hour",
+  ratings: "Rating changes after a round",
 } as const;
 export type DiscordPing = keyof typeof DISCORD_PINGS;
 
@@ -74,8 +79,8 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guideMessageIds: [],
   welcomeMessageId: null,
   storeRoles: {},
-  events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true },
-  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true },
+  events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true, ratings: true },
+  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true, ratings: false },
 };
 
 export function discordConfigured() {
@@ -412,7 +417,7 @@ export async function discordTick() {
   const on = config.events;
   const jobs: Promise<unknown>[] = [];
   if (on.daily || on.firstBlood) jobs.push(dailyEvents(on.daily, on.firstBlood));
-  if (on.results) jobs.push(resultEvents());
+  if (on.results) jobs.push(resultEvents(), dailyGitgudders());
   if (on.duels) jobs.push(duelEvents());
   if (on.minidivs) jobs.push(minidivEvents());
   if (on.contests) jobs.push(contestEvents(config.guildId));
@@ -722,6 +727,31 @@ async function resultEvents() {
   }
 }
 
+/**
+ * Yesterday's top gitgudders (the TLE bot's midnight ;dgg post), in #arena
+ * once the day is over. No ping: it's daily. Nothing if nobody earned GP.
+ */
+async function dailyGitgudders() {
+  const today = dayKey(new Date());
+  const yesterday = addDaysKey(today, -1);
+  const top = (await gitGudBoard(ammanMidnight(yesterday), ammanMidnight(today))).slice(0, 3);
+  if (!top.length) return;
+  const medals = ["🥇", "🥈", "🥉"];
+  await once(`dgg:${yesterday}`, () =>
+    postToDiscord("arena", {
+      embeds: [
+        {
+          title: "☀ Yesterday's top gitgudders",
+          url: `${SITE}/leaderboard?view=gp&period=day`,
+          color: COLOR.amber,
+          description: top.map((r, i) => `${medals[i]} **${md(r.handle)}** · ${r.value} GP (${r.detail})`).join("\n"),
+          footer: { text: "A new day of GIT GUD started at midnight." },
+        },
+      ],
+    }),
+  );
+}
+
 async function duelEvents() {
   const c = await cursor("duels");
   const challenger = alias(users, "challenger");
@@ -805,3 +835,63 @@ async function minidivEvents() {
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Rating changes after a rated round (called by the cron through newRatedRounds)
+// ---------------------------------------------------------------------------
+
+/** Lines packed into embed fields (1024 characters each), with "…and N more" when they don't all fit. */
+function fieldsOf(name: string, lines: string[], maxFields: number) {
+  const fields: { name: string; value: string }[] = [];
+  let value = "";
+  let used = 0;
+  for (const line of lines) {
+    if (value.length + line.length + 1 > 1000) {
+      if (fields.length + 1 === maxFields) break;
+      fields.push({ name: fields.length ? "\u200b" : name, value });
+      value = "";
+    }
+    value += (value ? "\n" : "") + line;
+    used++;
+  }
+  if (value) fields.push({ name: fields.length ? "\u200b" : name, value: used < lines.length ? `${value}\n…and ${lines.length - used} more on the Arena` : value });
+  return fields;
+}
+
+/**
+ * The round's post in #arena-announcements: rank-ups celebrated first, then
+ * rank drops, then everyone's delta. Members with a linked Discord are shown
+ * as mentions (allowed_mentions keeps them from being pinged).
+ */
+export async function postRatedRound(r: RoundResult) {
+  const config = await getDiscordConfig();
+  if (!config.events.ratings) return;
+  const who = (m: RankMove) => `**${md(m.handle)}**${r.discord.get(m.handle) ? ` <@${r.discord.get(m.handle)}>` : ""}`;
+  const move = (m: RankMove) => `${m.from} → **${m.to}** · ${m.oldRating} → ${m.newRating} (${signed(m.delta)})`;
+  const ups = r.promotions.map((m) => `🎉 ${who(m)} ${move(m)}`);
+  const downs = r.drops.map((m) => `📉 ${who(m)} ${move(m)}`);
+  const all = r.deltas.map((m) => `\`${signed(m.delta).padStart(5)}\` ${md(m.handle)} · ${m.oldRating} → ${m.newRating} · #${m.rank}`);
+  const top = r.deltas[0];
+  const embed: Embed = {
+    title: `${r.promotions.length ? "🎉" : "📊"} Rating changes · ${r.contestName}`,
+    url: `${SITE}/ratings?round=${r.contestId}`,
+    color: r.promotions.length ? COLOR.phosphor : COLOR.acm,
+    description: [
+      `${r.deltas.length} PSUT member${r.deltas.length === 1 ? "" : "s"} played: **${r.gained}** gained, **${r.lost}** lost.`,
+      top && top.delta > 0 ? `Biggest climb: **${md(top.handle)}** (${signed(top.delta)}).` : "",
+    ].filter(Boolean).join("\n"),
+    fields: [
+      ...(ups.length ? fieldsOf(`🎉 RANK UP! (${ups.length})`, ups, 2) : []),
+      ...(downs.length ? fieldsOf(`📉 Rank down (${downs.length}): the comeback starts now`, downs, 1) : []),
+      // Five full fields at most: an embed holds 6000 characters in all.
+      ...fieldsOf("Everyone", all, 2),
+    ],
+    image: { url: `${SITE}/api/graph/visualrank?contest=${r.contestId}` },
+    footer: { text: "Upsolve the round on the Arena: GIT GUD → UPSOLVE." },
+  };
+  const content = r.promotions.length
+    ? `🎉 Congratulations ${r.promotions.map((m) => md(m.handle)).join(", ")} on the new rank${r.promotions.length === 1 ? "" : "s"}!`
+    : undefined;
+  await postToDiscord("announce", { content, embeds: [embed] }, "ratings");
+}
+
