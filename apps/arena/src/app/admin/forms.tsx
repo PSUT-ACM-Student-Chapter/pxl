@@ -5,6 +5,7 @@ import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
   addToAllowlist,
+  assignTrainers,
   type AdminState,
   awardClubBadge,
   createClubBadge,
@@ -16,6 +17,7 @@ import {
   publishDiscordWelcome,
   registerDiscordCommands,
   rerollDaily,
+  saveTrackSettings,
   saveDiscordEvents,
   sendDiscordTest,
   setAnnouncement,
@@ -438,3 +440,45 @@ export function PrepareRunnerForm({ ready }: { ready: boolean }) {
     </form>
   );
 }
+
+/** Make members trainers of one track. */
+export function TrainerForm({ track }: { track: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(assignTrainers, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <input type="hidden" name="track" value={track} />
+      <Field label="Add trainers (Codeforces handles)" htmlFor={`trainers-${track}`} hint="They get a trainer panel for this track: lectures, resources and their students.">
+        <div className="flex flex-wrap gap-2">
+          <input id={`trainers-${track}`} name="handles" required placeholder="handle1, handle2" className="field min-w-0 flex-1" />
+          <SubmitButton>+ ADD</SubmitButton>
+        </div>
+      </Field>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** A track's description and Discord channel. */
+export function TrackSettingsForm({ track, description, channel, channels }: { track: string; description: string; channel: string | null; channels: { id: string; name: string }[] | null }) {
+  const [state, action] = useActionState<AdminState, FormData>(saveTrackSettings, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="track" value={track} />
+      <Field label="Description" htmlFor={`desc-${track}`}>
+        <input id={`desc-${track}`} name="description" maxLength={300} defaultValue={description} className="field" />
+      </Field>
+      <Field label="Discord channel for new lectures" htmlFor={`channel-${track}`} hint={channels ? "PXL needs permission to send messages there." : "Connect the Discord bot (DISCORD section) to pick a channel."}>
+        <select id={`channel-${track}`} name="channel" defaultValue={channel ?? ""} className="field" disabled={!channels}>
+          <option value="">Don&apos;t post</option>
+          {channels?.map((c) => (
+            <option key={c.id} value={c.id}>#{c.name}</option>
+          ))}
+          {channel && channels && !channels.some((c) => c.id === channel) && <option value={channel}>(a channel PXL can&apos;t see anymore)</option>}
+        </select>
+      </Field>
+      <SubmitButton>✓ SAVE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+

@@ -1,0 +1,40 @@
+import type { TrackItem } from "@/lib/tracks";
+import { TIME_ZONE } from "@/lib/scoring";
+
+// One lecture, resource or announcement, as members see it (and trainers, above their edit controls).
+
+const whenFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE });
+const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: TIME_ZONE });
+
+/** `now` (ms) marks lectures that haven't happened yet as UPCOMING. */
+export function Item({ item, author, now, children }: { item: TrackItem; author?: string | null; now: number; children?: React.ReactNode }) {
+  const upcoming = item.happensAt && item.happensAt.getTime() > now;
+  return (
+    <article id={`item-${item.id}`} className="scroll-mt-24 border-2 border-line bg-surface p-3 sm:p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h3 className="min-w-0 font-semibold">
+          {item.pinned && <span className="mr-1.5 chip align-middle">📌 PINNED</span>}
+          {upcoming && <span className="mr-1.5 chip bg-amber align-middle">UPCOMING</span>}
+          {item.title}
+        </h3>
+        <span className="font-term text-lg text-ink/70">
+          {item.happensAt ? whenFmt.format(item.happensAt) : dayFmt.format(item.createdAt)}
+          {author ? ` · ${author}` : ""}
+        </span>
+      </div>
+      {item.body && <p className="mt-2 whitespace-pre-line text-sm leading-relaxed">{item.body}</p>}
+      {item.links.length > 0 && (
+        <ul className="mt-3 flex flex-wrap gap-2">
+          {item.links.map((l) => (
+            <li key={l.url}>
+              <a href={l.url} target="_blank" rel="noreferrer noopener" className="btn btn-ghost px-3 py-1 text-sm">
+                {l.label} ↗
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {children}
+    </article>
+  );
+}

@@ -23,6 +23,7 @@
 | `minidivs`, `minidiv_players`, `minidiv_problems`, `minidiv_events` | Mini Div contests |
 | `live_events` | Members' submissions in official rounds, for `/live` (kept 60 days) |
 | `user_badges`, `club_badges`, `weekly_results` | Earned badges, committee badges, weekly/monthly top 3 |
+| `tracks`, `track_trainers`, `track_students`, `track_items` | Training tracks (Beginner, Intermediate, Skillful; seeded by migration 0016), who trains each, each trainer's students, and the lectures/resources/announcements (links only) |
 | `kv` | Small key/value store: sync timestamps, locks, caches, season start |
 
 Every timestamp is `timestamptz` (stored in UTC); "days" and "weeks" are computed in Amman time in

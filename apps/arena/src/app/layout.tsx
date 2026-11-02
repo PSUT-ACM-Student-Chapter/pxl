@@ -56,6 +56,7 @@ const PAGES = [
   { href: "/", label: "Home", hint: "today in the arena" },
   { href: "/gitgud", label: "Git gud", hint: "roll a gitgud, earn GP" },
   { href: "/daily", label: "Daily Gud", hint: "today's four problems and every past round" },
+  { href: "/training", label: "Training", hint: "lectures, slides and problems for each level" },
   { href: "/duels", label: "Duels", hint: "challenge someone 1v1" },
   { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
   { href: "/store", label: "Store", hint: "spend your GP on looks and perks" },
@@ -96,6 +97,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
         { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
         { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
+        { href: "/training", label: "Training", hint: "lectures and resources for every level" },
       ],
     },
     {
@@ -274,7 +276,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <MobileTabs
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
-            { href: "/gitgud", label: "Play", icon: "▶", match: ["/gitgud", "/daily", "/duels", "/minidiv"], dot: dailyDot || incoming > 0 },
+            { href: "/gitgud", label: "Play", icon: "▶", match: ["/gitgud", "/daily", "/duels", "/minidiv", "/training"], dot: dailyDot || incoming > 0 },
             { href: "/leaderboard", label: "Ranks", icon: "▤", match: ["/leaderboard", "/stalk", "/contests", "/live", "/wrapup", "/ratings"] },
             { href: "/ide", label: "Code", icon: "⌨", match: ["/ide"] },
             { href: member ? `/u/${member.cfHandle}` : user ? "/me" : "/login", label: user ? "Me" : "Login", icon: "☺", match: ["/u", "/me", "/help"], dot: replies > 0 },

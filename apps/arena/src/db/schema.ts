@@ -633,3 +633,77 @@ export const trainings = pgTable(
     index("trainings_mode_score_idx").on(t.mode, t.score),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Training tracks: the club's lecture series per level (Beginner, Intermediate,
+// Skillful). Admins pick each track's trainers; trainers post lectures,
+// resources and announcements (links only) and keep a list of their students.
+// Every member can read every track.
+// ---------------------------------------------------------------------------
+
+export const tracks = pgTable("tracks", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  // Display order (Beginner first).
+  position: integer("position").notNull().default(0),
+  description: text("description"),
+  // Where PXL posts this track's new lectures (null = not posted).
+  discordChannelId: text("discord_channel_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const trackTrainers = pgTable(
+  "track_trainers",
+  {
+    trackSlug: text("track_slug")
+      .notNull()
+      .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.trackSlug, t.userId] }), index("track_trainers_user_idx").on(t.userId)],
+);
+
+export const trackStudents = pgTable(
+  "track_students",
+  {
+    trackSlug: text("track_slug")
+      .notNull()
+      .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // The trainer (or admin) who added them.
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.trackSlug, t.userId] }), index("track_students_user_idx").on(t.userId)],
+);
+
+export const trackItemKindEnum = pgEnum("track_item_kind", ["lecture", "resource", "announcement"]);
+
+export type TrackLink = { label: string; url: string };
+
+export const trackItems = pgTable(
+  "track_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    trackSlug: text("track_slug")
+      .notNull()
+      .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    kind: trackItemKindEnum("kind").notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    // Slides, recording, problem set… (http/https only).
+    links: jsonb("links").$type<TrackLink[]>().notNull().default([]),
+    // When a lecture happens (or happened); null for resources and announcements.
+    happensAt: timestamp("happens_at", { withTimezone: true }),
+    pinned: boolean("pinned").notNull().default(false),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("track_items_track_idx").on(t.trackSlug, t.kind, t.createdAt)],
+);

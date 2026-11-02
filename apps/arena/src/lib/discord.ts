@@ -185,6 +185,36 @@ export async function botGuilds() {
 
 type Channel = { id: string; name: string; type: number; parent_id?: string | null };
 
+/** The server's text and announcement channels, for picking where a training track posts. */
+export async function guildTextChannels(guildId: string) {
+  const all = await api<Channel[]>(`/guilds/${guildId}/channels`);
+  return all.filter((c) => c.type === 0 || c.type === 5).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * A new lecture, in its training track's channel. Nobody is pinged. False when
+ * Discord isn't set up or the bot can't write there.
+ */
+export async function postLecture(channelId: string, lecture: { track: string; title: string; when: Date | null; body: string | null; links: { label: string; url: string }[]; url: string }) {
+  if (!discordConfigured()) return false;
+  const when = lecture.when ? `<t:${Math.floor(lecture.when.getTime() / 1000)}:F> (<t:${Math.floor(lecture.when.getTime() / 1000)}:R>)` : "";
+  const embed: Embed = {
+    title: `📚 ${lecture.track} · ${lecture.title}`.slice(0, 256),
+    url: lecture.url,
+    color: COLOR.acm,
+    description: [when, lecture.body ? lecture.body.slice(0, 1500) : ""].filter(Boolean).join("\n\n") || undefined,
+    fields: lecture.links.length ? [{ name: "Links", value: lecture.links.map((l) => `[${md(l.label)}](${l.url})`).join("\n").slice(0, 1024) }] : undefined,
+    footer: { text: "All of this track's lectures and resources are on the Arena → Training." },
+  };
+  try {
+    await api(`/channels/${channelId}/messages`, { method: "POST", body: withArenaButton({ embeds: [embed], allowed_mentions: { parse: [] } }) });
+    return true;
+  } catch (e) {
+    console.error("[discord] lecture post failed", (e as Error).message);
+    return false;
+  }
+}
+
 /**
  * Create (or repair) the @Arena role and the PXL ARENA category with
  * #arena-announcements, #arena and #arena-commands, and set their permissions:

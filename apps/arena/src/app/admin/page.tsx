@@ -13,6 +13,7 @@ import { Members } from "./sections/Members";
 import { Ide } from "./sections/Ide";
 import { Overview } from "./sections/Overview";
 import { Store } from "./sections/Store";
+import { Training } from "./sections/Training";
 
 export const metadata: Metadata = { title: "Admin · PXL Arena" };
 // Preparing the IDE runner installs compilers in a sandbox (a minute or two).
@@ -32,6 +33,7 @@ const GROUPS: MenuGroup[] = [
   {
     title: "CLUB",
     items: [
+      { id: "training", label: "TRAINING", hint: "tracks, trainers, channels", icon: "✎", color: "bg-phosphor" },
       { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
       { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
       { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
@@ -77,6 +79,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Access kind={str(sp.kind)} />
           ) : section === "kinds" ? (
             <Kinds />
+          ) : section === "training" ? (
+            <Training />
           ) : section === "badges" ? (
             <Badges />
           ) : section === "announce" ? (
