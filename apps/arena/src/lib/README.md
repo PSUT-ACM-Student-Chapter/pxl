@@ -8,7 +8,7 @@ database or network access and are safe to import from client components and uni
 | Module | What |
 | --- | --- |
 | `cf.ts` | Thin Codeforces API client. Queues calls 2.1 s apart (Codeforces' limit), retries once on 503, signs requests with a member's own API key when they connected one. Also `problemKey` / `problemUrl` / `HANDLE_RE` |
-| `discord.ts` | The PXL Discord bot: REST calls with `DISCORD_BOT_TOKEN`, creating the `#arena` / `#arena-announcements` channels with permissions, posting, and `discordTick()` (Daily Gud drops, first bloods, winners, duels, Mini Divs; each posted once) |
+| `discord.ts` | The PXL Discord bot: REST calls with `DISCORD_BOT_TOKEN`, creating the `#arena` / `#arena-announcements` channels with permissions, posting, and `discordTick()` (Daily Gud drops, first bloods, winners, duels, Mini Divs; each posted once), and `postRatedRound()` (rating changes and rank-ups in #arena-announcements) |
 | `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, the replies, and the pinned guide and welcome |
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons (same gitgud and duel functions as the website) |
 | `tag-colors.ts`, `graph-kinds.ts` | A fixed color per Codeforces topic (site and Discord charts), and the charts `/api/graph` can draw |
@@ -38,6 +38,9 @@ database or network access and are safe to import from client components and uni
 | `daily.ts` | Daily Gud: picks the four problems once per day, records solves, results view |
 | `training.ts` | Training was retired from the site; this keeps `bestTraining` so the two training badges still count past runs |
 | `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and the tag list |
+| `tle-sheet.ts`, `sheet.ts` | The TLE Eliminators CP-31 sheet (**pure data**: 31 problems per rating, 800–1900) and the GIT GUD → TLE SHEET section: progress from `solves`, the TLE bot's `;tle` pick and `;tle_lb` board |
+| `rating-moves.ts` | **Pure.** Codeforces ranks by rating and a round's deltas, rank-ups and rank drops. Tested in `rating-moves.test.ts` |
+| `rated-rounds.ts` | Rated rounds PSUT played (`/ratings`), and `newRatedRounds()`: when a round's ratings come out, one `contest.ratingChanges` call fills in every member, then the round is posted once (`postRatedRound` in `discord.ts`) |
 | `minidiv.ts` | Mini Div contests: lobby, problem pick at the start, polling, ICPC standings, finish |
 | `wrapup.ts` | The weekly wrap-up numbers |
 | `badge-catalog.ts` | **Pure data.** Every badge family, its tiers and display helpers |

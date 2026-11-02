@@ -10,4 +10,5 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
   { id: "quest", label: "GITGUD", hint: "roll, solve, earn GP", icon: "!", color: "bg-signal text-white", badge: "quest" },
   { id: "gimme", label: "GIMME", hint: "a problem that fits your filters", icon: "?", color: "bg-sky" },
   { id: "upsolve", label: "UPSOLVE", hint: "contest leftovers and old misses", icon: "↻", color: "bg-beige" },
+  { id: "sheet", label: "TLE SHEET", hint: "the CP-31 sheet, 800 to 1900", icon: "#", color: "bg-phosphor" },
 ];

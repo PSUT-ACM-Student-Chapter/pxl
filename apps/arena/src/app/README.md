@@ -11,7 +11,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/` | `page.tsx`, `_home/` | optional | Home. Members get "Today" (`_home/TodayRetro.tsx`: Daily Gud, gitgud, week, duels, next round, streak); others get the welcome. Both end with the solve ticker and badge unlocks. Triggers a background sync if data is 15+ min old |
 | `/leaderboard` | `leaderboard/page.tsx` | optional | Four scoreboards (`?view=gp|rating|streak|duel`, GIT GUD points with `?period=week|month|all`, `?scope=batch:<year>`), then everyone not on the board yet; old `?board=` links redirect |
 | `/u/<handle>` | `u/[handle]/page.tsx` | optional | Member profile; `actions.ts` pins badges. Refreshes stale data via `/api/refresh` |
-| `/gitgud` | `gitgud/page.tsx` | required | Sections gitgud, Gimme and Upsolve (contest leftovers, then tried-but-unsolved; `practice-tabs.tsx`) in a `SideMenu` with YOUR STATS under it; `?tab=` picks the section, and old `?tab=daily/store/training/retry` links redirect |
+| `/gitgud` | `gitgud/page.tsx` | required | Sections gitgud, Gimme, Upsolve (contest leftovers, then tried-but-unsolved; `practice-tabs.tsx`) and TLE Sheet (the CP-31 sheet with progress, "pick one for me" and the sheet board; `sheet-tab.tsx`, `?r=<rating>`) in a `SideMenu` with YOUR STATS under it; `?tab=` picks the section, and old `?tab=daily/store/training/retry` links redirect |
 | `/store` | `store/` | required | The GIT GUD store: spend GP on cosmetics and perks (`StoreTab.tsx`, `StoreButtons.tsx`, `actions.ts`) |
 | `/daily` | `daily/page.tsx` | optional | Today's Daily Gud to play, then the calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
 | `/duels` | `duels/page.tsx` | required | Challenge form (`ChallengeForm.tsx`), challenges, history |
@@ -23,6 +23,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/ide`, `/ide/<id>`, `/ide/s/<token>`, `/ide/open?problem=` | `ide/` | required (shared links: anyone) | PXL IDE: your files, the editor (CodeMirror), a shared read-only file, and "Open in PXL IDE" for a problem |
 | `/link/discord` | `link/discord/page.tsx` | required | Opened from the PXL bot's private `/link` message: connects the Discord account to the signed-in member |
 | `/wrapup` | `wrapup/page.tsx` + `Report.tsx` | no | Every weekly wrap-up as a month of weeks with their headlines; `?month=YYYY-MM` picks the month (back to the first member's join), `?week=YYYY-MM-DD` opens that week's full wrap-up in a dialog |
+| `/ratings` | `ratings/page.tsx` | no | Rating changes after every rated round PSUT played: rank-ups, rank drops and everyone's delta; `?round=<contest id>` picks the round (newest by default) |
 | `/stalk` | `stalk/page.tsx` | no | Solved list for a handle |
 | `/me` | `me/page.tsx` | required | Handle verification, settings, API key, log out everywhere (`actions.ts`, `forms.tsx`) |
 | `/login` | `login/page.tsx` | no | Google button (and dev login when `DEV_LOGIN=1`) |
