@@ -31,7 +31,7 @@ export default async function TrackPage({ params }: PageProps<"/training/[track]
           <Pxl mood="wow" size={56} />
           <div>
             <p className="font-term text-lg text-ink/70">
-              <Link href="/training" className="hover:underline">TRAINING</Link> /
+              <Link href="/training" className="hover:underline">TRAINING</Link> / LEVEL {Math.max(0, track.position - 1)}
             </p>
             <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">{track.name.toUpperCase()}</h1>
             {track.description && <p className="font-term text-xl text-acm-dark">&gt; {track.description}</p>}

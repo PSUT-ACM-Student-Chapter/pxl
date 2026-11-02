@@ -49,7 +49,7 @@ export default async function TrainingPage() {
           <Window key={t.slug} title={`${t.name.toUpperCase()}.TRK`}>
             <div className="flex h-full flex-col gap-3">
               <div className="flex flex-wrap gap-2">
-                <span className={`chip ${COLORS[i % COLORS.length]}`}>LEVEL {i + 1}</span>
+                <span className={`chip ${COLORS[i % COLORS.length]}`}>LEVEL {i}</span>
                 {mine.includes(t.slug) && <span className="chip bg-acm text-white">YOUR TRACK</span>}
               </div>
               {t.description && <p className="text-sm leading-relaxed">{t.description}</p>}
