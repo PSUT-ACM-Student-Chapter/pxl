@@ -16,7 +16,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/daily` | `daily/page.tsx` | optional | Today's Daily Gud to play, then the calendar (each day shows its four first bloods); `?month=YYYY-MM` picks the month, `?day=YYYY-MM-DD` opens that day's full results in a dialog |
 | `/training` | `training/page.tsx` | required | The three training tracks (Beginner, Intermediate, Skillful): description, trainers, counts; members see YOUR TRACK on theirs |
 | `/training/<track>` | `training/[track]/page.tsx` | required | A track for members: announcements, the next lecture, past lectures, resources (`Item.tsx`) |
-| `/training/<track>/manage` | `training/[track]/manage/page.tsx` | that track's trainers, admins | The trainer panel: post/edit/delete lectures, resources and announcements (`forms.tsx`, `actions.ts`; new lectures go to the track's Discord channel), and the student list with each one's recent solves. 404 for anyone else; every action re-checks and is logged |
+| `/training/<track>/manage` | `training/[track]/manage/page.tsx` | that track's trainers, the head of training, admins | The trainer panel: post/edit/delete lectures, resources and announcements (`forms.tsx`, `actions.ts`; new lectures go to the track's Discord channel), and the student list with each one's recent solves. 404 for anyone else; every action re-checks and is logged |
 | `/duels` | `duels/page.tsx` | required | Challenge form (`ChallengeForm.tsx`), challenges, history |
 | `/duels/<id>` | `duels/[id]/page.tsx` | required | Live duel (`LiveDuel.tsx` polls `/api/duels/<id>`) |
 | `/minidiv` | `minidiv/page.tsx` | required | List + create (`CreateForm.tsx`) |

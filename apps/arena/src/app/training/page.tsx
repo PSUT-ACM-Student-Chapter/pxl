@@ -4,7 +4,7 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { rankInk } from "@/lib/scoring";
-import { manageableTracks, myTrackSlugs, trackOverview } from "@/lib/tracks";
+import { headsOfTraining, manageableTracks, myTrackSlugs, trackOverview } from "@/lib/tracks";
 
 export const metadata: Metadata = { title: "Training · PXL Arena" };
 
@@ -14,7 +14,7 @@ const COLORS = ["bg-phosphor", "bg-sky", "bg-grape text-white", "bg-amber"];
 /** The club's training tracks: every member can open any of them. */
 export default async function TrainingPage() {
   const me = await requireUser();
-  const [tracks, mine, manage] = await Promise.all([trackOverview(), myTrackSlugs(me.id), manageableTracks(me)]);
+  const [tracks, mine, manage, heads] = await Promise.all([trackOverview(), myTrackSlugs(me.id), manageableTracks(me), headsOfTraining()]);
 
   return (
     <div className="space-y-6">
@@ -25,6 +25,24 @@ export default async function TrainingPage() {
           <p className="font-term text-xl text-acm-dark">&gt; the PSUT ACM lectures: slides, recordings and problems for every level.</p>
         </div>
       </div>
+
+      {heads.length > 0 && (
+        <p className="text-sm">
+          <span className="text-ink/70">Head of training: </span>
+          {heads.map((h, n) => (
+            <span key={h.userId}>
+              {n > 0 && ", "}
+              {h.handle ? (
+                <Link href={`/u/${encodeURIComponent(h.handle)}`} className="font-semibold hover:underline" style={{ color: rankInk(h.rating) }}>
+                  {h.handle}
+                </Link>
+              ) : (
+                h.name
+              )}
+            </span>
+          ))}
+        </p>
+      )}
 
       <div className="grid gap-6 md:grid-cols-3">
         {tracks.map((t, i) => (

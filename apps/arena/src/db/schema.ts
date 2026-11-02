@@ -38,6 +38,8 @@ export const users = pgTable(
       .default("student")
       .references(() => memberKinds.slug, { onUpdate: "cascade" }),
     isAdmin: boolean("is_admin").notNull().default(false),
+    // Head of training: trainer powers on every training track (set from /admin → TRAINING).
+    headOfTraining: boolean("head_of_training").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
     // Hidden members don't appear on public boards or profiles.

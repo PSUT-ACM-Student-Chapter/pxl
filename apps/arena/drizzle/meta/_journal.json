@@ -120,6 +120,13 @@
       "when": 1793642819971,
       "tag": "0016_training_tracks",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1793643589452,
+      "tag": "0017_head_of_training",
+      "breakpoints": true
     }
   ]
 }

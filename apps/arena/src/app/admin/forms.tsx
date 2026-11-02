@@ -4,6 +4,7 @@ import { useActionState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
+  addHeadOfTraining,
   addToAllowlist,
   assignTrainers,
   type AdminState,
@@ -477,6 +478,22 @@ export function TrackSettingsForm({ track, description, channel, channels }: { t
         </select>
       </Field>
       <SubmitButton>✓ SAVE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** Make someone head of training (every track). */
+export function HeadOfTrainingForm() {
+  const [state, action] = useActionState<AdminState, FormData>(addHeadOfTraining, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <Field label="Add a head of training (Codeforces handle)" htmlFor="head-handles" hint="They can do everything a trainer can, on all three tracks: post, edit and delete, and manage every track's students.">
+        <div className="flex flex-wrap gap-2">
+          <input id="head-handles" name="handles" required placeholder="handle" className="field min-w-0 flex-1" />
+          <SubmitButton>+ ADD</SubmitButton>
+        </div>
+      </Field>
       <Result state={state} />
     </form>
   );

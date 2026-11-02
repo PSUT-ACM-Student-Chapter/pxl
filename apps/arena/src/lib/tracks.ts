@@ -8,7 +8,7 @@ import { type TrackKind } from "./track-input";
 // Training tracks (Beginner, Intermediate, Skillful): what members read on
 // /training, what trainers edit in their panel (/training/<track>/manage) and
 // what admins assign under /admin → TRAINING. Every member reads every track;
-// only that track's trainers (and admins) change it.
+// only that track's trainers, the head of training and admins change it.
 
 export type Track = typeof tracks.$inferSelect;
 export type TrackItem = typeof trackItems.$inferSelect;
@@ -22,15 +22,20 @@ export async function getTrack(slug: string) {
   return t ?? null;
 }
 
-/** Track slugs this user may edit: all of them for admins, else the ones they train. */
-export async function manageableTracks(user: Pick<User, "id" | "isAdmin">) {
-  if (user.isAdmin) return (await allTracks()).map((t) => t.slug);
+type Editor = Pick<User, "id" | "isAdmin" | "headOfTraining">;
+
+/** Admins and the head of training can edit every track. */
+const editsAll = (user: Editor) => user.isAdmin || user.headOfTraining;
+
+/** Track slugs this user may edit: all of them for admins and the head of training, else the ones they train. */
+export async function manageableTracks(user: Editor) {
+  if (editsAll(user)) return (await allTracks()).map((t) => t.slug);
   const rows = await db.select({ slug: trackTrainers.trackSlug }).from(trackTrainers).where(eq(trackTrainers.userId, user.id));
   return rows.map((r) => r.slug);
 }
 
-export async function canManage(user: Pick<User, "id" | "isAdmin">, slug: string) {
-  if (user.isAdmin) return true;
+export async function canManage(user: Editor, slug: string) {
+  if (editsAll(user)) return true;
   const [row] = await db
     .select({ slug: trackTrainers.trackSlug })
     .from(trackTrainers)
@@ -63,6 +68,15 @@ export async function trackOverview() {
     students: students.find((s) => s.slug === t.slug)?.n ?? 0,
     lastPost: counts.filter((c) => c.slug === t.slug && c.last).map((c) => new Date(c.last!)).sort((a, b) => b.getTime() - a.getTime())[0] ?? null,
   }));
+}
+
+/** The head(s) of training, for /training and the admin panel. */
+export async function headsOfTraining() {
+  return db
+    .select({ userId: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, email: users.email })
+    .from(users)
+    .where(eq(users.headOfTraining, true))
+    .orderBy(asc(users.cfHandleLower));
 }
 
 /** Trainers with their handles (one track, or all). */

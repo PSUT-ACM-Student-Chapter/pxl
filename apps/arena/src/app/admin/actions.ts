@@ -648,3 +648,31 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
   return { ok: `${track.name} saved.` };
 }
 
+/** Make members head of training: trainer powers on every track. */
+export async function addHeadOfTraining(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const handles = handleList(String(form.get("handles") ?? "")).slice(0, 5);
+  if (!handles.length) return { error: "Enter a Codeforces handle." };
+  const { found, missing } = await membersByHandles(handles);
+  if (found.length) {
+    const ids = found.map((f) => f.id);
+    await db.update(users).set({ headOfTraining: true }).where(inArray(users.id, ids));
+    await db.update(users).set({ kind: "trainer" }).where(and(inArray(users.id, ids), eq(users.kind, "student")));
+    await logAdmin(admin, "training.head.add", null, found.map((f) => f.handle).join(", "));
+  }
+  done();
+  revalidatePath("/training");
+  const added = found.length ? `${found.map((f) => f.handle).join(", ")} can now edit every track.` : "Nobody added.";
+  return missing.length ? { error: `${added} Not found on the Arena: ${missing.join(", ")}.` } : { ok: added };
+}
+
+export async function removeHeadOfTraining(form: FormData) {
+  const admin = await requireAdmin();
+  const id = uuid.safeParse(form.get("user"));
+  if (!id.success) return;
+  await db.update(users).set({ headOfTraining: false }).where(eq(users.id, id.data));
+  await logAdmin(admin, "training.head.remove", id.data);
+  done();
+  revalidatePath("/training");
+}
+

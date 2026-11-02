@@ -9,7 +9,7 @@
 
 | Table | Holds |
 | --- | --- |
-| `users` | Accounts: Google email/name, kind (student/alumni/trainer), admin/hidden/banned flags, session version, Codeforces handle + cached profile + sync cursor, encrypted API key, quest combo, duel rating/record, badge showcase |
+| `users` | Accounts: Google email/name, kind (student/alumni/trainer), admin/head-of-training/hidden/banned flags, session version, Codeforces handle + cached profile + sync cursor, encrypted API key, quest combo, duel rating/record, badge showcase |
 | `allowlist` | Non-student emails admins let in |
 | `handle_checks` | Open "submit a compile error" verifications (one per user) |
 | `problems` | The Codeforces problemset (refreshed daily) |
