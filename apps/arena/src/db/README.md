@@ -9,7 +9,7 @@
 
 | Table | Holds |
 | --- | --- |
-| `users` | Accounts: Google email/name, kind (student/alumni/trainer), admin/hidden/banned flags, session version, Codeforces handle + cached profile + sync cursor, encrypted API key, quest combo, duel rating/record, badge showcase |
+| `users` | Accounts: Google email/name, kind (student/alumni/trainer), admin/head-of-training/hidden/banned flags, session version, Codeforces handle + cached profile + sync cursor, encrypted API key, quest combo, duel rating/record, badge showcase |
 | `allowlist` | Non-student emails admins let in |
 | `handle_checks` | Open "submit a compile error" verifications (one per user) |
 | `problems` | The Codeforces problemset (refreshed daily) |
@@ -23,6 +23,7 @@
 | `minidivs`, `minidiv_players`, `minidiv_problems`, `minidiv_events` | Mini Div contests |
 | `live_events` | Members' submissions in official rounds, for `/live` (kept 60 days) |
 | `user_badges`, `club_badges`, `weekly_results` | Earned badges, committee badges, weekly/monthly top 3 |
+| `tracks`, `track_trainers`, `track_students`, `track_items` | Training tracks (Beginner, Intermediate, Skillful; seeded by migration 0016), who trains each, each trainer's students, and the lectures/resources/announcements (links only) |
 | `kv` | Small key/value store: sync timestamps, locks, caches, season start |
 
 Every timestamp is `timestamptz` (stored in UTC); "days" and "weeks" are computed in Amman time in

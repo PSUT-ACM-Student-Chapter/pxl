@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ammanDateTime, handleList, linksText, parseLinks, safeUrl, toAmmanInput } from "./track-input";
+
+test("only http(s) links get through", () => {
+  assert.equal(safeUrl("https://codeforces.com/group/x"), "https://codeforces.com/group/x");
+  assert.equal(safeUrl("javascript:alert(1)"), null);
+  assert.equal(safeUrl("data:text/html,hi"), null);
+  assert.equal(safeUrl("not a link"), null);
+});
+
+test("links: 'Label | url' or a bare url, one per line", () => {
+  const r = parseLinks("Slides | https://docs.google.com/presentation/d/1\n\nhttps://www.youtube.com/watch?v=abc\n");
+  assert.ok("links" in r);
+  assert.deepEqual(r.links, [
+    { label: "Slides", url: "https://docs.google.com/presentation/d/1" },
+    { label: "youtube.com", url: "https://www.youtube.com/watch?v=abc" },
+  ]);
+  assert.equal(linksText(r.links), "Slides | https://docs.google.com/presentation/d/1\nyoutube.com | https://www.youtube.com/watch?v=abc");
+  assert.ok("error" in parseLinks("Evil | javascript:alert(1)"));
+  assert.ok("error" in parseLinks(Array.from({ length: 9 }, (_, i) => `https://e.com/${i}`).join("\n")));
+  assert.deepEqual(parseLinks(""), { links: [] });
+});
+
+test("lecture times are Amman time, both ways", () => {
+  // Jordan is UTC+3 all year.
+  assert.equal(ammanDateTime("2026-11-07T18:30")?.toISOString(), "2026-11-07T15:30:00.000Z");
+  assert.equal(toAmmanInput(new Date("2026-11-07T15:30:00Z")), "2026-11-07T18:30");
+  assert.equal(ammanDateTime(""), null);
+  assert.equal(ammanDateTime("2026-11-07T25:00"), null);
+});
+
+test("handle lists", () => {
+  assert.deepEqual(handleList("Tourist, barakat.  tourist;Dark"), ["tourist", "barakat.", "dark"]);
+});

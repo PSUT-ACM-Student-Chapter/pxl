@@ -3,7 +3,7 @@
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, solves, userBadges, users } from "@/db";
+import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin } from "@/lib/auth";
@@ -17,6 +17,8 @@ import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
+import { handleList } from "@/lib/track-input";
+import { getTrack, membersByHandles } from "@/lib/tracks";
 
 // Every admin action: checks the caller is an admin, does one thing, writes
 // it to the activity log, and refreshes /admin. Forms that show a message
@@ -584,3 +586,93 @@ export async function prepareIdeRunner(): Promise<AdminState> {
     return { error: `Setting up the runner failed: ${(e as Error).message}` };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Training tracks: who trains each one, its Discord channel and description
+// ---------------------------------------------------------------------------
+
+const trackSlug = z.string().regex(/^[a-z0-9-]{1,40}$/);
+
+/** Make members trainers of a track (by Codeforces handle). Students become the "trainer" type; alumni keep theirs. */
+export async function assignTrainers(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const slug = trackSlug.safeParse(form.get("track"));
+  const track = slug.success ? await getTrack(slug.data) : null;
+  if (!track) return { error: "Pick a track." };
+  const handles = handleList(String(form.get("handles") ?? "")).slice(0, 20);
+  if (!handles.length) return { error: "Enter at least one Codeforces handle." };
+  const { found, missing } = await membersByHandles(handles);
+  if (found.length) {
+    await db.insert(trackTrainers).values(found.map((f) => ({ trackSlug: track.slug, userId: f.id }))).onConflictDoNothing();
+    await db.update(users).set({ kind: "trainer" }).where(and(inArray(users.id, found.map((f) => f.id)), eq(users.kind, "student")));
+    await logAdmin(admin, "training.trainers.add", track.slug, found.map((f) => f.handle).join(", "));
+  }
+  done();
+  revalidatePath("/training");
+  const added = found.length ? `${found.map((f) => f.handle).join(", ")} can now edit ${track.name}.` : "Nobody added.";
+  return missing.length ? { error: `${added} Not found on the Arena: ${missing.join(", ")}.` } : { ok: added };
+}
+
+export async function removeTrainer(form: FormData) {
+  const admin = await requireAdmin();
+  const slug = trackSlug.safeParse(form.get("track"));
+  const id = uuid.safeParse(form.get("user"));
+  if (!slug.success || !id.success) return;
+  await db.delete(trackTrainers).where(and(eq(trackTrainers.trackSlug, slug.data), eq(trackTrainers.userId, id.data)));
+  await logAdmin(admin, "training.trainers.remove", slug.data, id.data);
+  done();
+  revalidatePath("/training");
+}
+
+const trackSettings = z.object({
+  description: z.string().trim().max(300, "Keep the description under 300 characters."),
+  channel: z.union([z.literal(""), z.string().regex(/^\d{5,25}$/, "Pick a channel from the list.")]),
+});
+
+/** A track's description and the Discord channel its new lectures go to. */
+export async function saveTrackSettings(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const slug = trackSlug.safeParse(form.get("track"));
+  const track = slug.success ? await getTrack(slug.data) : null;
+  if (!track) return { error: "Pick a track." };
+  const parsed = trackSettings.safeParse({ description: form.get("description") ?? "", channel: form.get("channel") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  await db
+    .update(tracks)
+    .set({ description: parsed.data.description || null, discordChannelId: parsed.data.channel || null })
+    .where(eq(tracks.slug, track.slug));
+  await logAdmin(admin, "training.track.save", track.slug, parsed.data.channel ? `channel ${parsed.data.channel}` : "no channel");
+  done();
+  revalidatePath("/training");
+  revalidatePath(`/training/${track.slug}`);
+  return { ok: `${track.name} saved.` };
+}
+
+/** Make members head of training: trainer powers on every track. */
+export async function addHeadOfTraining(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const handles = handleList(String(form.get("handles") ?? "")).slice(0, 5);
+  if (!handles.length) return { error: "Enter a Codeforces handle." };
+  const { found, missing } = await membersByHandles(handles);
+  if (found.length) {
+    const ids = found.map((f) => f.id);
+    await db.update(users).set({ headOfTraining: true }).where(inArray(users.id, ids));
+    await db.update(users).set({ kind: "trainer" }).where(and(inArray(users.id, ids), eq(users.kind, "student")));
+    await logAdmin(admin, "training.head.add", null, found.map((f) => f.handle).join(", "));
+  }
+  done();
+  revalidatePath("/training");
+  const added = found.length ? `${found.map((f) => f.handle).join(", ")} can now edit every track.` : "Nobody added.";
+  return missing.length ? { error: `${added} Not found on the Arena: ${missing.join(", ")}.` } : { ok: added };
+}
+
+export async function removeHeadOfTraining(form: FormData) {
+  const admin = await requireAdmin();
+  const id = uuid.safeParse(form.get("user"));
+  if (!id.success) return;
+  await db.update(users).set({ headOfTraining: false }).where(eq(users.id, id.data));
+  await logAdmin(admin, "training.head.remove", id.data);
+  done();
+  revalidatePath("/training");
+}
+
