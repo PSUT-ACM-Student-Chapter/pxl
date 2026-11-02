@@ -5,11 +5,13 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { rankInk } from "@/lib/scoring";
 import { allSemesters, canAnnounce, headsOf, semesterFor, semesterQuery } from "@/lib/semesters";
-import { manageableTracks, myTrackSlugs, trackOverview } from "@/lib/tracks";
+import { manageableTracks, myTrackSlugs, nextLectures, trackOverview } from "@/lib/tracks";
+import { serverNow } from "@/lib/clock";
 
 export const metadata: Metadata = { title: "Training · PXL Arena" };
 
 const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
+const nextFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 const COLORS = ["bg-phosphor", "bg-sky", "bg-grape text-white", "bg-amber"];
 
 function People({ list, empty }: { list: { userId: string; handle: string | null; name: string; rating: number | null }[]; empty: string }) {
@@ -39,13 +41,15 @@ function People({ list, empty }: { list: { userId: string; handle: string | null
 export default async function TrainingPage({ searchParams }: PageProps<"/training">) {
   const me = await requireUser();
   const semester = await semesterFor((await searchParams).semester);
-  const [tracks, mine, manage, heads, semesters, announcer] = await Promise.all([
+  const now = await serverNow();
+  const [tracks, mine, manage, heads, semesters, announcer, next] = await Promise.all([
     trackOverview(semester.id),
     myTrackSlugs(me.id, semester.id),
     manageableTracks(me, semester),
     headsOf(semester.id),
     allSemesters(),
     canAnnounce(me),
+    nextLectures(semester.id, now),
   ]);
   const q = semesterQuery(semester);
 
@@ -106,6 +110,13 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
                 {t.lectures} lecture{t.lectures === 1 ? "" : "s"} · {t.resources} resource{t.resources === 1 ? "" : "s"} · {t.students} student{t.students === 1 ? "" : "s"}
                 {t.lastPost ? ` · updated ${dayFmt.format(t.lastPost)}` : ""}
               </p>
+              {next.get(t.slug) && (
+                <Link href={`/training/${t.slug}/lecture/${next.get(t.slug)!.id}`} className="block border-2 border-line bg-amber/30 px-2 py-1 text-sm hover:bg-amber/50">
+                  <span className="font-pixel text-[8px]">NEXT LECTURE</span>
+                  <span className="block truncate font-semibold">{next.get(t.slug)!.title}</span>
+                  <span className="font-term text-base text-ink/75">{nextFmt.format(next.get(t.slug)!.at)}</span>
+                </Link>
+              )}
               <p className="text-sm">
                 <span className="text-ink/70">Trainers: </span>
                 <People list={t.trainers} empty={semester.isCurrent ? "to be announced" : "none recorded"} />

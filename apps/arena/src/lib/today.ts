@@ -6,6 +6,8 @@ import { dailyView } from "./daily";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
 import { activeQuest, allTimeGp, weekGp } from "./quests";
+import { currentSemester } from "./semesters";
+import { nextLectures, trainingRoles } from "./tracks";
 import { currentStreak } from "./scoring";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
@@ -49,8 +51,12 @@ export async function todayFor(userId: string) {
     contestsState().catch(() => null),
     board("gg-week"),
   ]);
+  // Training this semester: the member's tracks (as student or trainer) and each one's next lecture.
+  const semester = await currentSemester();
+  const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+  const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
   const rank = weekBoard.findIndex((r) => r.id === userId);
-  const next = contests?.upcoming[0] ?? null;
+  const nextRound = contests?.upcoming[0] ?? null;
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
@@ -59,6 +65,11 @@ export async function todayFor(userId: string) {
     level: levelFor(gp),
     streak: currentStreak(days),
     duels: duelList,
-    nextContest: next ? { name: next.name, start: next.start } : null,
+    nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
+    training: {
+      semester: semester.name,
+      head: roles.head,
+      tracks: mine.map((t) => ({ ...t, next: next.get(t.slug) ?? null })),
+    },
   };
 }

@@ -3,11 +3,25 @@ import { Window } from "@/components/Window";
 import { overviewStats, recentAdminLog } from "@/lib/admin";
 import { lastSyncedLabel } from "@/lib/boards";
 import { newFeedbackCount } from "@/lib/feedback";
+import { serverNow } from "@/lib/clock";
+import { currentSemester, headsOf } from "@/lib/semesters";
+import { trackOverview } from "@/lib/tracks";
 import { LogList } from "./Log";
 
 /** Numbers at a glance, things that need attention, and the latest admin actions. */
 export async function Overview() {
-  const [s, synced, log, newFeedback] = await Promise.all([overviewStats(), lastSyncedLabel(), recentAdminLog({ limit: 8 }), newFeedbackCount()]);
+  const semester = await currentSemester();
+  const [s, synced, log, newFeedback, heads, trackList, now] = await Promise.all([
+    overviewStats(),
+    lastSyncedLabel(),
+    recentAdminLog({ limit: 8 }),
+    newFeedbackCount(),
+    headsOf(semester.id),
+    trackOverview(semester.id),
+    serverNow(),
+  ]);
+  const untrained = trackList.filter((t) => t.trainers.length === 0).map((t) => t.name);
+  const semesterDays = Math.floor((now - semester.startsAt.getTime()) / 86400_000);
 
   const tiles: { label: string; value: number; hint: string; href?: string }[] = [
     { label: "MEMBERS", value: s.members, hint: `${s.verified} with a verified handle`, href: "/admin?section=members" },
@@ -24,6 +38,10 @@ export async function Overview() {
     s.allowlistExpired > 0 && { text: `${s.allowlistExpired} allowlist entr${s.allowlistExpired === 1 ? "y has" : "ies have"} expired`, href: "/admin?section=access" },
     s.unlinked > 0 && { text: `${s.unlinked} member${s.unlinked === 1 ? " hasn't" : "s haven't"} linked a Codeforces handle`, href: "/admin?section=members&status=unlinked" },
     s.banned > 0 && { text: `${s.banned} banned member${s.banned === 1 ? "" : "s"}`, href: "/admin?section=members&status=banned" },
+    // Training: the things a new committee most often forgets each semester (HANDOVER.md).
+    heads.length === 0 && { text: `No head of training for ${semester.name} yet`, href: "/admin?section=training" },
+    untrained.length > 0 && { text: `No trainers yet for ${untrained.join(", ")} (${semester.name})`, href: "/admin?section=training" },
+    semesterDays > 150 && { text: `${semester.name} started ${semesterDays} days ago: time to start the next semester?`, href: "/admin?section=training" },
     s.pendingChecks > 0 && { text: `${s.pendingChecks} handle verification${s.pendingChecks === 1 ? "" : "s"} in progress`, href: null },
   ].filter(Boolean) as { text: string; href: string | null }[];
 

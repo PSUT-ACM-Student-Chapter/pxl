@@ -162,3 +162,42 @@ export async function membersByHandles(handles: string[]) {
 export function itemUrl(slug: string, id: string) {
   return `${SITE}/training/${slug}/lecture/${id}`;
 }
+
+/**
+ * A member's training roles this semester, for their profile: head of
+ * training, the tracks they train, the tracks they're a student in.
+ */
+export async function trainingRoles(userId: string, semesterId: string) {
+  const [head, trains, studies] = await Promise.all([
+    db
+      .select({ u: semesterHeads.userId })
+      .from(semesterHeads)
+      .where(and(eq(semesterHeads.semesterId, semesterId), eq(semesterHeads.userId, userId))),
+    db
+      .select({ slug: tracks.slug, name: tracks.name })
+      .from(trackTrainers)
+      .innerJoin(tracks, eq(tracks.slug, trackTrainers.trackSlug))
+      .where(and(eq(trackTrainers.semesterId, semesterId), eq(trackTrainers.userId, userId)))
+      .orderBy(asc(tracks.position)),
+    db
+      .select({ slug: tracks.slug, name: tracks.name })
+      .from(trackStudents)
+      .innerJoin(tracks, eq(tracks.slug, trackStudents.trackSlug))
+      .where(and(eq(trackStudents.semesterId, semesterId), eq(trackStudents.userId, userId)))
+      .orderBy(asc(tracks.position)),
+  ]);
+  return { head: head.length > 0, trains, studies };
+}
+
+/** The next upcoming lecture of each track this semester (for /training and the home page). */
+export async function nextLectures(semesterId: string, now: number) {
+  const rows = await db
+    .select({ id: trackItems.id, slug: trackItems.trackSlug, title: trackItems.title, at: trackItems.happensAt })
+    .from(trackItems)
+    .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), sql`${trackItems.happensAt} > ${new Date(now).toISOString()}::timestamptz`))
+    .orderBy(asc(trackItems.happensAt));
+  const next = new Map<string, { id: string; title: string; at: Date }>();
+  for (const r of rows) if (!next.has(r.slug)) next.set(r.slug, { id: r.id, title: r.title, at: r.at! });
+  return next;
+}
+
