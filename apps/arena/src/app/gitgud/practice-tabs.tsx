@@ -2,7 +2,7 @@ import Link from "next/link";
 import { QuestThis } from "@/components/QuestThis";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
-import { allTags, DIVISIONS, type DivisionId, gimme, retryList, upsolveList } from "@/lib/practice";
+import { allTags, cachedRetryList, DIVISIONS, type DivisionId, gimme, type RetryRow, upsolveList } from "@/lib/practice";
 import { PROBLEM_RATINGS } from "@/lib/scoring";
 import { Empty } from "@/components/Empty";
 
@@ -132,11 +132,21 @@ export async function Upsolve({ userId }: { userId: string }) {
   );
 }
 
+/** What RETRY.LOG shows while Codeforces answers (the rest of the tab is already there). */
+export function RetryLoading() {
+  return (
+    <Window title="RETRY.LOG">
+      <p className="mb-3 font-term text-xl text-acm-dark">&gt; unfinished business: problems from your last 500 submissions that never got accepted.</p>
+      <p className="animate-pulse font-term text-xl text-ink/70" role="status">&gt; asking Codeforces…</p>
+    </Window>
+  );
+}
+
 export async function Retry({ userId, handle }: { userId: string; handle: string }) {
-  let rows: Awaited<ReturnType<typeof retryList>> = [];
+  let rows: RetryRow[] = [];
   let failed = false;
   try {
-    rows = await retryList(userId, handle);
+    rows = await cachedRetryList(userId, handle);
   } catch {
     failed = true;
   }

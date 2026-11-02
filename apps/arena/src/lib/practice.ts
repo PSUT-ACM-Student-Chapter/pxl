@@ -3,6 +3,7 @@ import { and, desc, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
 import { contests, db, problems, ratingChanges, solves } from "@/db";
 import * as cf from "./cf";
 import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { getKv, setKv } from "./sync";
 
 // Practice tools from the PSUT TLE bot, on the web: ;gimme, ;upsolve, ;retry.
 
@@ -89,6 +90,38 @@ export async function retryList(userId: string, handle: string, limit = 15) {
     .filter((t) => !solvedBefore.has(t.key))
     .sort((a, b) => (a.rating ?? 9999) - (b.rating ?? 9999) || b.last - a.last)
     .slice(0, limit);
+}
+
+export type RetryRow = Awaited<ReturnType<typeof retryList>>[number];
+
+const RETRY_TTL_MS = 10 * 60_000;
+
+/**
+ * retryList, kept for 10 minutes per member (in kv): every Codeforces call
+ * waits its turn in one queue, behind the sync too, so the Upsolve tab
+ * shouldn't make a new one each visit. Problems solved since are dropped.
+ */
+export async function cachedRetryList(userId: string, handle: string) {
+  const key = `retry:${userId}`;
+  let rows: RetryRow[] | null = null;
+  try {
+    const cached = JSON.parse((await getKv(key)) ?? "null") as { at: number; handle: string; rows: RetryRow[] } | null;
+    if (cached && cached.handle === handle && Date.now() - cached.at < RETRY_TTL_MS) rows = cached.rows;
+  } catch {
+    // A broken cache entry: fetch again.
+  }
+  if (!rows) {
+    rows = await retryList(userId, handle);
+    await setKv(key, JSON.stringify({ at: Date.now(), handle, rows }));
+    return rows;
+  }
+  if (!rows.length) return rows;
+  const solved = await db
+    .select({ k: solves.problemKey })
+    .from(solves)
+    .where(and(eq(solves.userId, userId), inArray(solves.problemKey, rows.map((r) => r.key))));
+  const done = new Set(solved.map((s) => s.k));
+  return rows.filter((r) => !done.has(r.key));
 }
 
 /** Tags seen in the problemset, most common first (for the filter pickers). */
