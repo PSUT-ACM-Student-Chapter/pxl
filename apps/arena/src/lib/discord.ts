@@ -376,6 +376,32 @@ export async function postToDiscord(where: "arena" | "announce", message: { cont
   }
 }
 
+const NAME_TTL_MS = 86400_000;
+
+/**
+ * A linked member's Discord username, for their profile (so others can
+ * message them). Asked from Discord at most once a day per member and kept in
+ * kv; null when Discord isn't set up or doesn't answer and nothing is cached.
+ */
+export async function discordName(discordId: string) {
+  const key = `discord:name:${discordId}`;
+  let cached: { name: string; at: number } | null = null;
+  try {
+    cached = JSON.parse((await getKv(key)) ?? "null");
+  } catch {
+    // A broken entry: ask again.
+  }
+  if (cached && Date.now() - cached.at < NAME_TTL_MS) return cached.name;
+  if (!discordConfigured()) return cached?.name ?? null;
+  try {
+    const u = await api<{ username: string }>(`/users/${discordId}`);
+    await setKv(key, JSON.stringify({ name: u.username, at: Date.now() }));
+    return u.username;
+  } catch {
+    return cached?.name ?? null;
+  }
+}
+
 /** Pin a message (Discord's newer pins endpoint first, then the older one). False if the bot isn't allowed. */
 export async function pinMessage(channelId: string, messageId: string) {
   for (const path of [`/channels/${channelId}/messages/pins/${messageId}`, `/channels/${channelId}/pins/${messageId}`]) {

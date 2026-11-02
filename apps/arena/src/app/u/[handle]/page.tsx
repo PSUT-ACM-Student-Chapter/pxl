@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db, duels, memberKinds, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
+import { CopyButton } from "@/components/CopyButton";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
@@ -12,6 +13,7 @@ import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { discordName } from "@/lib/discord";
 import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
@@ -50,6 +52,8 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
   if (!p) notFound();
   const { member } = p;
   const isMe = viewer?.id === member.id;
+  // Their Discord username, so members can message them (signed-in viewers only).
+  const discord = viewer && member.discordId ? await discordName(member.discordId) : null;
 
   // Head-to-head record between the viewer and this member.
   let h2h: { w: number; l: number; d: number } | null = null;
@@ -125,6 +129,16 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
               {member.batch ? ` · batch ${member.batch}` : ""}
               {member.kind !== "student" && <KindLabel slug={member.kind} />}
             </p>
+            {discord && member.discordId && (
+              <p className="flex flex-wrap items-center justify-center gap-2 text-sm sm:justify-start">
+                <span className="text-ink/70">Discord:</span>
+                <span className="font-semibold">@{discord}</span>
+                <a href={`https://discord.com/users/${member.discordId}`} target="_blank" rel="noreferrer" className="chip" title="Opens their Discord profile, where you can send a message">
+                  MESSAGE ↗
+                </a>
+                <CopyButton text={discord} label="COPY" />
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
               {p.weekRank && (
                 <Link href="/leaderboard" className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
