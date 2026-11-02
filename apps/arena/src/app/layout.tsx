@@ -88,9 +88,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const dailyDot = dailyDone === 0;
 
   // The top bar: four groups, then search, colors, help and you.
-  const groups: { label: string; items: NavItem[] }[] = [
+  const groups: { label: string; icon: string; items: NavItem[] }[] = [
     {
       label: "play",
+      icon: "▶",
       items: [
         { href: "/gitgud", label: "Git gud", hint: "gitguds, Gimme, upsolving and the TLE sheet" },
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
@@ -101,6 +102,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     },
     {
       label: "compete",
+      icon: "⚔",
       items: [
         { href: "/live", label: live.length ? "● Live now" : "Live", hint: live.length ? live.map((c) => c.name).join(" + ") : "watch a round with PSUT", dot: live.length > 0 },
         { href: "/contests", label: "Contests", hint: "upcoming rounds and calendars" },
@@ -110,6 +112,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     },
     {
       label: "ranks",
+      icon: "▤",
       items: [
         { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
         { href: "/stalk", label: "Stalk", hint: "anyone's solved list" },
@@ -117,6 +120,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     },
     {
       label: "code",
+      icon: "⌨",
       items: [
         { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
         { href: REVIEWS_URL, label: "PXL Reviews ↗", hint: "anonymous lecture reviews", external: true },
@@ -147,7 +151,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
-          <div className="mx-auto flex max-w-6xl items-center gap-x-5 gap-y-2 px-4 py-2.5">
+          {/* Full width: logo at the left edge, the four menus spread in the middle, you at the right edge. */}
+          <div className="flex w-full items-center gap-x-5 gap-y-2 px-4 py-2.5 sm:px-6 lg:px-8">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
                 <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
@@ -156,8 +161,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
-            {/* Phones: every page in one menu (the bottom tabs cover the main ones). */}
-            <nav aria-label="Site" className="font-term text-xl md:hidden">
+            {/* Phones and tablets: every page in one menu (on phones the bottom tabs cover the main ones). */}
+            <nav aria-label="Site" className="font-term text-xl lg:hidden">
               <Dropdown
                 label="☰ menu"
                 tour="menu"
@@ -167,17 +172,17 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 ]}
               />
             </nav>
-            <nav aria-label="Site" className="hidden items-center gap-x-5 font-term text-xl md:flex">
+            <nav aria-label="Site" className="hidden flex-1 items-center justify-center gap-x-8 font-term text-[22px] tracking-wide lg:flex xl:gap-x-12">
               {groups.map((g) => (
-                <Dropdown key={g.label} label={g.label} items={g.items} tour={g.label} />
+                <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} tour={g.label} />
               ))}
+              {live.length > 0 && (
+                <Link href="/live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
+                  <span className="blink">●</span> LIVE
+                </Link>
+              )}
             </nav>
-            {live.length > 0 && (
-              <Link href="/live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
-                <span className="blink">●</span> LIVE
-              </Link>
-            )}
-            <div className="ml-auto flex items-center gap-2 font-term text-xl sm:gap-3">
+            <div className="ml-auto flex shrink-0 items-center gap-2 font-term text-xl sm:gap-4 lg:ml-0">
               <SearchButton />
               <ThemeToggle initial={theme} />
               <HelpLink tour="help" className="nav-link relative hidden border-b-[3px] border-transparent pb-0.5 hover:text-phosphor sm:inline">
