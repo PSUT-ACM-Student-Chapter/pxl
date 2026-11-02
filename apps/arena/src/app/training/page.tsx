@@ -121,10 +121,11 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
                 <span className="text-ink/70">Trainers: </span>
                 <People list={t.trainers} empty={semester.isCurrent ? "to be announced" : "none recorded"} />
               </p>
-              <div className="mt-auto flex flex-wrap gap-2 pt-1">
-                <Link href={`/training/${t.slug}${q}`} className="btn">OPEN ▶</Link>
+              <div className="mt-auto grid grid-cols-2 gap-2 pt-1">
+                <Link href={`/training/${t.slug}${q}`} className="btn justify-center px-2 text-center">LECTURES</Link>
+                <Link href={`/training/${t.slug}/resources${q}`} className="btn btn-ghost justify-center px-2 text-center">RESOURCES</Link>
                 {manage.includes(t.slug) && (
-                  <Link href={`/training/${t.slug}/manage${q}`} className="btn btn-ghost">✎ {semester.isCurrent ? "TRAINER PANEL" : "EDIT ARCHIVE"}</Link>
+                  <Link href={`/training/${t.slug}/manage${q}`} className="btn btn-ghost col-span-2 justify-center text-center">✎ {semester.isCurrent ? "TRAINER PANEL" : "EDIT ARCHIVE"}</Link>
                 )}
               </div>
             </div>
