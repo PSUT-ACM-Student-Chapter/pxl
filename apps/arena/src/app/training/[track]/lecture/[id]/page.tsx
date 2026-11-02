@@ -24,7 +24,7 @@ export async function generateMetadata({ params }: PageProps<"/training/[track]/
   return { title: found ? `${found.item.title} · ${found.track.name} · PXL Arena` : "Lecture · PXL Arena" };
 }
 
-/** One lecture: its notes and every link (slides, recording, problems), with the previous and next lecture. */
+/** One lecture: its notes and every link (slides, recording, problems), with ← BACK to the track's lectures. */
 export default async function LecturePage({ params }: PageProps<"/training/[track]/lecture/[id]">) {
   const me = await requireUser();
   const { track: slug, id } = await params;
@@ -36,13 +36,14 @@ export default async function LecturePage({ params }: PageProps<"/training/[trac
   // Teaching order (oldest is #1), for the number and previous/next.
   const order = [...content.lectures].sort((a, b) => (a.happensAt ?? a.createdAt).getTime() - (b.happensAt ?? b.createdAt).getTime());
   const at = order.findIndex((l) => l.id === item.id);
-  const prev = order[at - 1];
-  const next = order[at + 1];
   const author = content.lectures.find((l) => l.id === item.id)?.author ?? null;
-  const href = (lid: string) => `/training/${track.slug}/lecture/${lid}`;
 
   return (
     <div className="space-y-6">
+      <Link href={`/training/${track.slug}${q}`} className="btn btn-ghost">
+        ← BACK
+      </Link>
+
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <p className="font-term text-lg text-ink/70">
@@ -63,11 +64,6 @@ export default async function LecturePage({ params }: PageProps<"/training/[trac
         {!item.body && !item.links.length && <p className="mt-3 font-term text-xl text-ink/70">&gt; no notes or links for this lecture yet.</p>}
       </Window>
 
-      <nav aria-label="Other lectures" className="flex flex-wrap items-center justify-between gap-3">
-        {prev ? <Link href={href(prev.id)} className="btn btn-ghost">◀ #{at} {prev.title.length > 40 ? `${prev.title.slice(0, 38)}…` : prev.title}</Link> : <span />}
-        <Link href={`/training/${track.slug}${q}`} className="btn btn-ghost">ALL LECTURES</Link>
-        {next ? <Link href={href(next.id)} className="btn btn-ghost">#{at + 2} {next.title.length > 40 ? `${next.title.slice(0, 38)}…` : next.title} ▶</Link> : <span />}
-      </nav>
     </div>
   );
 }

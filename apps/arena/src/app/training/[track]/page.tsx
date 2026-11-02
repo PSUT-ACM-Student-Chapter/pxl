@@ -8,18 +8,20 @@ import { canManage, getTrack, myTrackSlugs, trackContent, trainersOf } from "@/l
 import { Item, LectureRow, searchText } from "../Item";
 import { SearchSections } from "../SearchSections";
 import { TrackHeader } from "./TrackHeader";
+import { TrackTabs } from "./TrackTabs";
 
 export async function generateMetadata({ params }: PageProps<"/training/[track]">): Promise<Metadata> {
   const track = await getTrack((await params).track);
   return { title: `${track?.name ?? "Training"} · PXL Arena` };
 }
 
-/** One track's lectures (and its announcements); resources have their own tab. Read-only for members. */
+/** One track: its announcements, then LECTURES / RESOURCES tabs (?tab=resources), each searchable. Read-only for members. */
 export default async function TrackPage({ params, searchParams }: PageProps<"/training/[track]">) {
   const me = await requireUser();
   const track = await getTrack((await params).track);
   if (!track) notFound();
-  const semester = await semesterFor((await searchParams).semester);
+  const sp = await searchParams;
+  const semester = await semesterFor(sp.semester);
   const q = semesterQuery(semester);
   const [content, trainers, mine, manage, now] = await Promise.all([
     trackContent(track.slug, semester.id),
@@ -42,7 +44,7 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
 
   return (
     <div className="space-y-6">
-      <TrackHeader track={track} semester={semester} q={q} trainers={trainers} mine={mine.includes(track.slug)} manage={manage} tab="lectures" counts={{ lectures: content.lectures.length, resources: content.resources.length }} />
+      <TrackHeader track={track} semester={semester} q={q} trainers={trainers} mine={mine.includes(track.slug)} manage={manage} />
 
       {content.announcements.length > 0 && (
         <Window title="ANNOUNCEMENTS.TXT">
@@ -52,19 +54,39 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
         </Window>
       )}
 
-      <SearchSections
-        label={`Search ${track.name} lectures`}
-        placeholder="Search lectures: title, topic, #3, slides…"
-        sections={[
-          ...(upcoming.length
-            ? [{ title: "UPCOMING.TXT", empty: "", items: upcoming.map((l) => row(l)) }]
-            : []),
-          {
-            title: upcoming.length ? "PAST_LECTURES.LOG" : "LECTURES.LOG",
-            empty: upcoming.length ? "no past lectures yet: the first one is above." : semester.isCurrent ? "no lectures here yet. the trainers will post them as the track goes." : "no lectures were recorded for this track that semester.",
-            items: lectures.map((l) => row(l)),
-          },
-        ]}
+      <TrackTabs
+        initial={sp.tab === "resources" ? "resources" : "lectures"}
+        counts={{ lectures: content.lectures.length, resources: content.resources.length }}
+        lectures={
+            <SearchSections
+              label={`Search ${track.name} lectures`}
+              placeholder="Search lectures: title, topic, #3, slides…"
+              sections={[
+                ...(upcoming.length
+                  ? [{ title: "UPCOMING.TXT", empty: "", items: upcoming.map((l) => row(l)) }]
+                  : []),
+                {
+                  title: upcoming.length ? "PAST_LECTURES.LOG" : "LECTURES.LOG",
+                  empty: upcoming.length ? "no past lectures yet: the first one is above." : semester.isCurrent ? "no lectures here yet. the trainers will post them as the track goes." : "no lectures were recorded for this track that semester.",
+                  items: lectures.map((l) => row(l)),
+                },
+              ]}
+            />
+        }
+        resources={
+          <SearchSections
+            label={`Search ${track.name} resources`}
+            placeholder="Search resources: sheet, video, dp…"
+            sections={[
+              {
+                title: "RESOURCES.DIR",
+                layout: "grid",
+                empty: semester.isCurrent ? "no resources yet. the trainers will add sheets, videos and books here." : "no resources were recorded for this track that semester.",
+                items: content.resources.map((r) => ({ key: r.id, text: searchText(r), node: <Item item={r} now={now} /> })),
+              },
+            ]}
+          />
+        }
       />
     </div>
   );
