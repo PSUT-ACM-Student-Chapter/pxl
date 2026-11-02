@@ -21,6 +21,7 @@ import { PENDING_MINUTES } from "@/lib/duels";
 import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
+import { trainingMenu } from "@/lib/tracks";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -75,7 +76,7 @@ const PAGES = [
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, gp, replies, dailyDone] = await Promise.all([
+  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -84,10 +85,11 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     member ? allTimeGp(member.id) : null,
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
+    user ? trainingMenu(user.id) : null,
   ]);
   const dailyDot = dailyDone === 0;
 
-  // The top bar: four groups, then search, colors, help and you.
+  // The top bar: five groups, then search, colors, help and you.
   const groups: { label: string; icon: string; items: NavItem[] }[] = [
     {
       label: "play",
@@ -97,7 +99,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
         { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
         { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
-        { href: "/training", label: "Training", hint: "lectures and resources for every level" },
+      ],
+    },
+    {
+      label: "training",
+      icon: "📚",
+      items: [
+        // Your own tracks and panels this semester first, then everything.
+        ...(training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: training!.semester })),
+        ...(training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
+        ...(training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
+        { href: "/training", label: "All tracks", hint: "lectures and resources for every level, and past semesters" },
+        { href: REVIEWS_URL, label: "PXL Reviews ↗", hint: "anonymous lecture reviews", external: true },
       ],
     },
     {
@@ -123,7 +136,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       icon: "⌨",
       items: [
         { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
-        { href: REVIEWS_URL, label: "PXL Reviews ↗", hint: "anonymous lecture reviews", external: true },
       ],
     },
   ];
@@ -152,7 +164,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         </a>
         <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
           {/* A little wider than the page: logo, then the four menus with room between them, you at the right. */}
-          <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 lg:gap-x-10">
+          <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 xl:gap-x-8">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
                 <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
@@ -161,8 +173,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
-            {/* Phones and tablets: every page in one menu (on phones the bottom tabs cover the main ones). */}
-            <nav aria-label="Site" className="font-term text-xl lg:hidden">
+            {/* Below 1280px: every page in one menu (on phones the bottom tabs cover the main ones). */}
+            <nav aria-label="Site" className="font-term text-xl xl:hidden">
               <Dropdown
                 label="☰ menu"
                 tour="menu"
@@ -172,7 +184,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 ]}
               />
             </nav>
-            <nav aria-label="Site" className="hidden items-center gap-x-7 font-term text-xl lg:flex">
+            <nav aria-label="Site" className="hidden items-center gap-x-6 font-term text-xl xl:flex">
               {groups.map((g) => (
                 <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} tour={g.label} />
               ))}
@@ -206,7 +218,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                         {member?.cfHandle ?? "link handle"}
                       </span>
                       {gp != null && (
-                        <span className="hidden border border-current/50 px-1 font-sans text-xs lg:inline">
+                        <span className="hidden border border-current/50 px-1 font-sans text-xs 2xl:inline">
                           {gp} GP
                         </span>
                       )}

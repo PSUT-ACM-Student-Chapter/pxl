@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, semesterHeads, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
+import { db, semesterHeads, semesters, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
 import type { User } from "./auth";
 import { SITE } from "./discord";
 import { type TrackKind } from "./track-input";
@@ -199,5 +199,12 @@ export async function nextLectures(semesterId: string, now: number) {
   const next = new Map<string, { id: string; title: string; at: Date }>();
   for (const r of rows) if (!next.has(r.slug)) next.set(r.slug, { id: r.id, title: r.title, at: r.at! });
   return next;
+}
+
+/** The header's training menu for a member: their tracks and panels this semester, and whether they're head of training. */
+export async function trainingMenu(userId: string) {
+  const [semester] = await db.select({ id: semesters.id, name: semesters.name }).from(semesters).where(eq(semesters.isCurrent, true));
+  if (!semester) return null;
+  return { semester: semester.name, ...(await trainingRoles(userId, semester.id)) };
 }
 
