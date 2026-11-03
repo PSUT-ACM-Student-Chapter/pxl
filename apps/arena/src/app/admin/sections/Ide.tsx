@@ -42,12 +42,17 @@ export async function Ide() {
             <code>GOOGLE_GENERATIVE_AI_API_KEY</code> (Production, sensitive), then redeploy. Optional backup: a free Groq key as <code>GROQ_API_KEY</code>.
           </p>
         )}
-        <ul className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <ul className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-5">
           {[
             { label: "ANSWERS TODAY", value: pxl.today.n, hint: `${pxl.today.people} members` },
             { label: "ANSWERS (30 DAYS)", value: pxl.last30.n, hint: `${pxl.last30.people} members` },
             { label: "TOKENS (30 DAYS)", value: tokens(pxl.last30), hint: "free tier: counts toward the daily limits" },
             { label: "LEAKS STOPPED", value: pxl.last30.blocked, hint: "answers rewritten (30 days)" },
+            {
+              label: "WAIT (30 DAYS)",
+              value: pxl.last30.medianMs != null ? `${(pxl.last30.medianMs / 1000).toFixed(1)}s` : "–",
+              hint: pxl.last30.p90Ms != null ? `typical · 1 in 10 waits over ${(pxl.last30.p90Ms / 1000).toFixed(1)}s` : "recorded from now on",
+            },
           ].map((t) => (
             <li key={t.label} className="border-[3px] border-line bg-surface p-3">
               <span className="block font-pixel text-[8px] tracking-widest text-ink/70">{t.label}</span>
@@ -56,6 +61,17 @@ export async function Ide() {
             </li>
           ))}
         </ul>
+        {pxl.byBrain.length > 0 && (
+          <p className="mb-3 text-sm">
+            <span className="text-ink/70">Who answered (30 days): </span>
+            {pxl.byBrain.map((b, i) => (
+              <span key={b.brain}>
+                {i > 0 && " · "}
+                <code>{b.brain}</code> {b.n}×{b.medianMs != null ? `, typically ${(b.medianMs / 1000).toFixed(1)}s` : ""}
+              </span>
+            ))}
+          </p>
+        )}
         <form action={togglePxl} className="flex flex-wrap items-center gap-3">
           <input type="hidden" name="on" value={pxl.enabled ? "0" : "1"} />
           <span className="font-term text-xl">&gt; Ask PXL is {pxl.enabled ? "ON" : "OFF"}.</span>
