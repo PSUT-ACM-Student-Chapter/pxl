@@ -312,6 +312,9 @@ export const pxlUsage = pgTable(
     inputTokens: integer("input_tokens").notNull().default(0),
     outputTokens: integer("output_tokens").notNull().default(0),
     leakBlocked: boolean("leak_blocked").notNull().default(false),
+    // How long the member waited for the answer, and which AI service gave it (null before 2026-11).
+    ms: integer("ms"),
+    brain: text("brain"),
   },
   (t) => [index("pxl_usage_user_at_idx").on(t.userId, t.at), index("pxl_usage_at_idx").on(t.at)],
 );

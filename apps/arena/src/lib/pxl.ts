@@ -2,7 +2,7 @@ import "server-only";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
 import { generateText, type LanguageModel } from "ai";
-import { and, count, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { db, duels, minidivPlayers, minidivs, problemSamples, pxlUsage, users } from "@/db";
 import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
@@ -56,11 +56,16 @@ function brains(): Brain[] {
   return out;
 }
 
-/** One model call, on the first AI service that answers. */
+/**
+ * One model call, on the first AI service that answers. No retries on the
+ * same service (the SDK's default is 2, with back-off): when a free tier is
+ * busy or out of quota, the next service is faster than waiting. `timeout`
+ * is per service.
+ */
 function generate(options: Omit<Parameters<typeof generateText>[0], "model">) {
   return tryInOrder(
     brains(),
-    (b) => generateText({ ...options, model: b.model } as Parameters<typeof generateText>[0]),
+    async (b) => ({ ...(await generateText({ ...options, model: b.model, maxRetries: 0 } as Parameters<typeof generateText>[0])), brain: b.name }),
     (b, e) => console.error(`[pxl] ${b.name} failed, trying the next one:`, (e as Error).message),
   );
 }
@@ -147,7 +152,8 @@ function studentText(r: PxlRequest, title = "") {
 /** The leak check: the fixed rule first, then a second opinion that fails closed. */
 async function judge(text: string, request: string, daily: string, usage: { in: number; out: number }) {
   if (codeLeak(text)) return true;
-  const check = await generate({ prompt: leakCheckPrompt(text, request, daily), maxOutputTokens: 400, reasoning: "low", timeout: 15_000 });
+  // A yes/no judgement: minimal thinking keeps it quick.
+  const check = await generate({ prompt: leakCheckPrompt(text, request, daily), maxOutputTokens: 400, reasoning: "minimal", timeout: 8_000 });
   usage.in += check.usage.inputTokens ?? 0;
   usage.out += check.usage.outputTokens ?? 0;
   return leaks(check.text);
@@ -184,6 +190,8 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
   let text: string;
   const usage = { in: 0, out: 0 };
   let blocked = false;
+  let brain: string | null = MOCK ? "mock" : null;
+  const started = Date.now();
   if (MOCK) {
     text = mockAnswer(r);
   } else {
@@ -197,8 +205,9 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
         messages: [...pxlHistory(r.history ?? [], signedBy(userId)), { role: "user" as const, content: prompt }],
         maxOutputTokens: 600,
         reasoning: "low",
-        timeout: 30_000,
+        timeout: 12_000,
       });
+      brain = draft.brain;
       usage.in += draft.usage.inputTokens ?? 0;
       usage.out += draft.usage.outputTokens ?? 0;
       text = draft.text.trim();
@@ -209,7 +218,7 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
           prompt: `${prompt}\n\n(Your last draft gave too much away. Reply with one short conceptual hint and one guiding question. No code at all.)`,
           maxOutputTokens: 250,
           reasoning: "none",
-          timeout: 20_000,
+          timeout: 10_000,
         });
         usage.in += retry.usage.inputTokens ?? 0;
         usage.out += retry.usage.outputTokens ?? 0;
@@ -228,7 +237,7 @@ export async function askPxl(userId: string, r: PxlRequest, title = ""): Promise
     }
   }
 
-  await db.insert(pxlUsage).values({ userId, mode: r.mode, inputTokens: usage.in, outputTokens: usage.out, leakBlocked: blocked });
+  await db.insert(pxlUsage).values({ userId, mode: r.mode, inputTokens: usage.in, outputTokens: usage.out, leakBlocked: blocked, ms: Date.now() - started, brain });
   const h = heartsNow(next.hearts, next.at);
   return { ok: true, text, sig: signAnswer(userId, text), hearts: h.hearts, nextAt: h.nextAt };
 }
@@ -245,13 +254,21 @@ export async function pxlStats() {
         tokensIn: sql<number>`coalesce(sum(${pxlUsage.inputTokens}), 0)::int`,
         tokensOut: sql<number>`coalesce(sum(${pxlUsage.outputTokens}), 0)::int`,
         blocked: sql<number>`count(*) filter (where ${pxlUsage.leakBlocked})::int`,
+        // How long members waited (answers since timing was recorded).
+        medianMs: sql<number | null>`(percentile_cont(0.5) within group (order by ${pxlUsage.ms}))::int`,
+        p90Ms: sql<number | null>`(percentile_cont(0.9) within group (order by ${pxlUsage.ms}))::int`,
       })
       .from(pxlUsage)
       .where(gte(pxlUsage.at, since));
-  const [[today], [last30], modes] = await Promise.all([
+  const [[today], [last30], modes, byBrain] = await Promise.all([
     q(day),
     q(month),
     db.select({ mode: pxlUsage.mode, n: count() }).from(pxlUsage).where(and(gte(pxlUsage.at, month), inArray(pxlUsage.mode, ["chat", "explain", "hint", "selection"]))).groupBy(pxlUsage.mode),
+    db
+      .select({ brain: pxlUsage.brain, n: count(), medianMs: sql<number | null>`(percentile_cont(0.5) within group (order by ${pxlUsage.ms}))::int` })
+      .from(pxlUsage)
+      .where(and(gte(pxlUsage.at, month), isNotNull(pxlUsage.brain)))
+      .groupBy(pxlUsage.brain),
   ]);
-  return { today, last30, modes, brains: brains().map((b) => b.name), enabled: await pxlEnabled() };
+  return { today, last30, modes, byBrain, brains: brains().map((b) => b.name), enabled: await pxlEnabled() };
 }
