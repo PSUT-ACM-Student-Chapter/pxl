@@ -37,9 +37,14 @@ export function newRounds(rounds: Round[], now: number, announced: Set<string>) 
   return [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([start, list]) => ({ start, rounds: list }));
 }
 
-/** The rounds the morning digest lists: starting within the next 24 hours, soonest first. */
+/**
+ * The rounds the "today's rounds" digest lists: still to start and on today's
+ * date in Amman, soonest first. (Not "the next 24 hours": the sync can run in
+ * the evening, and tomorrow's rounds aren't today's.)
+ */
 export function todaysRounds(rounds: Round[], now: number) {
-  return rounds.filter((r) => r.start > now && r.start - now <= 24 * HOUR).sort((a, b) => a.start - b.start);
+  const today = ammanClock(now).day;
+  return rounds.filter((r) => r.start > now && ammanClock(r.start).day === today).sort((a, b) => a.start - b.start);
 }
 
 /** The Amman day and hour (for "one digest per day, in the morning"). */

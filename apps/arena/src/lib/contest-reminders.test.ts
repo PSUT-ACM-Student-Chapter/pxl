@@ -21,9 +21,19 @@ test("new rounds are announced once, and rounds starting together share a post",
   assert.deepEqual(newRounds(all, NOW, new Set(["2278", "2279", "2280"])), []);
 });
 
-test("the digest lists the next 24 hours, soonest first", () => {
-  const all = [round("b", 20), round("a", 5), round("later", 30), round("past", -2)];
+test("the digest lists rounds later today in Amman, soonest first", () => {
+  // NOW is 15:00 in Amman: 5h later is 20:00 today; 11h later is 02:00 tomorrow.
+  const all = [round("b", 6), round("a", 5), round("tomorrow", 11), round("later", 30), round("past", -2)];
   assert.deepEqual(todaysRounds(all, NOW).map((r) => r.key), ["a", "b"]);
+});
+
+test("an evening sync doesn't call tomorrow's round today", () => {
+  // The real case: the sync ran at 18:04 Amman on 3 Nov; the Educational round starts 4 Nov 17:35 Amman (23.5h later).
+  const evening = Date.parse("2026-11-03T15:04:00Z");
+  const edu = { ...round("edu196", 0), start: Date.parse("2026-11-04T14:35:00Z") };
+  assert.deepEqual(todaysRounds([edu], evening), []);
+  // The next morning it is today's round.
+  assert.deepEqual(todaysRounds([edu], Date.parse("2026-11-04T00:10:00Z")).map((r) => r.key), ["edu196"]);
 });
 
 test("Amman day and hour", () => {
