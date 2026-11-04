@@ -206,6 +206,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             )}
             {isMe && <Link href="/me" className="btn btn-ghost">⚙ SETTINGS</Link>}
             <a href={profileUrl(member.cfHandle!)} target="_blank" rel="noreferrer" className="btn btn-ghost">CODEFORCES ↗</a>
+            <Link href="/u" className="btn btn-ghost">🔍 FIND A PLAYER</Link>
           </div>
         </div>
       </section>

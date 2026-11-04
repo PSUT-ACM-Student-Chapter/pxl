@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
-import { codeFiles, db, problems, users } from "@/db";
+import { codeFiles, db, kv, problems, users } from "@/db";
 import { visibleMember } from "./filters";
 import { problemFromLink } from "./ide";
 
@@ -36,4 +36,24 @@ export async function search(q: string, userId: string | null) {
       : Promise.resolve([]),
   ]);
   return { members: members as { handle: string; rating: number | null }[], problems: probs, files };
+}
+
+export type Player = { handle: string; name: string; rating: number | null; batch: number | null; discord: string | null };
+
+/**
+ * /u (FIND A PLAYER): visible members whose Codeforces handle, name or
+ * Discord username contains `q`. Discord usernames come from the cache the
+ * profile and the sync keep (kv discord:name:<id>).
+ */
+export async function findPlayers(q: string, limit = 30): Promise<Player[]> {
+  const term = q.trim().replace(/^@/, "").slice(0, 60);
+  if (term.length < 2) return [];
+  const discord = sql<string | null>`(select (${kv.value})::json->>'name' from ${kv} where ${kv.key} = 'discord:name:' || ${users.discordId})`;
+  const rows = await db
+    .select({ handle: users.cfHandle, name: users.name, rating: users.cfRating, batch: users.batch, discord })
+    .from(users)
+    .where(and(visibleMember, or(ilike(users.cfHandle, like(term)), ilike(users.name, like(term)), sql`${discord} ilike ${like(term)}`)))
+    .orderBy(sql`lower(${users.cfHandle}) = lower(${term}) desc`, desc(users.cfRating))
+    .limit(limit);
+  return rows.map((r) => ({ ...r, handle: r.handle! }));
 }

@@ -69,6 +69,7 @@ const PAGES = [
   { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
   { href: "/ratings", label: "Rating changes", hint: "who gained, lost and ranked up in each round" },
   { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
+  { href: "/u", label: "Find a player", hint: "search members by Codeforces handle, name or Discord" },
   { href: "/stalk", label: "Stalk", hint: "anyone's solved list" },
   { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
   { href: "/me", label: "Settings", hint: "handle, batch, privacy, API key" },
@@ -134,6 +135,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       icon: "▤",
       items: [
         { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
+        { href: "/u", label: "Find a player", hint: "by Codeforces handle, name or Discord" },
         { href: "/stalk", label: "Stalk", hint: "anyone's solved list" },
       ],
     },

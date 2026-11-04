@@ -1,4 +1,4 @@
-import { discordTick, postRatedRound } from "@/lib/discord";
+import { discordTick, postRatedRound, warmDiscordNames } from "@/lib/discord";
 import { pollAbandoned } from "@/lib/duels";
 import { contestsState, sweepFinishedRounds } from "@/lib/live";
 import { pollStaleMinidivs } from "@/lib/minidiv";
@@ -28,5 +28,7 @@ export async function GET(request: Request) {
   await newRatedRounds(postRatedRound).catch((e) => console.error("[cron] rated rounds failed", e));
   // Post new Daily Gud drops, first bloods, winners, duels and Mini Divs to Discord.
   await discordTick().catch((e) => console.error("[cron] discord failed", e));
+  // Discord usernames for FIND A PLAYER (a few per run).
+  await warmDiscordNames().catch((e) => console.error("[cron] discord names failed", e));
   return Response.json(report);
 }
