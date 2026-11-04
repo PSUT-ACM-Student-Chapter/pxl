@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
+import { Gochi_Hand, IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
+import { GiftPile } from "@/components/GiftPile";
 import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
@@ -27,6 +28,8 @@ import "./globals.css";
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
 const vt323 = VT323({ weight: "400", subsets: ["latin"], variable: "--font-vt323" });
 const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], variable: "--font-plex-mono" });
+// Handwriting for December's gift boxes; not preloaded, so only gift-pile pages download it.
+const hand = Gochi_Hand({ weight: "400", subsets: ["latin"], variable: "--font-hand", preload: false });
 
 export const metadata: Metadata = {
   title: "PXL Arena · ACM PSUT",
@@ -154,7 +157,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       data-theme={theme}
       data-look={look.on ? look.look : undefined}
-      className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}
+      className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
       <body className="flex min-h-full flex-col pb-14 font-sans antialiased md:pb-0">
         {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
@@ -299,6 +302,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         />
         <CommandPalette pages={PAGES} />
         <LookFx look={look.look} on={look.on} />
+        {/* December: the member's solves this month as a pile of gifts (components/GiftPile.tsx). */}
+        {member && <GiftPile handle={member.cfHandle} on={look.on} />}
         <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
       </body>
     </html>

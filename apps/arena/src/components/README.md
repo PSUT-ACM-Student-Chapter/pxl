@@ -37,3 +37,4 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 
 Accessibility rules followed throughout: information is never color-only (text labels, icons), charts have a
 table or summary, interactive marks are focusable.
+| `GiftPile.tsx` | December gift pile (see the component) | yes |

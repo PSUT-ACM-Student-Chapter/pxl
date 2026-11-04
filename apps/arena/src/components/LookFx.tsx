@@ -14,7 +14,15 @@ export function LookFx({ look, on }: { look: Look; on: boolean }) {
   const fx = useRef<ReturnType<typeof startLookFx> | null>(null);
   const path = usePathname();
   useEffect(() => {
-    fx.current = startLookFx({ look, on, onToggle: (next) => savePref("pxl-season", next ? "auto" : "off") });
+    fx.current = startLookFx({
+      look,
+      on,
+      onToggle: (next) => {
+        savePref("pxl-season", next ? "auto" : "off");
+        // The gift pile (GiftPile.tsx) follows the same switch.
+        window.dispatchEvent(new CustomEvent("pxl:fx", { detail: next }));
+      },
+    });
     return () => fx.current?.stop();
   }, [look, on]);
   useEffect(() => {

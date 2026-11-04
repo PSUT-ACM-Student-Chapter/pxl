@@ -12,6 +12,7 @@
 | `/api/duels/<id>` | GET | signed in | `no-store` | Duel state for `LiveDuel.tsx`; may poll Codeforces (at most every ~6 s per duel) |
 | `/api/minidiv/<id>` | GET | public (viewer-aware) | `no-store` | Mini Div state; may start/poll/finish the round (at most every ~5 s per round) |
 | `/api/refresh/<handle>` | POST | same-origin | none | Refresh one member's Codeforces data when their profile is 5+ min old. Lock + 5-minute limit per member so it can't hammer Codeforces. `maxDuration = 60` |
+| `/api/gifts` | GET | signed in | `no-store` | December's gift pile: the member's solves this month (Amman) as `{ active, month, gifts: [{ key, name, at }] }`; inactive outside December unless an admin asks `?preview=1` |
 | `/api/contests.ics` | GET | public | CDN 15 min | iCalendar feed of upcoming Codeforces/AtCoder/Mini Div contests. `?only=codeforces|atcoder`, `?id=<cf contest>`, `?atcoder=<id>` for a single event. The landing page psutacm.com reads this feed too |
 
 Notes:
