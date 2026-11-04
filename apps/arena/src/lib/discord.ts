@@ -1,6 +1,6 @@
 import "server-only";
 import { alias } from "drizzle-orm/pg-core";
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { start } from "workflow/api";
@@ -400,6 +400,21 @@ export async function discordName(discordId: string) {
   } catch {
     return cached?.name ?? null;
   }
+}
+
+/**
+ * Fill in the Discord usernames of linked members nobody has looked up yet,
+ * a few per sync, so FIND A PLAYER (/u) can search by Discord name.
+ */
+export async function warmDiscordNames(limit = 25) {
+  if (!discordConfigured()) return 0;
+  const missing = await db
+    .select({ id: users.discordId })
+    .from(users)
+    .where(and(isNotNull(users.discordId), sql`not exists (select 1 from ${kv} where ${kv.key} = 'discord:name:' || ${users.discordId})`))
+    .limit(limit);
+  for (const m of missing) await discordName(m.id!);
+  return missing.length;
 }
 
 /** Pin a message (Discord's newer pins endpoint first, then the older one). False if the bot isn't allowed. */
