@@ -37,4 +37,5 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 
 Accessibility rules followed throughout: information is never color-only (text labels, icons), charts have a
 table or summary, interactive marks are focusable.
-| `GiftPile.tsx` | December gift pile (see the component) | yes |
+| `GiftPile.tsx` | December's gift pile on `/gifts`: every solve this month as a gift (black-outlined box, glossy bow and corner tails in a ribbon colour picked per problem, the code handwritten), piled in rows; new ones fall in (localStorage remembers what was seen); refreshes from Codeforces every 5 min while open | yes |
+| `FallingGifts.tsx` | December, every page: gifts with the member's solved codes (the first sketch: wobbly box, red bow or blue sparkles) fall with the snowflakes behind the page, one per solve up to 30; follow the ❄ switch (`pxl:fx` event from `LookFx`); admins preview with `?gifts=preview` | yes |

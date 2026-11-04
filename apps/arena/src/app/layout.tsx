@@ -4,7 +4,7 @@ import Link from "next/link";
 import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
-import { GiftPile } from "@/components/GiftPile";
+import { FallingGifts } from "@/components/FallingGifts";
 import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
@@ -23,6 +23,7 @@ import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
 import { trainingMenu } from "@/lib/tracks";
+import { isDecember } from "@/lib/gifts";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -102,6 +103,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
         { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
         { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
+        // December's gift pile (admins can open it any month to preview).
+        ...(member && (isDecember() || member.isAdmin) ? [{ href: isDecember() ? "/gifts" : "/gifts?gifts=preview", label: "🎁 Gift pile", hint: isDecember() ? "every problem you solve this month is a gift" : "admin preview: opens in December" }] : []),
       ],
     },
     {
@@ -302,8 +305,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         />
         <CommandPalette pages={PAGES} />
         <LookFx look={look.look} on={look.on} />
-        {/* December: the member's solves this month as a pile of gifts (components/GiftPile.tsx). */}
-        {member && <GiftPile handle={member.cfHandle} on={look.on} />}
+        {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
+        {member && <FallingGifts on={look.on} />}
         <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
       </body>
     </html>

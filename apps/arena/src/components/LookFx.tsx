@@ -19,7 +19,7 @@ export function LookFx({ look, on }: { look: Look; on: boolean }) {
       on,
       onToggle: (next) => {
         savePref("pxl-season", next ? "auto" : "off");
-        // The gift pile (GiftPile.tsx) follows the same switch.
+        // December's falling gifts (FallingGifts.tsx) follow the same switch.
         window.dispatchEvent(new CustomEvent("pxl:fx", { detail: next }));
       },
     });
