@@ -8,6 +8,9 @@ import { isDecember, monthGifts } from "@/lib/gifts";
 
 export const metadata: Metadata = { title: "Gift pile · PXL Arena" };
 
+// Who designed the gifts (her Arena profile and Discord name).
+const DESIGNER = { name: "Sara", handle: "SKO_1", discord: "@SKO" };
+
 const monthFmt = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 
 /**
@@ -31,6 +34,14 @@ export default async function GiftsPage({ searchParams }: PageProps<"/gifts">) {
           <p className="font-term text-xl text-acm-dark">
             &gt; every problem you solve in December is a gift.{" "}
             {open ? (gifts.length ? `${gifts.length} so far. keep them coming!` : "none yet: go solve something!") : "come back in December."}
+          </p>
+          {/* Credit where it's due: the gift boxes (here and falling with the snowflakes) are her designs. */}
+          <p className="mt-1 text-sm">
+            🎨 Gift designs by{" "}
+            <Link href={`/u/${DESIGNER.handle}`} className="font-semibold hover:underline">
+              {DESIGNER.name}
+            </Link>{" "}
+            <span className="text-ink/70">({DESIGNER.discord} on Discord)</span>
           </p>
         </div>
       </div>
