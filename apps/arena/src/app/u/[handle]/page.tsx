@@ -114,6 +114,10 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
   return (
     <div className="space-y-6">
+      {/* Search for another member, in the page's corner (not inside the card). */}
+      <div className="flex justify-end">
+        <Link href="/u" className="btn btn-ghost">🔍 FIND A PLAYER</Link>
+      </div>
       {/* Player card: rank-colored band, avatar, level and rank progress, the duel button. */}
       <section className="window overflow-hidden" data-tour="profile-card">
         <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
@@ -206,7 +210,6 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
             )}
             {isMe && <Link href="/me" className="btn btn-ghost">⚙ SETTINGS</Link>}
             <a href={profileUrl(member.cfHandle!)} target="_blank" rel="noreferrer" className="btn btn-ghost">CODEFORCES ↗</a>
-            <Link href="/u" className="btn btn-ghost">🔍 FIND A PLAYER</Link>
           </div>
         </div>
       </section>
