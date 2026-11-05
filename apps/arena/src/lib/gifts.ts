@@ -3,15 +3,12 @@ import { and, asc, eq, gte, lt } from "drizzle-orm";
 import { db, solves } from "@/db";
 import { ammanMidnight, dayKey } from "./scoring";
 
+export { giftSeason, isDecember } from "./gift-season";
+
 // December's gift pile (/gifts): every problem a member solves in the month
 // is a gift. Only December, except admins can preview it any month.
 
 export type Gift = { key: string; name: string; at: number };
-
-/** Is it December in Amman? */
-export function isDecember(now = new Date()) {
-  return dayKey(now).slice(5, 7) === "12";
-}
 
 /** The member's solves this month (Amman time), oldest first: the gifts on their pile. */
 export async function monthGifts(userId: string, now = new Date()) {

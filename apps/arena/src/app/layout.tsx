@@ -23,7 +23,7 @@ import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
 import { trainingMenu } from "@/lib/tracks";
-import { isDecember } from "@/lib/gifts";
+import { giftSeason } from "@/lib/gifts";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -104,8 +104,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
         { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
         { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
-        // December's gift pile (admins can open it any month to preview).
-        ...(member && (isDecember() || member.isAdmin) ? [{ href: isDecember() ? "/gifts" : "/gifts?gifts=preview", label: "🎁 Gift pile", hint: isDecember() ? "every problem you solve this month is a gift" : "admin preview: opens in December" }] : []),
+        // December's gift pile: in the menu for all of December and its last few days before (a countdown).
+        ...(member && giftSeason().show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: giftSeason().open ? "every problem you solve this month is a gift" : `opens December 1st (${giftSeason().daysLeft} day${giftSeason().daysLeft === 1 ? "" : "s"} to go)` }] : []),
       ],
     },
     {
