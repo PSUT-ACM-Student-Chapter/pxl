@@ -4,7 +4,7 @@ import { GiftPile } from "@/components/GiftPile";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
-import { isDecember, monthGifts } from "@/lib/gifts";
+import { giftSeason, isDecember, monthGifts } from "@/lib/gifts";
 
 export const metadata: Metadata = { title: "Gift pile · PXL Arena" };
 
@@ -22,6 +22,7 @@ export default async function GiftsPage({ searchParams }: PageProps<"/gifts">) {
   const me = await requireMember();
   const preview = me.isAdmin && (await searchParams).gifts === "preview";
   const open = isDecember() || preview;
+  const season = giftSeason();
   const { month, gifts } = open ? await monthGifts(me.id) : { month: "", gifts: [] };
   const label = month ? monthFmt.format(new Date(`${month}-01T00:00:00Z`)).toUpperCase() : "";
 
@@ -59,7 +60,10 @@ export default async function GiftsPage({ searchParams }: PageProps<"/gifts">) {
         </Window>
       ) : (
         <Window title="GIFT_PILE.EXE">
-          <p className="font-term text-xl text-ink/75">&gt; the gift pile opens on December 1st. every problem you solve that month lands here as a gift.</p>
+          <p className="font-term text-xl text-ink/75">
+            &gt; the gift pile opens on December 1st
+            {season.daysLeft > 0 ? `: ${season.daysLeft} day${season.daysLeft === 1 ? "" : "s"} to go` : ""}. every problem you solve that month lands here as a gift.
+          </p>
         </Window>
       )}
       {open && gifts.length > 0 && (
