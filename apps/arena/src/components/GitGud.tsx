@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
-import { abandon, type ActionResult, reroll, roll, solvedIt } from "@/app/quest-actions";
-import { GIT_GUD_TAGS } from "@/lib/gitgud";
+import { abandon, type ActionResult, reroll, roll, rollByLetter, solvedIt } from "@/app/quest-actions";
+import { DIVISIONS, type DivisionId, GIT_GUD_TAGS, type Letter, LETTERS } from "@/lib/gitgud";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
@@ -17,6 +17,8 @@ export type QuestProps = {
   rerolls: number;
   comboBefore: number;
   ratingAtRoll: number | null;
+  /** "Div. 2 D" when it was rolled BY LETTER. */
+  position?: string | null;
 };
 
 function problemHref(key: string) {
@@ -38,6 +40,10 @@ export function GitGud({
 }) {
   const [rating, setRating] = useState(defaultRating);
   const [tag, setTag] = useState("");
+  // BY RATING (a rating and topic) or BY LETTER (a division and problem letter, e.g. a Div. 2 D).
+  const [mode, setMode] = useState<"rating" | "letter">("rating");
+  const [div, setDiv] = useState<DivisionId>("div2");
+  const [letter, setLetter] = useState<Letter>("C");
   const [result, setResult] = useState<ActionResult | null>(null);
   const [showTags, setShowTags] = useState(false);
   const [pending, start] = useTransition();
@@ -59,6 +65,61 @@ export function GitGud({
   if (!quest) {
     return (
       <div className="space-y-4">
+        <div role="radiogroup" aria-label="How to pick" className="inline-flex border-[3px] border-line shadow-[3px_3px_0_0_var(--color-shadow)]">
+          {(
+            [
+              { id: "rating", label: "BY RATING" },
+              { id: "letter", label: "BY LETTER" },
+            ] as const
+          ).map((m, i) => (
+            <button
+              key={m.id}
+              type="button"
+              role="radio"
+              aria-checked={mode === m.id}
+              onClick={() => setMode(m.id)}
+              className={`px-3 py-1.5 font-pixel text-[9px] leading-relaxed ${i > 0 ? "border-l-[3px] border-line" : ""} ${mode === m.id ? "bg-acm text-white" : "bg-surface hover:bg-beige"}`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        {mode === "letter" ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="label block" htmlFor="gg-div">Division</label>
+            <select id="gg-div" value={div} onChange={(e) => setDiv(e.target.value as DivisionId)} className="field mt-1 w-auto">
+              {DIVISIONS.map((d) => (
+                <option key={d.id} value={d.id}>{d.label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label block" htmlFor="gg-letter">Problem</label>
+            <select id="gg-letter" value={letter} onChange={(e) => setLetter(e.target.value as Letter)} className="field mt-1 w-auto">
+              {LETTERS.map((l) => (
+                <option key={l} value={l}>{l}</option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            disabled={pending}
+            aria-busy={pending}
+            className="btn btn-danger"
+            onClick={() =>
+              run(() => {
+                const form = new FormData();
+                form.set("div", div);
+                form.set("letter", letter);
+                return rollByLetter(form);
+              })
+            }
+          >
+            {pending ? "ROLLING…" : `▶ GIT GUD A ${DIVISIONS.find((d) => d.id === div)!.label.toUpperCase()} ${letter}`}
+          </button>
+        </div>
+        ) : (
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label className="label block" htmlFor="gg-rating">Rating</label>
@@ -94,11 +155,14 @@ export function GitGud({
             {pending ? "ROLLING…" : "▶ GIT GUD"}
           </button>
         </div>
+        )}
         <div aria-live="polite">
           {result?.ok && result.message && <Flash kind="ok">{result.message} Roll another one?</Flash>}
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
-        <p className="font-term text-lg text-acm-dark">&gt; PXL picks a problem you&apos;ve never solved. solve it on Codeforces, then press ✔ I SOLVED IT.</p>
+        <p className="font-term text-lg text-acm-dark">
+          &gt; {mode === "letter" ? "PXL picks that problem from a recent round you haven't solved (D also covers D1/D2). GP still comes from its rating." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
+        </p>
         <details>
           <summary className="chip">HOW GP WORKS</summary>
           <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-ink/80">
@@ -132,6 +196,7 @@ export function GitGud({
             {quest.problemKey.replace("-", "")} · {quest.problemName} ↗
           </a>{" "}
           <span className="text-amber">[{quest.problemRating}]</span>
+          {quest.position && <span className="ml-2 text-glow">· {quest.position}</span>}
         </p>
         <p className="mt-2 text-lg">
           if you solve it now: <strong className="text-phosphor">+{gp.total} GP</strong>{" "}
