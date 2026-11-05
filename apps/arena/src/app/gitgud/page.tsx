@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
 import { GIT_GUD_SECTIONS } from "@/components/sections";
+import { parsePosition, positionLabel } from "@/lib/gitgud";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
@@ -183,6 +184,7 @@ async function QuestTab({
               rerolls: active.rerolls,
               comboBefore: active.comboBefore,
               ratingAtRoll: active.ratingAtRoll,
+              position: parsePosition(active.chosenTag) ? positionLabel(parsePosition(active.chosenTag)!) : null,
             }
           }
           combo={combo}

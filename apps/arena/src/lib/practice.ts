@@ -3,18 +3,12 @@ import { and, desc, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
 import { contests, db, problems, ratingChanges, solves } from "@/db";
 import * as cf from "./cf";
 import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { DIVISIONS, type DivisionId } from "./gitgud";
 import { getKv, setKv } from "./sync";
 
 // Practice tools from the PSUT TLE bot, on the web: ;gimme, ;upsolve, ;retry.
 
-export const DIVISIONS = [
-  { id: "div1", label: "Div. 1", re: "Div\\. ?1" },
-  { id: "div2", label: "Div. 2", re: "Div\\. ?2" },
-  { id: "div3", label: "Div. 3", re: "Div\\. ?3" },
-  { id: "div4", label: "Div. 4", re: "Div\\. ?4" },
-  { id: "edu", label: "Educational", re: "Educational" },
-] as const;
-export type DivisionId = (typeof DIVISIONS)[number]["id"];
+export { DIVISIONS, type DivisionId };
 
 /** A Postgres text[] literal from a JS list (drizzle would otherwise expand it to a tuple). */
 function textArray(list: string[]) {
