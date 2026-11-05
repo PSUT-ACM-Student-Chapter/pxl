@@ -34,7 +34,7 @@ database or network access and are safe to import from client components and uni
 | `scoring.ts` | **Pure.** All rules and constants: solve points, Amman calendar (weeks start Sunday), streaks, duel scoring and Elo, GIT GUD points, Daily Gud window, training ladder, below-pace math, GIT GUD trend. Tested in `scoring.test.ts` |
 | `boards.ts` | Every leaderboard, season start, sleeper detection, profile data, home ticker |
 | `duels.ts` | Challenge → accept (problem pick) → live polling → finish (Elo) → resign; the duel page view |
-| `quests.ts` | GIT GUD quests: roll (by rating and topic, or BY LETTER: a division and problem letter, e.g. a Div. 2 D, skipping combined Div. 1 + 2 rounds), reroll, abandon, "I solved it", completion after syncs |
+| `quests.ts` | GIT GUD quests: roll (by rating and topic, or BY LETTER: one of the member's division + letter picks at random, e.g. a Div. 2 C or a Div. 3 E, skipping combined Div. 1 + 2 rounds), reroll, abandon, "I solved it", completion after syncs |
 | `daily.ts` | Daily Gud: picks the four problems once per day, records solves, results view |
 | `training.ts` | Training was retired from the site; this keeps `bestTraining` so the two training badges still count past runs |
 | `semesters.ts` | Training semesters: the current one, the archive, heads of training, `canAnnounce` (admins and current heads post the site announcement), and `startSemester()` (archive the current one, carry trainers/heads over, restart the season) |
@@ -47,7 +47,7 @@ database or network access and are safe to import from client components and uni
 | `wrapup.ts` | The weekly wrap-up numbers |
 | `badge-catalog.ts` | **Pure data.** Every badge family, its tiers and display helpers |
 | `badges.ts` | The badge engine: `measure()` computes each family's value per member, stores reached tiers, weekly winners, rarity |
-| `gitgud.ts` | **Pure.** What the GIT GUD picker offers: topics, divisions and problem letters (BY LETTER, stored as the topic `@div2:D`). Tested in `gitgud.test.ts` |
+| `gitgud.ts` | **Pure.** What the GIT GUD picker offers: topics, divisions and problem letters (BY LETTER: up to 8 division + letter picks, stored as the topic `@div2:C,div3:E`; one is rolled at random). Tested in `gitgud.test.ts` |
 | `ical.ts` | **Pure.** Minimal iCalendar writer for `/api/contests.ics` |
 
 ## Platform

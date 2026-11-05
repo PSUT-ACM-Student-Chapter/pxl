@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { abandon, type ActionResult, reroll, roll, rollByLetter, solvedIt } from "@/app/quest-actions";
-import { DIVISIONS, type DivisionId, GIT_GUD_TAGS, type Letter, LETTERS } from "@/lib/gitgud";
+import { DIVISIONS, type DivisionId, GIT_GUD_TAGS, type Letter, LETTERS, MAX_POSITIONS, type Position, positionLabel } from "@/lib/gitgud";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
@@ -44,6 +44,31 @@ export function GitGud({
   const [mode, setMode] = useState<"rating" | "letter">("rating");
   const [div, setDiv] = useState<DivisionId>("div2");
   const [letter, setLetter] = useState<Letter>("C");
+  // BY LETTER picks (PXL rolls one of them at random), remembered in this browser.
+  const [picks, setPicks] = useState<Position[]>([]);
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem("pxl-gg-picks") ?? "[]") as Position[];
+        if (Array.isArray(saved) && saved.length) setPicks(saved.slice(0, MAX_POSITIONS));
+      } catch {
+        // Nothing saved.
+      }
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, []);
+  const savePicks = (next: Position[]) => {
+    setPicks(next);
+    try {
+      localStorage.setItem("pxl-gg-picks", JSON.stringify(next));
+    } catch {
+      // Fine: they just won't be remembered.
+    }
+  };
+  const addPick = () => {
+    if (picks.some((p) => p.div === div && p.letter === letter) || picks.length >= MAX_POSITIONS) return;
+    savePicks([...picks, { div, letter }]);
+  };
   const [result, setResult] = useState<ActionResult | null>(null);
   const [showTags, setShowTags] = useState(false);
   const [pending, start] = useTransition();
@@ -85,38 +110,59 @@ export function GitGud({
           ))}
         </div>
         {mode === "letter" ? (
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label className="label block" htmlFor="gg-div">Division</label>
-            <select id="gg-div" value={div} onChange={(e) => setDiv(e.target.value as DivisionId)} className="field mt-1 w-auto">
-              {DIVISIONS.map((d) => (
-                <option key={d.id} value={d.id}>{d.label}</option>
-              ))}
-            </select>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="label block" htmlFor="gg-div">Division</label>
+              <select id="gg-div" value={div} onChange={(e) => setDiv(e.target.value as DivisionId)} className="field mt-1 w-auto">
+                {DIVISIONS.map((d) => (
+                  <option key={d.id} value={d.id}>{d.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label block" htmlFor="gg-letter">Problem</label>
+              <select id="gg-letter" value={letter} onChange={(e) => setLetter(e.target.value as Letter)} className="field mt-1 w-auto">
+                {LETTERS.map((l) => (
+                  <option key={l} value={l}>{l}</option>
+                ))}
+              </select>
+            </div>
+            <button type="button" onClick={addPick} disabled={picks.length >= MAX_POSITIONS} className="btn btn-ghost">
+              + ADD
+            </button>
           </div>
-          <div>
-            <label className="label block" htmlFor="gg-letter">Problem</label>
-            <select id="gg-letter" value={letter} onChange={(e) => setLetter(e.target.value as Letter)} className="field mt-1 w-auto">
-              {LETTERS.map((l) => (
-                <option key={l} value={l}>{l}</option>
-              ))}
-            </select>
-          </div>
+          {/* The picks: PXL rolls one of them at random. */}
+          <ul aria-label="Your picks" className="flex flex-wrap gap-2">
+            {picks.length === 0 && <li className="font-term text-lg text-ink/70">&gt; add one or more, e.g. Div. 2 C and Div. 3 E.</li>}
+            {picks.map((p) => (
+              <li key={`${p.div}:${p.letter}`} className="inline-flex items-center gap-1 border-2 border-line bg-surface py-0.5 pr-0.5 pl-2 font-pixel text-[9px] leading-relaxed">
+                {positionLabel(p).toUpperCase()}
+                <button
+                  type="button"
+                  aria-label={`Remove ${positionLabel(p)}`}
+                  onClick={() => savePicks(picks.filter((x) => x !== p))}
+                  className="px-1.5 font-sans text-sm leading-none text-signal hover:bg-signal/10"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || picks.length === 0}
             aria-busy={pending}
-            className="btn btn-danger"
+            className="btn btn-danger disabled:cursor-not-allowed"
             onClick={() =>
               run(() => {
                 const form = new FormData();
-                form.set("div", div);
-                form.set("letter", letter);
+                for (const p of picks) form.append("pick", `${p.div}:${p.letter}`);
                 return rollByLetter(form);
               })
             }
           >
-            {pending ? "ROLLING…" : `▶ GIT GUD A ${DIVISIONS.find((d) => d.id === div)!.label.toUpperCase()} ${letter}`}
+            {pending ? "ROLLING…" : picks.length > 1 ? `▶ GIT GUD ONE OF THESE (${picks.length})` : picks.length === 1 ? `▶ GIT GUD A ${positionLabel(picks[0]).toUpperCase()}` : "▶ GIT GUD"}
           </button>
         </div>
         ) : (
@@ -161,7 +207,7 @@ export function GitGud({
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
         <p className="font-term text-lg text-acm-dark">
-          &gt; {mode === "letter" ? "PXL picks that problem from a recent round you haven't solved (D also covers D1/D2). GP still comes from its rating." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
+          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1/D2). GP still comes from its rating." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
         </p>
         <details>
           <summary className="chip">HOW GP WORKS</summary>

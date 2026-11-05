@@ -4,7 +4,7 @@ import { contests, db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
 import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
-import { DIVISIONS, parsePosition, positionLabel } from "./gitgud";
+import { DIVISIONS, parsePositions, type Position, positionsLabel } from "./gitgud";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -36,13 +36,11 @@ export async function pickProblem(userId: string, rating: number, tag: string | 
 }
 
 /**
- * BY LETTER: a random unsolved problem at that position in that division's
- * rounds (e.g. Div. 2 D; "D" also covers D1/D2), newest rounds first. Only
- * rated problems, since GP comes from the rating.
+ * BY LETTER: a random unsolved problem at one division + letter (e.g. Div. 2
+ * D; "D" also covers D1/D2), newest rounds first. Only rated problems, since
+ * GP comes from the rating.
  */
-export async function pickByPosition(userId: string, tag: string, skip: string[] = []) {
-  const p = parsePosition(tag);
-  if (!p) return null;
+async function pickAt(userId: string, p: Position, skip: string[]) {
   const div = DIVISIONS.find((d) => d.id === p.div)!;
   const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
   const newest = await db
@@ -64,6 +62,18 @@ export async function pickByPosition(userId: string, tag: string, skip: string[]
     .orderBy(desc(contests.startsAt))
     .limit(NEWEST_POOL);
   return pickRandom(newest)?.problem ?? null;
+}
+
+/** BY LETTER with several picks ("@div2:C,div3:E"): one of them at random, trying the others if it has nothing left. */
+export async function pickByPosition(userId: string, tag: string, skip: string[] = []) {
+  const picks = parsePositions(tag);
+  if (!picks) return null;
+  const order = [...picks].sort(() => Math.random() - 0.5);
+  for (const p of order) {
+    const problem = await pickAt(userId, p, skip);
+    if (problem) return problem;
+  }
+  return null;
 }
 
 /** The member's active quest, expiring it first if it's older than 7 days. */
@@ -109,9 +119,9 @@ export async function rollQuest(
     const [already] = await db.select().from(solves).where(and(eq(solves.userId, user.id), eq(solves.problemKey, fixedKey)));
     if (already) return { ok: false, error: "You've already solved that one." };
     rating = problem.rating;
-  } else if (parsePosition(tag)) {
+  } else if (parsePositions(tag)) {
     problem = await pickByPosition(user.id, tag!);
-    if (!problem) return { ok: false, error: `No unsolved ${positionLabel(parsePosition(tag)!)} problems left. Try another letter or division!` };
+    if (!problem) return { ok: false, error: `No unsolved ${positionsLabel(parsePositions(tag)!)} problems left. Try other letters or divisions!` };
     rating = problem.rating!;
   } else {
     problem = await pickProblem(user.id, rating, tag);
@@ -139,9 +149,9 @@ export async function rollQuest(
 export async function rerollQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
   if (!q) return { ok: false, error: "No active gitgud to reroll." };
-  const position = parsePosition(q.chosenTag);
+  const position = parsePositions(q.chosenTag);
   const problem = position ? await pickByPosition(userId, q.chosenTag!, [q.problemKey]) : await pickProblem(userId, q.chosenRating, q.chosenTag, [q.problemKey]);
-  if (!problem) return { ok: false, error: position ? `No other unsolved ${positionLabel(position)} problem.` : "No other unsolved problem with that rating and topic." };
+  if (!problem) return { ok: false, error: position ? `No other unsolved ${positionsLabel(position)} problem.` : "No other unsolved problem with that rating and topic." };
   await db
     .update(quests)
     .set({

@@ -35,17 +35,47 @@ export type DivisionId = (typeof DIVISIONS)[number]["id"];
 export const LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"] as const;
 export type Letter = (typeof LETTERS)[number];
 
-/** A BY LETTER gitgud is stored with its topic set to "@div2:D" (so a reroll keeps the division and letter). */
-export function positionTag(div: DivisionId, letter: Letter) {
-  return `@${div}:${letter}`;
+export type Position = { div: DivisionId; letter: Letter };
+
+/** How many division + letter picks a BY LETTER gitgud can choose from. */
+export const MAX_POSITIONS = 8;
+
+/**
+ * A BY LETTER gitgud is stored with its topic set to its picks, like
+ * "@div2:C,div3:E" (one random pick per roll; a reroll uses the same list).
+ * Older gitguds stored a single "@div2:D", which reads the same way.
+ */
+export function positionsTag(list: Position[]) {
+  const unique = [...new Map(list.map((p) => [`${p.div}:${p.letter}`, p])).keys()];
+  return `@${unique.slice(0, MAX_POSITIONS).join(",")}`;
 }
 
-export function parsePosition(tag: string | null): { div: DivisionId; letter: Letter } | null {
-  const m = tag ? /^@(div1|div2|div3|div4|edu):([A-H])$/.exec(tag) : null;
-  return m ? { div: m[1] as DivisionId, letter: m[2] as Letter } : null;
+export function parsePositions(tag: string | null): Position[] | null {
+  if (!tag?.startsWith("@")) return null;
+  const parts = tag.slice(1).split(",");
+  if (!parts.length || parts.length > MAX_POSITIONS) return null;
+  const list: Position[] = [];
+  for (const part of parts) {
+    const m = /^(div1|div2|div3|div4|edu):([A-H])$/.exec(part);
+    if (!m) return null;
+    list.push({ div: m[1] as DivisionId, letter: m[2] as Letter });
+  }
+  return list;
 }
 
-/** "Div. 2 D" for a BY LETTER gitgud. */
-export function positionLabel(p: { div: DivisionId; letter: Letter }) {
+/** "Div. 2 D". */
+export function positionLabel(p: Position) {
   return `${DIVISIONS.find((d) => d.id === p.div)!.label} ${p.letter}`;
+}
+
+/** "Div. 2 C, Div. 3 E or Educational D". */
+export function positionsLabel(list: Position[]) {
+  const labels = list.map(positionLabel);
+  return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} or ${labels.at(-1)}` : (labels[0] ?? "");
+}
+
+/** Which of the picks a problem (by its index, e.g. "D1") came from: those with its letter, or all of them. */
+export function matchingPositions(list: Position[], problemIndex: string) {
+  const same = list.filter((p) => p.letter === problemIndex[0]);
+  return same.length ? same : list;
 }
