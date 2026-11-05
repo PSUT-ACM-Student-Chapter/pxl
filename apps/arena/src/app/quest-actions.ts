@@ -7,7 +7,7 @@ import { currentUser } from "@/lib/auth";
 import { evaluateBadges } from "@/lib/badges";
 import { checkDaily } from "@/lib/daily";
 import { discordTick } from "@/lib/discord";
-import { DIVISIONS, GIT_GUD_TAGS, LETTERS, positionTag } from "@/lib/gitgud";
+import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag } from "@/lib/gitgud";
 import { abandonQuest, checkQuest, rerollQuest, rollQuest } from "@/lib/quests";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
@@ -43,18 +43,17 @@ export async function roll(form: FormData): Promise<ActionResult> {
   return res.ok ? { ok: true } : res;
 }
 
-const letterInput = z.object({
-  div: z.enum(DIVISIONS.map((d) => d.id) as [string, ...string[]]),
-  letter: z.enum(LETTERS),
-});
-
-/** BY LETTER: a gitgud at a division and letter (e.g. a Div. 2 D) instead of a rating. */
+/**
+ * BY LETTER: a gitgud at one of the picked division + letter pairs (e.g. a
+ * Div. 2 C or a Div. 3 E), chosen at random, instead of a rating.
+ */
 export async function rollByLetter(form: FormData): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Link your Codeforces handle first." };
-  const parsed = letterInput.safeParse({ div: form.get("div"), letter: form.get("letter") });
-  if (!parsed.success) return { ok: false, error: "Pick a division and a letter." };
-  const res = await rollQuest(me, 800, positionTag(parsed.data.div as (typeof DIVISIONS)[number]["id"], parsed.data.letter));
+  const raw = form.getAll("pick").map(String).slice(0, MAX_POSITIONS);
+  const picks = parsePositions(`@${raw.join(",")}`);
+  if (!raw.length || !picks) return { ok: false, error: "Add at least one division and letter." };
+  const res = await rollQuest(me, 800, positionsTag(picks));
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
