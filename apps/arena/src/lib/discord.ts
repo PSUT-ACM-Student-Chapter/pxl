@@ -50,6 +50,7 @@ export const DISCORD_PINGS = {
   contests: "Today's rounds (the morning digest)",
   contestHour: "A round starts in 1 hour",
   ratings: "Rating changes after a round",
+  minidivs: "A new Mini Div is open (a call to join)",
 } as const;
 export type DiscordPing = keyof typeof DISCORD_PINGS;
 
@@ -77,7 +78,7 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guideMessageIds: [],
   welcomeMessageId: null,
   events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true, ratings: true },
-  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true, ratings: false },
+  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true, ratings: false, minidivs: true },
 };
 
 export function discordConfigured() {
@@ -866,16 +867,22 @@ async function minidivEvents() {
     for (const m of fresh) {
       if (m.status === "cancelled") continue;
       const when = m.startsAt ? `<t:${Math.floor(m.startsAt.getTime() / 1000)}:F> (<t:${Math.floor(m.startsAt.getTime() / 1000)}:R>)` : "start time to be set";
-      await postToDiscord("arena", {
-        embeds: [
-          {
-            title: `◷ New Mini Div: ${m.title}`,
-            url: `${SITE}/minidiv/${m.id}`,
-            color: COLOR.navy,
-            description: `${m.problemCount} problems · ${m.durationMin} min · ${when}\nUp to 12 players. Join on the Arena ▶`,
-          },
-        ],
-      });
+      // Pings @Arena (if that ping is on in /admin → Discord): a new Mini Div is a call to join.
+      await postToDiscord(
+        "arena",
+        {
+          content: "A new Mini Div is open. Join!",
+          embeds: [
+            {
+              title: `◷ New Mini Div: ${m.title}`,
+              url: `${SITE}/minidiv/${m.id}`,
+              color: COLOR.navy,
+              description: `${m.problemCount} problems · ${m.durationMin} min · ${when}\nUp to 12 players. Join on the Arena ▶`,
+            },
+          ],
+        },
+        "minidivs",
+      );
     }
   }
 
