@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
@@ -13,19 +13,34 @@ const OFFSETS = [
   { v: 300, label: "harder (avg +300)" },
   { v: 500, label: "brutal (avg +500)" },
 ];
-const STARTS = [
-  { v: 5, label: "in 5 minutes" },
-  { v: 15, label: "in 15 minutes" },
-  { v: 30, label: "in 30 minutes" },
-  { v: 60, label: "in 1 hour" },
-  { v: 180, label: "in 3 hours" },
-  { v: 1440, label: "this time tomorrow" },
-];
+const MAX_AHEAD_DAYS = 7;
+const amman = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
+
+/** A Date as the "YYYY-MM-DDTHH:mm" a datetime-local input wants, in the browser's time zone. */
+function localInput(d: Date) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 export function CreateForm({ counts, durations }: { counts: readonly number[]; durations: readonly number[] }) {
   const [state, action] = useActionState<MinidivState, FormData>(create, undefined);
   const [mode, setMode] = useState<"rating" | "letters">("rating");
   const byLetter = mode === "letters";
+  // The start, picked as a date and time in the browser's time zone. Filled
+  // after mount (the server doesn't know the viewer's zone): 15 minutes from
+  // now, rounded up to the next 5.
+  const [start, setStart] = useState("");
+  const [bounds, setBounds] = useState({ min: "", max: "" });
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const now = Date.now();
+      setStart(localInput(new Date(Math.ceil((now + 15 * 60_000) / 300_000) * 300_000)));
+      setBounds({ min: localInput(new Date(now)), max: localInput(new Date(now + MAX_AHEAD_DAYS * 86400_000)) });
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+  const startDate = start ? new Date(start) : null;
+  const sameZone = Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Amman";
   return (
     <form action={action} className="space-y-4">
       <div className="max-w-xl">
@@ -46,10 +61,22 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
           </select>
         </div>
         <div>
-          <label className="label block" htmlFor="startIn">Starts</label>
-          <select id="startIn" name="startIn" defaultValue={15} className="field mt-1">
-            {STARTS.map((s) => <option key={s.v} value={s.v}>{s.label}</option>)}
-          </select>
+          <label className="label block" htmlFor="startAt">Starts</label>
+          <input
+            id="startAt"
+            type="datetime-local"
+            required
+            value={start}
+            min={bounds.min}
+            max={bounds.max}
+            onChange={(e) => setStart(e.target.value)}
+            className="field mt-1"
+          />
+          {/* Sent as an exact moment (ISO, UTC), so the server never guesses the time zone. */}
+          <input type="hidden" name="startsAt" value={startDate && !Number.isNaN(startDate.getTime()) ? startDate.toISOString() : ""} />
+          {startDate && !sameZone && !Number.isNaN(startDate.getTime()) && (
+            <p className="mt-1 text-xs text-ink/75">= {amman.format(startDate)} in Amman</p>
+          )}
         </div>
         <div>
           <label className="label block" htmlFor="mode">Problems from</label>
