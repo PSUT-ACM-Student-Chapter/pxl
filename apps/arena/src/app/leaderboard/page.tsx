@@ -7,7 +7,8 @@ import { formatValue, unitLabel } from "@/components/format";
 import { Podium } from "@/components/Podium";
 import { ScopeSelect } from "@/components/ScopeSelect";
 import { currentUser } from "@/lib/auth";
-import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains } from "@/lib/boards";
+import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains, semesterBoard } from "@/lib/boards";
+import { allSemesters } from "@/lib/semesters";
 import { rankInk } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
 
@@ -68,14 +69,18 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
   const filters = { batch: scope.batch };
   const showAll = sp.all === "1";
 
+  // ?semester=<slug> on the GP and rating views: that semester's points or
+  // rating gains, so every semester's scoreboard stays readable later on.
+  const semesterList = view === "gp" || view === "rating" ? await allSemesters() : [];
+  const semester = typeof sp.semester === "string" ? (semesterList.find((s) => s.slug === sp.semester) ?? null) : null;
   const [user, rawRows, years, synced, moves, members, gains] = await Promise.all([
     currentUser(),
-    board(id, filters),
+    semester ? semesterBoard(view === "gp" ? "gp" : "rating", semester, filters) : board(id, filters),
     batches(),
     lastSyncedLabel(),
-    rankMoves(id, filters),
+    semester ? null : rankMoves(id, filters),
     arenaMembers(filters),
-    view === "rating" ? seasonGains() : null,
+    view === "rating" && !semester ? seasonGains() : null,
   ]);
   // The rating board shows this season's gain next to each rating.
   const rows = gains
@@ -86,13 +91,13 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     : rawRows;
   const meta = VIEWS[view];
   const unit = meta.unit;
-  const reset = resetsAt(id);
+  const reset = semester ? null : resetsAt(id);
   const onBoard = new Set(rows.map((r) => r.id));
   const notYet = members.filter((m) => !onBoard.has(m.id));
 
   const href = (patch: Record<string, string | undefined>) => {
     const q = new URLSearchParams();
-    const next = { view, period: view === "gp" ? period : undefined, scope: scope.value === "all" ? undefined : scope.value, ...patch };
+    const next = { view, period: view === "gp" ? period : undefined, scope: scope.value === "all" ? undefined : scope.value, semester: semester?.slug, ...patch };
     for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, v);
     return `/leaderboard?${q}`;
   };
@@ -146,15 +151,15 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       <section className="window" aria-labelledby="board-title" data-tour="lb-board">
         <header className="window-bar flex-wrap">
           <h2 id="board-title">
-            {meta.label}
-            {view === "gp" ? ` · ${PERIODS[period].label.toUpperCase()}` : ""}
+            {semester ? (view === "gp" ? "GIT GUD POINTS" : "RATING GAINED") : meta.label}
+            {semester ? ` · ${semester.name.toUpperCase()}` : view === "gp" ? ` · ${PERIODS[period].label.toUpperCase()}` : ""}
           </h2>
-          {view === "gp" && (
+          {view === "gp" && !semester && (
             <span role="group" aria-label="Period" className="ml-auto flex gap-1 font-sans">
               {(Object.keys(PERIODS) as Period[]).map((p) => (
                 <Link
                   key={p}
-                  href={href({ period: p, all: undefined })}
+                  href={href({ period: p, all: undefined, semester: undefined })}
                   aria-current={p === period ? "page" : undefined}
                   className={`border-2 border-line px-2.5 py-1 text-xs font-semibold tracking-normal ${p === period ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/60"}`}
                 >
@@ -165,6 +170,33 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
           )}
         </header>
         <div className="p-4 sm:p-6">
+          {semesterList.length > 0 && (
+            <nav aria-label="Semesters" className="mb-4 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 font-pixel text-[8px] text-ink/70">BY SEMESTER</span>
+              {semester && (
+                <Link href={href({ semester: undefined, all: undefined })} className="border-2 border-line bg-surface px-2.5 py-1 text-xs font-semibold hover:bg-sky/60">
+                  ◀ live
+                </Link>
+              )}
+              {semesterList.map((s) => (
+                <Link
+                  key={s.id}
+                  href={href({ semester: s.slug, all: undefined })}
+                  aria-current={s.id === semester?.id ? "page" : undefined}
+                  className={`border-2 border-line px-2.5 py-1 text-xs font-semibold ${s.id === semester?.id ? "bg-acm text-white" : "bg-surface hover:bg-sky/60"}`}
+                >
+                  {s.name}
+                  {s.isCurrent ? " · now" : ""}
+                </Link>
+              ))}
+            </nav>
+          )}
+          {semester && (
+            <p className="mb-4 text-sm text-ink/80">
+              {view === "gp" ? "GIT GUD points earned" : "Codeforces rating gained"} during {semester.name}
+              {semester.isCurrent ? " so far" : ", kept for the record"}.
+            </p>
+          )}
           {reset && <p className="mb-4 text-sm text-ink/80">Resets in {countdown(reset)}.</p>}
           {usePodium && (
             <div className="mx-auto mb-6 max-w-xl">
