@@ -864,8 +864,12 @@ async function minidivEvents() {
   const fresh = await db.select().from(minidivs).where(gt(minidivs.createdAt, created.since)).orderBy(asc(minidivs.createdAt)).limit(5);
   if (fresh.length) {
     await created.advance(fresh.at(-1)!.createdAt);
+    const now = new Date();
     for (const m of fresh) {
-      if (m.status === "cancelled") continue;
+      // The tick can run up to 30 minutes after one was made: by then it may
+      // have started (still "lobby" until someone opens it), run or finished.
+      // Only call people to join one that's still waiting for players.
+      if (m.status !== "lobby" || (m.startsAt && m.startsAt <= now)) continue;
       const when = m.startsAt ? `<t:${Math.floor(m.startsAt.getTime() / 1000)}:F> (<t:${Math.floor(m.startsAt.getTime() / 1000)}:R>)` : "start time to be set";
       // Pings @Arena (if that ping is on in /admin → Discord): a new Mini Div is a call to join.
       await postToDiscord(
