@@ -427,9 +427,12 @@ invite link** → send it. Unchecking *Active trainer* blocks their login withou
 title, level, date, students in the room → **▶ PRESENT** on the projector. Reviews close after 30 min;
 **Reopen** gives another 30.
 
-**Start a new semester / training season** — nothing to reset: lectures are kept per trainer with their
-dates. Add new trainers, deactivate those who left, and optionally download *all reviews* as CSV for the
-archive.
+**Start a new semester / training season** — the site is an archive of semesters: every lecture belongs
+to the semester it was made in. `/admin` → *Semesters archive* → **▶ Start the next semester** → name it
+(e.g. Spring 2027), pick the start date, untick the trainers who aren't continuing (they're deactivated,
+their history stays), confirm. The old semester stays one click away in the **SEMESTER** tabs on the admin
+dashboard and on each trainer's page (theirs too), with its stats, attendance plot and ⇩ CSV. Then add the
+new trainers. Re-activating a trainer later keeps all their past semesters.
 
 **Export data** — every view has **⇩ CSV** (see table below).
 

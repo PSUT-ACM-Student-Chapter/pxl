@@ -2,18 +2,35 @@ import Link from "next/link";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
 import { Sparkline } from "@/components/portal/Sparkline";
-import { flaggedLectures, fmt, moderationCount, overallByLecture, trainerOverview } from "@/lib/stats";
+import { SemesterAttendance, WeeklyAttendance } from "@/components/AttendanceChart";
+import { SemesterNav } from "@/components/SemesterNav";
+import { allSemesters, semesterFor, semesterQuery, semesterTotals, semesterTrainerIds } from "@/lib/semesters";
+import { attendanceByWeek, flaggedLectures, fmt, moderationCount, overallByLecture, trainerOverview } from "@/lib/stats";
+import { db, trainers } from "@/db";
+import { asc, eq } from "drizzle-orm";
 import { NewTrainerForm } from "./NewTrainerForm";
+import { RenameSemesterForm, StartSemesterForm } from "./SemesterForms";
 
-export default async function Dashboard() {
-  const [rows, flagged, pending, trends] = await Promise.all([
-    trainerOverview(),
-    flaggedLectures(),
+const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
+
+/** The committee dashboard for one semester (?semester=<slug>, the current one by default). */
+export default async function Dashboard({ searchParams }: PageProps<"/admin">) {
+  const semester = await semesterFor((await searchParams).semester);
+  const ids = await semesterTrainerIds(semester);
+  const [rows, flagged, pending, trends, weeks, list, totals, active] = await Promise.all([
+    trainerOverview(semester.id, ids),
+    flaggedLectures(semester.id),
     moderationCount(),
-    overallByLecture(),
+    overallByLecture(semester.id),
+    attendanceByWeek(semester.id),
+    allSemesters(),
+    semesterTotals(),
+    db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(eq(trainers.active, true)).orderBy(asc(trainers.name)),
   ]);
   const totalReviews = rows.reduce((s, r) => s + r.reviews, 0);
   const totalLectures = rows.reduce((s, r) => s + r.lectures, 0);
+  const students = weeks.reduce((s, w) => s + w.attendance, 0);
+  const q = semesterQuery(semester);
 
   return (
     <div className="space-y-6">
@@ -39,10 +56,18 @@ export default async function Dashboard() {
           </ul>
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-3">
+      <SemesterNav semesters={list} current={semester} href={(s) => `/admin${semesterQuery(s)}`} />
+      {!semester.isCurrent && (
+        <p className="border-[3px] border-ink bg-amber/40 px-3 py-2 font-term text-lg">
+          &gt; archive: {semester.name} ({day(semester.startsAt)} – {semester.endsAt ? day(semester.endsAt) : "?"}). New lectures go to the
+          current semester. <Link href="/admin" className="underline">Back to now ▶</Link>
+        </p>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
           ["TRAINERS", rows.length],
           ["LECTURES", totalLectures],
+          ["STUDENTS", students],
           ["REVIEWS", totalReviews],
         ].map(([label, value]) => (
           <div key={label} className="crt px-4 py-3">
@@ -70,7 +95,7 @@ export default async function Dashboard() {
             {rows.map((t) => (
               <tr key={t.id} className="border-t-2 border-ink/20 hover:bg-white">
                 <td className="p-3">
-                  <Link href={`/admin/trainers/${t.id}`} className="font-semibold text-acm-dark hover:underline">
+                  <Link href={`/admin/trainers/${t.id}${q}`} className="font-semibold text-acm-dark hover:underline">
                     {t.name}
                   </Link>
                   {!t.active && <span className="ml-2 text-xs text-ink/50">(inactive)</span>}
@@ -92,27 +117,84 @@ export default async function Dashboard() {
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={8} className="p-6 text-center font-term text-xl">&gt; no trainers yet. add one below.</td>
+                <td colSpan={8} className="p-6 text-center font-term text-xl">&gt; {semester.isCurrent ? "no trainers yet. add one below." : "no lectures in this semester."}</td>
               </tr>
             )}
           </tbody>
         </table>
       </Window>
 
+      <Window title={`ATTENDANCE.PLOT · ${semester.name.toUpperCase()}`}>
+        <p className="mb-3 text-sm">Students in the room each week, all levels together, from the head counts entered for each lecture.</p>
+        <WeeklyAttendance rows={weeks} />
+      </Window>
+
       <div className="grid gap-6 md:grid-cols-2">
-        <Window title="NEW_TRAINER.EXE">
-          <NewTrainerForm />
-        </Window>
+        {semester.isCurrent && (
+          <Window title="NEW_TRAINER.EXE">
+            <NewTrainerForm />
+          </Window>
+        )}
         <Window title="EXPORT.CSV">
           <p className="mb-4 text-sm">
-            Download every review from every trainer as a spreadsheet (opens in Excel or Google Sheets). Each
-            trainer&apos;s page and each lecture page has its own download too.
+            Download reviews as a spreadsheet (opens in Excel or Google Sheets). Each trainer&apos;s page and each lecture page has
+            its own download too.
           </p>
-          <a href="/export?portal=admin" className="btn" download>
-            ⇩ DOWNLOAD ALL REVIEWS
-          </a>
+          <div className="flex flex-wrap gap-3">
+            <a href={`/export?portal=admin&semester=${semester.slug}`} className="btn" download>
+              ⇩ {semester.name.toUpperCase()}
+            </a>
+            <a href="/export?portal=admin" className="btn btn-ghost" download>
+              ⇩ EVERY SEMESTER
+            </a>
+          </div>
         </Window>
       </div>
+
+      <Window title="SEMESTERS.ARCHIVE" bodyClassName="space-y-4 p-5">
+        <p className="text-sm">Every semester stays here for the years after: its trainers, lectures, reviews and attendance.</p>
+        <SemesterAttendance rows={totals} />
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-sm">
+            <thead className="bg-sky font-pixel text-[9px] uppercase">
+              <tr>
+                <th className="p-3 text-left">Semester</th>
+                <th className="p-3">Trainers</th>
+                <th className="p-3">Lectures</th>
+                <th className="p-3">Students</th>
+                <th className="p-3">Reviews</th>
+                <th className="p-3">Overall</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...totals].reverse().map((s) => (
+                <tr key={s.id} className="border-t-2 border-ink/20 hover:bg-white">
+                  <td className="p-3">
+                    <Link href={`/admin${semesterQuery(s)}`} className="font-semibold text-acm-dark hover:underline">{s.name}</Link>
+                    {s.isCurrent && <span className="ml-2 font-pixel text-[8px]">NOW</span>}
+                  </td>
+                  <td className="p-3 text-center">{s.trainers}</td>
+                  <td className="p-3 text-center">{s.lectures}</td>
+                  <td className="p-3 text-center">{s.attendance}</td>
+                  <td className="p-3 text-center">{s.reviews}</td>
+                  <td className="p-3 text-center">{fmt(s.overall)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="grid gap-6 md:grid-cols-2">
+          <RenameSemesterForm key={semester.id} id={semester.id} name={semester.name} />
+        </div>
+        {semester.isCurrent && (
+          <details className="border-2 border-ink bg-white p-3">
+            <summary className="cursor-pointer font-pixel text-[10px]">▶ START THE NEXT SEMESTER</summary>
+            <div className="mt-3">
+              <StartSemesterForm current={semester.name} trainers={active} today={new Date().toISOString().slice(0, 10)} />
+            </div>
+          </details>
+        )}
+      </Window>
     </div>
   );
 }

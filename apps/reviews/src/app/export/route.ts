@@ -5,8 +5,9 @@ import { asActor, audit, type Actor } from "@/lib/audit";
 import { currentAdmin, currentTrainer } from "@/lib/auth";
 import { csvResponse } from "@/lib/csv";
 import { reviewsCsv } from "@/lib/export";
+import { semesters } from "@/db";
 
-// GET /export?portal=admin|trainer[&trainer=<id>][&lecture=<id>]
+// GET /export?portal=admin|trainer[&trainer=<id>][&lecture=<id>][&semester=<slug>]
 //   admin:   everything, one trainer, or one lecture
 //   trainer: only their own lectures (the `trainer` param is ignored)
 export async function GET(request: Request) {
@@ -49,7 +50,16 @@ export async function GET(request: Request) {
     label = l.title;
   }
 
+  const slug = params.get("semester");
+  let semesterId: string | undefined;
+  if (slug && /^[a-z0-9-]{1,40}$/.test(slug)) {
+    const [s] = await db.select({ id: semesters.id, name: semesters.name }).from(semesters).where(eq(semesters.slug, slug));
+    if (!s) return deny();
+    semesterId = s.id;
+    if (!lectureId) label = `${label}-${slug}`;
+  }
+
   await audit(actor, "export.csv", { type: lectureId ? "lecture" : trainerId ? "trainer" : "all", id: lectureId ?? trainerId, label, trainerId });
-  const body = await reviewsCsv({ trainerId, lectureId: lectureId ?? undefined, includeHidden: portal === "admin" });
+  const body = await reviewsCsv({ trainerId, lectureId: lectureId ?? undefined, semesterId, includeHidden: portal === "admin" });
   return csvResponse(body, `acm-reviews-${label}-${today}.csv`);
 }
