@@ -36,7 +36,7 @@ export const DISCORD_EVENTS = {
   firstBlood: "Daily Gud first bloods",
   results: "Daily, weekly and monthly GIT GUD winners",
   duels: "Finished duels",
-  minidivs: "New and finished Mini Divs",
+  minidivs: "New Mini Divs, 1 hour before one starts, and finished ones",
   contests: "Codeforces & AtCoder rounds (announced, a morning digest, 1 hour before, and Discord events)",
   ratings: "Rating changes after each rated round (rank-ups celebrated, in #arena-announcements)",
 } as const;
@@ -50,7 +50,7 @@ export const DISCORD_PINGS = {
   contests: "Today's rounds (the morning digest)",
   contestHour: "A round starts in 1 hour",
   ratings: "Rating changes after a round",
-  minidivs: "A new Mini Div is open (a call to join)",
+  minidivs: "A new Mini Div is open, and 1 hour before it starts (a call to join)",
 } as const;
 export type DiscordPing = keyof typeof DISCORD_PINGS;
 
@@ -860,12 +860,16 @@ async function duelEvents() {
 }
 
 async function minidivEvents() {
+  const now = new Date();
   const created = await cursor("minidivs:new");
   const fresh = await db.select().from(minidivs).where(gt(minidivs.createdAt, created.since)).orderBy(asc(minidivs.createdAt)).limit(5);
   if (fresh.length) {
     await created.advance(fresh.at(-1)!.createdAt);
     for (const m of fresh) {
-      if (m.status === "cancelled") continue;
+      // The tick can run up to 30 minutes after one was made: by then it may
+      // have started (still "lobby" until someone opens it), run or finished.
+      // Only call people to join one that's still waiting for players.
+      if (m.status !== "lobby" || (m.startsAt && m.startsAt <= now)) continue;
       const when = m.startsAt ? `<t:${Math.floor(m.startsAt.getTime() / 1000)}:F> (<t:${Math.floor(m.startsAt.getTime() / 1000)}:R>)` : "start time to be set";
       // Pings @Arena (if that ping is on in /admin → Discord): a new Mini Div is a call to join.
       await postToDiscord(
@@ -884,6 +888,44 @@ async function minidivEvents() {
         "minidivs",
       );
     }
+  }
+
+  // 1 hour before the start: a reminder for Mini Divs still in the lobby.
+  // Skipped for ones made less than 90 minutes ahead (their "new" post is
+  // reminder enough). The tick runs every 30 minutes, so it lands 30–60
+  // minutes before; a kv row per Mini Div makes sure it's posted once.
+  const soon = await db
+    .select({ m: minidivs, players: sql<number>`(select count(*)::int from minidiv_players p where p.minidiv_id = ${minidivs.id})` })
+    .from(minidivs)
+    .where(
+      and(
+        eq(minidivs.status, "lobby"),
+        gt(minidivs.startsAt, now),
+        sql`${minidivs.startsAt} <= ${new Date(now.getTime() + 60 * 60_000).toISOString()}::timestamptz`,
+        sql`${minidivs.createdAt} <= ${minidivs.startsAt} - interval '90 minutes'`,
+      ),
+    )
+    .orderBy(asc(minidivs.startsAt))
+    .limit(5);
+  for (const { m, players } of soon) {
+    const claimed = await db.insert(kv).values({ key: `discord:minidiv-reminded:${m.id}`, value: now.toISOString() }).onConflictDoNothing().returning({ key: kv.key });
+    if (!claimed.length) continue;
+    const at = Math.floor(m.startsAt!.getTime() / 1000);
+    await postToDiscord(
+      "arena",
+      {
+        content: `Mini Div **${md(m.title)}** starts <t:${at}:R>. Join now!`,
+        embeds: [
+          {
+            title: `⏰ Starting soon: ${m.title}`,
+            url: `${SITE}/minidiv/${m.id}`,
+            color: COLOR.navy,
+            description: `${m.problemCount} problems · ${m.durationMin} min · <t:${at}:t>\n${players} of 12 players so far. Join on the Arena ▶`,
+          },
+        ],
+      },
+      "minidivs",
+    );
   }
 
   const finished = await cursor("minidivs:done");
