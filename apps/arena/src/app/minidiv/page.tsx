@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { COUNTS, DURATIONS, listMinidivs, MAX_PLAYERS } from "@/lib/minidiv";
+import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
 import { CreateForm } from "./CreateForm";
 import { Empty } from "@/components/Empty";
 
@@ -33,7 +33,7 @@ export default async function MinidivPage() {
             <>
               <CreateForm counts={COUNTS} durations={DURATIONS} />
               <p className="mt-4 max-w-3xl text-sm leading-relaxed text-ink/75">
-                Up to {MAX_PLAYERS} players join in the lobby. At the start, PXL picks problems within ±300 of the players&apos;
+                Any number of players can join the lobby. At the start, PXL picks problems within ±300 of the players&apos;
                 average rating (plus your difficulty choice) that no player has solved, ordered A (easiest) to the hardest. By letter,
                 A is a real A from a round of the division you chose, B a B from another round, and so on.
                 Scoring: problems solved, then penalty (minutes to accepted + 20 per wrong try). Needs 2+ players to start.
