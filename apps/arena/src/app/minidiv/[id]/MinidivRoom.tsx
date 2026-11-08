@@ -18,7 +18,18 @@ function problemHref(key: string) {
   return `https://codeforces.com/problemset/problem/${c}/${i}`;
 }
 
-export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivView; canJoin: boolean; actions: { join: Action; leave: Action; cancel: Action } }) {
+export function MinidivRoom({
+  initial,
+  canJoin,
+  canStart,
+  actions,
+}: {
+  initial: MinidivView;
+  canJoin: boolean;
+  /** The host or an admin: may start the lobby before its start time. */
+  canStart: boolean;
+  actions: { join: Action; leave: Action; cancel: Action; forceStart: Action };
+}) {
   const [view, setView] = useState(initial);
   const [seen, setSeen] = useState(initial);
   if (seen !== initial) {
@@ -84,6 +95,19 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
               <form action={actions.leave}>
                 {hidden}
                 <button className="btn btn-ghost">LEAVE</button>
+              </form>
+            )}
+            {canStart && (
+              <form
+                action={actions.forceStart}
+                onSubmit={(e) => {
+                  if (!confirm(`Start "${view.title}" now for the ${view.standings.length} players in the lobby?`)) e.preventDefault();
+                }}
+              >
+                {hidden}
+                <button className="btn" disabled={view.standings.length < 2} title={view.standings.length < 2 ? "Needs at least 2 players" : undefined}>
+                  ⚡ FORCE START
+                </button>
               </form>
             )}
             {view.isHost && (

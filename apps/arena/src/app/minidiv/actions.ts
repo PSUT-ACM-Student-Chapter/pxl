@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
-import { cancelMinidiv, COUNTS, createMinidiv, DURATIONS, joinMinidiv, LETTERS_MODE, leaveMinidiv } from "@/lib/minidiv";
+import { cancelMinidiv, COUNTS, createMinidiv, DURATIONS, forceStartMinidiv, joinMinidiv, LETTERS_MODE, leaveMinidiv } from "@/lib/minidiv";
 
 export type MinidivState = { error?: string } | undefined;
 
@@ -54,4 +54,14 @@ export async function cancel(form: FormData) {
   const mid = id.parse(form.get("id"));
   await cancelMinidiv(mid, me.id);
   revalidatePath(`/minidiv/${mid}`);
+}
+
+/** The host or an admin starts the lobby now. */
+export async function forceStart(form: FormData) {
+  const me = await requireMember();
+  const mid = id.parse(form.get("id"));
+  const res = await forceStartMinidiv(mid, me);
+  revalidatePath(`/minidiv/${mid}`);
+  revalidatePath("/minidiv");
+  if (!res.ok) redirect(`/minidiv/${mid}?e=${encodeURIComponent(res.error)}`);
 }
