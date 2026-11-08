@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { db, lectures, reviews, trainers } from "@/db";
+import { db, lectures, reviews, semesters, trainers } from "@/db";
 import { CRITERIA, DIFFICULTY, LEVEL_LABELS } from "./criteria";
 import { toCsv } from "./csv";
 
@@ -11,9 +11,10 @@ const DIFFICULTY_LABEL = Object.fromEntries(DIFFICULTY.map((d) => [d.key, d.labe
  * no ids, no submission keys, day-only dates, and rows are shuffled within
  * each lecture so their order says nothing about who submitted when.
  */
-export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string; includeHidden: boolean }) {
+export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string; semesterId?: string; includeHidden: boolean }) {
   const rows = await db
     .select({
+      semester: semesters.name,
       trainer: trainers.name,
       lecture: lectures.title,
       level: lectures.level,
@@ -31,10 +32,12 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
+    .innerJoin(semesters, eq(semesters.id, lectures.semesterId))
     .where(
       and(
         opts.trainerId ? eq(lectures.trainerId, opts.trainerId) : undefined,
         opts.lectureId ? eq(lectures.id, opts.lectureId) : undefined,
+        opts.semesterId ? eq(lectures.semesterId, opts.semesterId) : undefined,
       ),
     )
     .orderBy(desc(lectures.heldOn), lectures.id, sql`random()`);
@@ -47,6 +50,7 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
 
   return toCsv([
     [
+      "Semester",
       "Trainer",
       "Lecture date",
       "Lecture",
@@ -58,6 +62,7 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
       "What could be better",
     ],
     ...rows.map((r) => [
+      r.semester,
       r.trainer,
       r.heldOn.toISOString().slice(0, 10),
       r.lecture,

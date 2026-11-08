@@ -11,6 +11,7 @@ import { baseUrl } from "@/lib/base-url";
 import { hmac, randomId } from "@/lib/crypto";
 import { hashPassword, NewPassword, verifyLogin } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
+import { renameSemester, startSemester } from "@/lib/semesters";
 
 // Invite links (new accounts and password resets) work once, for this long.
 const INVITE_DAYS = 7;
@@ -295,4 +296,41 @@ export async function deleteReview(formData: FormData) {
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath(`/trainer/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
+}
+
+// ---------------------------------------------------------------------------
+// Semesters
+// ---------------------------------------------------------------------------
+
+/**
+ * Close the current semester (it stays in the archive) and open the next.
+ * Trainers left unticked are deactivated; their history stays.
+ */
+export async function startNextSemester(_prev: FormState, formData: FormData): Promise<FormState> {
+  const me = await requireAdmin();
+  const name = cleanName(formData.get("name"));
+  if (name.length < 3 || name.length > 40) return { error: "Name the semester, like Spring 2027 (3–40 characters)." };
+  const startsOn = z.iso.date().safeParse(formData.get("startsOn"));
+  if (!startsOn.success) return { error: "Pick the date the semester starts." };
+  if (formData.get("confirm") !== "on") return { error: "Tick the box to confirm: the current semester will be closed." };
+  const keep = formData.getAll("keep").map(String).filter((v) => z.uuid().safeParse(v).success);
+  const res = await startSemester({ name, startsAt: new Date(`${startsOn.data}T00:00:00+03:00`), keep });
+  if (!res.ok) return { error: res.error };
+  const actor = asActor("admin", me);
+  await audit(actor, "semester.start", { type: "semester", id: res.semester.id, label: name }, { previous: res.previous.name, kept: keep.length, deactivated: res.leaving.length });
+  for (const t of res.leaving) await audit(actor, "trainer.deactivate", { type: "trainer", id: t.id, label: t.name, trainerId: t.id }, { reason: `new semester (${name})` });
+  revalidatePath("/admin");
+  return { ok: `${name} has started. ${res.previous.name} is in the archive${res.leaving.length ? `; ${res.leaving.length} trainer(s) deactivated` : ""}.` };
+}
+
+export async function renameSemesterAction(_prev: FormState, formData: FormData): Promise<FormState> {
+  const me = await requireAdmin();
+  const id = z.uuid().parse(formData.get("id"));
+  const name = cleanName(formData.get("name"));
+  if (name.length < 3 || name.length > 40) return { error: "3–40 characters, like Fall 2026." };
+  const res = await renameSemester(id, name);
+  if (!res.ok) return { error: res.error };
+  await audit(asActor("admin", me), "semester.rename", { type: "semester", id, label: name });
+  revalidatePath("/admin");
+  return { ok: "Renamed." };
 }

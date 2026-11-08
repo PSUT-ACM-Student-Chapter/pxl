@@ -1,5 +1,6 @@
 import Link from "next/link";
-import type { Trainer } from "@/db";
+import type { Semester, Trainer } from "@/db";
+import { SemesterNav } from "@/components/SemesterNav";
 import { Meter } from "@/components/Meter";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
@@ -7,20 +8,28 @@ import { acceptingReviews, CRITERIA, LEVEL_LABELS } from "@/lib/criteria";
 import { NewLectureForm } from "./NewLectureForm";
 import { type ProgressPoint, ProgressChart } from "./ProgressChart";
 import { fmt, lectureStats, overAttendance, responseRate } from "@/lib/stats";
+import { semesterQuery } from "@/lib/semesters";
 
 /** A trainer's stats, lecture history and "new lecture" form — shown to admins and to the trainer. */
 export async function TrainerDashboard({
   trainer,
   portal,
+  semester,
+  semesters,
   children,
 }: {
   trainer: Trainer;
   portal: Portal;
+  /** The semester shown; older ones are the archive (no new lectures). */
+  semester: Semester;
+  /** The semesters this trainer taught in (plus the current one), for the tabs. */
+  semesters: Semester[];
   /** Extra panels shown next to the new-lecture form (admin settings). */
   children?: React.ReactNode;
 }) {
-  const rows = await lectureStats(trainer.id);
+  const rows = await lectureStats(trainer.id, semester.id);
   const base = portalBase(portal);
+  const self = portal === "admin" ? `/admin/trainers/${trainer.id}` : "/trainer";
 
   const total = rows.reduce((s, r) => s + r.reviews, 0);
   const weighted = (key: (typeof CRITERIA)[number]["key"]) => {
@@ -42,7 +51,13 @@ export async function TrainerDashboard({
 
   return (
     <div className="space-y-6">
-      <h1 className="font-pixel text-base text-navy">{trainer.name}</h1>
+      <h1 className="font-pixel text-base text-navy">
+        {trainer.name} <span className="text-ink/60">· {semester.name}</span>
+      </h1>
+      <SemesterNav semesters={semesters} current={semester} href={(s) => `${self}${semesterQuery(s)}`} />
+      {!semester.isCurrent && (
+        <p className="border-[3px] border-ink bg-amber/40 px-3 py-2 font-term text-lg">&gt; archive: {semester.name}. Kept for the record; new lectures go to the current semester.</p>
+      )}
 
       <Window title="AVERAGES.DAT">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -59,7 +74,7 @@ export async function TrainerDashboard({
           <p className="font-term text-lg">&gt; {total} review(s) across {rows.length} lecture(s)</p>
           {total > 0 && (
             <a
-              href={`/export?portal=${portal}${portal === "admin" ? `&trainer=${trainer.id}` : ""}`}
+              href={`/export?portal=${portal}${portal === "admin" ? `&trainer=${trainer.id}` : ""}&semester=${semester.slug}`}
               className="btn btn-ghost !px-3 !py-2 !text-[10px]"
               download
             >
@@ -114,7 +129,7 @@ export async function TrainerDashboard({
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={7} className="p-6 text-center font-term text-xl">&gt; no lectures yet.</td>
+                <td colSpan={7} className="p-6 text-center font-term text-xl">&gt; no lectures {semester.isCurrent ? "yet" : "in this semester"}.</td>
               </tr>
             )}
           </tbody>
@@ -122,9 +137,11 @@ export async function TrainerDashboard({
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2">
-        <Window title="NEW_LECTURE.EXE">
-          <NewLectureForm portal={portal} trainerId={trainer.id} today={today} />
-        </Window>
+        {semester.isCurrent && trainer.active && (
+          <Window title="NEW_LECTURE.EXE">
+            <NewLectureForm portal={portal} trainerId={trainer.id} today={today} />
+          </Window>
+        )}
         {children}
       </div>
     </div>

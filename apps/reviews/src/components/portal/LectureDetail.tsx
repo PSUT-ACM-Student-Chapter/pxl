@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { db, trainers, type Lecture } from "@/db";
+import { db, semesters, trainers, type Lecture } from "@/db";
+import { semesterQuery } from "@/lib/semesters";
 import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
@@ -19,14 +20,16 @@ import { LiveCode } from "./LiveCode";
 export async function LectureDetail({ lecture, portal }: { lecture: Lecture; portal: Portal }) {
   const base = portalBase(portal);
   const [trainer] = await db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId));
-  const stats = (await lectureStats(lecture.trainerId)).find((l) => l.id === lecture.id)!;
+  const stats = (await lectureStats(lecture.trainerId, lecture.semesterId)).find((l) => l.id === lecture.id)!;
+  const [semester] = await db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId));
   const comments = await lectureComments(lecture.id, { includeHidden: portal === "admin" });
   // Admins see held comments in the list itself; trainers just get a count.
   const heldCount = portal === "trainer" ? await heldCommentCount(lecture.id) : 0;
   const open = acceptingReviews(lecture);
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;
-  const back = portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer";
+  // Back to the lecture list of its own semester (an archived one keeps its ?semester=).
+  const back = `${portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer"}${semesterQuery(semester)}`;
 
   return (
     <div className="space-y-6">

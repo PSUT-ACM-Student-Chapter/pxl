@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, lectures, reviews, trainers } from "@/db";
 import { CRITERIA, type CriterionKey } from "./criteria";
 
@@ -17,8 +17,9 @@ function toAverages(row: Record<string, unknown>): Averages {
   ) as Averages;
 }
 
-/** One row per trainer for the admin dashboard: lecture and review counts plus average ratings. */
-export async function trainerOverview() {
+/** One row per trainer for the admin dashboard (one semester): lecture and review counts plus average ratings. */
+export async function trainerOverview(semesterId: string, trainerIds: string[]) {
+  if (!trainerIds.length) return [];
   const rows = await db
     .select({
       id: trainers.id,
@@ -29,8 +30,9 @@ export async function trainerOverview() {
       ...avgColumns,
     })
     .from(trainers)
-    .leftJoin(lectures, eq(lectures.trainerId, trainers.id))
+    .leftJoin(lectures, and(eq(lectures.trainerId, trainers.id), eq(lectures.semesterId, semesterId)))
     .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .where(inArray(trainers.id, trainerIds))
     .groupBy(trainers.id)
     .orderBy(asc(trainers.name));
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
@@ -41,7 +43,7 @@ export async function trainerOverview() {
  * reviews than attendees (from before the cap existed), or reviews turned
  * away by the cap (attendance possibly set too low).
  */
-export async function flaggedLectures() {
+export async function flaggedLectures(semesterId: string) {
   return db
     .select({
       id: lectures.id,
@@ -54,13 +56,13 @@ export async function flaggedLectures() {
     .from(lectures)
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
     .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(sql`${lectures.attendance} is not null`)
+    .where(and(eq(lectures.semesterId, semesterId), sql`${lectures.attendance} is not null`))
     .groupBy(lectures.id, trainers.name)
     .having(sql`count(${reviews.id}) > ${lectures.attendance} or ${lectures.blockedReviews} > 0`);
 }
 
-/** Every lecture of one trainer, newest first, with review counts, difficulty split and averages. */
-export async function lectureStats(trainerId: string) {
+/** Every lecture of one trainer in one semester, newest first, with review counts, difficulty split and averages. */
+export async function lectureStats(trainerId: string, semesterId: string) {
   const rows = await db
     .select({
       id: lectures.id,
@@ -79,7 +81,7 @@ export async function lectureStats(trainerId: string) {
     })
     .from(lectures)
     .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(eq(lectures.trainerId, trainerId))
+    .where(and(eq(lectures.trainerId, trainerId), eq(lectures.semesterId, semesterId)))
     .groupBy(lectures.id)
     .orderBy(desc(lectures.heldOn));
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
@@ -158,8 +160,8 @@ export function fmt(n: number | null | undefined) {
   return n == null ? "—" : n.toFixed(2);
 }
 
-/** Every trainer's overall average per reviewed lecture, oldest first, for the dashboard sparklines. */
-export async function overallByLecture() {
+/** Every trainer's overall average per reviewed lecture in one semester, oldest first, for the dashboard sparklines. */
+export async function overallByLecture(semesterId: string) {
   const rows = await db
     .select({
       trainerId: lectures.trainerId,
@@ -168,6 +170,7 @@ export async function overallByLecture() {
     })
     .from(lectures)
     .innerJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .where(eq(lectures.semesterId, semesterId))
     .groupBy(lectures.id)
     .orderBy(asc(lectures.heldOn));
   const byTrainer = new Map<string, { reviews: number; value: number }[]>();
@@ -177,4 +180,23 @@ export async function overallByLecture() {
     byTrainer.set(r.trainerId, list);
   }
   return byTrainer;
+}
+
+/**
+ * Students in the room per week of one semester, split by level (the head
+ * counts trainers enter for each lecture). Weeks start on Sunday, Amman time.
+ */
+export async function attendanceByWeek(semesterId: string) {
+  const rows = await db
+    .select({
+      week: sql<string>`to_char(date_trunc('week', (${lectures.heldOn} at time zone 'Asia/Amman')::date + 1) - interval '1 day', 'YYYY-MM-DD')`,
+      level: lectures.level,
+      attendance: sql<number>`coalesce(sum(${lectures.attendance}), 0)`.mapWith(Number),
+      lectures: count(),
+    })
+    .from(lectures)
+    .where(eq(lectures.semesterId, semesterId))
+    .groupBy(sql`1`, lectures.level)
+    .orderBy(sql`1`);
+  return rows;
 }

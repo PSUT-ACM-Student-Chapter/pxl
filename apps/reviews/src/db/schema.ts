@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -17,6 +18,23 @@ export const difficultyEnum = pgEnum("difficulty", ["too_easy", "just_right", "t
 // reported) · hidden: an admin decided to keep it from the trainer.
 export const commentStatusEnum = pgEnum("comment_status", ["visible", "held", "hidden"]);
 export const commentFlagEnum = pgEnum("comment_flag", ["filter", "report"]);
+
+// Semesters: the site is an archive. Every lecture belongs to the semester it
+// was made in; exactly one is current. Starting the next one (admin dashboard)
+// keeps everything from the old one readable under ?semester=<slug>.
+export const semesters = pgTable(
+  "semesters",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    isCurrent: boolean("is_current").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("semesters_one_current_idx").on(t.isCurrent).where(sql`${t.isCurrent}`)],
+);
 
 export const trainers = pgTable("trainers", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -40,6 +58,11 @@ export const lectures = pgTable(
     trainerId: uuid("trainer_id")
       .notNull()
       .references(() => trainers.id, { onDelete: "cascade" }),
+    // The semester it was made in (the current one, by the database default).
+    semesterId: uuid("semester_id")
+      .notNull()
+      .default(sql`current_semester_id()`)
+      .references(() => semesters.id, { onDelete: "restrict" }),
     title: text("title").notNull(),
     level: levelEnum("level").notNull().default("level_0"),
     heldOn: timestamp("held_on", { withTimezone: true }).notNull().defaultNow(),
@@ -56,7 +79,7 @@ export const lectures = pgTable(
     blockedReviews: integer("blocked_reviews").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("lectures_code_idx").on(t.code), index("lectures_trainer_idx").on(t.trainerId)],
+  (t) => [uniqueIndex("lectures_code_idx").on(t.code), index("lectures_trainer_idx").on(t.trainerId), index("lectures_semester_idx").on(t.semesterId)],
 );
 
 export const reviews = pgTable(
@@ -135,6 +158,7 @@ export const auditLog = pgTable(
 );
 
 export type Admin = typeof admins.$inferSelect;
+export type Semester = typeof semesters.$inferSelect;
 export type AuditEntry = typeof auditLog.$inferSelect;
 export type Trainer = typeof trainers.$inferSelect;
 export type Lecture = typeof lectures.$inferSelect;
