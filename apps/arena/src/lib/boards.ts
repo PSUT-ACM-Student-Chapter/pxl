@@ -92,12 +92,13 @@ async function streaks(): Promise<Row[]> {
     .sort((a, b) => b.value - a.value);
 }
 
-async function improved(): Promise<Row[]> {
-  const start = await seasonStart();
+/** Rating gained per member since `start` (this season by default), up to `before`. */
+async function improved(start?: Date, before?: Date): Promise<Row[]> {
+  start ??= await seasonStart();
   const changes = await db
     .select({ userId: ratingChanges.userId, oldRating: ratingChanges.oldRating, newRating: ratingChanges.newRating })
     .from(ratingChanges)
-    .where(gte(ratingChanges.at, start))
+    .where(and(gte(ratingChanges.at, start), before ? lt(ratingChanges.at, before) : undefined))
     .orderBy(asc(ratingChanges.at));
   const span = new Map<string, { from: number; to: number; n: number }>();
   for (const c of changes) {
@@ -299,6 +300,15 @@ export async function rankMoves(id: BoardId, filters: { batch?: number } = {}) {
 export async function arenaMembers(filters: { batch?: number } = {}) {
   const rows = await db.select(base).from(users).where(visibleMember).orderBy(asc(users.cfHandleLower));
   return rows.filter((r) => matches({ ...r, value: 0 }, filters));
+}
+
+/**
+ * One semester's board, kept for the archive: GIT GUD points earned, or
+ * Codeforces rating gained, between its start and end (now, if current).
+ */
+export async function semesterBoard(kind: "gp" | "rating", s: { startsAt: Date; endsAt: Date | null }, filters: { batch?: number } = {}) {
+  const rows = kind === "gp" ? await gitGudBoard(s.startsAt, s.endsAt ?? undefined) : await improved(s.startsAt, s.endsAt ?? undefined);
+  return rows.filter((r) => r.value > 0 && matches(r, filters));
 }
 
 /** Rating gained this season per member (the "most improved" numbers), for the rating board. */

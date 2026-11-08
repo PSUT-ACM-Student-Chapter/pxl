@@ -12,11 +12,15 @@ moments that do change things: **a new semester** and **a new committee**.
    - The old semester goes to the **archive**: its lectures, resources, announcements, trainers and students stay on
      `/training?semester=<name>`, read-only, forever. Nothing is deleted.
    - Students never carry over: trainers add the new semester's students from their panel.
-   - The scoreboards' **season** (the "most improved" board) restarts from the new semester's first day.
+   - The scoreboards' **season** (the "most improved" board) restarts from the new semester's first day. Every
+     semester's GIT GUD points and rating gains stay on /leaderboard under **BY SEMESTER**.
 2. **Trainers and head of training:** add or remove them under /admin → TRAINING (they're per semester).
 3. **Discord channels:** check each track still posts to the right channel (same section).
 4. **Announcement:** post the new semester's first announcement (/admin → ANNOUNCEMENT, or the head of training's
    📣 SITE ANNOUNCEMENT button on /training).
+5. **Reviews site (reviews.psutacm.com):** /admin → *Semesters archive* → **▶ Start the next semester**, same name as
+   here. Untick the trainers who aren't continuing (their history stays), then add the new ones. The old semester's
+   stats, attendance plot and CSV stay under its SEMESTER tab.
 
 ## A new committee (outgoing and incoming admins together)
 
