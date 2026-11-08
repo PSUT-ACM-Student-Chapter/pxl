@@ -859,6 +859,17 @@ async function duelEvents() {
   await postToDiscord("arena", { embeds: [{ title: done.length === 1 ? "Duel finished" : `${done.length} duels finished`, url: `${SITE}/duels`, color: COLOR.acm, description: done.map(line).join("\n") }] });
 }
 
+/**
+ * A Mini Div's start and end in Discord timestamps, shown in each reader's own
+ * time zone with seconds: "Starts Sunday, 8 November 2026 at 21:00:00 (in 2
+ * hours) · Ends 23:00:00".
+ */
+function minidivTimes(startsAt: Date, durationMin: number) {
+  const s = Math.floor(startsAt.getTime() / 1000);
+  const e = s + durationMin * 60;
+  return `🕒 Starts <t:${s}:D> at <t:${s}:T> (<t:${s}:R>)\n🏁 Ends <t:${e}:D> at <t:${e}:T>`;
+}
+
 async function minidivEvents() {
   const now = new Date();
   const created = await cursor("minidivs:new");
@@ -870,7 +881,7 @@ async function minidivEvents() {
       // have started (still "lobby" until someone opens it), run or finished.
       // Only call people to join one that's still waiting for players.
       if (m.status !== "lobby" || (m.startsAt && m.startsAt <= now)) continue;
-      const when = m.startsAt ? `<t:${Math.floor(m.startsAt.getTime() / 1000)}:F> (<t:${Math.floor(m.startsAt.getTime() / 1000)}:R>)` : "start time to be set";
+      const when = m.startsAt ? minidivTimes(m.startsAt, m.durationMin) : "Start time to be set.";
       // Pings @Arena (if that ping is on in /admin → Discord): a new Mini Div is a call to join.
       await postToDiscord(
         "arena",
@@ -881,7 +892,7 @@ async function minidivEvents() {
               title: `◷ New Mini Div: ${m.title}`,
               url: `${SITE}/minidiv/${m.id}`,
               color: COLOR.navy,
-              description: `${m.problemCount} problems · ${m.durationMin} min · ${when}\nUp to 12 players. Join on the Arena ▶`,
+              description: `${m.problemCount} problems · ${m.durationMin} min\n${when}\nUp to 12 players. Join on the Arena ▶`,
             },
           ],
         },
@@ -920,7 +931,7 @@ async function minidivEvents() {
             title: `⏰ Starting soon: ${m.title}`,
             url: `${SITE}/minidiv/${m.id}`,
             color: COLOR.navy,
-            description: `${m.problemCount} problems · ${m.durationMin} min · <t:${at}:t>\n${players} of 12 players so far. Join on the Arena ▶`,
+            description: `${m.problemCount} problems · ${m.durationMin} min\n${minidivTimes(m.startsAt!, m.durationMin)}\n${players} of 12 players so far. Join on the Arena ▶`,
           },
         ],
       },
