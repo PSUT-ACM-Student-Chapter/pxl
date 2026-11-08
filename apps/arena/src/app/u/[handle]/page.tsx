@@ -23,7 +23,9 @@ import { levelFor, nextCfRank } from "@/lib/level";
 import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { tagColor } from "@/lib/tag-colors";
-import { toggleShowcase } from "./actions";
+import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
+import { memberProgress, recentForMarking } from "@/lib/progress";
+import { setHelp, toggleShowcase } from "./actions";
 
 function agoShort(d: Date) {
   const m = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
@@ -59,6 +61,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
   // Head of training / trainer / student this semester, so members know who to ask.
   const semester = await currentSemester();
   const roles = await trainingRoles(member.id, semester.id);
+  const [prog, toMark] = await Promise.all([memberProgress(member.id), isMe ? recentForMarking(member.id) : null]);
 
   // Head-to-head record between the viewer and this member.
   let h2h: { w: number; l: number; d: number } | null = null;
@@ -247,6 +250,21 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       <Window title="GIT_GUD.STATS">
         <GitGudStats quests={doneQuests} />
       </Window>
+
+      <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
+        <Window title="PROGRESS.EXE">
+          <ProgressTable p={prog} isMe={isMe} />
+        </Window>
+        <Window title="WEAKNESS.TXT">
+          <WeaknessTable p={prog} isMe={isMe} />
+        </Window>
+      </div>
+
+      {toMark && (
+        <Window title="SOLO_OR_HELP.LOG">
+          <MarkSolves recent={toMark} action={setHelp} />
+        </Window>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="DIFFICULTY.SPREAD">

@@ -31,15 +31,17 @@ export function GitGud({
   quest,
   combo,
   defaultRating,
+  defaultTag = "",
   serverNow,
 }: {
   quest: QuestProps | null;
   combo: number;
   defaultRating: number;
+  defaultTag?: string;
   serverNow: number;
 }) {
   const [rating, setRating] = useState(defaultRating);
-  const [tag, setTag] = useState("");
+  const [tag, setTag] = useState(defaultTag);
   // BY RATING (a rating and topic) or BY LETTER (a division and problem letter, e.g. a Div. 2 D).
   const [mode, setMode] = useState<"rating" | "letter">("rating");
   const [div, setDiv] = useState<DivisionId>("div2");
@@ -207,7 +209,7 @@ export function GitGud({
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
         <p className="font-term text-lg text-acm-dark">
-          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1/D2). GP still comes from its rating." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
+          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1/D2). Its rating stays hidden until you solve it; GP still comes from it." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
         </p>
         <details>
           <summary className="chip">HOW GP WORKS</summary>
@@ -241,13 +243,13 @@ export function GitGud({
           <a href={problemHref(quest.problemKey)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
             {quest.problemKey.replace("-", "")} · {quest.problemName} ↗
           </a>{" "}
-          <span className="text-amber">[{quest.problemRating}]</span>
-          {quest.position && <span className="ml-2 text-glow">· {quest.position}</span>}
+          {/* BY LETTER hides the rating: knowing it's a "1900 D" defeats the point. */}
+          {quest.position ? <span className="text-glow">· {quest.position}</span> : <span className="text-amber">[{quest.problemRating}]</span>}
         </p>
         <p className="mt-2 text-lg">
           if you solve it now: <strong className="text-phosphor">+{gp.total} GP</strong>{" "}
           <span className="opacity-80">
-            ({gp.base.toFixed(0)} base
+            ({quest.position ? "rating hidden" : `${gp.base.toFixed(0)} base`}
             {gp.speed > 1 && ` · speed ×${gp.speed}`}
             {gp.noReroll > 1 && " · no reroll ×1.25"}
             {gp.rerollPenalty < 1 && ` · rerolls ×${gp.rerollPenalty.toFixed(1)}`}

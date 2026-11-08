@@ -59,7 +59,7 @@ export async function todayFor(userId: string) {
   const nextRound = contests?.upcoming[0] ?? null;
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
-    quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
+    quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: quest.chosenTag?.startsWith("@") ? null : quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
     week: { gp: week.gp, solved: week.n, rank: rank >= 0 ? rank + 1 : null, players: weekBoard.length },
     gp,
     level: levelFor(gp),

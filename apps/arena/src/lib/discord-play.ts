@@ -4,7 +4,7 @@ import { db, duels, users } from "@/db";
 import { evaluateBadges } from "./badges";
 import { COLOR, type Embed, md, SITE } from "./discord";
 import { accept, createChallenge, respond } from "./duels";
-import { GIT_GUD_TAGS } from "./gitgud";
+import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel } from "./gitgud";
 import { gimme } from "./practice";
 import { abandonQuest, activeQuest, checkQuest, rerollQuest, rollQuest } from "./quests";
 import { isDoubleWeek, questGp } from "./scoring";
@@ -61,6 +61,7 @@ async function questView(m: Member, note?: string): Promise<Reply> {
   const elapsed = (Date.now() - q.rolledAt.getTime()) / 1000;
   const gp = questGp({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll, elapsedSec: elapsed, rerolls: q.rerolls, comboBefore: q.comboBefore, doubleWeek: isDoubleWeek() });
   const rolled = Math.floor(q.rolledAt.getTime() / 1000);
+  const picks = parsePositions(q.chosenTag);
   return {
     content: note ? `${note}\n${whose}` : whose,
     embeds: [
@@ -68,7 +69,8 @@ async function questView(m: Member, note?: string): Promise<Reply> {
         title: `⚑ ${q.problemKey.replace("-", "")} · ${q.problemName}`,
         url: problemUrl(q.problemKey),
         color: COLOR.signal,
-        description: `Rated **${q.problemRating}** · rolled <t:${rolled}:R>\nIf you solve it now: **+${gp.total} GP**${gp.speed > 1 ? ` (speed ×${gp.speed})` : ""}`,
+        // BY LETTER hides the rating (that's the point of picking a Div. 2 D).
+        description: `${picks ? `**${positionsLabel(matchingPositions(picks, q.problemKey.split("-")[1]))}**` : `Rated **${q.problemRating}**`} · rolled <t:${rolled}:R>\nIf you solve it now: **+${gp.total} GP**${gp.speed > 1 ? ` (speed ×${gp.speed})` : ""}`,
         footer: { text: "Solve it on Codeforces, then press ✔. Abandoning is allowed 2 hours after rolling and resets your combo." },
       },
     ],

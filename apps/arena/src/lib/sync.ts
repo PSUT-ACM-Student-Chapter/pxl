@@ -1,10 +1,10 @@
 import "server-only";
-import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { contests, db, kv, liveEvents, problems, ratingChanges, solves, users } from "@/db";
+import { contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { decrypt } from "./crypto";
-import { solvePoints } from "./scoring";
+import { isFreeVerdict, solvePoints } from "./scoring";
 
 // How Codeforces data gets into the Arena (see README "Syncing"):
 //  - Light sync (≤ every 15 min, triggered by page views or the external
@@ -75,6 +75,7 @@ export function memberAuth(member: { cfApiKeyEnc: string | null }): cf.ApiKey | 
  * may be private (their names are never shown publicly).
  */
 async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = false) {
+  await recordTries(member.id, subs);
   const accepted = subs
     .filter((s) => s.verdict === "OK" && s.problem.contestId)
     .sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
@@ -108,6 +109,46 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
     added += res.length;
   }
   return added;
+}
+
+/**
+ * Count rejected tries per problem until the first accepted one (for
+ * PROGRESS). Runs before the solves are stored, so problems solved in an
+ * earlier sync are left alone; submissions already counted are skipped.
+ */
+async function recordTries(userId: string, subs: cf.CfSubmission[]) {
+  const judged = subs.filter((s) => s.problem.contestId && s.verdict && s.verdict !== "TESTING").sort((a, b) => a.id - b.id);
+  const keys = [...new Set(judged.map((s) => cf.problemKey(s.problem)))];
+  for (let i = 0; i < keys.length; i += 500) {
+    const chunk = keys.slice(i, i + 500);
+    const [solved, known] = await Promise.all([
+      db.select({ k: solves.problemKey }).from(solves).where(and(eq(solves.userId, userId), inArray(solves.problemKey, chunk))),
+      db.select().from(problemTries).where(and(eq(problemTries.userId, userId), inArray(problemTries.problemKey, chunk))),
+    ]);
+    const done = new Set(solved.map((r) => r.k));
+    const rows = new Map(known.map((r) => [r.problemKey, { ...r }]));
+    const touched = new Set<string>();
+    for (const s of judged) {
+      const key = cf.problemKey(s.problem);
+      if (!chunk.includes(key) || done.has(key)) continue;
+      const row = rows.get(key) ?? { userId, problemKey: key, wrong: 0, firstAt: new Date(s.creationTimeSeconds * 1000), lastSubmissionId: 0 };
+      if (s.id <= row.lastSubmissionId) continue;
+      if (s.verdict !== "OK" && !isFreeVerdict(s.verdict)) row.wrong++;
+      row.lastSubmissionId = s.id;
+      rows.set(key, row);
+      touched.add(key);
+      if (s.verdict === "OK") done.add(key);
+    }
+    const values = [...touched].map((k) => rows.get(k)!);
+    if (values.length)
+      await db
+        .insert(problemTries)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [problemTries.userId, problemTries.problemKey],
+          set: { wrong: sql`excluded.wrong`, lastSubmissionId: sql`excluded.last_submission_id` },
+        });
+  }
 }
 
 const LIVE_COUNTED = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);

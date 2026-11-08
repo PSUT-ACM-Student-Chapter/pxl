@@ -153,8 +153,30 @@ export const solves = pgTable(
     // Only visible with the member's API key (private group / mashup): counted,
     // but its name is never shown publicly.
     private: boolean("private").notNull().default(false),
+    // PROGRESS: true = the member says they used hints or the editorial,
+    // false = they confirmed it was solo, null = not marked (counts as solo).
+    help: boolean("help"),
   },
   (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("solves_time_idx").on(t.solvedAt)],
+);
+
+/**
+ * Rejected tries per member and problem, counted by the sync until the first
+ * accepted one (PROGRESS asks "solo?" about solves that took a struggle).
+ * `lastSubmissionId` makes counting idempotent when a batch is re-fetched.
+ */
+export const problemTries = pgTable(
+  "problem_tries",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    wrong: integer("wrong").notNull().default(0),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
+    lastSubmissionId: bigint("last_submission_id", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.problemKey] })],
 );
 
 export const ratingChanges = pgTable(

@@ -61,7 +61,7 @@ export function QuestBox({ t }: { t: Today }) {
         <span className="font-semibold">
           {t.quest.key.replace("-", "")} · {t.quest.name}
         </span>{" "}
-        <span className="text-ink/75">({t.quest.rating})</span>
+        {t.quest.rating && <span className="text-ink/75">({t.quest.rating})</span>}
       </p>
       <p className="text-xs text-ink/75">Rolled {ago(t.quest.rolledAt)} ago. Solve it fast for the speed bonus.</p>
       <div className="flex flex-wrap gap-2">

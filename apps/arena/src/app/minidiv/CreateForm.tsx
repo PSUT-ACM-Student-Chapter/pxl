@@ -55,9 +55,21 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
           <label className="label block" htmlFor="mode">Problems from</label>
           <select id="mode" name="mode" value={mode} onChange={(e) => setMode(e.target.value as "rating" | "letters")} className="field mt-1">
             <option value="rating">around our rating</option>
-            <option value="letters">by letter (A from a random Div. 1–4, B from another…)</option>
+            <option value="letters">by letter (A from one round, B from another…)</option>
           </select>
         </div>
+        {byLetter && (
+          <div>
+            <label className="label block" htmlFor="letterDiv">Division</label>
+            <select id="letterDiv" name="letterDiv" defaultValue="div2" className="field mt-1">
+              <option value="div1">Div. 1</option>
+              <option value="div2">Div. 2</option>
+              <option value="div3">Div. 3</option>
+              <option value="div4">Div. 4</option>
+              <option value="any">mixed (a random Div. 1–4 per letter)</option>
+            </select>
+          </div>
+        )}
         <div>
           <label className="label block" htmlFor="ratingOffset">Difficulty (vs players&apos; average rating)</label>
           <select id="ratingOffset" name="ratingOffset" defaultValue={100} disabled={byLetter} className="field mt-1 disabled:opacity-50">
@@ -74,7 +86,7 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
       </div>
       {byLetter && (
         <p className="font-term text-lg text-ink/75">
-          &gt; each letter comes from a random Div. 1, 2, 3 or 4 round, unsolved by every player. Easy/hard versions (C1 + C2) come as a pair.
+          &gt; each letter is that letter from a random round of the division (a random Div. 1–4 per letter if mixed), unsolved by every player. Easy/hard versions (C1 + C2) come as a pair.
         </p>
       )}
       <SubmitButton pendingText="CREATING…">▶ HOST MINI DIV</SubmitButton>
