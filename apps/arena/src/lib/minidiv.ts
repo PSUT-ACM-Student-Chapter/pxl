@@ -12,7 +12,6 @@ import { DIVISIONS } from "./gitgud";
 // that no player has solved. Standings use ICPC rules: solved, then penalty
 // (minutes to accepted + 20 per rejected try before it).
 
-export const MAX_PLAYERS = 12;
 export const COUNTS = [4, 5, 6] as const;
 export const DURATIONS = [60, 90, 120, 150] as const;
 const POLL_EVERY_MS = 5000;
@@ -61,12 +60,10 @@ export async function createMinidiv(
   return { ok: true, id: md.id };
 }
 
-/** Join a lobby (up to MAX_PLAYERS). */
+/** Join a lobby (no player limit). */
 export async function joinMinidiv(id: string, userId: string): Promise<Result> {
   const [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
   if (!md || md.status !== "lobby") return { ok: false, error: "This Mini Div isn't taking players anymore." };
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(minidivPlayers).where(eq(minidivPlayers.minidivId, id));
-  if (n >= MAX_PLAYERS) return { ok: false, error: `It's full (${MAX_PLAYERS} players).` };
   await db.insert(minidivPlayers).values({ minidivId: id, userId }).onConflictDoNothing();
   return { ok: true };
 }
