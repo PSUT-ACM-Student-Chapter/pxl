@@ -86,6 +86,27 @@ export async function cancelMinidiv(id: string, userId: string) {
     .where(and(eq(minidivs.id, id), eq(minidivs.hostId, userId), eq(minidivs.status, "lobby")));
 }
 
+/**
+ * Start a lobby now instead of at its start time: for the host or an admin.
+ * Needs 2+ players (a scheduled start with fewer cancels; this just refuses).
+ */
+export async function forceStartMinidiv(id: string, by: { id: string; isAdmin: boolean }): Promise<Result> {
+  const [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
+  if (!md || md.status !== "lobby") return { ok: false, error: "This Mini Div isn't in the lobby anymore." };
+  if (md.hostId !== by.id && !by.isAdmin) return { ok: false, error: "Only the host or an admin can start it early." };
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(minidivPlayers).where(eq(minidivPlayers.minidivId, id));
+  if (n < 2) return { ok: false, error: "It needs at least 2 players to start." };
+  const [moved] = await db
+    .update(minidivs)
+    .set({ startsAt: new Date() })
+    .where(and(eq(minidivs.id, id), eq(minidivs.status, "lobby")))
+    .returning();
+  if (!moved) return { ok: false, error: "This Mini Div isn't in the lobby anymore." };
+  const started = await startIfDue(moved);
+  if (started.status === "cancelled") return { ok: false, error: "Couldn't find enough problems none of you solved, so it was cancelled." };
+  return { ok: true };
+}
+
 /** At the start time: pick the problems and open the round (exactly once). */
 async function startIfDue(md: Minidiv) {
   if (md.status !== "lobby" || !md.startsAt || md.startsAt > new Date()) return md;
