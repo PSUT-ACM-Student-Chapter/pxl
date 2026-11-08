@@ -20,12 +20,28 @@ const PER_TICK = 3;
 const GRACE_MS = 5 * 60_000;
 
 /**
- * The "by letter" mode, kept in the `tag` column: A is the A of a random
- * Div. 1–4 round, B the B of another, and so on (rating and topic don't
- * apply). A pick with an easy and a hard version (C1/C2) brings all of them.
+ * The "by letter" mode, kept in the `tag` column: "@letters:div2" takes A
+ * from a Div. 2 round, B from another Div. 2 round, and so on; plain
+ * "@letters" picks a random Div. 1–4 for each letter. Rating and topic don't
+ * apply. A pick with an easy and a hard version (C1/C2) brings all of them.
  */
 export const LETTERS_MODE = "@letters";
-const LETTER_DIVS = DIVISIONS.filter((d) => d.id !== "edu");
+export const LETTER_DIVS = DIVISIONS.filter((d) => d.id !== "edu");
+export type LetterDiv = (typeof LETTER_DIVS)[number]["id"];
+
+/** The divisions a by-letter tag draws from (null if it isn't one). */
+export function lettersDivs(tag: string | null) {
+  if (tag === LETTERS_MODE) return [...LETTER_DIVS];
+  const m = tag?.match(/^@letters:(div[1-4])$/);
+  return m ? LETTER_DIVS.filter((d) => d.id === m[1]) : null;
+}
+
+/** "Div. 2" / "random Div. 1–4", for a by-letter tag. */
+export function lettersLabel(tag: string | null) {
+  const divs = lettersDivs(tag);
+  if (!divs) return null;
+  return divs.length === 1 ? `by letter · ${divs[0].label}` : "by letter · random Div. 1–4";
+}
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 export type Minidiv = typeof minidivs.$inferSelect;
@@ -83,7 +99,8 @@ async function startIfDue(md: Minidiv) {
     return { ...md, status: "cancelled" as const };
   }
 
-  const picked = md.tag === LETTERS_MODE ? await pickByLetter(md.problemCount, players.map((p) => p.id)) : await pickByRating(md, players);
+  const divs = lettersDivs(md.tag);
+  const picked = divs ? await pickByLetter(md.problemCount, divs, players.map((p) => p.id)) : await pickByRating(md, players);
   if (!picked) {
     await db.update(minidivs).set({ status: "cancelled" }).where(and(eq(minidivs.id, md.id), eq(minidivs.status, "lobby")));
     return { ...md, status: "cancelled" as const };
@@ -136,19 +153,19 @@ async function pickByRating(md: Minidiv, players: { id: string; rating: number |
 }
 
 /**
- * By letter: each letter from a random Div. 1–4 round (trying the other
- * divisions if one has nothing left), unsolved by every player, among the
+ * By letter: each letter from a round of one of `divs` (a random one per
+ * letter, trying the others if it has nothing left), unsolved by every player, among the
  * newest rounds. Combined "Div. 1 + Div. 2" rounds count as neither. When
  * the pick is one version of a problem (C1), every version comes along,
  * lettered C1, C2… (null if a letter has nothing anywhere).
  */
-async function pickByLetter(count: number, playerIds: string[]): Promise<Pick[] | null> {
+async function pickByLetter(count: number, divs: typeof LETTER_DIVS, playerIds: string[]): Promise<Pick[] | null> {
   const solvedByAny = db.selectDistinct({ k: solves.problemKey }).from(solves).where(inArray(solves.userId, playerIds));
   const out: Pick[] = [];
   for (let i = 0; i < count; i++) {
     const letter = String.fromCharCode(65 + i);
     let pick: typeof problems.$inferSelect | null = null;
-    for (const div of [...LETTER_DIVS].sort(() => Math.random() - 0.5)) {
+    for (const div of [...divs].sort(() => Math.random() - 0.5)) {
       const newest = await db
         .select({ problem: problems })
         .from(problems)
@@ -305,6 +322,7 @@ export async function minidivView(id: string, viewerId?: string) {
     durationMin: md.durationMin,
     ratingOffset: md.ratingOffset,
     tag: md.tag,
+    letters: lettersLabel(md.tag),
     startsAt: md.startsAt?.getTime() ?? null,
     endsAt: md.endsAt?.getTime() ?? null,
     problems: probs.map((p) => ({ letter: p.letter, key: p.problemKey, name: p.problemName, rating: p.problemRating })),

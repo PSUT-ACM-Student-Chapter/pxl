@@ -16,6 +16,7 @@ const createSchema = z.object({
   ratingOffset: z.coerce.number().int().min(-300).max(500).multipleOf(100).default(100),
   tag: z.union([z.literal(""), z.enum(GIT_GUD_TAGS)]).default(""),
   mode: z.enum(["rating", "letters"]).default("rating"),
+  letterDiv: z.enum(["any", "div1", "div2", "div3", "div4"]).default("any"),
   startIn: z.coerce.number().int().min(5).max(7 * 24 * 60),
 });
 
@@ -23,8 +24,9 @@ export async function create(_prev: MinidivState, form: FormData): Promise<Minid
   const me = await requireMember();
   const parsed = createSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const { startIn, tag, mode, ...rest } = parsed.data;
-  const res = await createMinidiv(me.id, { ...rest, tag: mode === "letters" ? LETTERS_MODE : tag || null, startsAt: new Date(Date.now() + startIn * 60_000) });
+  const { startIn, tag, mode, letterDiv, ...rest } = parsed.data;
+  const letters = letterDiv === "any" ? LETTERS_MODE : `${LETTERS_MODE}:${letterDiv}`;
+  const res = await createMinidiv(me.id, { ...rest, tag: mode === "letters" ? letters : tag || null, startsAt: new Date(Date.now() + startIn * 60_000) });
   if (!res.ok) return { error: res.error };
   revalidatePath("/minidiv");
   redirect(`/minidiv/${res.id}`);

@@ -8,14 +8,14 @@ import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
 import { GIT_GUD_SECTIONS } from "@/components/sections";
-import { matchingPositions, parsePositions, positionsLabel } from "@/lib/gitgud";
+import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel } from "@/lib/gitgud";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
-import { comboMultiplier, isDoubleWeek } from "@/lib/scoring";
+import { comboMultiplier, isDoubleWeek, PROBLEM_RATINGS } from "@/lib/scoring";
 import { Suspense } from "react";
 import { Gimme, Retry, RetryLoading, Upsolve } from "./practice-tabs";
 import { Sheet } from "./sheet-tab";
@@ -39,6 +39,10 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
   const me = await requireUser();
   const tab = (GIT_GUD_SECTIONS.find((t) => t.id === sp.tab)?.id ?? "quest") as Tab;
   const myRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
+  // ?rating=1400&topic=dp: preset the picker (PROGRESS links here).
+  const askedRating = Number(sp.rating);
+  const presetRating = (PROBLEM_RATINGS as readonly number[]).includes(askedRating) ? askedRating : myRating;
+  const presetTag = (GIT_GUD_TAGS as readonly string[]).includes(String(sp.topic)) ? String(sp.topic) : "";
   // What the side menu and status panel show on every tab.
   const [quest, gp] = me.cfHandle ? await Promise.all([activeQuest(me.id), weekGp(me.id)]) : [null, { gp: 0, n: 0 }];
   const badges = { quest: quest ? "ACTIVE" : undefined };
@@ -81,7 +85,7 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
                 </p>
               </Window>
             ) : tab === "quest" ? (
-              <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={myRating} />
+              <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={presetRating} defaultTag={presetTag} />
             ) : tab === "sheet" ? (
               <Sheet sp={sp} userId={me.id} cfRating={me.cfRating} />
             ) : tab === "gimme" ? (
@@ -139,11 +143,13 @@ async function QuestTab({
   active,
   combo,
   defaultRating,
+  defaultTag,
 }: {
   userId: string;
   active: Awaited<ReturnType<typeof activeQuest>> | null;
   combo: number;
   defaultRating: number;
+  defaultTag: string;
 }) {
   const [recent, now, me] = await Promise.all([
     recentQuests(userId, 8),
@@ -189,6 +195,7 @@ async function QuestTab({
           }
           combo={combo}
           defaultRating={defaultRating}
+          defaultTag={defaultTag}
           serverNow={now}
         />
       </Window>

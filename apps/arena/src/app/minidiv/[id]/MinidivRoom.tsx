@@ -64,7 +64,7 @@ export function MinidivRoom({ initial, canJoin, actions }: { initial: MinidivVie
           <span className="blink">_</span>
         </span>
         <span className="text-lg opacity-80">
-          host {view.host} · {view.problems.length || view.problemCount} problems · {view.durationMin} min{view.tag === "@letters" ? " · by letter (random Div. 1–4)" : view.tag ? ` · ${view.tag}` : ""}
+          host {view.host} · {view.problems.length || view.problemCount} problems · {view.durationMin} min{view.tag?.startsWith("@letters") ? ` · ${view.letters}` : view.tag ? ` · ${view.tag}` : ""}
         </span>
       </div>
 
