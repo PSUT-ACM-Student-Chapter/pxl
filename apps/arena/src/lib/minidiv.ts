@@ -1,9 +1,10 @@
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, lt, lte, notInArray, or, sql } from "drizzle-orm";
-import { db, minidivEvents, minidivPlayers, minidivProblems, minidivs, problems, solves, users } from "@/db";
+import { contests, db, minidivEvents, minidivPlayers, minidivProblems, minidivs, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { isFreeVerdict, PENALTY_SEC, UNRATED_BASE } from "./scoring";
-import { normalProblem } from "./filters";
+import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { DIVISIONS } from "./gitgud";
 
 // Mini Div: the TLE bot's ;mashup turned into a real timed contest. A host
 // schedules it, members join in the lobby, and at the start PXL picks problems
@@ -17,6 +18,14 @@ export const DURATIONS = [60, 90, 120, 150] as const;
 const POLL_EVERY_MS = 5000;
 const PER_TICK = 3;
 const GRACE_MS = 5 * 60_000;
+
+/**
+ * The "by letter" mode, kept in the `tag` column: A is the A of a random
+ * Div. 1–4 round, B the B of another, and so on (rating and topic don't
+ * apply). A pick with an easy and a hard version (C1/C2) brings all of them.
+ */
+export const LETTERS_MODE = "@letters";
+const LETTER_DIVS = DIVISIONS.filter((d) => d.id !== "edu");
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 export type Minidiv = typeof minidivs.$inferSelect;
@@ -74,6 +83,28 @@ async function startIfDue(md: Minidiv) {
     return { ...md, status: "cancelled" as const };
   }
 
+  const picked = md.tag === LETTERS_MODE ? await pickByLetter(md.problemCount, players.map((p) => p.id)) : await pickByRating(md, players);
+  if (!picked) {
+    await db.update(minidivs).set({ status: "cancelled" }).where(and(eq(minidivs.id, md.id), eq(minidivs.status, "lobby")));
+    return { ...md, status: "cancelled" as const };
+  }
+
+  return db.transaction(async (tx) => {
+    const started = await tx
+      .update(minidivs)
+      .set({ status: "running", endsAt: new Date(md.startsAt!.getTime() + md.durationMin * 60_000), playerCount: players.length })
+      .where(and(eq(minidivs.id, md.id), eq(minidivs.status, "lobby")))
+      .returning();
+    if (!started.length) return (await tx.select().from(minidivs).where(eq(minidivs.id, md.id)))[0];
+    await tx.insert(minidivProblems).values(picked.map((p) => ({ minidivId: md.id, ...p })));
+    return started[0];
+  });
+}
+
+type Pick = { letter: string; problemKey: string; problemName: string; problemRating: number };
+
+/** Around the players' average rating: a spread from easy to hard, lettered A, B, C… (null if there aren't enough). */
+async function pickByRating(md: Minidiv, players: { id: string; rating: number | null }[]): Promise<Pick[] | null> {
   const avg = players.reduce((s, p) => s + Math.max(p.rating ?? 0, UNRATED_BASE), 0) / players.length;
   const center = Math.min(3500, Math.max(800, Math.round((avg + md.ratingOffset) / 100) * 100));
   const solvedByAny = db.selectDistinct({ k: solves.problemKey }).from(solves).where(inArray(solves.userId, players.map((p) => p.id)));
@@ -100,23 +131,56 @@ async function startIfDue(md: Minidiv) {
     picks.push(p);
   }
   picks.sort((a, b) => (a.rating ?? 0) - (b.rating ?? 0));
-  if (picks.length < md.problemCount) {
-    await db.update(minidivs).set({ status: "cancelled" }).where(and(eq(minidivs.id, md.id), eq(minidivs.status, "lobby")));
-    return { ...md, status: "cancelled" as const };
-  }
+  if (picks.length < md.problemCount) return null;
+  return picks.map((p, i) => ({ letter: String.fromCharCode(65 + i), problemKey: p.key, problemName: p.name, problemRating: p.rating ?? center }));
+}
 
-  return db.transaction(async (tx) => {
-    const started = await tx
-      .update(minidivs)
-      .set({ status: "running", endsAt: new Date(md.startsAt!.getTime() + md.durationMin * 60_000), playerCount: players.length })
-      .where(and(eq(minidivs.id, md.id), eq(minidivs.status, "lobby")))
-      .returning();
-    if (!started.length) return (await tx.select().from(minidivs).where(eq(minidivs.id, md.id)))[0];
-    await tx.insert(minidivProblems).values(
-      picks.map((p, i) => ({ minidivId: md.id, letter: String.fromCharCode(65 + i), problemKey: p.key, problemName: p.name, problemRating: p.rating ?? center })),
-    );
-    return started[0];
-  });
+/**
+ * By letter: each letter from a random Div. 1–4 round (trying the other
+ * divisions if one has nothing left), unsolved by every player, among the
+ * newest rounds. Combined "Div. 1 + Div. 2" rounds count as neither. When
+ * the pick is one version of a problem (C1), every version comes along,
+ * lettered C1, C2… (null if a letter has nothing anywhere).
+ */
+async function pickByLetter(count: number, playerIds: string[]): Promise<Pick[] | null> {
+  const solvedByAny = db.selectDistinct({ k: solves.problemKey }).from(solves).where(inArray(solves.userId, playerIds));
+  const out: Pick[] = [];
+  for (let i = 0; i < count; i++) {
+    const letter = String.fromCharCode(65 + i);
+    let pick: typeof problems.$inferSelect | null = null;
+    for (const div of [...LETTER_DIVS].sort(() => Math.random() - 0.5)) {
+      const newest = await db
+        .select({ problem: problems })
+        .from(problems)
+        .innerJoin(contests, eq(contests.id, problems.contestId))
+        .where(
+          and(
+            sql`${contests.name} ~ ${div.re}`,
+            div.id === "div1" || div.id === "div2" ? sql`${contests.name} !~ ${"Div\\. ?1 ?\\+ ?Div\\. ?2"}` : undefined,
+            sql`${problems.index} ~ ${`^${letter}[0-9]?$`}`,
+            sql`${problems.rating} is not null`,
+            notInArray(problems.key, solvedByAny),
+            normalProblem,
+          ),
+        )
+        .orderBy(desc(contests.startsAt))
+        .limit(NEWEST_POOL);
+      pick = pickRandom(newest)?.problem ?? null;
+      if (pick) break;
+    }
+    if (!pick) return null;
+    if (pick.index === letter) {
+      out.push({ letter, problemKey: pick.key, problemName: pick.name, problemRating: pick.rating ?? 0 });
+      continue;
+    }
+    const versions = await db
+      .select()
+      .from(problems)
+      .where(and(eq(problems.contestId, pick.contestId), sql`${problems.index} ~ ${`^${letter}[0-9]$`}`))
+      .orderBy(asc(problems.index));
+    for (const v of versions) out.push({ letter: v.index, problemKey: v.key, problemName: v.name, problemRating: v.rating ?? pick.rating ?? 0 });
+  }
+  return out;
 }
 
 /** One polling step for a running Mini Div: a few players' latest submissions. */

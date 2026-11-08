@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
@@ -24,6 +24,8 @@ const STARTS = [
 
 export function CreateForm({ counts, durations }: { counts: readonly number[]; durations: readonly number[] }) {
   const [state, action] = useActionState<MinidivState, FormData>(create, undefined);
+  const [mode, setMode] = useState<"rating" | "letters">("rating");
+  const byLetter = mode === "letters";
   return (
     <form action={action} className="space-y-4">
       <div className="max-w-xl">
@@ -50,19 +52,31 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
           </select>
         </div>
         <div>
+          <label className="label block" htmlFor="mode">Problems from</label>
+          <select id="mode" name="mode" value={mode} onChange={(e) => setMode(e.target.value as "rating" | "letters")} className="field mt-1">
+            <option value="rating">around our rating</option>
+            <option value="letters">by letter (A from a random Div. 1–4, B from another…)</option>
+          </select>
+        </div>
+        <div>
           <label className="label block" htmlFor="ratingOffset">Difficulty (vs players&apos; average rating)</label>
-          <select id="ratingOffset" name="ratingOffset" defaultValue={100} className="field mt-1">
+          <select id="ratingOffset" name="ratingOffset" defaultValue={100} disabled={byLetter} className="field mt-1 disabled:opacity-50">
             {OFFSETS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
           </select>
         </div>
         <div>
           <label className="label block" htmlFor="tag">Topic</label>
-          <select id="tag" name="tag" defaultValue="" className="field mt-1">
+          <select id="tag" name="tag" defaultValue="" disabled={byLetter} className="field mt-1 disabled:opacity-50">
             <option value="">mixed</option>
             {GIT_GUD_TAGS.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
       </div>
+      {byLetter && (
+        <p className="font-term text-lg text-ink/75">
+          &gt; each letter comes from a random Div. 1, 2, 3 or 4 round, unsolved by every player. Easy/hard versions (C1 + C2) come as a pair.
+        </p>
+      )}
       <SubmitButton pendingText="CREATING…">▶ HOST MINI DIV</SubmitButton>
       {state?.error && <Flash>{state.error}</Flash>}
     </form>
