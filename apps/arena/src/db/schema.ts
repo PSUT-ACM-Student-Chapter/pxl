@@ -358,6 +358,24 @@ export const codeRuns = pgTable(
   (t) => [index("code_runs_user_at_idx").on(t.userId, t.at)],
 );
 
+/**
+ * Runs from the public online IDE (ide.psutacm.com), counted for its limits.
+ * `visitor` is an HMAC of the visitor's network address and the day, so no
+ * IP address is ever stored and visitors can't be linked across days.
+ */
+export const publicRuns = pgTable(
+  "public_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    visitor: text("visitor").notNull(),
+    language: text("language").notNull(),
+    ok: boolean("ok").notNull(),
+    ms: integer("ms").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("public_runs_at_idx").on(t.at), index("public_runs_visitor_idx").on(t.visitor, t.at)],
+);
+
 /** What admins did, newest first in /admin (who, what, to whom). */
 export const adminLog = pgTable(
   "admin_log",
