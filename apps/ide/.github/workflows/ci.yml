@@ -1,0 +1,48 @@
+# CI: every push is linted, typechecked and tested; main is then deployed to
+# production (ide.psutacm.com).
+#
+# Repository secret: VERCEL_TOKEN (a Vercel token for the PSUT ACM team, the
+# same kind pxl-arena uses). Without it the deploy step is skipped, so pushes
+# still pass; deploy by hand with `npx vercel deploy --prod` meanwhile.
+name: CI
+
+on:
+  push:
+  workflow_dispatch: # "Run workflow" button to redeploy main by hand
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
+      VERCEL_PROJECT_ID: prj_8uk0EGHVUIWWTl7MRAPKBfvCiSwT
+    steps:
+      - uses: actions/checkout@v4
+      - name: No token yet
+        if: env.VERCEL_TOKEN == ''
+        run: echo "::notice::VERCEL_TOKEN isn't set, so this push wasn't deployed (see the top of this file)."
+      - name: Deploy to production
+        if: env.VERCEL_TOKEN != ''
+        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
