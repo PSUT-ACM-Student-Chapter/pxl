@@ -466,9 +466,9 @@ export async function setupDiscordChannels(): Promise<AdminState> {
   if (!config.guildId) return { error: "Pick the server first." };
   try {
     const c = await setupChannels(config.guildId);
-    await logAdmin(admin, "discord.channels", config.guildName, `#arena ${c.arenaChannelId} · #arena-announcements ${c.announceChannelId}`);
+    await logAdmin(admin, "discord.channels", config.guildName, `#arena ${c.arenaChannelId} · #arena-announcements ${c.announceChannelId} · #contest-announcements ${c.contestsChannelId}`);
     done();
-    return { ok: "The @Arena role, #arena and #arena-announcements are ready, with their permissions set." };
+    return { ok: "The @Arena role, #arena, #arena-announcements and #contest-announcements are ready, with their permissions set." };
   } catch (e) {
     return { error: `Discord said: ${(e as Error).message}. Check that the bot was invited with the permissions from the invite link.` };
   }
@@ -486,9 +486,10 @@ export async function saveDiscordEvents(_prev: AdminState, form: FormData): Prom
 
 export async function sendDiscordTest(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
-  const where = form.get("where") === "announce" ? "announce" : "arena";
+  const raw = form.get("where");
+  const where = raw === "announce" ? "announce" : raw === "contests" ? "contests" : "arena";
   const ok = await postToDiscord(where, { embeds: [{ title: "✅ PXL is connected", description: `Test message from the Arena admin panel, sent by ${md(admin.cfHandle ?? "an admin")}.`, color: 0x3ddc5f }] });
-  return ok ? { ok: `Sent to #${where === "arena" ? "arena" : "arena-announcements"}.` } : { error: "Couldn't post. Create the channels first, and check the bot's permissions." };
+  return ok ? { ok: `Sent to #${{ arena: "arena", announce: "arena-announcements", contests: "contest-announcements" }[where]}.` } : { error: "Couldn't post. Create the channels first, and check the bot's permissions." };
 }
 
 /** Register (or update) the bot's slash commands on the club server. */

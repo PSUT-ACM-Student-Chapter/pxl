@@ -3,7 +3,7 @@ import { remindRound } from "@/lib/discord";
 
 // A contest round's 1-hour reminder: a durable workflow (Vercel Workflow) that
 // sleeps until an hour before the round, for free, then posts in
-// #arena-announcements. It looks again after every sleep, so a round that
+// #contest-announcements. It looks again after every sleep, so a round that
 // moves is followed and a cancelled one is dropped. Started once per round by
 // the sync (scheduleReminders in src/lib/discord.ts).
 
