@@ -1,19 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Avatar } from "@/components/Avatar";
 import { rankColor, rankInk } from "@/lib/scoring";
 
-// The Mini Div's players as little pixel people piled in a bucket: one per
-// player, shirt in their Codeforces rank colour, the host with a crown.
+// The Mini Div's players piled in a bucket: each one's own Arena avatar (the
+// pixel invader from their profile) in a frame of their Codeforces rank
+// colour, the host with a crown.
 // Rows fill from the bottom, the middle first, every other row shifted half a
 // figure (like bricks). Someone who joins while you watch drops in.
 
 type Player = { userId: string; handle: string; rating: number | null };
 
-const SKIN = ["#f6d2b0", "#e9b98f", "#c98e62", "#a46a43", "#7a4c2e"];
-const HAIR = ["#13162b", "#4a2c17", "#8a5a2b", "#d8b25a", "#b0412c", "#5b4b9a"];
 const CELL_W = 60;
-const CELL_H = 86;
+const CELL_H = 84;
+const TILE = 44;
 
 function hash(s: string) {
   let h = 0;
@@ -21,29 +22,17 @@ function hash(s: string) {
   return Math.abs(h);
 }
 
-/** A 16×20 pixel person. */
-function Figure({ shirt, seed, crown }: { shirt: string; seed: number; crown: boolean }) {
-  const skin = SKIN[seed % SKIN.length];
-  const hair = HAIR[(seed >> 3) % HAIR.length];
-  const longHair = (seed >> 6) % 3 === 0;
+/** One player: their avatar in a rank-coloured frame, a pixel crown for the host. */
+function Tile({ handle, rating, crown }: { handle: string; rating: number | null; crown: boolean }) {
   return (
-    <svg viewBox="0 -4 16 24" width="44" height="66" shapeRendering="crispEdges" aria-hidden>
-      {crown && <path d="M4 -1h1v-2h1v1h1v-2h2v2h1v-1h1v2h1v1h-8z" fill="var(--color-amber)" />}
-      <rect x="4" y="1" width="8" height="2" fill={hair} />
-      <rect x="4" y="3" width="8" height="6" fill={skin} />
-      {longHair && <rect x="3" y="2" width="1" height="6" fill={hair} />}
-      {longHair && <rect x="12" y="2" width="1" height="6" fill={hair} />}
-      <rect x="6" y="5" width="1" height="1" fill="#13162b" />
-      <rect x="9" y="5" width="1" height="1" fill="#13162b" />
-      <rect x="7" y="7" width="2" height="1" fill="#13162b" opacity="0.5" />
-      <rect x="3" y="9" width="10" height="6" fill={shirt} />
-      <rect x="1" y="9" width="2" height="5" fill={shirt} />
-      <rect x="13" y="9" width="2" height="5" fill={shirt} />
-      <rect x="1" y="14" width="2" height="1" fill={skin} />
-      <rect x="13" y="14" width="2" height="1" fill={skin} />
-      <rect x="5" y="15" width="2" height="4" fill="#0b1f4b" />
-      <rect x="9" y="15" width="2" height="4" fill="#0b1f4b" />
-    </svg>
+    <span className="relative block" style={{ padding: 3, background: rating ? rankColor(rating) : "#3a3f5c", boxShadow: "2px 2px 0 #13162b" }}>
+      {crown && (
+        <svg viewBox="0 0 10 6" width="22" height="13" shapeRendering="crispEdges" className="absolute -top-3 left-1/2 -translate-x-1/2" aria-hidden>
+          <path d="M0 6V1h1v1h1V0h2v2h2V0h2v2h1V1h1v5z" fill="var(--color-amber)" stroke="#13162b" strokeWidth="0.5" />
+        </svg>
+      )}
+      <Avatar seed={handle} size={TILE} />
+    </span>
   );
 }
 
@@ -62,11 +51,11 @@ function layout(n: number, width: number) {
     const shifted = row % 2 === 1;
     for (const col of centerOut(shifted ? cols - 1 : cols)) {
       if (spots.length === n) break;
-      spots.push({ x: left + col * CELL_W + (shifted ? CELL_W / 2 : 0), y: row * (CELL_H - 22) });
+      spots.push({ x: left + col * CELL_W + (shifted ? CELL_W / 2 : 0), y: row * (CELL_H - 10) });
     }
   }
-  const rows = spots.length ? Math.round(spots[spots.length - 1].y / (CELL_H - 22)) + 1 : 0;
-  return { spots, height: rows * (CELL_H - 22) + 22 };
+  const rows = spots.length ? Math.round(spots[spots.length - 1].y / (CELL_H - 10)) + 1 : 0;
+  return { spots, height: rows * (CELL_H - 10) + 18 };
 }
 
 export function PlayerBucket({ players, host }: { players: Player[]; host: string }) {
@@ -146,8 +135,8 @@ export function PlayerBucket({ players, host }: { players: Player[]; host: strin
                     } as React.CSSProperties
                   }
                 >
-                  <Figure shirt={p.rating ? rankColor(p.rating) : "#3a3f5c"} seed={seed} crown={p.handle === host} />
-                  <span className="max-w-full truncate px-0.5 font-term text-sm leading-none" style={{ color: rankInk(p.rating) }}>
+                  <Tile handle={p.handle} rating={p.rating} crown={p.handle === host} />
+                  <span className="mt-1 max-w-full truncate px-0.5 font-term text-sm leading-none" style={{ color: rankInk(p.rating) }}>
                     {p.handle}
                   </span>
                 </div>
