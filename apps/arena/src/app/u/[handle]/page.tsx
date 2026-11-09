@@ -22,7 +22,6 @@ import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
 import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
-import { tagColor } from "@/lib/tag-colors";
 import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
 import { setHelp, toggleShowcase } from "./actions";
@@ -114,7 +113,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     .select()
     .from(quests)
     .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
-  const maxTag = p.tags[0]?.[1] ?? 1;
   const lvl = levelFor(p.gp.all);
   const next = nextCfRank(member.cfRating);
   const history = p.history.map((h) => ({
@@ -356,29 +354,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               <MarkSolves recent={toMark} action={setHelp} />
             </Window>
           )}
-
-          <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-            <Window title="DIFFICULTY.SPREAD">
-              <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
-            </Window>
-            <Window title="TOP_TAGS.TXT">
-              {p.tags.length === 0 ? (
-                <p className="font-term text-xl text-ink/70">&gt; no solves yet</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {p.tags.map(([tag, n]) => (
-                    <li key={tag} className="grid grid-cols-[minmax(0,8rem)_1fr_2.5rem] items-center gap-2 text-sm">
-                      <span className="truncate" title={tag}>{tag}</span>
-                      <span className="h-3 bg-ink/10">
-                        <span className="block h-full rounded-r-[4px]" style={{ width: `${(n / maxTag) * 100}%`, backgroundColor: tagColor(tag) }} />
-                      </span>
-                      <span className="text-right font-term text-lg" style={{ fontVariantNumeric: "tabular-nums" }}>{n}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Window>
-          </div>
         </>
       )}
 
@@ -386,6 +361,10 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         <>
           <Window title="RATING.GRAPH">
             <RatingChart history={history} />
+          </Window>
+
+          <Window title="DIFFICULTY.SPREAD">
+            <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
           </Window>
 
           <Window title="GIT_GUD.STATS">

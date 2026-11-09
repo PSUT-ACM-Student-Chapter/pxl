@@ -118,7 +118,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         ...(training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
         ...(training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
         { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
-        ...(member ? [{ href: `/u/${encodeURIComponent(member.cfHandle)}?tab=progress`, label: "My progress", hint: "am I ready for harder problems? my weak topics", match: "never" as const }] : []),
         { href: REVIEWS_URL, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
       ],
     },
@@ -139,8 +138,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
         { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
         { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
-        { href: "/u", label: "Find a player", hint: "by Codeforces handle, name or Discord", match: "exact" },
-        { href: "/stalk", label: "Solved lists", hint: "what anyone has solved, by rating and topic" },
+        // Also opens anyone's solved list (the old "Stalk" page) from a handle search.
+        { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" },
       ],
     },
   ];

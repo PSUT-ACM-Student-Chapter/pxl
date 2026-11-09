@@ -117,7 +117,7 @@ const STEPS: Step[] = [
     member: true,
   },
   {
-    section: "LEARN · YOUR PROGRESS",
+    section: "YOU · PROFILE",
     title: "Your progress",
     text: "Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",
     path: "@profile?tab=progress",
@@ -126,7 +126,7 @@ const STEPS: Step[] = [
     member: true,
   },
   {
-    section: "LEARN · YOUR PROGRESS",
+    section: "YOU · PROFILE",
     title: "Solo or help?",
     text: "Needed a hint or the editorial? Mark that solve 🆘 HELP so your progress stays honest. Solves that took many tries or days get a \"solo?\" question. Only you see this.",
     path: "@profile?tab=progress",
@@ -231,16 +231,9 @@ const STEPS: Step[] = [
     targets: ["wrapup"],
   },
   {
-    section: "COMMUNITY · SOLVED LISTS",
-    title: "Anyone's solved problems",
-    text: "Look up a member or any Codeforces handle and filter what they've solved by rating and topic.",
-    path: "/stalk",
-    targets: ["stalk"],
-  },
-  {
     section: "COMMUNITY · FIND A PLAYER",
     title: "Look anyone up",
-    text: "Search members by Codeforces handle, name or Discord username, then open their profile to see their progress or challenge them to a duel.",
+    text: "Search members by Codeforces handle, name or Discord username, then open their profile to see their progress or challenge them to a duel. Type any Codeforces handle to see what that person has solved, even if they're not on the Arena.",
     path: "/u",
     targets: ["find-search"],
     member: true,
