@@ -16,7 +16,7 @@ type Step = {
   section: string;
   title: string;
   text: string;
-  /** The page this step is on (it's opened first); none = stay where you are. */
+  /** The page this step is on (it's opened first; may carry ?tab=…); none = stay where you are. */
   path?: string;
   targets: string[];
   /** Needs a signed-in member (those pages send everyone else to log in). */
@@ -50,7 +50,7 @@ const STEPS: Step[] = [
   {
     section: "PLAY · GIT GUD",
     title: "Roll a gitgud",
-    text: "Pick a rating and a topic and press GIT GUD. Solve the problem on Codeforces, then press ✔ I SOLVED IT. Harder problems, fast solves and no rerolls pay more GP.",
+    text: "BY RATING: pick a rating and a topic. BY LETTER: pick one or more spots like Div. 2 C or Div. 3 E and I roll one of them at random, with its rating hidden so you don't know how hard it is. Solve it on Codeforces, then press ✔ I SOLVED IT. Harder problems, fast solves and no rerolls pay more GP.",
     path: "/gitgud",
     targets: ["gg-roll"],
     member: true,
@@ -95,10 +95,18 @@ const STEPS: Step[] = [
   },
   {
     section: "PLAY · MINI DIV",
-    title: "A small contest between members",
-    text: "Host one: choose how many problems and how long. Friends join the lobby, then everyone races on live ICPC standings.",
+    title: "Join a Mini Div",
+    text: "A small contest between members. The JOIN tab lists open lobbies and rounds running now. Open one to join: everyone in the lobby is piled in a bucket with their avatar, and it starts on time with live ICPC standings.",
     path: "/minidiv",
-    targets: ["div-host", "div-rounds"],
+    targets: ["div-rounds"],
+    member: true,
+  },
+  {
+    section: "PLAY · MINI DIV",
+    title: "Host your own",
+    text: "Pick the exact start date and time, how many problems and how long. Problems come around your average rating, or BY LETTER: A from one Div. 2 round, B from another, and so on (easy/hard versions come as a pair). Any number of players can join; the host or an admin can FORCE START early. Discord pings @Arena when it opens and 1 hour before.",
+    path: "/minidiv?tab=host",
+    targets: ["div-form"],
     member: true,
   },
   {
@@ -117,8 +125,15 @@ const STEPS: Step[] = [
   },
   {
     section: "COMPETE · CONTESTS",
+    title: "Three tabs",
+    text: "Codeforces rounds, AtCoder contests and PSUT Mini Divs each have their own tab, with how many are coming and a red LIVE tag when one is running.",
+    path: "/contests",
+    targets: ["contests-tabs"],
+  },
+  {
+    section: "COMPETE · CONTESTS",
     title: "What's coming",
-    text: "The next Codeforces rounds (AtCoder and Mini Divs are below), with links to register.",
+    text: "Each round shows its day and Amman time, how long until it starts, and links to register or add it to your calendar. Each tab also has a calendar for just that site.",
     path: "/contests",
     targets: ["contests-cf"],
   },
@@ -145,6 +160,13 @@ const STEPS: Step[] = [
   },
   {
     section: "RANKS · SCOREBOARDS",
+    title: "Every semester, kept",
+    text: "On the GP and rating boards, BY SEMESTER shows the points earned or rating gained in any semester, this one or past ones. Nothing is lost when a new semester starts.",
+    path: "/leaderboard",
+    targets: ["lb-semesters"],
+  },
+  {
+    section: "RANKS · SCOREBOARDS",
     title: "Where you stand",
     text: "Your place, and exactly how far you are behind the person above you.",
     path: "/leaderboard",
@@ -156,6 +178,22 @@ const STEPS: Step[] = [
     text: "Look up a member or any Codeforces handle and filter what they've solved by rating and topic.",
     path: "/stalk",
     targets: ["stalk"],
+  },
+  {
+    section: "TRAINING",
+    title: "The club's lectures",
+    text: "Every training track: lectures with slides, recordings and problems, resources, the trainers and the next lecture. Your own track is marked.",
+    path: "/training",
+    targets: ["training-tracks"],
+    member: true,
+  },
+  {
+    section: "TRAINING",
+    title: "An archive of semesters",
+    text: "Each semester's training stays here for the years after. Pick an older semester to see its tracks, lectures and trainers.",
+    path: "/training",
+    targets: ["training-semesters"],
+    member: true,
   },
   {
     section: "CODE · PXL IDE",
@@ -183,10 +221,34 @@ const STEPS: Step[] = [
   },
   {
     section: "YOU · PROFILE",
+    title: "Your progress",
+    text: "Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",
+    path: "@profile",
+    targets: ["profile-progress"],
+    member: true,
+  },
+  {
+    section: "YOU · PROFILE",
+    title: "Solo or help?",
+    text: "Needed a hint or the editorial? Mark that solve 🆘 HELP so your progress stays honest. Solves that took many tries or days get a \"solo?\" question. Only you see this.",
+    path: "@profile",
+    targets: ["profile-solo"],
+    member: true,
+  },
+  {
+    section: "YOU · PROFILE",
     title: "Badge cabinet",
     text: "Every badge and how close you are to the next tier. Pin your favourites so they show on your card.",
     path: "@profile",
     targets: ["profile-badges"],
+    member: true,
+  },
+  {
+    section: "YOU · FIND A PLAYER",
+    title: "Look anyone up",
+    text: "Search members by Codeforces handle, name or Discord username, then open their profile to see their progress or challenge them to a duel.",
+    path: "/u",
+    targets: ["find-search"],
     member: true,
   },
   {
@@ -298,13 +360,15 @@ export function PxlTour({ member, profile }: { member: boolean; profile: string 
   useEffect(() => {
     if (!s || went.current === s) return;
     went.current = s;
-    if (s.path && window.location.pathname !== s.path) router.push(s.path);
+    if (s.path && window.location.pathname + window.location.search !== s.path) router.push(s.path);
   }, [s, router]);
 
   // Once the page shows the step's part, scroll to it and spotlight it (and follow scrolling).
   useEffect(() => {
     if (!s) return;
-    if (s.path && pathname !== s.path) return;
+    // Tabs share a path (/minidiv vs /minidiv?tab=host): the targets are
+    // only on their own tab, so the lookup below waits for the right one.
+    if (s.path && pathname !== s.path.split("?")[0]) return;
     let el: HTMLElement | null = null;
     let tries = 0;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;

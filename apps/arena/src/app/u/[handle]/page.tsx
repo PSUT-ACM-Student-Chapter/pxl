@@ -119,7 +119,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     <div className="space-y-6">
       {/* Search for another member, in the page's corner (not inside the card). */}
       <div className="flex justify-end">
-        <Link href="/u" className="btn btn-ghost">🔍 FIND A PLAYER</Link>
+        <Link href="/u" className="btn btn-ghost" data-tour="find-player">🔍 FIND A PLAYER</Link>
       </div>
       {/* Player card: rank-colored band, avatar, level and rank progress, the duel button. */}
       <section className="window overflow-hidden" data-tour="profile-card">
@@ -252,7 +252,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       </Window>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-        <Window title="PROGRESS.EXE">
+        <Window title="PROGRESS.EXE" tour="profile-progress">
           <ProgressTable p={prog} isMe={isMe} />
         </Window>
         <Window title="WEAKNESS.TXT">
@@ -261,7 +261,7 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
       </div>
 
       {toMark && (
-        <Window title="SOLO_OR_HELP.LOG">
+        <Window title="SOLO_OR_HELP.LOG" tour="profile-solo">
           <MarkSolves recent={toMark} action={setHelp} />
         </Window>
       )}

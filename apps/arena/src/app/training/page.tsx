@@ -69,7 +69,7 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
       </div>
 
       {semesters.length > 1 && (
-        <nav aria-label="Semesters" className="flex flex-wrap items-center gap-2">
+        <nav aria-label="Semesters" data-tour="training-semesters" className="flex flex-wrap items-center gap-2">
           <span className="font-pixel text-[8px] text-ink/70">SEMESTERS</span>
           {semesters.map((s) => (
             <Link
@@ -97,7 +97,7 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
         <People list={heads} empty="to be announced" />
       </p>
 
-      <div className="grid gap-6 md:grid-cols-3">
+      <div className="grid gap-6 md:grid-cols-3" data-tour="training-tracks">
         {tracks.map((t) => (
           <Window key={t.slug} title={`${t.name.toUpperCase()}.TRK`}>
             <div className="flex h-full flex-col gap-3">

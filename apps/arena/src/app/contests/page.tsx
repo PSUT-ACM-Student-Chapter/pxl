@@ -82,7 +82,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
         </div>
       </div>
 
-      <nav aria-label="Contest sites" className="-mx-4 overflow-x-auto px-4 pb-1">
+      <nav aria-label="Contest sites" data-tour="contests-tabs" className="-mx-4 overflow-x-auto px-4 pb-1">
         <ul className="flex min-w-max gap-2">
           {(Object.keys(TABS) as Tab[]).map((t) => (
             <li key={t}>
