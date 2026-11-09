@@ -203,7 +203,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
             </ul>
           )}
           <p className="mt-3">
-            <Link href="/minidiv" className="chip">HOST A MINI DIV ▶</Link>
+            <Link href="/minidiv?tab=host" className="chip">HOST A MINI DIV ▶</Link>
           </p>
         </Window>
       )}
