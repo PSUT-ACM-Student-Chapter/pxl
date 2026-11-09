@@ -21,14 +21,17 @@ type Step = {
   targets: string[];
   /** Needs a signed-in member (those pages send everyone else to log in). */
   member?: boolean;
+  /** In the short tour (the default); the rest come after, if wanted. */
+  essential?: boolean;
 };
 
 const STEPS: Step[] = [
   {
     section: "WELCOME",
     title: "Hi, I'm PXL!",
-    text: "The Arena is PSUT ACM's home for competitive programming: solve Codeforces problems, earn points, duel your friends and climb the scoreboards. I'll walk you through every page. Use Next and Back (or the arrow keys); Esc ends the tour.",
+    text: "The Arena is PSUT ACM's home for competitive programming: solve Codeforces problems, earn points, duel your friends and climb the scoreboards. I'll show you the essentials first (you can see everything after). Use Next and Back (or the arrow keys); Esc ends the tour.",
     path: "/",
+    essential: true,
     targets: [],
   },
   {
@@ -36,11 +39,27 @@ const STEPS: Step[] = [
     title: "Today",
     text: "Your home page: today's Daily Gud, your current gitgud, your week and level, duels waiting for you, the next Codeforces round and your streak.",
     path: "/",
+    essential: true,
     targets: ["today"],
     member: true,
   },
   {
-    section: "PLAY · GIT GUD",
+    section: "PRACTICE · DAILY GUD",
+    title: "Four problems, every midnight",
+    text: "The same four problems for everyone, from warm-up to hard, new at midnight Amman time. Solve fastest to take first blood. Solves are picked up automatically, or press ✔ to check now.",
+    path: "/daily",
+    essential: true,
+    targets: ["daily-today"],
+  },
+  {
+    section: "PRACTICE · DAILY GUD",
+    title: "The calendar",
+    text: "Every past round with its first bloods. Open a day for its full results.",
+    path: "/daily",
+    targets: ["daily-cal"],
+  },
+  {
+    section: "PRACTICE · GITGUD",
     title: "Three ways to practise",
     text: "Gitgud: I pick a problem you've never solved and you earn GIT GUD points (GP). Gimme: a problem that matches your filters. Upsolve: problems from your contests you didn't finish.",
     path: "/gitgud",
@@ -48,15 +67,16 @@ const STEPS: Step[] = [
     member: true,
   },
   {
-    section: "PLAY · GIT GUD",
+    section: "PRACTICE · GITGUD",
     title: "Roll a gitgud",
     text: "BY RATING: pick a rating and a topic. BY LETTER: pick one or more spots like Div. 2 C or Div. 3 E and I roll one of them at random, with its rating hidden so you don't know how hard it is. Solve it on Codeforces, then press ✔ I SOLVED IT. Harder problems, fast solves and no rerolls pay more GP.",
     path: "/gitgud",
+    essential: true,
     targets: ["gg-roll"],
     member: true,
   },
   {
-    section: "PLAY · GIT GUD",
+    section: "PRACTICE · GITGUD",
     title: "Your combo",
     text: "Gitguds solved in a row build a combo that multiplies your GP. Here's your combo and this week's points.",
     path: "/gitgud",
@@ -64,70 +84,61 @@ const STEPS: Step[] = [
     member: true,
   },
   {
-    section: "PLAY · DAILY GUD",
-    title: "Four problems, every midnight",
-    text: "The same four problems for everyone, from warm-up to hard, new at midnight Amman time. Solve fastest to take first blood. Solves are picked up automatically, or press ✔ to check now.",
-    path: "/daily",
-    targets: ["daily-today"],
-  },
-  {
-    section: "PLAY · DAILY GUD",
-    title: "The calendar",
-    text: "Every past round with its first bloods. Open a day for its full results.",
-    path: "/daily",
-    targets: ["daily-cal"],
-  },
-  {
-    section: "PLAY · DUELS",
-    title: "Challenge someone",
-    text: "Type a Codeforces handle, pick a rating and a time limit. You both get the same unseen problem with CPC rules: time plus 20 minutes per wrong try.",
-    path: "/duels",
-    targets: ["duel-new"],
+    section: "PRACTICE · PXL IDE",
+    title: "New file",
+    text: "Name a file, or paste a Codeforces problem link and it's tied to that problem, with its sample tests if anyone imported them.",
+    path: "/ide",
+    targets: ["ide-new"],
     member: true,
   },
   {
-    section: "PLAY · DUELS",
-    title: "Your duels",
-    text: "Every duel you played, with replays. Rated duels move your duel rating up or down.",
-    path: "/duels",
-    targets: ["duel-mine"],
+    section: "PRACTICE · PXL IDE",
+    title: "Your files",
+    text: "Open one to code full screen: the Run tab for your own input, Tests for the samples, and Ask PXL when you're stuck (I give hints, never answers).",
+    path: "/ide",
+    targets: ["ide-files"],
     member: true,
   },
   {
-    section: "PLAY · MINI DIV",
-    title: "Join a Mini Div",
-    text: "A small contest between members. The JOIN tab lists open lobbies and rounds running now. Open one to join: everyone in the lobby is piled in a bucket with their avatar, and it starts on time with live ICPC standings.",
-    path: "/minidiv",
-    targets: ["div-rounds"],
+    section: "LEARN · TRAINING",
+    title: "The club's lectures",
+    text: "Every training track: lectures with slides, recordings and problems, resources, the trainers and the next lecture. Your own track is marked.",
+    path: "/training",
+    essential: true,
+    targets: ["training-tracks"],
     member: true,
   },
   {
-    section: "PLAY · MINI DIV",
-    title: "Host your own",
-    text: "Pick the exact start date and time, how many problems and how long. Problems come around your average rating, or BY LETTER: A from one Div. 2 round, B from another, and so on (easy/hard versions come as a pair). Any number of players can join; the host or an admin can FORCE START early. Discord pings @Arena when it opens and 1 hour before.",
-    path: "/minidiv?tab=host",
-    targets: ["div-form"],
+    section: "LEARN · TRAINING",
+    title: "An archive of semesters",
+    text: "Each semester's training stays here for the years after. Pick an older semester to see its tracks, lectures and trainers.",
+    path: "/training",
+    targets: ["training-semesters"],
     member: true,
   },
   {
-    section: "COMPETE · LIVE",
-    title: "Official rounds, together",
-    text: "While a Codeforces round is running, follow every PSUT submission and our unofficial standings here.",
-    path: "/live",
-    targets: ["live"],
+    section: "LEARN · YOUR PROGRESS",
+    title: "Your progress",
+    text: "Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",
+    path: "@profile?tab=progress",
+    essential: true,
+    targets: ["profile-progress"],
+    member: true,
+  },
+  {
+    section: "LEARN · YOUR PROGRESS",
+    title: "Solo or help?",
+    text: "Needed a hint or the editorial? Mark that solve 🆘 HELP so your progress stays honest. Solves that took many tries or days get a \"solo?\" question. Only you see this.",
+    path: "@profile?tab=progress",
+    targets: ["profile-solo"],
+    member: true,
   },
   {
     section: "COMPETE · CONTESTS",
-    title: "Never miss a round",
-    text: "Subscribe once and your phone's calendar reminds you an hour and 10 minutes before every round.",
-    path: "/contests",
-    targets: ["contests-cal"],
-  },
-  {
-    section: "COMPETE · CONTESTS",
-    title: "Three tabs",
+    title: "Upcoming contests",
     text: "Codeforces rounds, AtCoder contests and PSUT Mini Divs each have their own tab, with how many are coming and a red LIVE tag when one is running.",
     path: "/contests",
+    essential: true,
     targets: ["contests-tabs"],
   },
   {
@@ -138,77 +149,100 @@ const STEPS: Step[] = [
     targets: ["contests-cf"],
   },
   {
-    section: "COMPETE · WRAP-UP",
-    title: "Each week's story",
-    text: "Top gitgudders, most solves, the hardest solve and the Daily Gud's first bloods, week by week. Open a week for all of it.",
-    path: "/wrapup",
-    targets: ["wrapup"],
+    section: "COMPETE · CONTESTS",
+    title: "Never miss a round",
+    text: "Subscribe once and your phone's calendar reminds you an hour and 10 minutes before every round.",
+    path: "/contests",
+    targets: ["contests-cal"],
   },
   {
-    section: "RANKS · SCOREBOARDS",
+    section: "COMPETE · LIVE",
+    title: "Official rounds, together",
+    text: "While a Codeforces round is running, follow every PSUT submission and our unofficial standings here.",
+    path: "/live",
+    targets: ["live"],
+  },
+  {
+    section: "COMPETE · DUELS",
+    title: "Challenge someone",
+    text: "Type a Codeforces handle, pick a rating and a time limit. You both get the same unseen problem with CPC rules: time plus 20 minutes per wrong try.",
+    path: "/duels",
+    targets: ["duel-new"],
+    member: true,
+  },
+  {
+    section: "COMPETE · DUELS",
+    title: "Your duels",
+    text: "Every duel you played, with replays. Rated duels move your duel rating up or down.",
+    path: "/duels",
+    targets: ["duel-mine"],
+    member: true,
+  },
+  {
+    section: "COMPETE · MINI DIV",
+    title: "Join a Mini Div",
+    text: "A small contest between members. The JOIN tab lists open lobbies and rounds running now. Open one to join: everyone in the lobby is piled in a bucket with their avatar, and it starts on time with live ICPC standings.",
+    path: "/minidiv",
+    targets: ["div-rounds"],
+    member: true,
+  },
+  {
+    section: "COMPETE · MINI DIV",
+    title: "Host your own",
+    text: "Pick the exact start date and time, how many problems and how long. Problems come around your average rating, or BY LETTER: A from one Div. 2 round, B from another, and so on (easy/hard versions come as a pair). Any number of players can join; the host or an admin can FORCE START early. Discord pings @Arena when it opens and 1 hour before.",
+    path: "/minidiv?tab=host",
+    targets: ["div-form"],
+    member: true,
+  },
+  {
+    section: "COMMUNITY · SCOREBOARDS",
     title: "Four scoreboards",
     text: "GIT GUD points (this week, month or all time), Codeforces rating, streaks and duels. Pick your batch at the top right to race your own year.",
     path: "/leaderboard",
+    essential: true,
     targets: ["lb-tabs"],
   },
   {
-    section: "RANKS · SCOREBOARDS",
+    section: "COMMUNITY · SCOREBOARDS",
     title: "The board",
     text: "The top three on the podium, everyone else below. ▲▼ show who moved since this morning (or since last week).",
     path: "/leaderboard",
     targets: ["lb-board"],
   },
   {
-    section: "RANKS · SCOREBOARDS",
+    section: "COMMUNITY · SCOREBOARDS",
     title: "Every semester, kept",
     text: "On the GP and rating boards, BY SEMESTER shows the points earned or rating gained in any semester, this one or past ones. Nothing is lost when a new semester starts.",
     path: "/leaderboard",
     targets: ["lb-semesters"],
   },
   {
-    section: "RANKS · SCOREBOARDS",
+    section: "COMMUNITY · SCOREBOARDS",
     title: "Where you stand",
     text: "Your place, and exactly how far you are behind the person above you.",
     path: "/leaderboard",
     targets: ["lb-you"],
   },
   {
-    section: "RANKS · STALK",
+    section: "COMMUNITY · WEEKLY RESULTS",
+    title: "Each week's story",
+    text: "Top gitgudders, most solves, the hardest solve and the Daily Gud's first bloods, week by week. Open a week for all of it.",
+    path: "/wrapup",
+    targets: ["wrapup"],
+  },
+  {
+    section: "COMMUNITY · SOLVED LISTS",
     title: "Anyone's solved problems",
     text: "Look up a member or any Codeforces handle and filter what they've solved by rating and topic.",
     path: "/stalk",
     targets: ["stalk"],
   },
   {
-    section: "TRAINING",
-    title: "The club's lectures",
-    text: "Every training track: lectures with slides, recordings and problems, resources, the trainers and the next lecture. Your own track is marked.",
-    path: "/training",
-    targets: ["training-tracks"],
-    member: true,
-  },
-  {
-    section: "TRAINING",
-    title: "An archive of semesters",
-    text: "Each semester's training stays here for the years after. Pick an older semester to see its tracks, lectures and trainers.",
-    path: "/training",
-    targets: ["training-semesters"],
-    member: true,
-  },
-  {
-    section: "CODE · PXL IDE",
-    title: "New file",
-    text: "Name a file, or paste a Codeforces problem link and it's tied to that problem, with its sample tests if anyone imported them.",
-    path: "/ide",
-    targets: ["ide-new"],
-    member: true,
-  },
-  {
-    section: "CODE · PXL IDE",
-    title: "Your files",
-    text: "Open one to code full screen: the Run tab for your own input, Tests for the samples, and Ask PXL when you're stuck (I give hints, never answers).",
-    path: "/ide",
-    targets: ["ide-files"],
+    section: "COMMUNITY · FIND A PLAYER",
+    title: "Look anyone up",
+    text: "Search members by Codeforces handle, name or Discord username, then open their profile to see their progress or challenge them to a duel.",
+    path: "/u",
+    targets: ["find-search"],
     member: true,
   },
   {
@@ -221,34 +255,10 @@ const STEPS: Step[] = [
   },
   {
     section: "YOU · PROFILE",
-    title: "Your progress",
-    text: "Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",
-    path: "@profile",
-    targets: ["profile-progress"],
-    member: true,
-  },
-  {
-    section: "YOU · PROFILE",
-    title: "Solo or help?",
-    text: "Needed a hint or the editorial? Mark that solve 🆘 HELP so your progress stays honest. Solves that took many tries or days get a \"solo?\" question. Only you see this.",
-    path: "@profile",
-    targets: ["profile-solo"],
-    member: true,
-  },
-  {
-    section: "YOU · PROFILE",
     title: "Badge cabinet",
     text: "Every badge and how close you are to the next tier. Pin your favourites so they show on your card.",
     path: "@profile",
     targets: ["profile-badges"],
-    member: true,
-  },
-  {
-    section: "YOU · FIND A PLAYER",
-    title: "Look anyone up",
-    text: "Search members by Codeforces handle, name or Discord username, then open their profile to see their progress or challenge them to a duel.",
-    path: "/u",
-    targets: ["find-search"],
     member: true,
   },
   {
@@ -271,6 +281,7 @@ const STEPS: Step[] = [
     section: "EVERYWHERE",
     title: "Search",
     text: "Lost? Press Ctrl+K (⌘K on a Mac) on any page to jump to a page, a member, a problem or your files.",
+    essential: true,
     targets: ["search"],
   },
   {
@@ -317,11 +328,18 @@ export function TourButton({ className = "btn btn-ghost", children = "🗺 TOUR 
 export function PxlTour({ member, profile }: { member: boolean; profile: string | null }) {
   const pathname = usePathname();
   const router = useRouter();
-  const steps = useMemo(
+  // The short tour (essential steps) by default; at its end, "the rest" walks
+  // through every other page.
+  const [mode, setMode] = useState<"short" | "rest">("short");
+  const all = useMemo(
     () =>
-      STEPS.filter((s) => (!s.member || member) && (s.path !== "@profile" || profile)).map((s) => (s.path === "@profile" ? { ...s, path: profile! } : s)),
+      STEPS.filter((s) => (!s.member || member) && (!s.path?.startsWith("@profile") || profile)).map((s) =>
+        s.path?.startsWith("@profile") ? { ...s, path: s.path.replace("@profile", profile!) } : s,
+      ),
     [member, profile],
   );
+  const steps = useMemo(() => all.filter((s) => (mode === "short") === Boolean(s.essential)), [all, mode]);
+  const restCount = all.filter((s) => !s.essential).length;
   const [step, setStep] = useState<number | null>(null);
   const [offer, setOffer] = useState(false);
   const [box, setBox] = useState<DOMRect | null>(null);
@@ -336,6 +354,7 @@ export function PxlTour({ member, profile }: { member: boolean; profile: string 
   useEffect(() => {
     const open = () => {
       setOffer(false);
+      setMode("short");
       setStep(0);
     };
     document.addEventListener("pxl:tour", open);
@@ -415,7 +434,7 @@ export function PxlTour({ member, profile }: { member: boolean; profile: string 
         <Pxl size={44} mood="happy" />
         <div className="space-y-2 text-sm">
           <p>
-            <strong>New here?</strong> I can show you around every page of the Arena.
+            <strong>New here?</strong> I can show you the essentials in about a minute.
           </p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className="chip" onClick={startTour}>
@@ -473,9 +492,13 @@ export function PxlTour({ member, profile }: { member: boolean; profile: string 
         </div>
         <p id="tour-text" aria-live="polite" className="mt-2 text-sm leading-relaxed">
           {done
-            ? member
-              ? "That's every page! Start with a gitgud, or check today's Daily Gud. You can take this tour again from the home page, Help, your account menu or Ctrl/⌘+K."
-              : "Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs, the PXL IDE and your own profile. You can take this tour again from the home page or Ctrl/⌘+K."
+            ? mode === "short"
+              ? member
+                ? "That's the essentials: today's Daily Gud, a gitgud, your training track and your progress. Want the rest (duels, Mini Divs, the IDE, scoreboards and more)?"
+                : "That's the essentials. Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs, the PXL IDE and your own profile, or see the rest of the public pages."
+              : member
+                ? "That's every page! Start with today's Daily Gud or a gitgud. You can take this tour again from the home page, Help, your account menu or Ctrl/⌘+K."
+                : "Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs, the PXL IDE and your own profile. You can take this tour again from the home page or Ctrl/⌘+K."
             : cur!.text}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -484,9 +507,22 @@ export function PxlTour({ member, profile }: { member: boolean; profile: string 
           </button>
           {done ? (
             <>
-              <Link href={member ? "/gitgud" : "/login"} onClick={close} className="btn !px-4 !py-2">
-                {member ? "▶ ROLL A GITGUD" : "▶ SIGN IN"}
-              </Link>
+              {mode === "short" && restCount > 0 ? (
+                <button
+                  type="button"
+                  className="btn !px-4 !py-2"
+                  onClick={() => {
+                    setMode("rest");
+                    setStep(0);
+                  }}
+                >
+                  SHOW ME THE REST ({restCount}) ▶
+                </button>
+              ) : (
+                <Link href={member ? "/daily" : "/login"} onClick={close} className="btn !px-4 !py-2">
+                  {member ? "▶ TODAY'S DAILY GUD" : "▶ SIGN IN"}
+                </Link>
+              )}
               <button type="button" className="chip ml-auto" onClick={close}>
                 DONE ✓
               </button>

@@ -66,11 +66,11 @@ const PAGES = [
   { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
   { href: "/live", label: "Live", hint: "watch a Codeforces round with PSUT" },
   { href: "/contests", label: "Contests", hint: "upcoming Codeforces and AtCoder rounds" },
-  { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
-  { href: "/ratings", label: "Rating changes", hint: "who gained, lost and ranked up in each round" },
+  { href: "/wrapup", label: "Weekly results (wrap-up)", hint: "every week's headlines" },
+  { href: "/ratings", label: "Round results (rating changes)", hint: "who gained, lost and ranked up in each round" },
   { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
   { href: "/u", label: "Find a player", hint: "search members by Codeforces handle, name or Discord" },
-  { href: "/stalk", label: "Stalk", hint: "anyone's solved list" },
+  { href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" },
   { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
   { href: "/me", label: "Settings", hint: "handle, batch, privacy, API key" },
   { href: "/help", label: "Help", hint: "suggest an add-on or report a bug" },
@@ -94,56 +94,53 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   ]);
   const dailyDot = dailyDone === 0;
 
-  // The top bar: five groups, then search, colors, help and you.
+  // The top bar: four groups named after what you came to do, then search,
+  // colors, help and you. Each item says in plain words what it is, so the
+  // club's names (gitgud, Daily Gud, Mini Div…) never need explaining first.
   const groups: { label: string; icon: string; items: NavItem[] }[] = [
     {
-      label: "play",
+      label: "practice",
       icon: "▶",
       items: [
-        { href: "/gitgud", label: "Git gud", hint: "gitguds, Gimme, upsolving and the TLE sheet" },
-        { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's drop is waiting" : "four problems a day", dot: dailyDot },
-        { href: "/duels", label: "Duels", hint: "1v1 with CPC scoring", badge: incoming },
-        { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
+        { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: dailyDot },
+        { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
+        { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).
         ...(member && giftSeason().show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: giftSeason().open ? "every problem you solve this month is a gift" : `opens December 1st (${giftSeason().daysLeft} day${giftSeason().daysLeft === 1 ? "" : "s"} to go)` }] : []),
       ],
     },
     {
-      label: "training",
+      label: "learn",
       icon: "📚",
       items: [
         // Your own tracks and panels this semester first, then everything.
         ...(training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: training!.semester })),
         ...(training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
         ...(training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
-        { href: "/training", label: "All tracks", hint: "lectures and resources for every level, and past semesters" },
-        { href: REVIEWS_URL, label: "PXL Reviews ↗", hint: "anonymous lecture reviews", external: true },
+        { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
+        ...(member ? [{ href: `/u/${encodeURIComponent(member.cfHandle)}?tab=progress`, label: "My progress", hint: "am I ready for harder problems? my weak topics", match: "never" as const }] : []),
+        { href: REVIEWS_URL, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
       ],
     },
     {
       label: "compete",
       icon: "⚔",
       items: [
-        { href: "/live", label: live.length ? "● Live now" : "Live", hint: live.length ? live.map((c) => c.name).join(" + ") : "watch a round with PSUT", dot: live.length > 0 },
-        { href: "/contests", label: "Contests", hint: "upcoming rounds and calendars" },
-        { href: "/wrapup", label: "Weekly wrap-up", hint: "every week's headlines" },
-        { href: "/ratings", label: "Rating changes", hint: "every round's gains and rank-ups" },
+        { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
+        { href: "/live", label: live.length ? "● Live now" : "Live", hint: live.length ? live.map((c) => c.name).join(" + ") : "follow PSUT during a Codeforces round", dot: live.length > 0 },
+        { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: incoming },
+        { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
       ],
     },
     {
-      label: "ranks",
+      label: "community",
       icon: "▤",
       items: [
-        { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
-        { href: "/u", label: "Find a player", hint: "by Codeforces handle, name or Discord" },
-        { href: "/stalk", label: "Stalk", hint: "anyone's solved list" },
-      ],
-    },
-    {
-      label: "code",
-      icon: "⌨",
-      items: [
-        { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
+        { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
+        { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
+        { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
+        { href: "/u", label: "Find a player", hint: "by Codeforces handle, name or Discord", match: "exact" },
+        { href: "/stalk", label: "Solved lists", hint: "what anyone has solved, by rating and topic" },
       ],
     },
   ];
@@ -299,9 +296,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <MobileTabs
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
-            { href: "/gitgud", label: "Play", icon: "▶", match: ["/gitgud", "/daily", "/duels", "/minidiv", "/training"], dot: dailyDot || incoming > 0 },
-            { href: "/leaderboard", label: "Ranks", icon: "▤", match: ["/leaderboard", "/stalk", "/contests", "/live", "/wrapup", "/ratings"] },
-            { href: "/ide", label: "Code", icon: "⌨", match: ["/ide"] },
+            { href: "/daily", label: "Practice", icon: "▶", match: ["/daily", "/gitgud", "/ide", "/gifts"], dot: dailyDot },
+            { href: "/training", label: "Learn", icon: "📚", match: ["/training"] },
+            { href: "/contests", label: "Compete", icon: "⚔", match: ["/contests", "/live", "/duels", "/minidiv"], dot: incoming > 0 },
+            { href: "/leaderboard", label: "Ranks", icon: "▤", match: ["/leaderboard", "/wrapup", "/ratings", "/stalk"] },
             { href: member ? `/u/${member.cfHandle}` : user ? "/me" : "/login", label: user ? "Me" : "Login", icon: "☺", match: ["/u", "/me", "/help"], dot: replies > 0 },
           ]}
         />

@@ -1,6 +1,6 @@
 import "server-only";
 import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
-import { db, duels, solves, users } from "@/db";
+import { dailySolves, db, duels, quests, solves, users } from "@/db";
 import { board } from "./boards";
 import { dailyView } from "./daily";
 import { levelFor } from "./level";
@@ -38,10 +38,19 @@ async function openDuels(userId: string) {
   });
 }
 
+/** Whether a member has done the first things a newcomer should try (for the "getting started" card). */
+async function firstSteps(userId: string) {
+  const [[daily], [quest]] = await Promise.all([
+    db.select({ n: sql<number>`count(*)::int` }).from(dailySolves).where(eq(dailySolves.userId, userId)),
+    db.select({ n: sql<number>`count(*)::int` }).from(quests).where(eq(quests.userId, userId)),
+  ]);
+  return { daily: daily.n > 0, gitgud: quest.n > 0 };
+}
+
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
 export async function todayFor(userId: string) {
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard] = await Promise.all([
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
@@ -50,6 +59,7 @@ export async function todayFor(userId: string) {
     openDuels(userId),
     contestsState().catch(() => null),
     board("gg-week"),
+    firstSteps(userId),
   ]);
   // Training this semester: the member's tracks (as student or trainer) and each one's next lecture.
   const semester = await currentSemester();
@@ -66,6 +76,7 @@ export async function todayFor(userId: string) {
     streak: currentStreak(days),
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
+    firstSteps: { ...steps, track: mine.length > 0 },
     training: {
       semester: semester.name,
       head: roles.head,

@@ -4,11 +4,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
-export type NavItem = { href: string; label: string; hint?: string; dot?: boolean; badge?: number; external?: boolean; /** Fire this document event instead of navigating (e.g. "pxl:tour"). */ event?: string };
+export type NavItem = { href: string; label: string; hint?: string; dot?: boolean; badge?: number; external?: boolean; /** Fire this document event instead of navigating (e.g. "pxl:tour"). */ event?: string; /** "exact": current only on this very page; "never": a shortcut that doesn't mark its menu (e.g. a link into your profile). */ match?: "exact" | "never" };
 
-export const isCurrent = (pathname: string, href: string) => {
+export const isCurrent = (pathname: string, href: string, match?: NavItem["match"]) => {
+  if (match === "never") return false;
   const path = href.split("?")[0];
-  return path === "/" ? pathname === "/" : pathname === path || pathname.startsWith(`${path}/`);
+  return path === "/" || match === "exact" ? pathname === path : pathname === path || pathname.startsWith(`${path}/`);
 };
 
 /**
@@ -38,7 +39,7 @@ export function Dropdown({
   const [openedAt, setOpenedAt] = useState(pathname);
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
-  const current = items.some((i) => !i.external && isCurrent(pathname, i.href));
+  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match));
   const dot = items.some((i) => i.dot || i.badge);
   // Navigating closes the menu.
   if (open && openedAt !== pathname) {
@@ -92,7 +93,7 @@ export function Dropdown({
       >
         <ul>
           {items.map((i) => {
-            const here = !i.external && isCurrent(pathname, i.href);
+            const here = !i.external && isCurrent(pathname, i.href, i.match);
             const body = (
               <>
                 <span className="flex items-center gap-2 font-sans text-sm font-semibold">
