@@ -15,9 +15,11 @@ import { type RankMove, signed } from "./rating-moves";
 
 // The PXL Discord bot, phase 1: the Arena posts to the club's Discord.
 //
-//  #arena-announcements  admin announcements (from /admin → ANNOUNCEMENT)
-//  #arena                the feed: Daily Gud drops, first bloods, weekly and
-//                        monthly winners, finished duels, Mini Divs
+//  #arena-announcements     admin announcements (from /admin → ANNOUNCEMENT)
+//  #contest-announcements   Codeforces and AtCoder rounds, Mini Divs (new,
+//                           1 hour before, finished), rating changes
+//  #arena                   the feed: Daily Gud drops, first bloods, weekly
+//                           and monthly winners, finished duels
 //  @Arena (role)         opt-in pings: the daily drop, winners and
 //                        announcements mention it; nothing ever pings @everyone
 //
@@ -38,7 +40,7 @@ export const DISCORD_EVENTS = {
   duels: "Finished duels",
   minidivs: "New Mini Divs, 1 hour before one starts, and finished ones",
   contests: "Codeforces & AtCoder rounds (announced, a morning digest, 1 hour before, and Discord events)",
-  ratings: "Rating changes after each rated round (rank-ups celebrated, in #arena-announcements)",
+  ratings: "Rating changes after each rated round (rank-ups celebrated, in #contest-announcements)",
 } as const;
 export type DiscordEvent = keyof typeof DISCORD_EVENTS;
 
@@ -59,6 +61,8 @@ export type DiscordConfig = {
   guildName: string | null;
   arenaChannelId: string | null;
   announceChannelId: string | null;
+  // #contest-announcements: rounds, Mini Divs and rating changes.
+  contestsChannelId: string | null;
   arenaRoleId: string | null;
   // #arena-commands, where the pinned commands guide lives (its message ids, to edit them later).
   guideChannelId: string | null;
@@ -73,6 +77,7 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guildName: null,
   arenaChannelId: null,
   announceChannelId: null,
+  contestsChannelId: null,
   arenaRoleId: null,
   guideChannelId: null,
   guideMessageIds: [],
@@ -215,7 +220,8 @@ export async function postLecture(channelId: string, lecture: { track: string; t
 
 /**
  * Create (or repair) the @Arena role and the PXL ARENA category with
- * #arena-announcements, #arena and #arena-commands, and set their permissions:
+ * #arena-announcements, #contest-announcements, #arena and #arena-commands,
+ * and set their permissions:
  *  - everyone can read and react in both, but only the bot (and server
  *    admins) can post, so the feeds stay clean;
  *  - in #arena people discuss a post in its thread and (later) use the
@@ -290,10 +296,17 @@ export async function setupChannels(guildId: string) {
     announceOverwrites,
     true,
   );
+  const contestsChannelId = await upsert(
+    config.contestsChannelId,
+    "contest-announcements",
+    `Codeforces and AtCoder rounds, PSUT Mini Divs and rating changes · ${SITE}/contests`,
+    announceOverwrites,
+    true,
+  );
   const arenaChannelId = await upsert(
     config.arenaChannelId,
     "arena",
-    `Live from PXL Arena: Daily Gud drops, first bloods, winners, duels and Mini Divs. Reply in a post's thread · ${SITE}`,
+    `Live from PXL Arena: Daily Gud drops, first bloods, winners and duels. Reply in a post's thread · ${SITE}`,
     arenaOverwrites,
     false,
   );
@@ -305,7 +318,7 @@ export async function setupChannels(guildId: string) {
     announceOverwrites,
     false,
   );
-  return saveDiscordConfig({ announceChannelId, arenaChannelId, guideChannelId, arenaRoleId: role.id });
+  return saveDiscordConfig({ announceChannelId, contestsChannelId, arenaChannelId, guideChannelId, arenaRoleId: role.id });
 }
 
 // ---------------------------------------------------------------------------
@@ -351,14 +364,15 @@ export function md(text: string) {
 }
 
 /**
- * Post to #arena or #arena-announcements. With `ping`, the message mentions
+ * Post to #arena, #arena-announcements or #contest-announcements (which
+ * falls back to #arena-announcements until /admin → DISCORD creates it). With `ping`, the message mentions
  * @Arena (if that ping is switched on in /admin). Nothing else can ever be
  * pinged: no @everyone, no users, no other roles, whatever the text says.
  */
-export async function postToDiscord(where: "arena" | "announce", message: { content?: string; embeds?: Embed[]; components?: unknown[] }, ping?: DiscordPing) {
+export async function postToDiscord(where: "arena" | "announce" | "contests", message: { content?: string; embeds?: Embed[]; components?: unknown[] }, ping?: DiscordPing) {
   if (!discordConfigured()) return false;
   const config = await getDiscordConfig();
-  const channel = where === "arena" ? config.arenaChannelId : config.announceChannelId;
+  const channel = where === "arena" ? config.arenaChannelId : where === "contests" ? (config.contestsChannelId ?? config.announceChannelId) : config.announceChannelId;
   if (!channel) return false;
   const role = ping && config.pings[ping] ? config.arenaRoleId : null;
   const body = withArenaButton({
@@ -369,7 +383,7 @@ export async function postToDiscord(where: "arena" | "announce", message: { cont
   try {
     const msg = await api<{ id: string }>(`/channels/${channel}/messages`, { method: "POST", body });
     // In an announcement channel, publish it to servers that follow the channel (ignored otherwise).
-    if (where === "announce") await api(`/channels/${channel}/messages/${msg.id}/crosspost`, { method: "POST" }).catch(() => {});
+    if (where !== "arena") await api(`/channels/${channel}/messages/${msg.id}/crosspost`, { method: "POST" }).catch(() => {});
     return true;
   } catch (e) {
     console.error("[discord] post failed", (e as Error).message);
@@ -456,6 +470,12 @@ async function once(key: string, fn: () => Promise<unknown>) {
   await fn();
 }
 
+/** True exactly once per key, even when two ticks run at the same time (an insert that conflicts claims nothing). */
+async function claim(key: string) {
+  const rows = await db.insert(kv).values({ key: `discord:done:${key}`, value: new Date().toISOString() }).onConflictDoNothing().returning({ key: kv.key });
+  return rows.length > 0;
+}
+
 /** A time cursor per event type; the first run starts "now" so old events don't flood the channel. */
 async function cursor(name: string) {
   const key = `discord:cursor:${name}`;
@@ -520,7 +540,7 @@ async function upcomingRounds(): Promise<Round[]> {
 }
 
 /**
- * Contest rounds, in #arena-announcements: 📣 when a round is announced (registration links), a ☀
+ * Contest rounds, in #contest-announcements: 📣 when a round is announced (registration links), a ☀
  * morning digest of the day's rounds, 🚨 1 hour before (both can ping @Arena), and a Discord
  * scheduled event per round, so members who mark "Interested" get Discord's own
  * reminder when it starts. The first run only remembers what's already
@@ -562,7 +582,7 @@ async function announceRounds(rounds: Round[]) {
       footer: { text: `Register on ${sites} before it starts. Mark it "Interested" under the server's Events for a reminder.` },
     };
     const buttons = [...roundButtons(group.rounds).slice(0, 4), { type: 2, style: 5, label: "Add to my calendar", url: `${SITE}/contests`, emoji: { name: "📅" } }];
-    await postToDiscord("announce", { embeds: [embed], components: [{ type: 1, components: buttons }] });
+    await postToDiscord("contests", { embeds: [embed], components: [{ type: 1, components: buttons }] });
   }
 }
 
@@ -588,7 +608,7 @@ async function contestDigest(rounds: Round[]) {
   const live = today.some((r) => r.site === "Codeforces") ? [{ type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }] : [];
   const buttons = [...roundButtons(today).slice(0, 5 - live.length), ...live];
   await once(`contest-digest:${day}`, () =>
-    postToDiscord("announce", { content: `${today.length === 1 ? "A round" : `${today.length} rounds`} today. Good luck!`, embeds: [embed], components: [{ type: 1, components: buttons }] }, "contests"),
+    postToDiscord("contests", { content: `${today.length === 1 ? "A round" : `${today.length} rounds`} today. Good luck!`, embeds: [embed], components: [{ type: 1, components: buttons }] }, "contests"),
   );
 }
 
@@ -635,7 +655,7 @@ export async function remindRound(key: string): Promise<{ sleepUntil: number } |
     };
     const live = together.some((r) => r.site === "Codeforces") ? [{ type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }] : [];
     const buttons = [...roundButtons(together).slice(0, 4 - live.length), ...live];
-    await postToDiscord("announce", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
+    await postToDiscord("contests", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
   });
   return null;
 }
@@ -872,33 +892,39 @@ function minidivTimes(startsAt: Date, durationMin: number) {
 
 async function minidivEvents() {
   const now = new Date();
-  const created = await cursor("minidivs:new");
-  const fresh = await db.select().from(minidivs).where(gt(minidivs.createdAt, created.since)).orderBy(asc(minidivs.createdAt)).limit(5);
-  if (fresh.length) {
-    await created.advance(fresh.at(-1)!.createdAt);
-    for (const m of fresh) {
-      // The tick can run up to 30 minutes after one was made: by then it may
-      // have started (still "lobby" until someone opens it), run or finished.
-      // Only call people to join one that's still waiting for players.
-      if (m.status !== "lobby" || (m.startsAt && m.startsAt <= now)) continue;
-      const when = m.startsAt ? minidivTimes(m.startsAt, m.durationMin) : "Start time to be set.";
-      // Pings @Arena (if that ping is on in /admin → Discord): a new Mini Div is a call to join.
-      await postToDiscord(
-        "arena",
-        {
-          content: "A new Mini Div is open. Join!",
-          embeds: [
-            {
-              title: `◷ New Mini Div: ${m.title}`,
-              url: `${SITE}/minidiv/${m.id}`,
-              color: COLOR.navy,
-              description: `${m.problemCount} problems · ${m.durationMin} min\n${when}\nEveryone can join on the Arena ▶`,
-            },
-          ],
-        },
-        "minidivs",
-      );
-    }
+  // New Mini Divs: posted once each (a kv claim per Mini Div). A time cursor
+  // re-announced the newest one every tick: Postgres keeps created_at in
+  // microseconds, the cursor only in milliseconds, so it never moved past it.
+  // Only ones still waiting for players: the tick can run up to 30 minutes
+  // late, and by then one may have started (still "lobby" until opened).
+  // Everything up to the old cursor (+1 ms for the lost microseconds) was
+  // already announced before this change; on a fresh setup it starts "now".
+  const legacy = await cursor("minidivs:new");
+  const after = new Date(Math.max(legacy.since.getTime() + 1, now.getTime() - 2 * 86400_000));
+  const fresh = await db
+    .select()
+    .from(minidivs)
+    .where(and(eq(minidivs.status, "lobby"), gt(minidivs.startsAt, now), gt(minidivs.createdAt, after)))
+    .orderBy(asc(minidivs.createdAt))
+    .limit(5);
+  for (const m of fresh) {
+    if (!(await claim(`minidiv-new:${m.id}`))) continue;
+    // Pings @Arena (if that ping is on in /admin → Discord): a new Mini Div is a call to join.
+    await postToDiscord(
+      "contests",
+      {
+        content: "A new Mini Div is open. Join!",
+        embeds: [
+          {
+            title: `◷ New Mini Div: ${m.title}`,
+            url: `${SITE}/minidiv/${m.id}`,
+            color: COLOR.navy,
+            description: `${m.problemCount} problems · ${m.durationMin} min\n${minidivTimes(m.startsAt!, m.durationMin)}\nEveryone can join on the Arena ▶`,
+          },
+        ],
+      },
+      "minidivs",
+    );
   }
 
   // 1 hour before the start: a reminder for Mini Divs still in the lobby.
@@ -919,11 +945,12 @@ async function minidivEvents() {
     .orderBy(asc(minidivs.startsAt))
     .limit(5);
   for (const { m, players } of soon) {
+    // Old key name kept, so reminders already sent aren't sent again.
     const claimed = await db.insert(kv).values({ key: `discord:minidiv-reminded:${m.id}`, value: now.toISOString() }).onConflictDoNothing().returning({ key: kv.key });
     if (!claimed.length) continue;
     const at = Math.floor(m.startsAt!.getTime() / 1000);
     await postToDiscord(
-      "arena",
+      "contests",
       {
         content: `Mini Div **${md(m.title)}** starts <t:${at}:R>. Join now!`,
         embeds: [
@@ -950,7 +977,8 @@ async function minidivEvents() {
   if (ended.length) {
     await finished.advance(ended.at(-1)!.endsAt!);
     for (const m of ended) {
-      await postToDiscord("arena", {
+      if (!(await claim(`minidiv-done:${m.id}`))) continue;
+      await postToDiscord("contests", {
         embeds: [
           {
             title: `🏁 Mini Div finished: ${m.title}`,
@@ -987,7 +1015,7 @@ function fieldsOf(name: string, lines: string[], maxFields: number) {
 }
 
 /**
- * The round's post in #arena-announcements: rank-ups celebrated first, then
+ * The round's post in #contest-announcements: rank-ups celebrated first, then
  * rank drops, then everyone's delta. Members with a linked Discord are shown
  * as mentions (allowed_mentions keeps them from being pinged).
  */
@@ -1020,6 +1048,6 @@ export async function postRatedRound(r: RoundResult) {
   const content = r.promotions.length
     ? `🎉 Congratulations ${r.promotions.map((m) => md(m.handle)).join(", ")} on the new rank${r.promotions.length === 1 ? "" : "s"}!`
     : undefined;
-  await postToDiscord("announce", { content, embeds: [embed] }, "ratings");
+  await postToDiscord("contests", { content, embeds: [embed] }, "ratings");
 }
 

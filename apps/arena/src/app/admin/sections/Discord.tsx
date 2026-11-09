@@ -24,8 +24,9 @@ export async function Discord() {
   return (
     <div className="space-y-6">
       <p className="text-sm">
-        The Arena posts to the club&apos;s Discord through the <strong>PXL</strong> bot: admin announcements and Codeforces / AtCoder rounds in <strong>#arena-announcements</strong>, and Daily
-        Gud drops, first bloods, winners, duels and Mini Divs in <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
+        The Arena posts to the club&apos;s Discord through the <strong>PXL</strong> bot: admin announcements in <strong>#arena-announcements</strong>; Codeforces /
+        AtCoder rounds, Mini Divs and rating changes in <strong>#contest-announcements</strong>; and Daily Gud drops, first bloods, winners and duels in{" "}
+        <strong>#arena</strong>. Do the steps in order; each one turns ✓ when it&apos;s done.
       </p>
 
       <Step n={1} title="BOT TOKEN" done={Boolean(ok)}>
@@ -80,9 +81,9 @@ export async function Discord() {
         )}
       </Step>
 
-      <Step n={4} title="CREATE THE CHANNELS" done={Boolean(config.arenaChannelId && config.announceChannelId)}>
+      <Step n={4} title="CREATE THE CHANNELS" done={Boolean(config.arenaChannelId && config.announceChannelId && config.contestsChannelId)}>
         <p className="text-sm">
-          Creates the <strong>@Arena</strong> role (for people who want Arena pings) and a <strong>PXL ARENA</strong> category with three channels, or repairs them if
+          Creates the <strong>@Arena</strong> role (for people who want Arena pings) and a <strong>PXL ARENA</strong> category with four channels, or repairs them if
           they exist, with these permissions:
         </p>
         <div className="overflow-x-auto">
@@ -101,6 +102,11 @@ export async function Discord() {
                 <td className="p-2">posts official announcements (also published to following servers if it&apos;s an announcement channel)</td>
               </tr>
               <tr>
+                <td className="p-2 font-semibold">#contest-announcements</td>
+                <td className="p-2">read and react only</td>
+                <td className="p-2">posts Codeforces and AtCoder rounds, Mini Divs (new, 1 hour before, finished) and rating changes</td>
+              </tr>
+              <tr>
                 <td className="p-2 font-semibold">#arena-commands</td>
                 <td className="p-2">read and react only: just the pinned guide to every command</td>
                 <td className="p-2">keeps the guide up to date (step 7)</td>
@@ -114,7 +120,7 @@ export async function Discord() {
           </table>
         </div>
         <p className="text-xs text-ink/75">
-          Server admins and moderators keep their usual powers in both channels. Only the bot can mention @Arena (the role isn&apos;t mentionable, so it can&apos;t be
+          Server admins and moderators keep their usual powers in every channel. Only the bot can mention @Arena (the role isn&apos;t mentionable, so it can&apos;t be
           spammed). Members join it through Discord&apos;s <strong>Channels &amp; Roles</strong> (Community servers),, with /pings, or with the button from step 7.
         </p>
         {config.guildId ? <DiscordSetupForm ready={Boolean(config.arenaChannelId)} /> : <p className="font-term text-xl text-ink/70">&gt; pick the server first.</p>}
@@ -126,6 +132,13 @@ export async function Discord() {
             <a href={channelLink(config.announceChannelId)!} target="_blank" rel="noreferrer" className="chip">
               OPEN #ARENA-ANNOUNCEMENTS ↗
             </a>
+            {config.contestsChannelId ? (
+              <a href={channelLink(config.contestsChannelId)!} target="_blank" rel="noreferrer" className="chip">
+                OPEN #CONTEST-ANNOUNCEMENTS ↗
+              </a>
+            ) : (
+              <span className="font-term text-lg text-signal">&gt; press the button again to add #contest-announcements (until then, contest posts go to #arena-announcements).</span>
+            )}
           </p>
         )}
       </Step>

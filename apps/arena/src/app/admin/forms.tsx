@@ -399,6 +399,9 @@ export function DiscordTestForm() {
         <button name="where" value="announce" className="btn btn-ghost">
           SEND A TEST TO #ARENA-ANNOUNCEMENTS
         </button>
+        <button name="where" value="contests" className="btn btn-ghost">
+          SEND A TEST TO #CONTEST-ANNOUNCEMENTS
+        </button>
       </div>
       <Result state={state} />
     </form>

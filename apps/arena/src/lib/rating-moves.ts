@@ -1,5 +1,5 @@
 // Pure: who gained, who lost and who changed Codeforces rank in a rated round,
-// for the round's post in #arena-announcements and the /ratings page.
+// for the round's post in #contest-announcements and the /ratings page.
 // The PSUT TLE bot's "Rank updates" embed, done once on the server.
 
 /** Codeforces ranks, lowest first: the rank is the last one whose `min` ≤ rating. */
