@@ -72,7 +72,6 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
               <Link
                 href={t === "join" ? "/minidiv" : "/minidiv?tab=host"}
                 aria-current={t === tab ? "page" : undefined}
-                data-tour={t === "host" ? "div-host" : undefined}
                 className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${t === tab ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
               >
                 <span aria-hidden>{TABS[t].icon}</span>
@@ -102,7 +101,7 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
           )}
         </div>
       ) : (
-        <Window title="HOST.EXE">
+        <Window title="HOST.EXE" tour="div-form">
           {me.cfHandle ? (
             <>
               <CreateForm counts={COUNTS} durations={DURATIONS} />

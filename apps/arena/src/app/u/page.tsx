@@ -26,7 +26,7 @@ export default async function FindPlayersPage({ searchParams }: PageProps<"/u">)
         </div>
       </div>
 
-      <form method="get" action="/u" className="flex flex-wrap gap-2" role="search">
+      <form method="get" action="/u" className="flex flex-wrap gap-2" role="search" data-tour="find-search">
         <label htmlFor="player-q" className="sr-only">Handle, name or Discord username</label>
         <input id="player-q" name="q" type="search" defaultValue={q} autoFocus minLength={2} maxLength={60} placeholder="tourist, @discord_name…" className="field min-w-0 flex-1 sm:max-w-md" />
         <button className="btn">🔍 SEARCH</button>

@@ -171,7 +171,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </header>
         <div className="p-4 sm:p-6">
           {semesterList.length > 0 && (
-            <nav aria-label="Semesters" className="mb-4 flex flex-wrap items-center gap-1.5">
+            <nav aria-label="Semesters" data-tour="lb-semesters" className="mb-4 flex flex-wrap items-center gap-1.5">
               <span className="mr-1 font-pixel text-[8px] text-ink/70">BY SEMESTER</span>
               {semester && (
                 <Link href={href({ semester: undefined, all: undefined })} className="border-2 border-line bg-surface px-2.5 py-1 text-xs font-semibold hover:bg-sky/60">
