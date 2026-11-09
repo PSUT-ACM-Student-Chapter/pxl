@@ -60,6 +60,19 @@ export const LIMITS = {
   runsPerDay: 300,
 };
 
+/**
+ * The public online IDE (ide.psutacm.com, no login): per-visitor limits and a
+ * site-wide daily cap, counted apart from members' runs so the Arena's own
+ * IDE keeps working whatever happens there.
+ */
+export const PUBLIC_LIMITS = {
+  runsPerHour: 30,
+  runsPerDay: 150,
+  /** All public visitors together, per day (Amman time). */
+  sitePerDay: 2000,
+  tests: 5,
+};
+
 export type Verdict = "ok" | "runtime-error" | "time-limit" | "compile-error" | "wrong-answer" | "accepted";
 
 export type RunOutput = { stdout: string; stderr: string; exitCode: number; ms: number; verdict: Verdict; truncated: boolean };
