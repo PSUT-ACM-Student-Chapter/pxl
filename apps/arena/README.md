@@ -104,23 +104,6 @@ run 60 times an hour and 300 a day (`code_runs`). On the free plan (5 h sandbox 
 until next month if that runs out, with no charge. Auth is the project's OIDC token (automatic on Vercel). Locally,
 `IDE_LOCAL_RUNNER=1` runs code on your own machine instead (development only, never in production).
 
-### Ask PXL (the IDE's AI tutor)
-Inspired by CS50's Duck: PXL helps without giving solutions. In the IDE's **💬 ASK PXL** tab members chat about their code, and
-**💬 ASK PXL** on a compile/runtime error, **💬 ASK PXL WHY** on a failing test and **💬 EXPLAIN SELECTION** send that context in.
-- **Models (free tiers, tried in order; each only when its key is set):** Google `gemini-3.5-flash-lite` (`GOOGLE_GENERATIVE_AI_API_KEY`
-  from Google AI Studio, no card; `PXL_GEMINI_MODEL` to change), then Groq `openai/gpt-oss-120b` as the backup when Gemini's daily
-  limit runs out (`GROQ_API_KEY`; `PXL_GROQ_MODEL`). `PXL_USE_GATEWAY=1` adds the paid Vercel AI Gateway (Claude Haiku 5.5, needs
-  credits) as a last resort. With no key, PXL says it isn't set up yet. Note: Google may use free-tier prompts to improve its
-  products; the privacy page and the PXL panel say so.
-- **Guardrails** (`src/lib/pxl-core.ts`): the tutor prompt forbids solutions and treats everything the student sends as data
-  (fenced in tags); every draft gets a second YES/NO "does this give it away?" check, and a leaking draft is replaced by a hint.
-- **Fair play** (`pxlLock` in `src/lib/pxl.ts`): off during the member's duels and running Mini Divs, during live Codeforces rounds,
-  and on today's Daily Gud problems until the round ends.
-- **Hearts:** 10 per member, one back every 3 minutes, plus a 60-a-day cap (`users.pxl_hearts`, `users.pxl_hearts_at`). A heart is
-  only spent when an answer arrives.
-- **Privacy:** only counts are stored (`pxl_usage`: mode and tokens), never questions or code. `/admin` → PXL IDE shows usage, an
-  estimated cost and an on/off switch. Locally, `PXL_AI_MOCK=1` gives canned answers without the Gateway.
-
 ### Daily Gud
 Every day at **00:00 Amman** (midnight; the first rounds, before 2026-10-24, started at 08:00) four problems drop — 800, 1200, 1600, 2000 —
 the same for all of PSUT and picked from problems no member has solved. Solves within the next 24 hours rank by time
@@ -154,7 +137,7 @@ Club badges (Marathon finalist, PCPC team…) are created and awarded by admins 
   semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
 - **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light
   window frames.
-- **The PXL IDE is full screen:** a file takes the whole window. Its bar groups the file (name, language, saved) and the actions (▶ RUN, ✔ TESTS, the problem link, a FILE menu with download / share / my files, colors). The editor fills the height; beside it three tabs: **Run** (input and output), **Tests** (one line per test; failing ones open to show input, expected and your output) and **Ask PXL**. Empty pages show PXL with the next step.
+- **The PXL IDE is full screen:** a file takes the whole window. Its bar groups the file (name, language, saved) and the actions (▶ RUN, ✔ TESTS, the problem link, a FILE menu with download / share / my files, colors). The editor fills the height; beside it two tabs: **Run** (input and output) and **Tests** (one line per test; failing ones open to show input, expected and your output). Empty pages show PXL with the next step.
 
 ## Privacy rules (do not break these)
 
@@ -291,8 +274,6 @@ Names and purpose only — values live in Vercel and in the password manager of 
 | `APP_SECRET` | yes | 32+ random characters; signs session/OAuth cookies and encrypts members' API keys. **Changing it logs everyone out and makes stored API keys unreadable** |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client ("PXL Arena") |
 | `ADMIN_EMAILS` | yes | Comma-separated emails that become admins on sign-in (bootstrap admins) |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | no | Free Gemini key (Google AI Studio) for Ask PXL. Sensitive. Without it (and without `GROQ_API_KEY`) PXL is off |
-| `GROQ_API_KEY` | no | Free Groq key, Ask PXL's backup when Gemini's daily limit runs out. Sensitive |
 | `DISCORD_BOT_TOKEN` | no | The PXL Discord bot's token (Developer Portal → app → Bot). Without it nothing is posted to Discord. Set it as **sensitive** in Vercel; never commit it |
 | `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` (Vercel Cron sends it automatically; GitHub Actions has it as a secret) |
 | `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` — used for OAuth redirects and absolute links |
