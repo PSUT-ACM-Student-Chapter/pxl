@@ -10,7 +10,6 @@ import { requireAdmin, requireUser } from "@/lib/auth";
 import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedback";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
-import { setPxlEnabled } from "@/lib/pxl";
 import { clearAutoBadges } from "@/lib/badges";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
@@ -529,17 +528,8 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
 }
 
 // ---------------------------------------------------------------------------
-// Ask PXL and feedback
+// Feedback
 // ---------------------------------------------------------------------------
-
-/** Switch Ask PXL (the IDE's AI tutor) on or off for everyone. */
-export async function togglePxl(form: FormData) {
-  const me = await requireAdmin();
-  const on = form.get("on") === "1";
-  await setPxlEnabled(on);
-  await logAdmin(me, on ? "pxl.on" : "pxl.off");
-  done();
-}
 
 /** Set a help report's status and the reply its sender sees. */
 export async function saveFeedback(form: FormData) {

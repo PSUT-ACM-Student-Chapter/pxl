@@ -43,7 +43,7 @@ organization so the next handover is just adding people):
 
 **Environment variables** (Vercel → Settings → Environment Variables; see README → Environment variables): `DATABASE_URL`,
 `PREVIEW_DATABASE_URL`, `APP_SECRET`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`, `DISCORD_BOT_TOKEN`,
-`GOOGLE_GENERATIVE_AI_API_KEY`, `GROQ_API_KEY`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
+`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
 - Update `ADMIN_EMAILS` to the new admins (anyone listed becomes admin when they sign in).
 - **Don't** change `APP_SECRET` casually: it signs sessions and encrypts members' saved Codeforces API keys; changing it
   signs everyone out and makes those keys unreadable (members re-enter them).

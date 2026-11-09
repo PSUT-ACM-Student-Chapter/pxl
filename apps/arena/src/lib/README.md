@@ -15,7 +15,6 @@ database or network access and are safe to import from client components and uni
 | `chart-data.ts` | **Pure.** The numbers behind the TLE bot's `;plot` charts: performance (with Codeforces' new-account boosts undone), extremes, solve speed, total-solved curve, gitgud deltas, rating bands. Tested in `chart-data.test.ts` |
 | `theme.ts` | Light, dark or follow-the-device colors, from the member's `pxl-theme` cookie |
 | `level.ts` | Arena level from all-time GP (each level needs 100 GP more) and the next Codeforces rank, for the profile card and the home page |
-| `pxl.ts`, `pxl-core.ts` | Ask PXL, the IDE's AI tutor: hearts, prompts and the leak check (`pxl-core`, shared and tested); fair-play locks, the model calls (Gemini free tier, then Groq; optionally the AI Gateway), usage counts and the admin switch (`pxl`) |
 | `../workflows/round-reminder.ts` | A durable workflow per contest round: sleeps until 1 hour before, then posts the reminder (`remindRound` in `discord.ts`); follows moved rounds, drops cancelled ones |
 | `stalk.ts` | What someone has solved (members from the database, any other handle live from Codeforces) for `/stalk` and the bot's `/stalk` |
 | `search.ts` | The command palette's search: members, problems (by name, key or link) and your IDE files |

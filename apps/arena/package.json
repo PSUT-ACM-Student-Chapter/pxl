@@ -15,8 +15,6 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/google": "^4.0.104",
-    "@ai-sdk/groq": "^4.0.69",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-cpp": "^6.0.3",
@@ -28,7 +26,6 @@
     "@codemirror/view": "^6.43.15",
     "@lezer/highlight": "^1.2.5",
     "@vercel/sandbox": "^3.9.0",
-    "ai": "^7.0.152",
     "codemirror": "^6.0.2",
     "drizzle-orm": "^0.45.3",
     "next": "16.3.8",

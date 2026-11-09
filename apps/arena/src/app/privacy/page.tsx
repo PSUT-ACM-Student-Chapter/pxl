@@ -21,12 +21,6 @@ export default function PrivacyPage() {
             What you send from <strong>Help</strong> (add-on ideas and bug reports, and the page you were on), linked to your account so the committee can
             follow up. Only admins see them; you see their status and any reply.
           </li>
-          <li>
-            When you <strong>Ask PXL</strong> in the IDE: your question, your code and the test or error you asked about are sent to an AI service to write the
-            answer: Google&apos;s Gemini (free tier), or Groq as a backup. On Google&apos;s free tier, Google may use what you send to improve its products, and people
-            at Google may review it, so don&apos;t put personal information in your questions. The Arena itself stores only how many questions you asked, never the
-            questions or your code.
-          </li>
           <li>A login cookie for this site only.</li>
         </ul>
       </Window>

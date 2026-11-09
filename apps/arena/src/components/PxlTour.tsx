@@ -101,7 +101,7 @@ const STEPS: Step[] = [
   {
     section: "PRACTICE · PXL IDE",
     title: "Your files",
-    text: "Open one to code full screen: the Run tab for your own input, Tests for the samples, and Ask PXL when you're stuck (I give hints, never answers).",
+    text: "Open one to code full screen: the Run tab for your own input, and Tests to check it against the samples. Errors point at the right line.",
     path: "/ide",
     targets: ["ide-files"],
     member: true,
