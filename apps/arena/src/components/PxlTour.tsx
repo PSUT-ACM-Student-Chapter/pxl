@@ -37,11 +37,18 @@ const STEPS: Step[] = [
   {
     section: "HOME",
     title: "Today",
-    text: "Your home page: today's Daily Gud, your current gitgud, your week and level, duels waiting for you, the next Codeforces round and your streak.",
+    text: "Your home page. The big button is always the one thing to do next. While you're new, a checklist shows your first steps. Below: today's Daily Gud, your gitgud, your week and level, duels waiting for you, the next round and your training.",
     path: "/",
     essential: true,
     targets: ["today"],
     member: true,
+  },
+  {
+    section: "EVERYWHERE",
+    title: "Four menus",
+    text: "Everything lives in four menus, named after what you came to do: practice (solve something), learn (training and lectures), compete (contests, duels, Mini Divs) and community (scoreboards, results, players). Your profile and settings are under your name. On a phone, it's the bar at the bottom.",
+    essential: true,
+    targets: ["nav", "tabs", "menu"],
   },
   {
     section: "PRACTICE · DAILY GUD",
@@ -119,7 +126,7 @@ const STEPS: Step[] = [
   {
     section: "YOU · PROFILE",
     title: "Your progress",
-    text: "Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",
+    text: "Your profile's PROGRESS tab. Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",
     path: "@profile?tab=progress",
     essential: true,
     targets: ["profile-progress"],
@@ -231,6 +238,13 @@ const STEPS: Step[] = [
     targets: ["wrapup"],
   },
   {
+    section: "COMMUNITY · ROUND RESULTS",
+    title: "After every rated round",
+    text: "Who gained rating, who lost it and who ranked up, round by round, with PSUT's best performances.",
+    path: "/ratings",
+    targets: [],
+  },
+  {
     section: "COMMUNITY · FIND A PLAYER",
     title: "Look anyone up",
     text: "Search members by Codeforces handle, name or Discord username, then open their profile to see their progress or challenge them to a duel. Type any Codeforces handle to see what that person has solved, even if they're not on the Arena.",
@@ -241,7 +255,7 @@ const STEPS: Step[] = [
   {
     section: "YOU · PROFILE",
     title: "Your player card",
-    text: "Your level, how close you are to the next Codeforces rank, your record and your badges. Others can challenge you to a duel from here.",
+    text: "Your profile, in three tabs: OVERVIEW (this card, your activity, badges and recent solves), PROGRESS (how you're improving) and HISTORY (your rating graph, gitgud stats and charts). Others can challenge you to a duel from here.",
     path: "@profile",
     targets: ["profile-card"],
     member: true,
