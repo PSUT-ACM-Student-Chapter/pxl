@@ -188,7 +188,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 ]}
               />
             </nav>
-            <nav aria-label="Site" className="hidden items-center gap-x-6 font-term text-xl xl:flex">
+            <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-6 font-term text-xl xl:flex">
               {groups.map((g) => (
                 <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} tour={g.label} />
               ))}
