@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CopyButtonInline } from "./CopyInline";
+import { PlayerBucket } from "./PlayerBucket";
 import { SubmitButton } from "@/components/SubmitButton";
 import { hms } from "@/components/format";
 import { Window } from "@/components/Window";
@@ -119,13 +120,15 @@ export function MinidivRoom({
             <CopyButtonInline />
             <a href="/api/contests.ics" className="btn btn-ghost">📅 REMIND ME</a>
           </div>
-          <ul className="mt-4 flex flex-wrap gap-2">
-            {view.standings.map((s) => (
-              <li key={s.userId} className="border-2 border-line bg-surface px-2 py-0.5 text-sm font-semibold" style={{ color: rankInk(s.rating) }}>
-                {s.handle}
-              </li>
-            ))}
-          </ul>
+          <div className="mt-5">
+            <PlayerBucket players={view.standings} host={view.host} />
+          </div>
+        </Window>
+      )}
+
+      {view.status === "running" && (
+        <Window title="PLAYERS.BKT">
+          <PlayerBucket players={view.standings} host={view.host} />
         </Window>
       )}
 
