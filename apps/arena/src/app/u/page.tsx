@@ -5,16 +5,24 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { rankInk } from "@/lib/scoring";
+import { HANDLE_RE } from "@/lib/cf";
 import { findPlayers } from "@/lib/search";
 
 export const metadata: Metadata = { title: "Find a player · PXL Arena" };
 
-/** FIND A PLAYER: search Arena members by Codeforces handle, name or Discord username. */
+/**
+ * FIND A PLAYER: search Arena members by Codeforces handle, name or Discord
+ * username. Anyone on Codeforces (member or not) can also be looked up by
+ * handle: that opens what they've solved (the old "Stalk").
+ */
 export default async function FindPlayersPage({ searchParams }: PageProps<"/u">) {
   await requireUser();
   const raw = (await searchParams).q;
   const q = typeof raw === "string" ? raw.trim().slice(0, 60) : "";
   const players = q.length >= 2 ? await findPlayers(q) : [];
+  // The query as a Codeforces handle (without a leading @), if it can be one.
+  const cfHandle = q.replace(/^@/, "");
+  const cfHandleOk = HANDLE_RE.test(cfHandle) ? cfHandle : null;
 
   return (
     <div className="space-y-6">
@@ -22,7 +30,7 @@ export default async function FindPlayersPage({ searchParams }: PageProps<"/u">)
         <Pxl mood="wow" size={56} />
         <div>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">FIND A PLAYER</h1>
-          <p className="font-term text-xl text-acm-dark">&gt; search the Arena by Codeforces handle, name or Discord username.</p>
+          <p className="font-term text-xl text-acm-dark">&gt; search the Arena by Codeforces handle, name or Discord username, or see what any Codeforces user has solved.</p>
         </div>
       </div>
 
@@ -58,6 +66,15 @@ export default async function FindPlayersPage({ searchParams }: PageProps<"/u">)
                 </li>
               ))}
             </ul>
+          )}
+          {/* Not on the Arena? Codeforces still knows what they solved. */}
+          {cfHandleOk && !players.some((p) => p.handle.toLowerCase() === cfHandleOk.toLowerCase()) && (
+            <p className="mt-4 flex flex-wrap items-center gap-2 border-t-2 border-ink/10 pt-3 text-sm">
+              Looking for Codeforces user <strong>{cfHandleOk}</strong>?
+              <Link href={`/stalk?handle=${encodeURIComponent(cfHandleOk)}`} className="chip">
+                SEE WHAT THEY SOLVED ▶
+              </Link>
+            </p>
           )}
         </Window>
       )}

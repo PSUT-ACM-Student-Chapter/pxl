@@ -22,7 +22,6 @@ import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
 import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
-import { tagColor } from "@/lib/tag-colors";
 import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
 import { setHelp, toggleShowcase } from "./actions";
@@ -49,8 +48,19 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
 // Charts the profile doesn't already draw itself.
 const MORE_CHARTS = GRAPH_KINDS.filter((k) => ["perf", "extreme", "speed", "scatter", "curve", "howgud"].includes(k.id));
 
-export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) {
+// Three tabs (?tab=) instead of one long scroll: who they are, how they're
+// improving, and the full history.
+const PROFILE_TABS = [
+  { id: "overview", label: "OVERVIEW", icon: "☺" },
+  { id: "progress", label: "PROGRESS", icon: "▲" },
+  { id: "history", label: "HISTORY", icon: "◷" },
+] as const;
+type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
+
+export default async function ProfilePage({ params, searchParams }: PageProps<"/u/[handle]">) {
   const { handle } = await params;
+  const asked = (await searchParams).tab;
+  const tab: ProfileTab = PROFILE_TABS.some((t) => t.id === asked) ? (asked as ProfileTab) : "overview";
   const viewer = await currentUser();
   const p = await profile(decodeURIComponent(handle), viewer?.id);
   if (!p) notFound();
@@ -103,7 +113,6 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
     .select()
     .from(quests)
     .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
-  const maxTag = p.tags[0]?.[1] ?? 1;
   const lvl = levelFor(p.gp.all);
   const next = nextCfRank(member.cfRating);
   const history = p.history.map((h) => ({
@@ -239,140 +248,150 @@ export default async function ProfilePage({ params }: PageProps<"/u/[handle]">) 
 
       <ProfileRefresher handle={member.cfHandle!} stale={!member.cfSyncedAt || isStale(member.cfSyncedAt)} />
 
-      <Window title="ACTIVITY.MAP" tour="profile-activity">
-        <Heatmap perDay={p.perDay} />
-      </Window>
+      <nav aria-label="Profile sections" className="-mx-4 overflow-x-auto px-4 pb-1">
+        <ul className="flex min-w-max gap-2">
+          {PROFILE_TABS.map((t) => (
+            <li key={t.id}>
+              <Link
+                href={`/u/${encodeURIComponent(member.cfHandle!)}${t.id === "overview" ? "" : `?tab=${t.id}`}`}
+                aria-current={t.id === tab ? "page" : undefined}
+                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${t.id === tab ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
+              >
+                <span aria-hidden>{t.icon}</span>
+                {t.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
 
-      <Window title="RATING.GRAPH">
-        <RatingChart history={history} />
-      </Window>
+      {tab === "overview" && (
+        <>
+          <Window title="ACTIVITY.MAP" tour="profile-activity">
+            <Heatmap perDay={p.perDay} />
+          </Window>
 
-      <Window title="GIT_GUD.STATS">
-        <GitGudStats quests={doneQuests} />
-      </Window>
+          <Window title={`BADGE_CABINET · ${earned} EARNED`} tour="profile-badges">
+            <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />
+          </Window>
 
-      <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-        <Window title="PROGRESS.EXE" tour="profile-progress">
-          <ProgressTable p={prog} isMe={isMe} />
-        </Window>
-        <Window title="WEAKNESS.TXT">
-          <WeaknessTable p={prog} isMe={isMe} />
-        </Window>
-      </div>
+          <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
+            <Window title="RECENT_SOLVES.LOG">
+              <Link href={`/stalk?handle=${encodeURIComponent(member.cfHandle!)}`} className="chip mb-3">
+                ALL {p.totalSolved} SOLVES ▶
+              </Link>
+              {p.recent.length === 0 ? (
+                <p className="font-term text-xl text-ink/70">&gt; nothing yet<span className="blink">_</span></p>
+              ) : (
+                <ul className="divide-y-2 divide-ink/10">
+                  {p.recent.slice(0, 8).map((s) => (
+                    <li key={s.problemKey} className="flex items-center gap-3 py-1.5 text-sm">
+                      <span className="w-14 shrink-0 font-term text-lg text-ink/75">
+                        {s.solvedAt.toLocaleDateString("en-GB", { timeZone: "Asia/Amman", day: "2-digit", month: "short" })}
+                      </span>
+                      {s.private && !isMe ? (
+                        <span className="min-w-0 flex-1 truncate text-ink/75">🔒 private group problem</span>
+                      ) : (
+                        <a href={problemUrl(s.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+                          {s.problemKey.replace("-", "")} · {s.problemName}
+                        </a>
+                      )}
+                      <span className="shrink-0 font-term text-lg">{s.problemRating ?? "?"}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Window>
 
-      {toMark && (
-        <Window title="SOLO_OR_HELP.LOG" tour="profile-solo">
-          <MarkSolves recent={toMark} action={setHelp} />
-        </Window>
+            <Window title="RECENT_DUELS.LOG">
+              {p.recentDuels.length === 0 ? (
+                <p className="font-term text-xl text-ink/70">&gt; no duels yet</p>
+              ) : (
+                <ul className="divide-y-2 divide-ink/10">
+                  {p.recentDuels.map((d) => (
+                    <li key={d.id} className="flex items-center gap-3 py-1.5 text-sm">
+                      <span
+                        className={`w-12 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${d.result === "win" ? "bg-phosphor" : d.result === "loss" ? "bg-signal text-white" : "bg-beige"}`}
+                      >
+                        {d.result.toUpperCase()}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">
+                        vs{" "}
+                        <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankInk(d.opponentRating) }}>
+                          {d.opponent}
+                        </Link>{" "}
+                        · {d.problemRating}
+                      </span>
+                      {d.rated && d.delta != null && (
+                        <span className={`font-term text-lg ${d.delta >= 0 ? "text-acm-dark" : "text-signal"}`}>
+                          {d.delta > 0 ? "+" : ""}
+                          {d.delta}
+                        </span>
+                      )}
+                      <Link href={`/duels/${d.id}`} className="chip">REPLAY ▶</Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Window>
+          </div>
+        </>
       )}
 
-      <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-        <Window title="DIFFICULTY.SPREAD">
-          <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
-        </Window>
-        <Window title="TOP_TAGS.TXT">
-          {p.tags.length === 0 ? (
-            <p className="font-term text-xl text-ink/70">&gt; no solves yet</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {p.tags.map(([tag, n]) => (
-                <li key={tag} className="grid grid-cols-[minmax(0,8rem)_1fr_2.5rem] items-center gap-2 text-sm">
-                  <span className="truncate" title={tag}>{tag}</span>
-                  <span className="h-3 bg-ink/10">
-                    <span className="block h-full rounded-r-[4px]" style={{ width: `${(n / maxTag) * 100}%`, backgroundColor: tagColor(tag) }} />
-                  </span>
-                  <span className="text-right font-term text-lg" style={{ fontVariantNumeric: "tabular-nums" }}>{n}</span>
-                </li>
-              ))}
-            </ul>
+      {tab === "progress" && (
+        <>
+          <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
+            <Window title="PROGRESS.EXE" tour="profile-progress">
+              <ProgressTable p={prog} isMe={isMe} />
+            </Window>
+            <Window title="WEAKNESS.TXT">
+              <WeaknessTable p={prog} isMe={isMe} />
+            </Window>
+          </div>
+
+          {toMark && (
+            <Window title="SOLO_OR_HELP.LOG" tour="profile-solo">
+              <MarkSolves recent={toMark} action={setHelp} />
+            </Window>
           )}
-        </Window>
-      </div>
+        </>
+      )}
 
-      <Window title="MORE_CHARTS.EXE">
-        {/* The /graph pictures (the TLE bot's ;plot). Each loads only when opened. */}
-        <div className="space-y-2">
-          {MORE_CHARTS.map((c) => (
-            <details key={c.id} className="border-2 border-line bg-surface">
-              <summary className="cursor-pointer px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige">{c.label.toUpperCase()}</summary>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`/api/graph/${c.id}?handle=${encodeURIComponent(member.cfHandle!)}`}
-                alt={`${member.cfHandle}: ${c.label}`}
-                loading="lazy"
-                width={1000}
-                height={520}
-                className="h-auto w-full border-t-2 border-line"
-              />
-            </details>
-          ))}
-        </div>
-      </Window>
+      {tab === "history" && (
+        <>
+          <Window title="RATING.GRAPH">
+            <RatingChart history={history} />
+          </Window>
 
-      <Window title={`BADGE_CABINET · ${earned} EARNED`} tour="profile-badges">
-        <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />
-      </Window>
+          <Window title="DIFFICULTY.SPREAD">
+            <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
+          </Window>
 
-      <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-        <Window title="RECENT_SOLVES.LOG">
-          <Link href={`/stalk?handle=${encodeURIComponent(member.cfHandle!)}`} className="chip mb-3">
-            ALL {p.totalSolved} SOLVES ▶
-          </Link>
-          {p.recent.length === 0 ? (
-            <p className="font-term text-xl text-ink/70">&gt; nothing yet<span className="blink">_</span></p>
-          ) : (
-            <ul className="divide-y-2 divide-ink/10">
-              {p.recent.slice(0, 8).map((s) => (
-                <li key={s.problemKey} className="flex items-center gap-3 py-1.5 text-sm">
-                  <span className="w-14 shrink-0 font-term text-lg text-ink/75">
-                    {s.solvedAt.toLocaleDateString("en-GB", { timeZone: "Asia/Amman", day: "2-digit", month: "short" })}
-                  </span>
-                  {s.private && !isMe ? (
-                    <span className="min-w-0 flex-1 truncate text-ink/75">🔒 private group problem</span>
-                  ) : (
-                    <a href={problemUrl(s.problemKey)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
-                      {s.problemKey.replace("-", "")} · {s.problemName}
-                    </a>
-                  )}
-                  <span className="shrink-0 font-term text-lg">{s.problemRating ?? "?"}</span>
-                </li>
+          <Window title="GIT_GUD.STATS">
+            <GitGudStats quests={doneQuests} />
+          </Window>
+
+          <Window title="MORE_CHARTS.EXE">
+            {/* The /graph pictures (the TLE bot's ;plot). Each loads only when opened. */}
+            <div className="space-y-2">
+              {MORE_CHARTS.map((c) => (
+                <details key={c.id} className="border-2 border-line bg-surface">
+                  <summary className="cursor-pointer px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige">{c.label.toUpperCase()}</summary>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`/api/graph/${c.id}?handle=${encodeURIComponent(member.cfHandle!)}`}
+                    alt={`${member.cfHandle}: ${c.label}`}
+                    loading="lazy"
+                    width={1000}
+                    height={520}
+                    className="h-auto w-full border-t-2 border-line"
+                  />
+                </details>
               ))}
-            </ul>
-          )}
-        </Window>
-
-        <Window title="RECENT_DUELS.LOG">
-          {p.recentDuels.length === 0 ? (
-            <p className="font-term text-xl text-ink/70">&gt; no duels yet</p>
-          ) : (
-            <ul className="divide-y-2 divide-ink/10">
-              {p.recentDuels.map((d) => (
-                <li key={d.id} className="flex items-center gap-3 py-1.5 text-sm">
-                  <span
-                    className={`w-12 shrink-0 border-2 border-line text-center font-pixel text-[8px] ${d.result === "win" ? "bg-phosphor" : d.result === "loss" ? "bg-signal text-white" : "bg-beige"}`}
-                  >
-                    {d.result.toUpperCase()}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">
-                    vs{" "}
-                    <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankInk(d.opponentRating) }}>
-                      {d.opponent}
-                    </Link>{" "}
-                    · {d.problemRating}
-                  </span>
-                  {d.rated && d.delta != null && (
-                    <span className={`font-term text-lg ${d.delta >= 0 ? "text-acm-dark" : "text-signal"}`}>
-                      {d.delta > 0 ? "+" : ""}
-                      {d.delta}
-                    </span>
-                  )}
-                  <Link href={`/duels/${d.id}`} className="chip">REPLAY ▶</Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Window>
-      </div>
+            </div>
+          </Window>
+        </>
+      )}
     </div>
   );
 }
