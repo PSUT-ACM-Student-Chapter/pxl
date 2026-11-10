@@ -1,0 +1,69 @@
+# PXL Arena (arena.psutacm.com): checks every push that touches apps/arena, then deploys main to
+# production (migrations first). Runs inside apps/arena.
+#
+# Repository secrets: VERCEL_TOKEN (Vercel team token, shared by every app) and ARENA_DATABASE_URL (the live database, for migrations).
+# Without them the deploy is skipped (pushes still pass the checks).
+name: arena
+
+on:
+  push:
+    paths:
+      - "apps/arena/**"
+      - ".github/workflows/arena.yml"
+  workflow_dispatch: # "Run workflow" button to redeploy main by hand
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: apps/arena
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/arena/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      ARENA_DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
+      VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
+      VERCEL_PROJECT_ID: prj_BfH71iCrcyGR4Ir0JD3dkYBIXCsf
+    steps:
+      - uses: actions/checkout@v4
+      - name: Not set up yet
+        if: env.VERCEL_TOKEN == '' || env.ARENA_DATABASE_URL == ''
+        run: echo "::notice::The deploy secrets for arena aren't set, so this push wasn't deployed (see the top of this file)."
+      - uses: actions/setup-node@v4
+        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/arena/package-lock.json
+      - run: npm ci
+        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
+      - name: Migrate the database
+        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
+        env:
+          DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
+        run: npx drizzle-kit migrate
+      - name: Deploy to production
+        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
+        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"

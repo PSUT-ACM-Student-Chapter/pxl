@@ -49,7 +49,7 @@ development.
 
 ## Deploying
 
-Vercel project `pxl-ide` (PSUT ACM team). CI (`.github/workflows/ci.yml`) checks every push and deploys `main` to
+Vercel project `pxl-ide` (PSUT ACM team). CI (`.github/workflows/ide.yml` (repo root)) checks every push and deploys `main` to
 production once the `VERCEL_TOKEN` repository secret exists. The domain `ide.psutacm.com` is a CNAME to
 `cname.vercel-dns.com` at the psutacm.com DNS provider.
 

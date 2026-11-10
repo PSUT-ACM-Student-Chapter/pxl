@@ -212,7 +212,7 @@ No auth framework, no UI component library, no state library: everything is plai
   | Trigger | What runs |
   | --- | --- |
   | Page view, data older than 15 min | Background light sync (after the response, via `after()`) |
-  | GitHub Actions, every 30 min (`.github/workflows/sync.yml`) | `GET /api/cron/sync` (light) |
+  | GitHub Actions, every 30 min (`.github/workflows/arena-sync.yml`) | `GET /api/cron/sync` (light) |
   | Vercel Cron, daily 01:00 UTC (`vercel.json`) | `GET /api/cron/sync?daily=1` (+ problemset refresh, everyone's badges) |
   | Opening a profile older than 5 min | `POST /api/refresh/<handle>` refreshes that one member |
   | Viewing a duel / Mini Div / `/live` | Polls the players' latest submissions (rate-limited per round) |
@@ -237,7 +237,7 @@ No auth framework, no UI component library, no state library: everything is plai
 | [`src/db/`](src/db/README.md) | Drizzle schema (every table) and the database client |
 | `src/proxy.ts` | Runs before every page: Content-Security-Policy with a fresh nonce |
 | [`drizzle/`](drizzle/README.md) | SQL migrations generated from the schema (applied by CI on deploy) |
-| [`.github/workflows/`](.github/workflows/README.md) | CI/CD, the 30-minute sync scheduler, monthly backups |
+| [`.github/workflows/`](../../.github/workflows/README.md) | CI/CD, the 30-minute sync scheduler, monthly backups |
 | `vercel.json` | Region (`fra1`) and the daily Vercel Cron |
 | `next.config.ts` | Security headers |
 | `drizzle.config.ts` | Where drizzle-kit finds the schema, migrations and database |
@@ -315,7 +315,7 @@ Rules:
 
 ## Making a change (CI/CD)
 
-Everything is in [`.github/workflows/ci.yml`](.github/workflows/README.md):
+Everything is in [`.github/workflows/arena.yml` (repo root)](../../.github/workflows/README.md):
 
 ```
 push to any branch      ->  check: npm ci, lint, typecheck, tests
@@ -340,18 +340,18 @@ Repository secrets (GitHub → repo → Settings → Secrets and variables → A
 
 | Secret | Used by | What |
 | --- | --- | --- |
-| `VERCEL_TOKEN` | ci.yml | Vercel access token for the team (**expires yearly** — see hand-over) |
-| `BACKUP_DATABASE_URL` | ci.yml (migrations), backup.yml | Production database URL |
-| `ARENA_URL` | sync.yml | `https://arena.psutacm.com` |
-| `CRON_SECRET` | sync.yml | Same value as the Vercel env var |
+| `VERCEL_TOKEN` | arena.yml | Vercel access token for the team (**expires yearly** — see hand-over) |
+| `ARENA_DATABASE_URL` | arena.yml (migrations), arena-backup.yml | Production database URL |
+| `ARENA_URL` | arena-sync.yml | `https://arena.psutacm.com` |
+| `CRON_SECRET` | arena-sync.yml | Same value as the Vercel env var |
 
 ## Scheduled jobs
 
 | Job | When | Where | What |
 | --- | --- | --- | --- |
-| Codeforces sync | every 30 min (:11 and :41) | `.github/workflows/sync.yml` | Calls `/api/cron/sync` (light sync, duel/Mini Div polling, post-round sweep) |
+| Codeforces sync | every 30 min (:11 and :41) | `.github/workflows/arena-sync.yml` | Calls `/api/cron/sync` (light sync, duel/Mini Div polling, post-round sweep) |
 | Daily sync | 01:00 UTC daily | `vercel.json` (Vercel Cron) | `/api/cron/sync?daily=1`: problemset refresh, everyone's badges, old live events cleanup |
-| Database backup | 03:00 UTC on the 1st of each month | `.github/workflows/backup.yml` | `pg_dump` stored as a workflow artifact for 90 days |
+| Database backup | 03:00 UTC on the 1st of each month | `.github/workflows/arena-backup.yml` | `pg_dump` stored as a workflow artifact for 90 days |
 
 ## Domain & DNS
 

@@ -1,0 +1,54 @@
+# PSUT ACM site (psutacm.com): checks every push that touches apps/site, then deploys main to
+# production (migrations first, none here). Runs inside apps/site.
+#
+# Repository secrets: VERCEL_TOKEN (Vercel team token, shared by every app).
+# Without them the deploy is skipped (pushes still pass the checks).
+name: site
+
+on:
+  push:
+    paths:
+      - "apps/site/**"
+      - ".github/workflows/site.yml"
+  workflow_dispatch: # "Run workflow" button to redeploy main by hand
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: apps/site
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/site/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
+      VERCEL_PROJECT_ID: prj_sZskr9F8CoiaIk3C2lEQuYRfqG2z
+    steps:
+      - uses: actions/checkout@v4
+      - name: Not set up yet
+        if: env.VERCEL_TOKEN == ''
+        run: echo "::notice::The deploy secrets for site aren't set, so this push wasn't deployed (see the top of this file)."
+      - name: Deploy to production
+        if: env.VERCEL_TOKEN != ''
+        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"

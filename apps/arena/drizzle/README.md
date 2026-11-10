@@ -20,7 +20,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-ki
 # 3. commit schema + drizzle/ together, open a PR, merge
 ```
 
-On merge to `main`, `.github/workflows/ci.yml` runs `npx drizzle-kit migrate` against production right before the
+On merge to `main`, `.github/workflows/arena.yml` (repo root) runs `npx drizzle-kit migrate` against production right before the
 deploy. A failing migration is rolled back and stops the deploy.
 
 ## Rules

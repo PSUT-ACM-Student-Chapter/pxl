@@ -9,7 +9,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Never commit or push to `main`. One branch per change, named after it (`shop`, `minidiv-solo`…).
 - Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
-- A merge to `main` deploys to production through CI (`.github/workflows/ci.yml`): migrations first, then the deploy.
+- A merge to `main` deploys to production through CI (`.github/workflows/arena.yml` (repo root)): migrations first, then the deploy.
   Never deploy by hand (`vercel deploy --prod`), and never push to `main` to "just fix" something.
 - After merging, watch the CI run until `deploy` succeeds, and check the live page.
 
@@ -31,7 +31,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Additive only while old code is live (new tables, nullable or defaulted columns). Drop things in a later PR,
   after the code that used them is gone.
 - Never edit, rename or delete a migration that's already on `main`; fix forward.
-- Anything that deletes data: run the backup first (`gh workflow run backup.yml`) and say so in the PR.
+- Anything that deletes data: run the backup first (`gh workflow run arena-backup.yml`) and say so in the PR.
 
 ## Commits, secrets, accounts
 - Commit as your GitHub account (`git config user.email <id>+<login>@users.noreply.github.com`): Vercel refuses to
@@ -48,7 +48,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Times are Amman time (`dayKey`, `ammanMidnight` in `src/lib/scoring.ts`).
 - New or moved pages: update PXL's tour (`src/components/PxlTour.tsx`, `data-tour` anchors) and the README.
 
-## Related repos (PSUT-ACM-Student-Chapter)
-- `pxl-ide` (ide.psutacm.com) runs code through `/api/ide/public-run` here and keeps a copy of `src/lib/ide.ts`:
-  change both together.
-- `pxl-reviews` (reviews.psutacm.com) and `psutacm-site` (psutacm.com) never share a database or logins with the Arena.
+## The other apps in this repo (see the root CLAUDE.md)
+- `apps/ide` (ide.psutacm.com) runs code through `/api/ide/public-run` here and keeps a copy of `src/lib/ide.ts`:
+  change both in the same PR.
+- `apps/reviews` (reviews.psutacm.com) and `apps/site` (psutacm.com) never share a database or logins with the Arena.

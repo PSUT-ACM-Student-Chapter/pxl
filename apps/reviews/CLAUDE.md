@@ -9,7 +9,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Never commit or push to `main`. One branch per change, named after it.
 - Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
-- A merge to `main` deploys to production through CI (`.github/workflows/ci.yml`): migrations first, then the deploy.
+- A merge to `main` deploys to production through CI (`.github/workflows/reviews.yml` (repo root)): migrations first, then the deploy.
   Never deploy by hand, and never push to `main` to "just fix" something.
 - After merging, watch the CI run until `deploy` succeeds, and check the live page.
 
@@ -31,7 +31,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## Database migrations (`drizzle/`)
 - Edit `src/db/schema.ts`, `npm run db:generate`, rename the file to say what it does, keep the journal in step.
 - Additive only while old code is live; drop things in a later PR. Never edit a migration that's already on `main`.
-- Anything that deletes data: run the backup first (`gh workflow run backup.yml`) and say so in the PR.
+- Anything that deletes data: run the backup first (`gh workflow run reviews-backup.yml`) and say so in the PR.
 - The site is an archive of semesters: never delete a past semester's lectures or reviews to "clean up".
 
 ## Commits, secrets, accounts
@@ -45,5 +45,5 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - React 19 clears forms after an action: use `useKeptForm` (src/lib/use-kept-form.ts) for forms that must keep values.
 - Drizzle leaves columns unqualified in a one-table select: spell out `table.column` in raw `sql` subqueries.
 
-## Related repos (PSUT-ACM-Student-Chapter)
-- `pxl-arena`, `psutacm-site`, `pxl-ide`. The apps never share a database or logins.
+## The other apps in this repo (see the root CLAUDE.md)
+- `apps/arena`, `apps/site`, `apps/ide`. They never share a database or logins with Reviews.

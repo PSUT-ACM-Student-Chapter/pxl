@@ -9,7 +9,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Never commit or push to `main`. One branch per change, named after it.
 - Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
-- A merge to `main` deploys to production through CI (`.github/workflows/ci.yml`). Never deploy by hand, and never
+- A merge to `main` deploys to production through CI (`.github/workflows/site.yml` (repo root)). Never deploy by hand, and never
   push to `main` to "just fix" something. After merging, watch the run until `deploy` succeeds and check the page.
 
 ## Before every PR
@@ -31,5 +31,5 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - The page is static (served from the CDN) with a strict Content-Security-Policy (`next.config.ts`): no third-party
   scripts, and new outside connections must be added to `connect-src` on purpose.
 
-## Related repos (PSUT-ACM-Student-Chapter)
-- `pxl-arena` (arena.psutacm.com; this site reads its public contest calendar), `pxl-reviews`, `pxl-ide`.
+## The other apps in this repo (see the root CLAUDE.md)
+- `apps/arena` (arena.psutacm.com; this site reads its public contest calendar), `apps/reviews`, `apps/ide`.

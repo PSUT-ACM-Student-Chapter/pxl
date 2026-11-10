@@ -210,7 +210,7 @@ trainers 1──* lectures 1──* reviews        admins        audit_log (who 
 | [`src/lib/`](src/lib/README.md) | Business logic: auth, access checks, stats, trend, moderation, CSV, rate limits |
 | [`src/db/`](src/db/README.md) | Drizzle schema (the source of truth for tables) and the database client |
 | [`drizzle/`](drizzle/README.md) | Generated SQL migrations — committed, applied by CI on merge |
-| [`.github/workflows/`](.github/workflows/README.md) | CI + deploy, monthly database backup |
+| [`.github/workflows/`](../../.github/workflows/README.md) | CI + deploy, monthly database backup |
 | `public/` | Static files served as-is (currently empty; the site icons live in `src/app/`) |
 | `drizzle.config.ts` | drizzle-kit settings (schema path, migrations folder, `DATABASE_URL`) |
 | `next.config.ts` | Next.js config — only `allowedDevOrigins` for testing on a phone |
@@ -294,8 +294,8 @@ GitHub repository secrets (Settings → Secrets and variables → Actions):
 
 | Name | Used by | Purpose |
 | --- | --- | --- |
-| `VERCEL_TOKEN` | `ci.yml` | Lets GitHub Actions deploy to Vercel. A Vercel token for the team; **expires yearly**. |
-| `BACKUP_DATABASE_URL` | `ci.yml`, `backup.yml` | Production database URL, for migrations on deploy and the monthly dump. |
+| `VERCEL_TOKEN` | `reviews.yml` | Lets GitHub Actions deploy to Vercel. A Vercel token for the team; **expires yearly**. |
+| `REVIEWS_DATABASE_URL` | `reviews.yml`, `reviews-backup.yml` | Production database URL, for migrations on deploy and the monthly dump. |
 
 ---
 
@@ -353,7 +353,7 @@ Vercel access can run `vercel deploy` (without `--prod`) from the branch; it use
 
 ## CI & deployment
 
-`.github/workflows/ci.yml` runs on every push to every branch:
+`.github/workflows/reviews.yml` (repo root) runs on every push to every branch:
 
 | Job | When | Steps |
 | --- | --- | --- |
@@ -372,7 +372,7 @@ The **Run workflow** button (Actions → CI) on `main` redeploys by hand. Rollin
 
 ## Backups
 
-- **Monthly:** `.github/workflows/backup.yml` dumps the live database on the 1st of each month (03:00 UTC)
+- **Monthly:** `.github/workflows/reviews-backup.yml` dumps the live database on the 1st of each month (03:00 UTC)
   and keeps each dump for 90 days (GitHub → Actions → *Database backup* → a run → *Artifacts*). Use
   **Run workflow** for an on-demand backup (do this before any risky migration).
 - **Neon** also keeps a short point-in-time history (restore from the Neon console).

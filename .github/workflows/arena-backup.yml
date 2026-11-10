@@ -1,22 +1,24 @@
-# Monthly backup of the live database (free GitHub Actions).
-# Each run stores a full pg_dump as a downloadable artifact for 90 days:
-# Actions → "Database backup" → pick a run → Artifacts.
-# Restore: pg_restore --clean --no-owner -d "<database url>" pxl-arena-YYYY-MM-DD.dump
-name: Database backup
+# Monthly backup of the arena database (free GitHub Actions): a pg_dump kept 90 days.
+# Actions → "arena database backup" → pick a run → Artifacts. Skipped until ARENA_DATABASE_URL is set.
+name: arena database backup
 
 on:
   schedule:
     - cron: "0 3 1 * *" # 03:00 UTC on the 1st of every month
-  workflow_dispatch: # "Run workflow" button for an on-demand backup
+  workflow_dispatch: # "Run workflow" button for an on-demand backup (before risky migrations)
 
 jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
     steps:
+      - name: Not set up yet
+        if: env.DATABASE_URL == ''
+        run: echo "::notice::ARENA_DATABASE_URL isn't set, so there's nothing to back up."
       - name: Dump the database
-        env:
-          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        if: env.DATABASE_URL != ''
         run: |
           set -euo pipefail
           file="pxl-arena-$(date -u +%F).dump"
@@ -25,8 +27,8 @@ jobs:
           test -s "$file"
           echo "FILE=$file" >> "$GITHUB_ENV"
           ls -lh "$file"
-
       - name: Keep it for 90 days
+        if: env.DATABASE_URL != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.FILE }}

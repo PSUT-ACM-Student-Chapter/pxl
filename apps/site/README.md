@@ -37,7 +37,7 @@ committee, timeline or other content, jump to [Updating content each year](#upda
 | Fonts | Press Start 2P (pixel titles), VT323 (terminal text), IBM Plex Mono (body), self-hosted by `next/font` | |
 | Data | None. All content is in `src/data/`, plus a live read of the Arena's public contest calendar | |
 | Hosting | Vercel, Hobby (free) plan | |
-| CI / deploys | GitHub Actions (`.github/workflows/ci.yml`) | Node 24 |
+| CI / deploys | GitHub Actions (`.github/workflows/site.yml` (repo root)) | Node 24 |
 | Domain | `psutacm.com`, registered at Porkbun | |
 
 There is **no database, no login and no secrets** in this repo. That keeps it cheap, fast and hard to break.
@@ -86,7 +86,7 @@ Everything else is static: change a data file, merge, and the site is rebuilt wi
 | [`src/data/`](src/data/README.md) | **The content.** Edit these files to change what the site says |
 | [`src/lib/`](src/lib/README.md) | The Arena calendar reader |
 | [`public/`](public/README.md) | Photos, logos and `security.txt`, served as-is |
-| [`.github/workflows/`](.github/workflows/README.md) | CI: checks every push, deploys `main` |
+| [`.github/workflows/`](../../.github/workflows/README.md) | CI: checks every push, deploys `main` |
 | `next.config.ts` | Security headers (CSP etc.), see [Security headers](#security-headers) |
 | `package.json` | Dependencies and scripts |
 | `AGENTS.md`, `CLAUDE.md` | Notes for AI coding agents |
@@ -129,7 +129,7 @@ Fix forward with another PR, or use **Instant Rollback** in the Vercel dashboard
 
 ## Deploys and CI
 
-Everything is in [`.github/workflows/ci.yml`](.github/workflows/README.md):
+Everything is in [`.github/workflows/site.yml` (repo root)](../../.github/workflows/README.md):
 
 | Event | What runs |
 | --- | --- |

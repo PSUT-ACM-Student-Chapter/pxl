@@ -6,7 +6,7 @@ Generated SQL that turns the database into what `src/db/schema.ts` describes. Fi
 with the SQL, never edit it by hand.
 
 **How migrations reach production:** merging to `main` runs `drizzle-kit migrate` in GitHub Actions
-(`.github/workflows/ci.yml`) before the new code is deployed. A failed migration is rolled back and
+(`.github/workflows/reviews.yml` (repo root)) before the new code is deployed. A failed migration is rolled back and
 stops the deploy.
 
 Rules:
