@@ -1,5 +1,6 @@
 "use client";
 
+import { OutputDiff } from "@/components/OutputDiff";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLATES } from "@/lib/ide";
@@ -556,6 +557,7 @@ function Tests({
                       <textarea id={`t-ex-${n}`} value={t.expected} onChange={(e) => update(n, { expected: e.target.value })} rows={4} spellCheck={false} className="field mt-1 font-mono text-sm" />
                     </div>
                   </div>
+                  {r?.verdict === "wrong-answer" && <OutputDiff expected={t.expected} got={r.stdout} />}
                   {r && (
                     <div>
                       <p className="text-xs font-semibold">Your output</p>

@@ -24,3 +24,16 @@ test("problem keys from Codeforces links", async () => {
   assert.equal(problemFromLink("https://example.com/problem/1/A"), null);
   assert.equal(problemFromLink(""), null);
 });
+
+test("firstDiff finds the first differing line and column", async () => {
+  const { firstDiff } = await import("./ide");
+  assert.equal(firstDiff("1\n2\n3\n", "1\n2  \n3\n\n"), null);
+  const d = firstDiff("1\n2\n3", "1\n5\n3\n4")!;
+  assert.equal(d.line, 2);
+  assert.equal(d.col, 1);
+  assert.deepEqual([d.expected, d.got], ["2", "5"]);
+  assert.deepEqual(d.bad, [2, 4]);
+  const short = firstDiff("YES\nNO", "YES")!;
+  assert.deepEqual([short.line, short.col, short.expected, short.got], [2, null, "NO", null]);
+  assert.equal(firstDiff("10 20 30", "10 21 30")!.col, 5);
+});
