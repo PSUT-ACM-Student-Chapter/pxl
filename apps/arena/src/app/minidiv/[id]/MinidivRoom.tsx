@@ -106,7 +106,7 @@ export function MinidivRoom({
                 }}
               >
                 {hidden}
-                <button className="btn" disabled={view.standings.length < 2} title={view.standings.length < 2 ? "Needs at least 2 players" : undefined}>
+                <button className="btn">
                   ⚡ FORCE START
                 </button>
               </form>

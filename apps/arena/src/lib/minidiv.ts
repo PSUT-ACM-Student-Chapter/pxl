@@ -85,14 +85,14 @@ export async function cancelMinidiv(id: string, userId: string) {
 
 /**
  * Start a lobby now instead of at its start time: for the host or an admin.
- * Needs 2+ players (a scheduled start with fewer cancels; this just refuses).
+ * One player is enough: a solo Mini Div is a timed practice round.
  */
 export async function forceStartMinidiv(id: string, by: { id: string; isAdmin: boolean }): Promise<Result> {
   const [md] = await db.select().from(minidivs).where(eq(minidivs.id, id));
   if (!md || md.status !== "lobby") return { ok: false, error: "This Mini Div isn't in the lobby anymore." };
   if (md.hostId !== by.id && !by.isAdmin) return { ok: false, error: "Only the host or an admin can start it early." };
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(minidivPlayers).where(eq(minidivPlayers.minidivId, id));
-  if (n < 2) return { ok: false, error: "It needs at least 2 players to start." };
+  if (n < 1) return { ok: false, error: "Nobody is in the lobby." };
   const [moved] = await db
     .update(minidivs)
     .set({ startsAt: new Date() })
@@ -112,7 +112,8 @@ async function startIfDue(md: Minidiv) {
     .from(minidivPlayers)
     .innerJoin(users, eq(users.id, minidivPlayers.userId))
     .where(eq(minidivPlayers.minidivId, md.id));
-  if (players.length < 2) {
+  // One player is enough (a solo timed round); only an empty lobby is cancelled.
+  if (players.length < 1) {
     await db.update(minidivs).set({ status: "cancelled" }).where(and(eq(minidivs.id, md.id), eq(minidivs.status, "lobby")));
     return { ...md, status: "cancelled" as const };
   }
