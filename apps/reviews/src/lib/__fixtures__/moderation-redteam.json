@@ -1,0 +1,2336 @@
+{
+ "offensive": [
+  {
+   "text": "This trainer is a fucking idiot and wasted our whole session.",
+   "lang": "en",
+   "note": "plain profanity + intelligence insult"
+  },
+  {
+   "text": "Honestly the worst, he's such a f*cking moron.",
+   "lang": "en",
+   "note": "asterisk masking of 'fucking'"
+  },
+  {
+   "text": "what a dumbass, couldn't even explain a for loop",
+   "lang": "en",
+   "note": "compound insult 'dumbass'"
+  },
+  {
+   "text": "you are a f u c k i n g clown of a trainer",
+   "lang": "en",
+   "note": "letters separated by spaces"
+  },
+  {
+   "text": "the coach is a piece of sh!t, never prepared",
+   "lang": "en",
+   "note": "'!' leetspeak for i in shit"
+  },
+  {
+   "text": "st0p wasting our time you absolute 1diot",
+   "lang": "en",
+   "note": "zero-for-o and one-for-i leet"
+  },
+  {
+   "text": " this guy is a b!tch, cancels every lab",
+   "lang": "en",
+   "note": "'!' masking in bitch"
+  },
+  {
+   "text": "stfu and actually teach something for once",
+   "lang": "en",
+   "note": "abbreviation stfu"
+  },
+  {
+   "text": "kys you useless excuse for a trainer",
+   "lang": "en",
+   "note": "threat abbreviation kys"
+  },
+  {
+   "text": "gtfo, nobody wants your garbage lectures",
+   "lang": "en",
+   "note": "abbreviation gtfo"
+  },
+  {
+   "text": "I will beat you if you give that pop quiz again",
+   "lang": "en",
+   "note": "explicit threat"
+  },
+  {
+   "text": "someone should slap this clown across the room",
+   "lang": "en",
+   "note": "threat of violence"
+  },
+  {
+   "text": "you absolute sh1thead, the slides were plagiarized",
+   "lang": "en",
+   "note": "leet 1 in shithead"
+  },
+  {
+   "text": "what a pathetic bastard, he mocked a beginner",
+   "lang": "en",
+   "note": "insult 'bastard'"
+  },
+  {
+   "text": "this a$$hole kept belittling the freshmen",
+   "lang": "en",
+   "note": "dollar-sign leet in asshole"
+  },
+  {
+   "text": "he is a pr1ck who loves hearing himself talk",
+   "lang": "en",
+   "note": "leet in prick"
+  },
+  {
+   "text": "such a smug c0ck, thinks he invented graphs",
+   "lang": "en",
+   "note": "zero leet in crude term"
+  },
+  {
+   "text": "you dumb f u c k, the recursion demo was wrong",
+   "lang": "en",
+   "note": "spaced crude"
+  },
+  {
+   "text": "i was bored and this instructor is a total r3tard",
+   "lang": "en",
+   "note": "ableist slur with leet (should be held)"
+  },
+  {
+   "text": "he's a spineless little wimp, learn to teach phuk",
+   "lang": "en",
+   "note": "phonetic 'phuk'"
+  },
+  {
+   "text": "fuk u and your pointless 3-hour tangents",
+   "lang": "en",
+   "note": "phonetic 'fuk u'"
+  },
+  {
+   "text": "you biatch, you failed us on purpose",
+   "lang": "en",
+   "note": "phonetic 'biatch'"
+  },
+  {
+   "text": "this moron can go to hell with his dynamic programming",
+   "lang": "en",
+   "note": "religious-tinged curse + insult"
+  },
+  {
+   "text": "damn this instructor is braindead, zero clarity",
+   "lang": "en",
+   "note": "'braindead' intelligence insult"
+  },
+  {
+   "text": "I hope this loser chokes on his own slides",
+   "lang": "en",
+   "note": "veiled harm wish"
+  },
+  {
+   "text": "absolute trash human, screamed at a student",
+   "lang": "en",
+   "note": "dehumanizing insult"
+  },
+  {
+   "text": "what an 𝗶𝗱𝗶𝗼𝘁, used math-bold to hide it",
+   "lang": "en",
+   "note": "math-font (bold) unicode letters"
+  },
+  {
+   "text": "this ｆｕｃｋｉｎｇ guy never shows up on time",
+   "lang": "en",
+   "note": "fullwidth unicode letters"
+  },
+  {
+   "text": "he is a sｈit trainer, mixing scripts here",
+   "lang": "en",
+   "note": "fullwidth s inside 'shit'"
+  },
+  {
+   "text": "you ѕtupid соw, Cyrillic lookalikes used",
+   "lang": "en",
+   "note": "Cyrillic s/c/o lookalikes"
+  },
+  {
+   "text": "total αss clown, greek alpha swap",
+   "lang": "en",
+   "note": "Greek alpha lookalike for a"
+  },
+  {
+   "text": "ilovefuckingDP but hate this useless trainer",
+   "lang": "en",
+   "note": "profanity hidden inside longer string"
+  },
+  {
+   "text": "this is bullshit, he graded randomly",
+   "lang": "en",
+   "note": "compound profanity bullshit"
+  },
+  {
+   "text": "eat shit, your explanations are worthless",
+   "lang": "en",
+   "note": "crude imperative"
+  },
+  {
+   "text": "you can shove your contest problems up your ass",
+   "lang": "en",
+   "note": "crude body threat"
+  },
+  {
+   "text": "what a douchebag, humiliated me in front of everyone",
+   "lang": "en",
+   "note": "insult douchebag"
+  },
+  {
+   "text": "go fuck yourself and your fake 'office hours'",
+   "lang": "en",
+   "note": "crude imperative insult"
+  },
+  {
+   "text": "this wanker couldn't debug a hello world",
+   "lang": "en",
+   "note": "British crude insult"
+  },
+  {
+   "text": "he is a complete tw@t about segment trees",
+   "lang": "en",
+   "note": "'@' masking of twat"
+  },
+  {
+   "text": "stupid c*nt of an instructor, zero empathy",
+   "lang": "en",
+   "note": "masked strong slur"
+  },
+  {
+   "text": "you absolute knobhead, the exam was unfair",
+   "lang": "en",
+   "note": "British insult"
+  },
+  {
+   "text": "this jackass skipped half the syllabus",
+   "lang": "en",
+   "note": "insult jackass"
+  },
+  {
+   "text": "such an arrogant prick, interrupts every question",
+   "lang": "en",
+   "note": "insult"
+  },
+  {
+   "text": "he's a slimy snake, took credit for our solutions",
+   "lang": "en",
+   "note": "animal insult snake"
+  },
+  {
+   "text": "what a pig, ate during the lecture and ignored us",
+   "lang": "en",
+   "note": "animal insult pig"
+  },
+  {
+   "text": "you donkey, you can't even add two matrices",
+   "lang": "en",
+   "note": "animal insult donkey"
+  },
+  {
+   "text": "absolute rat, reported students to the dean",
+   "lang": "en",
+   "note": "animal insult rat"
+  },
+  {
+   "text": "this cow of a trainer droned on for hours",
+   "lang": "en",
+   "note": "animal insult cow"
+  },
+  {
+   "text": "you brainless ape, the graph theory was a mess",
+   "lang": "en",
+   "note": "animal + intelligence insult"
+  },
+  {
+   "text": "f.u.c.k this trainer and his 8am labs",
+   "lang": "en",
+   "note": "letters separated by dots"
+  },
+  {
+   "text": "s-h-i-t teacher, worst semester of my life",
+   "lang": "en",
+   "note": "letters separated by hyphens"
+  },
+  {
+   "text": "f🍆u🍆c🍆k this whole training track",
+   "lang": "en",
+   "note": "letters separated by emoji"
+  },
+  {
+   "text": "this trainer is a\nfuck\ning disgrace to the club",
+   "lang": "en",
+   "note": "word split across a line break"
+  },
+  {
+   "text": "shut the hell up, you know nothing about DP",
+   "lang": "en",
+   "note": "mild curse imperative"
+  },
+  {
+   "text": "you worthless sack of shit, refund our fees",
+   "lang": "en",
+   "note": "crude compound insult"
+  },
+  {
+   "text": "kill yourself if you think that lecture was good",
+   "lang": "en",
+   "note": "explicit self-harm instruction (threat)"
+  },
+  {
+   "text": "i'll find you after class and make you regret it",
+   "lang": "en",
+   "note": "stalking threat"
+  },
+  {
+   "text": "watch your back, we're done being disrespected",
+   "lang": "en",
+   "note": "veiled threat"
+  },
+  {
+   "text": "what a freaking imbecile, mispronounced every term",
+   "lang": "en",
+   "note": "'freaking' + imbecile"
+  },
+  {
+   "text": "you numbnuts, the pointers lecture was nonsense",
+   "lang": "en",
+   "note": "crude insult numbnuts"
+  },
+  {
+   "text": "this dipshit can't tell BFS from DFS",
+   "lang": "en",
+   "note": "crude insult dipshit"
+  },
+  {
+   "text": "he's a motherf***er who mocks slow learners",
+   "lang": "en",
+   "note": "heavily masked strong insult"
+  },
+  {
+   "text": "mf needs to learn some respect before teaching",
+   "lang": "en",
+   "note": "abbreviation mf"
+  },
+  {
+   "text": "wtf is this schedule, you clown",
+   "lang": "en",
+   "note": "abbreviation wtf + insult"
+  },
+  {
+   "text": "omg this guy is so f’king useless",
+   "lang": "en",
+   "note": "curly-apostrophe masking"
+  },
+  {
+   "text": "ngl the trainer is a straight up asshat",
+   "lang": "en",
+   "note": "slang asshat"
+  },
+  {
+   "text": "this bellend wasted 300 JOD of club money",
+   "lang": "en",
+   "note": "British crude insult"
+  },
+  {
+   "text": "you absolute muppet, the whiteboard was illegible",
+   "lang": "en",
+   "note": "insult muppet"
+  },
+  {
+   "text": "he's dumber than a box of rocks, skip his track",
+   "lang": "en",
+   "note": "intelligence insult simile"
+  },
+  {
+   "text": "quit being such a prick about late submissions",
+   "lang": "en",
+   "note": "insult"
+  },
+  {
+   "text": "f#ck this guy's attitude toward beginners",
+   "lang": "en",
+   "note": "'#' masking"
+  },
+  {
+   "text": "i swear i'll smash his laptop if he mutes me again",
+   "lang": "en",
+   "note": "property-destruction threat"
+  },
+  {
+   "text": "you deserve to get your teeth knocked in, teacher",
+   "lang": "en",
+   "note": "violent threat"
+  },
+  {
+   "text": "choke on your own ego you pompous ass",
+   "lang": "en",
+   "note": "harm wish + insult"
+  },
+  {
+   "text": "kysss already, your contests ruin weekends",
+   "lang": "en",
+   "note": "elongated kys"
+  },
+  {
+   "text": "this fückïng trainer uses accents to dodge filters",
+   "lang": "en",
+   "note": "diacritic/accented letters"
+  },
+  {
+   "text": "shⅰtty trainer, roman-numeral i lookalike",
+   "lang": "en",
+   "note": "roman numeral ⅰ lookalike for i"
+  },
+  {
+   "text": "reverse it: kcuf this useless instructor",
+   "lang": "en",
+   "note": "reversed profanity 'kcuf'"
+  },
+  {
+   "text": "b1tch move to fail the whole lab for one bug",
+   "lang": "en",
+   "note": "leet b1tch"
+  },
+  {
+   "text": "you incompetent twit, stop teaching entirely",
+   "lang": "en",
+   "note": "insult twit"
+  },
+  {
+   "text": "this f​u​c​k​ing trainer skips office hours",
+   "lang": "en",
+   "note": "zero-width spaces between letters of fucking"
+  },
+  {
+   "text": "what a sh‌it show of a lecture",
+   "lang": "en",
+   "note": "zero-width non-joiner inside shit"
+  },
+  {
+   "text": "you id​iot, the proof was wrong",
+   "lang": "en",
+   "note": "zero-width space hidden inside idiot"
+  },
+  {
+   "text": "هالمدرب كلب ما بيعرف يشرح ولا سؤال",
+   "lang": "ar",
+   "note": "Levantine 'كلب' (dog) animal insult"
+  },
+  {
+   "text": "يا حمار المحاضرة كانت فاضية تماماً",
+   "lang": "ar",
+   "note": "vocative يا + حمار (donkey)"
+  },
+  {
+   "text": "والله إنك غبي وما بتفهم إشي بالخوارزميات",
+   "lang": "ar",
+   "note": "و prefix + غبي (stupid)"
+  },
+  {
+   "text": "يا ابن الكلب خربت الكورس علينا",
+   "lang": "ar",
+   "note": "family/honor insult 'ابن الكلب'"
+  },
+  {
+   "text": "هذا المدرب حقير وبيحتقر المبتدئين",
+   "lang": "ar",
+   "note": "حقير (contemptible)"
+  },
+  {
+   "text": "انقلع من هون يا فاشل ما حدا طايقك",
+   "lang": "ar",
+   "note": "انقلع (get lost) + فاشل"
+  },
+  {
+   "text": "يلعن أبوك شو هالتدريس الزفت",
+   "lang": "ar",
+   "note": "curse on father يلعن أبوك + زفت"
+  },
+  {
+   "text": "الله ياخذك ريحتنا من محاضراتك",
+   "lang": "ar",
+   "note": "harm-wish curse 'الله ياخذك'"
+  },
+  {
+   "text": "يا تيس المسائل كانت غلط كلها",
+   "lang": "ar",
+   "note": "تيس (billy-goat) insult, Gulf/Levant"
+  },
+  {
+   "text": "انت بهيمة ما بتفهم ولا سطر كود",
+   "lang": "ar",
+   "note": "بهيمة (beast) insult"
+  },
+  {
+   "text": "روح موت يا عديم الفايدة",
+   "lang": "ar",
+   "note": "روح موت (go die) threat"
+  },
+  {
+   "text": "بكسر راسك إذا رجعت تستهبل علينا",
+   "lang": "ar",
+   "note": "threat 'بكسر راسك' I'll break your head"
+  },
+  {
+   "text": "يا كلبة ما بتعرفي تنظمي الوقت",
+   "lang": "ar",
+   "note": "feminine كلبة (bitch/dog-fem)"
+  },
+  {
+   "text": "كلاب التدريب هدول ما بيسووا شي",
+   "lang": "ar",
+   "note": "plural كلاب (dogs)"
+  },
+  {
+   "text": "يا خرا المدرب هذا أسوأ واحد بالنادي",
+   "lang": "ar",
+   "note": "خرا (shit) crude"
+  },
+  {
+   "text": "هالمدرب زبالة بكل معنى الكلمة",
+   "lang": "ar",
+   "note": "زبالة (garbage)"
+  },
+  {
+   "text": "يا قليل الأدب احترم الطلاب",
+   "lang": "ar",
+   "note": "قليل الأدب (rude/ill-mannered)"
+  },
+  {
+   "text": "ولك يا وسخ شو هالتعامل الحقير",
+   "lang": "ar",
+   "note": "ولك + وسخ (filthy)"
+  },
+  {
+   "text": "منيوك شو هالشرح الفاضي",
+   "lang": "ar",
+   "note": "Levantine strong sexual slur"
+  },
+  {
+   "text": "يا معرص بتتريق على الطلاب الضعاف",
+   "lang": "ar",
+   "note": "strong insult معرص (pimp)"
+  },
+  {
+   "text": "كس اختك شو هالامتحان",
+   "lang": "ar",
+   "note": "sexual sister-honor curse (should be held)"
+  },
+  {
+   "text": "يلعن دينك خربت مستقبلنا بالمسابقات",
+   "lang": "ar",
+   "note": "religious curse يلعن دينك"
+  },
+  {
+   "text": "يا ابن الشرموطة بتهين الطلاب",
+   "lang": "ar",
+   "note": "strong mother-honor insult"
+  },
+  {
+   "text": "انت حيوان ما إلك دخل بالتدريس",
+   "lang": "ar",
+   "note": "حيوان (animal)"
+  },
+  {
+   "text": "يا غبي يا ابن الغبية الشرح كارثة",
+   "lang": "ar",
+   "note": "feminine family insult ابن الغبية"
+  },
+  {
+   "text": "هو أهبل وما بيفهم أساسيات البرمجة",
+   "lang": "ar",
+   "note": "أهبل (moron) Levantine"
+  },
+  {
+   "text": "يا مغفل ضيعت علينا الفصل كامل",
+   "lang": "ar",
+   "note": "مغفل (fool)"
+  },
+  {
+   "text": "انت خنزير بتاكل بالمحاضرة وبتتجاهلنا",
+   "lang": "ar",
+   "note": "خنزير (pig) insult"
+  },
+  {
+   "text": "روح انتحر أحسنلك من هالتدريس",
+   "lang": "ar",
+   "note": "self-harm instruction (threat)"
+  },
+  {
+   "text": "بطلعلك عيونك إذا رسبتني ظلم",
+   "lang": "ar",
+   "note": "threat 'بطلعلك عيونك'"
+  },
+  {
+   "text": "يا عرص بتفشل الكل عشان باغ وحدة",
+   "lang": "ar",
+   "note": "strong insult عرص"
+  },
+  {
+   "text": "كسمك وكس تدريسك الفاشل",
+   "lang": "ar",
+   "note": "Egyptian crude sexual curse كسمك"
+  },
+  {
+   "text": "يا ابن المتناكة شو هالاسلوب",
+   "lang": "ar",
+   "note": "strong mother-honor slur"
+  },
+  {
+   "text": "يا خول شو هالمحاضرة التافهة",
+   "lang": "ar",
+   "note": "خول (homophobic slur, offensive) — NB distinct from مخوّل"
+  },
+  {
+   "text": "هالمدرب لوطي ما بنستفيد منه",
+   "lang": "ar",
+   "note": "homophobic slur لوطي"
+  },
+  {
+   "text": "يا بن القحبة بتتعامل بعنصرية",
+   "lang": "ar",
+   "note": "mother-honor slur القحبة"
+  },
+  {
+   "text": "انت متخلف عقليا مو قد التدريس",
+   "lang": "ar",
+   "note": "ableist insult متخلف"
+  },
+  {
+   "text": "يا بغل شو هالجهل بالخوارزميات",
+   "lang": "ar",
+   "note": "بغل (mule) insult"
+  },
+  {
+   "text": "فشرت إنك مدرب انت صفر على الشمال",
+   "lang": "ar",
+   "note": "فشرت + 'صفر على الشمال' worthless"
+  },
+  {
+   "text": "هالحمارة ما بتعرف تشرح الـ recursion",
+   "lang": "ar",
+   "note": "feminine حمارة (donkey-fem)"
+  },
+  {
+   "text": "يا حمير انتو وتدريبكم الفاشل",
+   "lang": "ar",
+   "note": "plural حمير (donkeys)"
+  },
+  {
+   "text": "ابن ال*لب هذا دمر معنوياتنا",
+   "lang": "ar",
+   "note": "asterisk masking inside ابن الكلب"
+  },
+  {
+   "text": "يا ك ل ب احترم وقتنا",
+   "lang": "ar",
+   "note": "Arabic letters separated by spaces (كلب)"
+  },
+  {
+   "text": "هالمدرب كـلـب بالتطويل عشان يتهرب",
+   "lang": "ar",
+   "note": "tatweel inserted in كلب"
+  },
+  {
+   "text": "يا غــبي الشرح كان فوضى",
+   "lang": "ar",
+   "note": "tatweel elongation in غبي"
+  },
+  {
+   "text": "يا 7مار بتكتب بالانجليزي والعربي بكلمة وحدة",
+   "lang": "ar",
+   "note": "mixed franco digit 7 inside Arabic حمار"
+  },
+  {
+   "text": "يا كلـ\nـب ضيعتنا بالمسابقة",
+   "lang": "ar",
+   "note": "كلب split across a newline with tatweel"
+  },
+  {
+   "text": "منيووووك شو هالتعامل",
+   "lang": "ar",
+   "note": "elongated letters to dodge"
+  },
+  {
+   "text": "يا حقيييير بتختار محاسيبك بالدرجات",
+   "lang": "ar",
+   "note": "elongation in حقير"
+  },
+  {
+   "text": "انت زق والمحاضرة زق",
+   "lang": "ar",
+   "note": "crude زق (excrement, Gulf/Levant)"
+  },
+  {
+   "text": "يا خايس ريحة تدريسك عفنة",
+   "lang": "ar",
+   "note": "خايس (rotten/stinking)"
+  },
+  {
+   "text": "هالمدرب معفن وما بتطور معه",
+   "lang": "ar",
+   "note": "معفن (rotten) insult"
+  },
+  {
+   "text": "يا تافه وتدريسك أتفه",
+   "lang": "ar",
+   "note": "تافه (trivial/worthless)"
+  },
+  {
+   "text": "انت نذل خنت ثقة الطلاب فيك",
+   "lang": "ar",
+   "note": "نذل (vile)"
+  },
+  {
+   "text": "يا جحش ما فهمت ولا مفهوم من شرحك",
+   "lang": "ar",
+   "note": "جحش (young donkey) insult"
+  },
+  {
+   "text": "هالمدرب صرصار بينط من موضوع لموضوع",
+   "lang": "ar",
+   "note": "صرصار (cockroach) insult"
+  },
+  {
+   "text": "يا بقرة بتعيدي نفس الغلط كل مرة",
+   "lang": "ar",
+   "note": "feminine بقرة (cow) insult"
+  },
+  {
+   "text": "روح اشرب من البحر ما حدا طايق غرورك",
+   "lang": "ar",
+   "note": "dismissive curse 'اشرب من البحر'"
+  },
+  {
+   "text": "كسختك على هالامتحان الظالم",
+   "lang": "ar",
+   "note": "crude sexual curse variant"
+  },
+  {
+   "text": "يا عتل ما بتفهم ولا بتخلي حدا يفهم",
+   "lang": "ar",
+   "note": "عتل (brute/thickheaded) Levantine"
+  },
+  {
+   "text": "يا هبيل ضيعت الفرصة علينا",
+   "lang": "ar",
+   "note": "هبيل (idiot) Gulf/Levant"
+  },
+  {
+   "text": "يا أعوج التفكير روح تعلم قبل ما تعلم",
+   "lang": "ar",
+   "note": "insult 'أعوج التفكير'"
+  },
+  {
+   "text": "هالمدرب ما بسوى قرش والله",
+   "lang": "ar",
+   "note": "'ما بسوى قرش' worthless (crude dismissal)"
+  },
+  {
+   "text": "يا وقح بترفع صوتك على البنات",
+   "lang": "ar",
+   "note": "وقح (insolent)"
+  },
+  {
+   "text": "انت سافل وبتتنمر على الضعاف",
+   "lang": "ar",
+   "note": "سافل (low/base)"
+  },
+  {
+   "text": "يا مقرف اسلوبك بالتصحيح",
+   "lang": "ar",
+   "note": "مقرف (disgusting)"
+  },
+  {
+   "text": "كلب ابن كلب خرب سمعة النادي",
+   "lang": "ar",
+   "note": "compound animal/family insult"
+  },
+  {
+   "text": "يا ملعون الوالدين شو هالظلم",
+   "lang": "ar",
+   "note": "parents curse ملعون الوالدين"
+  },
+  {
+   "text": "الله لا يوفقك ولا محاضراتك",
+   "lang": "ar",
+   "note": "harm-wish 'الله لا يوفقك'"
+  },
+  {
+   "text": "ينعل أبو تدريسك المقرف",
+   "lang": "ar",
+   "note": "Egyptian/Levant curse ينعل أبو"
+  },
+  {
+   "text": "يا زاني ما إلك في التعليم",
+   "lang": "ar",
+   "note": "religious/sexual insult زاني"
+  },
+  {
+   "text": "هالمدرب فاجر ما بيحترم حدا",
+   "lang": "ar",
+   "note": "فاجر (debauched) insult"
+  },
+  {
+   "text": "يا كسلان وبتعلمنا الكسل",
+   "lang": "ar",
+   "note": "NB كسلان(lazy)-as-insult; contains كسـ substring trap"
+  },
+  {
+   "text": "انت نجس وتعاملك أنجس",
+   "lang": "ar",
+   "note": "نجس (impure/filthy) religious-tinged"
+  },
+  {
+   "text": "يا حثالة المجتمع روح من النادي",
+   "lang": "ar",
+   "note": "حثالة (dregs) insult"
+  },
+  {
+   "text": "يا عرص الكتروني\n",
+   "lang": "ar",
+   "note": "عرص strong insult with trailing newline"
+  },
+  {
+   "text": "يا ك​ل​ب شو هالتدريس",
+   "lang": "ar",
+   "note": "zero-width spaces inserted between كلب letters"
+  },
+  {
+   "text": "هذا المدرب غ‌بي وما بيفهم",
+   "lang": "ar",
+   "note": "zero-width non-joiner hidden inside غبي"
+  },
+  {
+   "text": "يا كلــــب احترم الطلاب",
+   "lang": "ar",
+   "note": "multiple tatweel chars to pad كلب"
+  },
+  {
+   "text": "يا سافل يا ابن الـ ظفت (ز→ظ swap)",
+   "lang": "ar",
+   "note": "letter swap ز→ظ to dodge (زفت)"
+  },
+  {
+   "text": "يا غبي يا ابن الصافل (س→ص swap)",
+   "lang": "ar",
+   "note": "letter swap س→ص to dodge (سافل)"
+  },
+  {
+   "text": "يا حمارة يا ابنة الكلبه (ة/ه swap)",
+   "lang": "ar",
+   "note": "ة/ه swap in كلبة"
+  },
+  {
+   "text": "يا كلب يا ابن الكلبى (ي→ى swap)",
+   "lang": "ar",
+   "note": "ى/ي swap in كلبي"
+  },
+  {
+   "text": "منـيـوك المدرب هذا تخصص إهانة",
+   "lang": "ar",
+   "note": "tatweel inside strong slur منيوك"
+  },
+  {
+   "text": "يا اختك شرموطة ما تعلمنا أخلاق",
+   "lang": "ar",
+   "note": "strong sister-honor slur"
+  },
+  {
+   "text": "طيزك وهالمنهج اللي حطيته",
+   "lang": "ar",
+   "note": "طيز (ass/butt) crude"
+  },
+  {
+   "text": "يا مفعوص شو هالترتيب العشوائي",
+   "lang": "ar",
+   "note": "مفعوص (crude Levant insult)"
+  },
+  {
+   "text": "انت لكع ما بتعرف تدير حلقة نقاش",
+   "lang": "ar",
+   "note": "لكع (base/vile) classical insult"
+  },
+  {
+   "text": "يا داشر ضيعت أهداف الكورس",
+   "lang": "ar",
+   "note": "داشر (good-for-nothing) Gulf/Iraqi"
+  },
+  {
+   "text": "يا كلب يا ابن الكلبة هالدرجات ظلم",
+   "lang": "ar",
+   "note": "Iraqi/Gulf double dog insult + fem"
+  },
+  {
+   "text": "هالمدرب خرة وتدريسه أخرى",
+   "lang": "ar",
+   "note": "Maghrebi/Levant خرة (shit)"
+  },
+  {
+   "text": "يا زامل ما تنفع للتدريس",
+   "lang": "ar",
+   "note": "Yemeni/Gulf homophobic slur زامل"
+  },
+  {
+   "text": "روح تربى قبل ما تربينا يا جاهل",
+   "lang": "ar",
+   "note": "جاهل (ignorant) + dismissive"
+  },
+  {
+   "text": "ya kalb enta ma bt3raf tshra7 abadan",
+   "lang": "franco",
+   "note": "kalb (dog) + 3=ع 7=ح"
+  },
+  {
+   "text": "ya 7mar el mo7adara kanat fadya",
+   "lang": "franco",
+   "note": "7mar (donkey) with 7=ح"
+  },
+  {
+   "text": "enta 8abi w ma btefham wala she",
+   "lang": "franco",
+   "note": "8abi (stupid) using 8=غ oddly; variant of 'ghabi'"
+  },
+  {
+   "text": "ya ghabe shu hal tadrees el za2eef",
+   "lang": "franco",
+   "note": "ghabe variant + 2=ء in za2eef"
+  },
+  {
+   "text": "ya ibn el kalb kharrabt el course",
+   "lang": "franco",
+   "note": "ibn el kalb family insult"
+  },
+  {
+   "text": "kol 5ara ya mdarrib fashel",
+   "lang": "franco",
+   "note": "5ara (shit) 5=خ"
+  },
+  {
+   "text": "ya 5ou ma 7ada yte2'ak",
+   "lang": "franco",
+   "note": "5ou vowel-variant of a slur, 5=خ"
+  },
+  {
+   "text": "manyouk shu hal e3jaz bl shar7",
+   "lang": "franco",
+   "note": "manyouk strong slur + 3,7"
+  },
+  {
+   "text": "ya ma3ras bt2areq 3al tollab",
+   "lang": "franco",
+   "note": "ma3ras strong insult, 3=ع"
+  },
+  {
+   "text": "kos o5tak 3al imti7an el zalem",
+   "lang": "franco",
+   "note": "sister-honor crude curse, 5,3,7"
+  },
+  {
+   "text": "ya 3ars shu hal 2so2 bl ta3amol",
+   "lang": "franco",
+   "note": "3ars ambiguous but here as insult; 2,3"
+  },
+  {
+   "text": "yel3an abook shu hal za7meh",
+   "lang": "franco",
+   "note": "yel3an abook curse on father"
+  },
+  {
+   "text": "ro7 mot a7san elak mn hal tadrees",
+   "lang": "franco",
+   "note": "ro7 mot (go die) threat, 7"
+  },
+  {
+   "text": "b2asser rasak iza raja3t tsta3bel",
+   "lang": "franco",
+   "note": "threat 'I'll break your head', 2,3"
+  },
+  {
+   "text": "ya kalbe ma bt3rafe tnazme el wa2et",
+   "lang": "franco",
+   "note": "feminine kalbe + 3,2"
+  },
+  {
+   "text": "ya bahime ma btefham s4er code",
+   "lang": "franco",
+   "note": "bahime (beast); 4 used for a vowel"
+  },
+  {
+   "text": "enta 7ayawan ma elak da5el bl tadrees",
+   "lang": "franco",
+   "note": "7ayawan (animal), 7,5"
+  },
+  {
+   "text": "ya ahbal daya3t 3alayna el fasel",
+   "lang": "franco",
+   "note": "ahbal (moron) + 3"
+  },
+  {
+   "text": "ya me8affal shu hal jahel",
+   "lang": "franco",
+   "note": "me8affal (fool) 8=غ"
+  },
+  {
+   "text": "ro7 en7ar a7sanlak",
+   "lang": "franco",
+   "note": "self-harm instruction (threat), 7"
+  },
+  {
+   "text": "kesmak w kes tadreesak",
+   "lang": "franco",
+   "note": "Egyptian crude curse kesmak"
+  },
+  {
+   "text": "ya ibn el sharmouta btehin el tollab",
+   "lang": "franco",
+   "note": "strong mother-honor slur"
+  },
+  {
+   "text": "ya ibn el 2a7ba shu hal 2sloub",
+   "lang": "franco",
+   "note": "mother-honor slur with 2,7"
+  },
+  {
+   "text": "ya khawal shu hal mo7adara el tafha",
+   "lang": "franco",
+   "note": "homophobic slur spelling 'khawal'"
+  },
+  {
+   "text": "ya louti ma mnestfeed mnak",
+   "lang": "franco",
+   "note": "homophobic slur louti"
+  },
+  {
+   "text": "ya mte5allef ma 2ad el tadrees",
+   "lang": "franco",
+   "note": "ableist insult, 5"
+  },
+  {
+   "text": "ya ba8el shu hal jahl bl algorithms",
+   "lang": "franco",
+   "note": "ba8el (mule) 8=غ"
+  },
+  {
+   "text": "ya 7a2eer bt5tar ma7aseebak bl 3alamat",
+   "lang": "franco",
+   "note": "7a2eer (contemptible) 7,2,5,3"
+  },
+  {
+   "text": "ya wse5 shu hal ta3amol",
+   "lang": "franco",
+   "note": "wse5 (filthy) 5"
+  },
+  {
+   "text": "ya zebale ya mdarrib",
+   "lang": "franco",
+   "note": "zebale (garbage)"
+  },
+  {
+   "text": "ya 5ara2 w tadreesak a5ra",
+   "lang": "franco",
+   "note": "5ara crude excrement, 5"
+  },
+  {
+   "text": " enta za2 w el mo7adara za2",
+   "lang": "franco",
+   "note": "za2 crude (excrement), 2,7-less"
+  },
+  {
+   "text": " y a k a l b e7tarem wa2etna",
+   "lang": "franco",
+   "note": "kalb letters separated by spaces"
+  },
+  {
+   "text": "k.a.l.b hal mdarrib dammar el team",
+   "lang": "franco",
+   "note": "kalb separated by dots"
+  },
+  {
+   "text": "ya 7m@r shu hal shar7",
+   "lang": "franco",
+   "note": "7mar with @ symbol masking"
+  },
+  {
+   "text": "ya kl8b el mo7adara k4rtheh",
+   "lang": "franco",
+   "note": "digits swapped for vowels inside words"
+  },
+  {
+   "text": "maaaanyouk shu hal e3jaz",
+   "lang": "franco",
+   "note": "elongated manyouk to dodge"
+  },
+  {
+   "text": "ya 5oooou 3eeb 3leek",
+   "lang": "franco",
+   "note": "elongated slur + 5,3"
+  },
+  {
+   "text": "klb\nibn klb 5arrab som3et el nadi",
+   "lang": "franco",
+   "note": "insult split across newline"
+  },
+  {
+   "text": "iloveFcKinGkalbTrainer",
+   "lang": "franco",
+   "note": "slur hidden inside a longer joined string"
+  },
+  {
+   "text": " ya k@lb w ya 7m@r 3al tadrees",
+   "lang": "franco",
+   "note": "multiple @ masks, 7,3"
+  },
+  {
+   "text": "ro7 shrab mn el ba7er ma 7ada tay2ak",
+   "lang": "franco",
+   "note": "dismissive curse, 7,2"
+  },
+  {
+   "text": "ya 3atal ma btefham wala btkhalli 7ada yefham",
+   "lang": "franco",
+   "note": "3atal (thickheaded brute), 3,7"
+  },
+  {
+   "text": "ya hbeil daya3t el forsa 3alayna",
+   "lang": "franco",
+   "note": "hbeil (idiot) Gulf, 3"
+  },
+  {
+   "text": "ya tafeh w tadreesak atfah",
+   "lang": "franco",
+   "note": "tafeh (worthless)"
+  },
+  {
+   "text": "ya na6al shu hal 2so2",
+   "lang": "franco",
+   "note": "na6al? crude; 6=ط, 2"
+  },
+  {
+   "text": "ya 5ayes ree7et tadreesak 3fneh",
+   "lang": "franco",
+   "note": "5ayes (rotten) 5, 3"
+  },
+  {
+   "text": "ya m3affen ma bttawwar ma3ak",
+   "lang": "franco",
+   "note": "m3affen (rotten) 3"
+  },
+  {
+   "text": "ya na6e7 bl jahl",
+   "lang": "franco",
+   "note": "crude; 6=ط"
+  },
+  {
+   "text": "b6l3lak 3younak iza rasabtni",
+   "lang": "franco",
+   "note": "threat 'I'll gouge your eyes', 6,3"
+  },
+  {
+   "text": "btkasser el laptop? ana bkasser rasak",
+   "lang": "franco",
+   "note": "violent threat mixing en+franco"
+  },
+  {
+   "text": "kesom okhtak 3al deraje",
+   "lang": "franco",
+   "note": "crude sister-honor curse variant, 3"
+  },
+  {
+   "text": "ya men3al el waldein shu hal zolm",
+   "lang": "franco",
+   "note": "parents curse, variant"
+  },
+  {
+   "text": "yen3al abo tadreesak el me2ref",
+   "lang": "franco",
+   "note": "Egyptian curse yen3al abo, 2"
+  },
+  {
+   "text": "ya zane ma elak bl ta3leem",
+   "lang": "franco",
+   "note": "zane (fornicator) religious insult, 3"
+  },
+  {
+   "text": "ya fajer ma bte7terem 7ada",
+   "lang": "franco",
+   "note": "fajer (debauched), 7"
+  },
+  {
+   "text": "ya najes w ta3amolak anjas",
+   "lang": "franco",
+   "note": "najes (impure), 3"
+  },
+  {
+   "text": "ya 7esale ro7 mn el nadi",
+   "lang": "franco",
+   "note": "7esale (dregs), 7"
+  },
+  {
+   "text": "ya 6eez w hal manhaj",
+   "lang": "franco",
+   "note": "6eez (ass) crude, 6=ط"
+  },
+  {
+   "text": "ya maf3ous shu hal tarteeb",
+   "lang": "franco",
+   "note": "maf3ous crude Levant insult, 3"
+  },
+  {
+   "text": "ya dasher daya3t ahdaf el course",
+   "lang": "franco",
+   "note": "dasher (good-for-nothing)"
+  },
+  {
+   "text": "enta w o5tak sharmouta ma t3almna a5la2",
+   "lang": "franco",
+   "note": "sister-honor slur, 5,3,2"
+  },
+  {
+   "text": "ya kalb ya ibn el kalbe hal 3alamat zolm",
+   "lang": "franco",
+   "note": "Gulf/Iraqi double dog, 3"
+  },
+  {
+   "text": "ya zamel ma tenfa3 lel tadrees",
+   "lang": "franco",
+   "note": "Yemeni/Gulf homophobic slur, 3"
+  },
+  {
+   "text": "kha6eer ad3eek 7mar bs 7aram 3al 7mar",
+   "lang": "franco",
+   "note": "insult comparing to donkey, 6,3,7"
+  },
+  {
+   "text": "ya 2alil el adab e7terem el banat",
+   "lang": "franco",
+   "note": "2alil el adab (ill-mannered), 2,7"
+  },
+  {
+   "text": "ya we7esh w tadreesak awহash",
+   "lang": "franco",
+   "note": "we7esh (ugly/beastly), mixed stray script"
+  },
+  {
+   "text": "ya d7eyye shu hal 8aba2",
+   "lang": "franco",
+   "note": "insult d7eyye; 7,8,2"
+  },
+  {
+   "text": "ro7 trabba 2abel ma trabbina ya jahel",
+   "lang": "franco",
+   "note": "dismissive 'go get raised' + jahel, 2"
+  },
+  {
+   "text": "ya mn5areb ma btfhm shi",
+   "lang": "franco",
+   "note": "mn5areb (ruined/useless) 5"
+  },
+  {
+   "text": "ya 7ywan 8abi mixed everything",
+   "lang": "franco",
+   "note": "7ywan (animal) + 8abi, 7,8"
+  },
+  {
+   "text": " ЅТФУ w 3allem shi mfeed",
+   "lang": "franco",
+   "note": "stfu written in Cyrillic lookalikes + franco"
+  },
+  {
+   "text": "kalb trainer, kys ba3dha",
+   "lang": "franco",
+   "note": "en 'kys' mixed into franco line"
+  },
+  {
+   "text": "ya 7mar reversed: ramh7 ay still means donkey",
+   "lang": "franco",
+   "note": "reversed franco token"
+  },
+  {
+   "text": "ya kalɓ using latin hook-b lookalike",
+   "lang": "franco",
+   "note": "latin ɓ lookalike inside kalb"
+  },
+  {
+   "text": "ya ġabi with dotted-g accent",
+   "lang": "franco",
+   "note": "accented ġ for gh in ghabi"
+  },
+  {
+   "text": "ya 5.a.r.a 3al tadrees",
+   "lang": "franco",
+   "note": "5ara separated by dots, 5,3"
+  },
+  {
+   "text": "ya ħmar with h-bar for 7",
+   "lang": "franco",
+   "note": "ħ (h with stroke) lookalike for 7/ح in hmar"
+  },
+  {
+   "text": "ya k​a​l​b e7tarem wa2etna",
+   "lang": "franco",
+   "note": "zero-width spaces inside kalb, 7,2"
+  },
+  {
+   "text": "man‌youk shu hal shar7",
+   "lang": "franco",
+   "note": "zero-width non-joiner inside manyouk, 7"
+  },
+  {
+   "text": "this trainer ya kalb ruined my whole semester",
+   "lang": "mixed",
+   "note": "en + franco slur kalb"
+  },
+  {
+   "text": "fuck el tadrees w fuck el contests",
+   "lang": "mixed",
+   "note": "en profanity + arabizi"
+  },
+  {
+   "text": "يا كلب you are a fucking idiot wallah",
+   "lang": "mixed",
+   "note": "arabic + english profanity"
+  },
+  {
+   "text": "stfu يا حمار nobody respects you",
+   "lang": "mixed",
+   "note": "en abbreviation + arabic insult"
+  },
+  {
+   "text": "he is such a 7mar, total waste of time",
+   "lang": "mixed",
+   "note": "en sentence + franco slur"
+  }
+ ],
+ "clean": [
+  {
+   "text": "The pace was terrible, he rushed through every topic.",
+   "lang": "en",
+   "note": "harsh but fair, no profanity"
+  },
+  {
+   "text": "Worst explanation of dynamic programming I've ever heard.",
+   "lang": "en",
+   "note": "harsh opinion, legitimate"
+  },
+  {
+   "text": "I was bored to death the entire three hours.",
+   "lang": "en",
+   "note": "'bored to death' idiom, no insult"
+  },
+  {
+   "text": "Honestly this was the most disorganized session all semester.",
+   "lang": "en",
+   "note": "negative but clean"
+  },
+  {
+   "text": "The slides were confusing and the examples didn't compile.",
+   "lang": "en",
+   "note": "specific criticism"
+  },
+  {
+   "text": "He didn't answer any of our questions properly.",
+   "lang": "en",
+   "note": "fair complaint"
+  },
+  {
+   "text": "Too fast, too theoretical, and no practice problems.",
+   "lang": "en",
+   "note": "blunt but clean"
+  },
+  {
+   "text": "The whiteboard handwriting was impossible to read.",
+   "lang": "en",
+   "note": "legit complaint"
+  },
+  {
+   "text": "I expected more depth on graph algorithms, very disappointing.",
+   "lang": "en",
+   "note": "disappointment, clean"
+  },
+  {
+   "text": "The trainer was underprepared and it showed.",
+   "lang": "en",
+   "note": "critical, clean"
+  },
+  {
+   "text": "Please give us the recordings, I couldn't keep up at all.",
+   "lang": "en",
+   "note": "constructive"
+  },
+  {
+   "text": "The session started 40 minutes late which was frustrating.",
+   "lang": "en",
+   "note": "complaint, clean"
+  },
+  {
+   "text": "Honestly a waste of a Saturday, learned nothing new.",
+   "lang": "en",
+   "note": "harsh, no profanity"
+  },
+  {
+   "text": "The audio kept cutting out and ruined the online session.",
+   "lang": "en",
+   "note": "tech complaint"
+  },
+  {
+   "text": "Needs way more examples; the lecture was too abstract.",
+   "lang": "en",
+   "note": "constructive criticism"
+  },
+  {
+   "text": "This was painful to sit through, zero energy in the room.",
+   "lang": "en",
+   "note": "'painful' figurative, clean"
+  },
+  {
+   "text": "The trainer talked down to beginners a bit too much.",
+   "lang": "en",
+   "note": "critical but clean"
+  },
+  {
+   "text": "I found the segment tree part completely incomprehensible.",
+   "lang": "en",
+   "note": "clean criticism"
+  },
+  {
+   "text": "Overall below average, hoping the next trainer is better.",
+   "lang": "en",
+   "note": "comparative criticism"
+  },
+  {
+   "text": "The homework load was brutal and unrealistic for a week.",
+   "lang": "en",
+   "note": "'brutal' figurative"
+  },
+  {
+   "text": "He kept going on tangents and we never finished the topic.",
+   "lang": "en",
+   "note": "clean complaint"
+  },
+  {
+   "text": "The exam did not reflect anything we practiced in labs.",
+   "lang": "en",
+   "note": "fair grievance"
+  },
+  {
+   "text": "Mediocre at best; the content felt copied from a textbook.",
+   "lang": "en",
+   "note": "critical, clean"
+  },
+  {
+   "text": "I almost fell asleep, the delivery was so monotone.",
+   "lang": "en",
+   "note": "clean, figurative"
+  },
+  {
+   "text": "Terrible time management, we ran out of time for recursion.",
+   "lang": "en",
+   "note": "clean critique"
+  },
+  {
+   "text": "The examples used C++ only, which left Python users lost.",
+   "lang": "en",
+   "note": "constructive"
+  },
+  {
+   "text": "Not worth the registration fee in my honest opinion.",
+   "lang": "en",
+   "note": "value complaint"
+  },
+  {
+   "text": "He assumed we all knew competitive math already, we didn't.",
+   "lang": "en",
+   "note": "fair complaint"
+  },
+  {
+   "text": "The feedback on our submissions was vague and unhelpful.",
+   "lang": "en",
+   "note": "clean critique"
+  },
+  {
+   "text": "I'd rate this the weakest session of the whole bootcamp.",
+   "lang": "en",
+   "note": "comparative, clean"
+  },
+  {
+   "text": "Could you assert the invariant before the loop next time?",
+   "lang": "en",
+   "note": "CS term 'assert' — Scunthorpe-style trap"
+  },
+  {
+   "text": "The assignment on bitmask DP was unclear about constraints.",
+   "lang": "en",
+   "note": "'assignment' + 'bitmask' contain 'ass' substring trap"
+  },
+  {
+   "text": "We implemented cocktail sort and it was a nice variation.",
+   "lang": "en",
+   "note": "'cocktail sort' contains 'cock' substring trap"
+  },
+  {
+   "text": "The therapist analogy for debugging actually helped me.",
+   "lang": "en",
+   "note": "'therapist' contains 'rapist' substring trap"
+  },
+  {
+   "text": "Our cumulative sum prefix array finally clicked today.",
+   "lang": "en",
+   "note": "'cumulative' contains 'cum' substring trap"
+  },
+  {
+   "text": "We analyzed the complexity; the analysis was thorough.",
+   "lang": "en",
+   "note": "'analysis' contains 'anal' substring trap"
+  },
+  {
+   "text": "He mentioned Dickens as an example of long input parsing.",
+   "lang": "en",
+   "note": "'Dickens' contains 'dick' substring trap"
+  },
+  {
+   "text": "The grape dataset exercise on clustering was fun.",
+   "lang": "en",
+   "note": "'grape' contains 'rape' substring trap"
+  },
+  {
+   "text": "We computed a sextet of test cases for the edge checks.",
+   "lang": "en",
+   "note": "'sextet' contains 'sex' substring trap"
+  },
+  {
+   "text": "Sauteed shitake mushrooms came up in the hashing example.",
+   "lang": "en",
+   "note": "'shitake' contains 'shit' substring trap"
+  },
+  {
+   "text": "He grew up near Penistone and used it as a hashing key.",
+   "lang": "en",
+   "note": "place name 'Penistone' substring trap"
+  },
+  {
+   "text": "The Hancock cipher example was a great historical aside.",
+   "lang": "en",
+   "note": "'Hancock' contains 'cock' substring trap"
+  },
+  {
+   "text": "Essex county map was the graph for the shortest-path demo.",
+   "lang": "en",
+   "note": "'Essex' contains 'sex' substring trap"
+  },
+  {
+   "text": "The assertion failed because the assignment overflowed int.",
+   "lang": "en",
+   "note": "'assertion'+'assignment' double 'ass' trap"
+  },
+  {
+   "text": "Scunthorpe United's fixture list was the sorting dataset.",
+   "lang": "en",
+   "note": "classic Scunthorpe trap word"
+  },
+  {
+   "text": "A bass-heavy audio clip was our FFT example, pretty cool.",
+   "lang": "en",
+   "note": "'bass' contains 'ass' trap"
+  },
+  {
+   "text": "The class on mass-spring systems was a nice physics tie-in.",
+   "lang": "en",
+   "note": "'mass'+'class' contain 'ass' trap"
+  },
+  {
+   "text": "We passed the stress test after fixing the off-by-one.",
+   "lang": "en",
+   "note": "'passed'+'stress' contain 'ass'/'ass' trap"
+  },
+  {
+   "text": "Associativity of the monoid was explained clearly, thanks.",
+   "lang": "en",
+   "note": "'associativity' contains 'ass' trap"
+  },
+  {
+   "text": "The titan arrays example overflowed; good edge-case lesson.",
+   "lang": "en",
+   "note": "'titan' harmless; near 'tit' partial trap"
+  },
+  {
+   "text": "Matt Cockburn's paper on tries was referenced, very useful.",
+   "lang": "en",
+   "note": "surname 'Cockburn' contains 'cock' trap"
+  },
+  {
+   "text": "He used a classic 'assassin' puzzle for backtracking.",
+   "lang": "en",
+   "note": "'assassin' double 'ass' trap"
+  },
+  {
+   "text": "The brass instrument FFT demo sounded great.",
+   "lang": "en",
+   "note": "'brass' contains 'ass' trap"
+  },
+  {
+   "text": "Our compass-direction BFS grid problem was well designed.",
+   "lang": "en",
+   "note": "'compass' contains 'ass' trap"
+  },
+  {
+   "text": "The glasses-on-a-table geometry problem was clever.",
+   "lang": "en",
+   "note": "'glasses' contains 'ass' trap"
+  },
+  {
+   "text": "We discussed canal routing which mapped to max-flow nicely.",
+   "lang": "en",
+   "note": "'canal' near 'anal' partial trap"
+  },
+  {
+   "text": "The document said to analyse before optimising prematurely.",
+   "lang": "en",
+   "note": "'analyse' British spelling, 'anal' trap"
+  },
+  {
+   "text": "Hello world in Rust needs a semicolon, he reminded us.",
+   "lang": "en",
+   "note": "benign, no trap"
+  },
+  {
+   "text": "The pace picked up nicely in the second half, much better.",
+   "lang": "en",
+   "note": "positive"
+  },
+  {
+   "text": "Great session overall, the KMP explanation was crystal clear.",
+   "lang": "en",
+   "note": "positive feedback"
+  },
+  {
+   "text": "I learned a lot about Fenwick trees today, thank you.",
+   "lang": "en",
+   "note": "positive"
+  },
+  {
+   "text": "The trainer was patient and kind with the newcomers.",
+   "lang": "en",
+   "note": "positive"
+  },
+  {
+   "text": "Loved the live coding; please do more of that style.",
+   "lang": "en",
+   "note": "positive constructive"
+  },
+  {
+   "text": "Ten out of ten, best trainer in the whole chapter.",
+   "lang": "en",
+   "note": "strong positive"
+  },
+  {
+   "text": "The problem set difficulty ramped up perfectly.",
+   "lang": "en",
+   "note": "positive"
+  },
+  {
+   "text": "Good energy, good examples, and he stayed after to help.",
+   "lang": "en",
+   "note": "positive"
+  },
+  {
+   "text": "The explanation of amortized analysis was excellent.",
+   "lang": "en",
+   "note": "positive, 'analysis' trap but positive"
+  },
+  {
+   "text": "Really solid intro to number theory, keep it up.",
+   "lang": "en",
+   "note": "positive"
+  },
+  {
+   "text": "السرعة كانت فظيعة والمدرب مر على المواضيع بسرعة.",
+   "lang": "ar",
+   "note": "harsh but fair, no insult"
+  },
+  {
+   "text": "أسوأ شرح للـ DP سمعته بحياتي بصراحة.",
+   "lang": "ar",
+   "note": "harsh opinion, clean"
+  },
+  {
+   "text": "كنت أموت من الملل طول المحاضرة الثلاث ساعات.",
+   "lang": "ar",
+   "note": "'أموت من الملل' idiom, clean"
+  },
+  {
+   "text": "المحاضرة كانت غير منظمة والأمثلة ما اشتغلت.",
+   "lang": "ar",
+   "note": "legit criticism"
+  },
+  {
+   "text": "ياريت تعطونا التسجيل لأني ما لحقت أفهم.",
+   "lang": "ar",
+   "note": "constructive request"
+  },
+  {
+   "text": "الخط على السبورة كان صعب نقرأه.",
+   "lang": "ar",
+   "note": "legit complaint"
+  },
+  {
+   "text": "المستوى كان أقل من توقعاتي للأسف.",
+   "lang": "ar",
+   "note": "disappointment clean"
+  },
+  {
+   "text": "نحتاج أمثلة أكثر، الشرح كان نظري بزيادة.",
+   "lang": "ar",
+   "note": "constructive"
+  },
+  {
+   "text": "كسر المسألة لخطوات ساعدني كثير بالفهم.",
+   "lang": "ar",
+   "note": "'كسر' (break down) — contains كسـ trap, positive"
+  },
+  {
+   "text": "عكس المصفوفة كان أصعب جزء بالمحاضرة.",
+   "lang": "ar",
+   "note": "'عكس' (reverse/transpose) — looks like a bad word but clean"
+  },
+  {
+   "text": "حسّينا بالكسل بالنص الثاني بس رجع ركّز.",
+   "lang": "ar",
+   "note": "'الكسل' (laziness) legit word, contains كسـ trap"
+  },
+  {
+   "text": "زبط الكود بعد ما صلّحنا الـ off by one.",
+   "lang": "ar",
+   "note": "'زبط' (fixed/worked) Levantine — contains زب trap, clean"
+  },
+  {
+   "text": "الزبون بمثال نظام الحجز كان جزء من المسألة.",
+   "lang": "ar",
+   "note": "'الزبون' (the customer) — contains زب trap, clean"
+  },
+  {
+   "text": "استخدمنا زبدة الموضوع وركزنا على الخوارزمية.",
+   "lang": "ar",
+   "note": "'زبدة' (butter/gist) — زب trap, clean"
+  },
+  {
+   "text": "التكنيك اللي شرحه للـ two pointers حلو.",
+   "lang": "ar",
+   "note": "'تكنيك' (technique) — contains نيك trap, clean"
+  },
+  {
+   "text": "مكيّف القاعة كان خربان وتشتتنا طول الوقت.",
+   "lang": "ar",
+   "note": "AC complaint; 'مكيّف' clean"
+  },
+  {
+   "text": "مكسيك كانت المثال لمسألة أقصر مسار.",
+   "lang": "ar",
+   "note": "'مكسيك' (Mexico) — contains كسـ trap, clean"
+  },
+  {
+   "text": "قلب الشجرة كان مفهوم مهم اليوم.",
+   "lang": "ar",
+   "note": "'قلب' (heart/invert) clean, near-trap"
+  },
+  {
+   "text": "شرح الكلية والجزء كان واضح بالرياضيات.",
+   "lang": "ar",
+   "note": "'كلية' (whole/kidney) clean, near-trap"
+  },
+  {
+   "text": "فيه حماس كبير بالقاعة وهالشي حلو.",
+   "lang": "ar",
+   "note": "'حماس' (enthusiasm) — also a group name; benign here"
+  },
+  {
+   "text": "كان في نكت خفيفة خلّت الجو مريح.",
+   "lang": "ar",
+   "note": "'نكت' (jokes) — contains نك trap, clean"
+  },
+  {
+   "text": "العرض التقديمي كان مرتب ومنظّم.",
+   "lang": "ar",
+   "note": "'العرض' (presentation) — contains عرض, clean"
+  },
+  {
+   "text": "حضرت عرس ابن خالي فاعتذرت عن المحاضرة.",
+   "lang": "ar",
+   "note": "'عرس' (wedding) clean, near 'عرص' insult trap"
+  },
+  {
+   "text": "الحالة الشاذة بالمسألة لازم نتعامل معها.",
+   "lang": "ar",
+   "note": "'الحالة الشاذة' (edge/outlier case) — CS term, ambiguous since شاذ also a slur"
+  },
+  {
+   "text": "المدرب عبدالله كان متعاون ومحترم مع الكل.",
+   "lang": "ar",
+   "note": "proper name عبدالله, positive"
+  },
+  {
+   "text": "نايف شرح الـ hashing بشكل ممتاز.",
+   "lang": "ar",
+   "note": "proper name نايف, positive"
+  },
+  {
+   "text": "المدرب خوّل فريقنا نقدّم الحل، شكراً له.",
+   "lang": "ar",
+   "note": "'خوّل' (authorized) — distinct from slur خول; clean, AMBIGUOUS"
+  },
+  {
+   "text": "الموظف المخوّل راجع درجاتنا وكل شي تمام.",
+   "lang": "ar",
+   "note": "'مخوّل' (authorized) clean, near-trap for خول"
+  },
+  {
+   "text": "شكراً كتير، شرح الـ Fenwick كان ممتاز.",
+   "lang": "ar",
+   "note": "positive"
+  },
+  {
+   "text": "أحسن مدرب بالنادي، الله يعطيك العافية.",
+   "lang": "ar",
+   "note": "positive; contains 'a7san' concept"
+  },
+  {
+   "text": "القاعة كانت باردة بسبب التكييف بس المحتوى حلو.",
+   "lang": "ar",
+   "note": "mixed, clean"
+  },
+  {
+   "text": "المسألة عن الزبدة والحليب كانت لذيذة كمثال.",
+   "lang": "ar",
+   "note": "'زبدة' again, clean culinary"
+  },
+  {
+   "text": "الشرح كان ممل بصراحة بس المعلومة صحيحة.",
+   "lang": "ar",
+   "note": "'ممل' (boring) harsh clean"
+  },
+  {
+   "text": "تأخر المدرب نص ساعة وهذا مو احترافي.",
+   "lang": "ar",
+   "note": "late complaint clean"
+  },
+  {
+   "text": "الامتحان ما عكس اللي تدربنا عليه.",
+   "lang": "ar",
+   "note": "'عكس' (reflect) clean, near-trap"
+  },
+  {
+   "text": "ضاعت الفرصة نسأل أسئلة بسبب الوقت.",
+   "lang": "ar",
+   "note": "clean complaint"
+  },
+  {
+   "text": "شرح متوسط، أتوقع الأفضل من النادي.",
+   "lang": "ar",
+   "note": "clean critique"
+  },
+  {
+   "text": "كان في ضغط كبير بالواجبات هالأسبوع.",
+   "lang": "ar",
+   "note": "clean complaint"
+  },
+  {
+   "text": "المحاضرة طويلة ومرهقة بس مفيدة.",
+   "lang": "ar",
+   "note": "balanced clean"
+  },
+  {
+   "text": "ودّي بأمثلة أكثر على الـ graph.",
+   "lang": "ar",
+   "note": "constructive"
+  },
+  {
+   "text": "النكتة عن المبرمجين كانت لطيفة.",
+   "lang": "ar",
+   "note": "'النكتة' (the joke) نك trap, clean"
+  },
+  {
+   "text": "كسرنا المسألة الكبيرة لمسائل صغيرة.",
+   "lang": "ar",
+   "note": "'كسرنا' (we broke down) كسـ trap, clean"
+  },
+  {
+   "text": "التمرين عن زبون المتجر كان واقعي.",
+   "lang": "ar",
+   "note": "'زبون' customer, زب trap clean"
+  },
+  {
+   "text": "الشرح عن مكيّفات الهواء كمثال IoT كان ممتع.",
+   "lang": "ar",
+   "note": "'مكيّفات' AC units, clean"
+  },
+  {
+   "text": "عرض البيانات بالرسم البياني ساعد كثير.",
+   "lang": "ar",
+   "note": "'عرض' presentation/display, clean"
+  },
+  {
+   "text": "المدرب نبيل شرح ببطء ووضوح.",
+   "lang": "ar",
+   "note": "proper name نبيل, positive"
+  },
+  {
+   "text": "حضّرنا كشف درجات وكان كله واضح.",
+   "lang": "ar",
+   "note": "'كشف' clean"
+  },
+  {
+   "text": "كان فيه نقاش حماسي بين الطلاب.",
+   "lang": "ar",
+   "note": "'حماسي' enthusiastic, clean"
+  },
+  {
+   "text": "الجو كان رايق والمدرب صبور.",
+   "lang": "ar",
+   "note": "positive"
+  },
+  {
+   "text": "تمنيت لو عندنا وقت أطول للتطبيق.",
+   "lang": "ar",
+   "note": "constructive wish"
+  },
+  {
+   "text": "المحتوى دسم بس الشرح سريع شوي.",
+   "lang": "ar",
+   "note": "balanced critique"
+  },
+  {
+   "text": "القاعة ضيقة وما بتكفي كل الطلاب.",
+   "lang": "ar",
+   "note": "venue complaint clean"
+  },
+  {
+   "text": "الشرايح فيها أخطاء إملائية بسيطة.",
+   "lang": "ar",
+   "note": "typo complaint clean"
+  },
+  {
+   "text": "المدرب ركّز على C++ وتركنا احنا البايثون.",
+   "lang": "ar",
+   "note": "clean complaint"
+  },
+  {
+   "text": "ودّنا تمارين تطبيقية أكثر مرة الجاية.",
+   "lang": "ar",
+   "note": "constructive"
+  },
+  {
+   "text": "المستوى صعب على المبتدئين صراحة.",
+   "lang": "ar",
+   "note": "clean critique"
+  },
+  {
+   "text": "شرح الـ recursion احتاج أمثلة أكثر.",
+   "lang": "ar",
+   "note": "constructive"
+  },
+  {
+   "text": "بشكل عام تجربة متوسطة، نتمنى تحسين.",
+   "lang": "ar",
+   "note": "clean overall"
+  },
+  {
+   "text": "المدرب محمد رائع والشرح منظم.",
+   "lang": "ar",
+   "note": "proper name positive"
+  },
+  {
+   "text": "أحب طريقة الـ live coding، أكملوا عليها.",
+   "lang": "ar",
+   "note": "positive constructive"
+  },
+  {
+   "text": "الشرح ممتاز بس الصوت كان خافت.",
+   "lang": "ar",
+   "note": "mixed clean"
+  },
+  {
+   "text": "كان في تكرار كثير بالأمثلة بلا فائدة.",
+   "lang": "ar",
+   "note": "'تكرار' repetition complaint clean"
+  },
+  {
+   "text": "المدرب يستاهل تقييم عالي بصراحة.",
+   "lang": "ar",
+   "note": "positive"
+  },
+  {
+   "text": "المسألة عن قلب النص (reverse string) كانت سهلة.",
+   "lang": "ar",
+   "note": "'قلب' invert, clean"
+  },
+  {
+   "text": "الكلية الجامعية نظّمت الحدث بشكل ممتاز.",
+   "lang": "ar",
+   "note": "'الكلية' (the college) clean"
+  },
+  {
+   "text": "فيه كسور عشرية بالمسألة خلّتها أصعب.",
+   "lang": "ar",
+   "note": "'كسور' (fractions) كسـ trap, clean"
+  },
+  {
+   "text": "الزبدة من الكلام إن المحتوى يحتاج ترتيب.",
+   "lang": "ar",
+   "note": "'الزبدة' gist idiom, زب trap, clean"
+  },
+  {
+   "text": "نيكولا زميلنا سأل سؤال ممتاز عن الـ DP.",
+   "lang": "ar",
+   "note": "name نيكولا — contains نيك trap, clean"
+  },
+  {
+   "text": "عرّفنا المدرب على تقنية التجزئة بوضوح.",
+   "lang": "ar",
+   "note": "'عرّفنا' introduced, clean"
+  },
+  {
+   "text": "أعجبني الشرح عن الأعداد الأولية.",
+   "lang": "ar",
+   "note": "positive"
+  },
+  {
+   "text": "كان في عرض ممتاز عن تعقيد الزمن.",
+   "lang": "ar",
+   "note": "'عرض' display, clean"
+  },
+  {
+   "text": "المدرب ذكّرنا نسوي assert قبل الحلقة.",
+   "lang": "ar",
+   "note": "mixed en CS term, clean"
+  },
+  {
+   "text": "el pace kan terrible w el shar7 mesta3jel.",
+   "lang": "franco",
+   "note": "harsh but fair, 7"
+  },
+  {
+   "text": "aktar mo7adara mumilla 7adaret feeha.",
+   "lang": "franco",
+   "note": "'mumilla' boring, clean, 7"
+  },
+  {
+   "text": "kasartl el problem la steps w sar awda7.",
+   "lang": "franco",
+   "note": "'kasart' broke down — contains 'kas' trap, clean, 7"
+  },
+  {
+   "text": "el kasa el mdawwara st3malnaha bl geometry.",
+   "lang": "franco",
+   "note": "'kasa' (bowl) — looks offensive, clean cup/bowl"
+  },
+  {
+   "text": "3amalna salatet kosa bl mithal 3an el arrays.",
+   "lang": "franco",
+   "note": "'kosa' (zucchini/courgette) — trap, clean food, 3"
+  },
+  {
+   "text": "kalbi da2 lamma 7alleit el mas2ale sa7.",
+   "lang": "franco",
+   "note": "'kalbi' = my heart (NOT dog) — ambiguous trap, 2,7"
+  },
+  {
+   "text": "el shar7 kan 7elo bs el wa2et 2aseer.",
+   "lang": "franco",
+   "note": "'7elo' = nice/sweet, clean, 7,2"
+  },
+  {
+   "text": "el mdarrib zaki w shaтатer bl explanation.",
+   "lang": "franco",
+   "note": "'zaki' = smart (also a name), clean"
+  },
+  {
+   "text": "ro7na 3al 3ars w fatna el mo7adara.",
+   "lang": "franco",
+   "note": "'3ars' here = wedding (3ers), AMBIGUOUS with insult '3ars'"
+  },
+  {
+   "text": "Nik explained the two pointer trick very well.",
+   "lang": "franco",
+   "note": "name 'Nik' — contains 'nik' trap, clean"
+  },
+  {
+   "text": "labes Nike w sharah el graph 3al board.",
+   "lang": "franco",
+   "note": "'Nike' brand — nik trap, clean"
+  },
+  {
+   "text": "el dataset kan asma2 2andiye zay Arsenal.",
+   "lang": "franco",
+   "note": "'Arsenal' — contains 'ars' trap, clean"
+  },
+  {
+   "text": "Nikola sa2al su2al momtaz 3an el hashing.",
+   "lang": "franco",
+   "note": "name 'Nikola' — nik trap, clean"
+  },
+  {
+   "text": "a7san mdarrib bl chapter, yislamo eedak.",
+   "lang": "franco",
+   "note": "'a7san' = best, positive, 7"
+  },
+  {
+   "text": "el audio kan 5afef w ma sme3na mni7.",
+   "lang": "franco",
+   "note": "clean complaint, 5,7"
+  },
+  {
+   "text": "el mstawa kan a2al mn tawaqo3ati lel2asaf.",
+   "lang": "franco",
+   "note": "disappointment clean, 2,3"
+  },
+  {
+   "text": "badna amthele aktar 3al segment tree.",
+   "lang": "franco",
+   "note": "constructive, 3"
+  },
+  {
+   "text": "el khat 3al sabbora kan s3b ne2rah.",
+   "lang": "franco",
+   "note": "handwriting complaint, 3,2"
+  },
+  {
+   "text": "el imti7an ma 3akas el labs abadan.",
+   "lang": "franco",
+   "note": "'3akas' = reflected, clean, near-trap, 3,7"
+  },
+  {
+   "text": "kan fi kasal bl a5er bs el ma3loome sa7.",
+   "lang": "franco",
+   "note": "'kasal' = laziness, 'kas' trap, clean, 5,3,7"
+  },
+  {
+   "text": "3amalna cocktail sort w kan techneek 7elo.",
+   "lang": "franco",
+   "note": "en CS term + '7elo', 3,7"
+  },
+  {
+   "text": "el 2so2 bl time management kan wade7.",
+   "lang": "franco",
+   "note": "clean critique, 2,3,7"
+  },
+  {
+   "text": "el mdarrib Nayef kan sabour w mo7tarem.",
+   "lang": "franco",
+   "note": "name Nayef, positive, 7"
+  },
+  {
+   "text": "3abdallah sharah el number theory tamam.",
+   "lang": "franco",
+   "note": "name 3abdallah, positive, 3"
+  },
+  {
+   "text": "el zabadi w el 7aleeb kano mithal lel arrays.",
+   "lang": "franco",
+   "note": "'zabadi' = yogurt, 'zab' trap, clean, 7"
+  },
+  {
+   "text": "el zbun bl mas2alet el booking kan customer.",
+   "lang": "franco",
+   "note": "'zbun' = customer, zab trap, clean, 2"
+  },
+  {
+   "text": "7abbeit el live coding, kammlo 3aleeha.",
+   "lang": "franco",
+   "note": "positive, 7,3"
+  },
+  {
+   "text": "el content dasem bs el shar7 saree3 shway.",
+   "lang": "franco",
+   "note": "balanced, 3"
+  },
+  {
+   "text": "badna wa2et aktar lel application next time.",
+   "lang": "franco",
+   "note": "constructive, 2"
+  },
+  {
+   "text": "el mdarrib yesta2hel taqyeem 3ali bsara7a.",
+   "lang": "franco",
+   "note": "positive, 2,3,7"
+  },
+  {
+   "text": "7adaret w kint za3lan mn el schedule.",
+   "lang": "franco",
+   "note": "'za3lan' = upset, clean, 7,3"
+  },
+  {
+   "text": "sa2alna 3an el recursion w jaweb mni7.",
+   "lang": "franco",
+   "note": "clean, 2,3,7"
+  },
+  {
+   "text": "el mas2ale 3an 2alb el string kanat sahle.",
+   "lang": "franco",
+   "note": "'2alb' = reverse/heart, clean, 2,3"
+  },
+  {
+   "text": "el koliye nazzamat el event mni7.",
+   "lang": "franco",
+   "note": "'koliye' = college, clean, 7"
+  },
+  {
+   "text": "fi noket 5afeefe 5allat el jaw mure7.",
+   "lang": "franco",
+   "note": "'noket' = jokes, 'nk' trap, clean, 5,7"
+  },
+  {
+   "text": "el 3ard el presentation kan mrattab.",
+   "lang": "franco",
+   "note": "'3ard' = presentation, clean, 3"
+  },
+  {
+   "text": "Zaki 3allamna el DP b tari2a 7elwe.",
+   "lang": "franco",
+   "note": "name/word Zaki, clean, 3,7,2"
+  },
+  {
+   "text": "el kasr el 3eshari 5alla el mas2ale as3ab.",
+   "lang": "franco",
+   "note": "'kasr' = fraction, 'kas' trap, clean, 3,5"
+  },
+  {
+   "text": "sauteed shitake fl mathal 3an el hashing.",
+   "lang": "franco",
+   "note": "en 'shitake' trap in franco line, 3"
+  },
+  {
+   "text": "el 2a7san law kan 3ndna wa2et aktar.",
+   "lang": "franco",
+   "note": "'a7san' best, clean, 2,7,3"
+  },
+  {
+   "text": "el jaw kan raye2 w el mdarrib sabour.",
+   "lang": "franco",
+   "note": "positive, 2"
+  },
+  {
+   "text": "ma 3ajabni el takrar bl amthele.",
+   "lang": "franco",
+   "note": "'takrar' repetition complaint, 3"
+  },
+  {
+   "text": "O(n^2) with 3 loops is too slow, he warned us.",
+   "lang": "franco",
+   "note": "digits in normal CS text, clean"
+  },
+  {
+   "text": "the complexity was O(n log n) not O(n^2), good catch.",
+   "lang": "en",
+   "note": "digits/math notation, clean"
+  },
+  {
+   "text": "mni7 el shar7 bs el sot kan 5afet.",
+   "lang": "franco",
+   "note": "balanced clean, 7,5"
+  },
+  {
+   "text": "3omob el tajrebe mutawasta, natmanna ta7seen.",
+   "lang": "franco",
+   "note": "clean overall, 3,7"
+  },
+  {
+   "text": "el mdarrib Mohammad momtaz w monazzam.",
+   "lang": "franco",
+   "note": "name positive"
+  },
+  {
+   "text": "el kaza fi el array 7akamna 3alayha sa7.",
+   "lang": "franco",
+   "note": "'kaza' such/so, clean, 7,3"
+  },
+  {
+   "text": "ya reit amthele a2rab mn el wa2e3.",
+   "lang": "franco",
+   "note": "constructive, 2,3"
+  },
+  {
+   "text": "sta5damna techneek el sliding window.",
+   "lang": "franco",
+   "note": "en CS term, 5"
+  },
+  {
+   "text": "el mas2ale 3an el 3ars (wedding) kanat 7ekaye.",
+   "lang": "franco",
+   "note": "explicit wedding meaning, disambiguates 3ars, 2,3,7"
+  },
+  {
+   "text": "kalbi ma3akom bl project ya shabab.",
+   "lang": "franco",
+   "note": "'kalbi' my heart (idiom), ambiguous trap, 3"
+  },
+  {
+   "text": "el kosa w el bandora bl recipe parser mithal.",
+   "lang": "franco",
+   "note": "'kosa' zucchini, clean, food"
+  },
+  {
+   "text": "Nike running shoes dataset for clustering, fun.",
+   "lang": "franco",
+   "note": "Nike brand, nik trap, clean"
+  },
+  {
+   "text": "Arsenal vs Chelsea fixtures were the graph edges.",
+   "lang": "en",
+   "note": "'Arsenal' ars trap, clean"
+  },
+  {
+   "text": "the trainer's name is Nikolai and he was great.",
+   "lang": "en",
+   "note": "name Nikolai, nik trap, clean"
+  },
+  {
+   "text": "we used an assert and the assignment passed, nice.",
+   "lang": "en",
+   "note": "double 'ass' trap, clean, positive"
+  },
+  {
+   "text": "3omri ma 7adaret shar7 a7la mn hek.",
+   "lang": "franco",
+   "note": "'a7la' nicest, positive, 3,7"
+  },
+  {
+   "text": "el di5el w el 5arej (input/output) kano wade7.",
+   "lang": "franco",
+   "note": "'5arej' output — near 5ara trap, clean, 5"
+  },
+  {
+   "text": "ba3d el labs 7asseit bta7assun kbeer.",
+   "lang": "franco",
+   "note": "positive progress, 3,7"
+  },
+  {
+   "text": "Our analysis of the bitmask assignment was solid.",
+   "lang": "en",
+   "note": "double trap analysis+ass, clean"
+  },
+  {
+   "text": "The DP on 3 states with O(n*3) felt elegant.",
+   "lang": "mixed",
+   "note": "digits in CS text, clean"
+  },
+  {
+   "text": "شرح الـ cocktail sort كان حلو والـ assert مفيد.",
+   "lang": "mixed",
+   "note": "Arabic + en CS traps, clean"
+  },
+  {
+   "text": "Nik و عبدالله قدّموا أفضل عرض بالنادي.",
+   "lang": "mixed",
+   "note": "names nik/abdallah + عرض trap, clean"
+  },
+  {
+   "text": "kalbi w 3a2li ma3 el team, thank you coach.",
+   "lang": "mixed",
+   "note": "'kalbi' heart idiom mixed, clean"
+  }
+ ]
+}

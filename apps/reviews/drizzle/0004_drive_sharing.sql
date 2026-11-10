@@ -1,0 +1,1 @@
+ALTER TABLE "trainers" ADD COLUMN "drive_shared_email" text;

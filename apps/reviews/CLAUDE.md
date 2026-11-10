@@ -1,0 +1,49 @@
+@AGENTS.md
+
+# Working on PXL Reviews (reviews.psutacm.com)
+
+Rules every committee member (and every Claude session) follows, so we all ship the same way. Details live in the
+README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: put project rules here, not there.)
+
+## Branch → PR → merge (merging is deploying)
+- Never commit or push to `main`. One branch per change, named after it.
+- Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
+- **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
+- A merge to `main` deploys to production through CI (`.github/workflows/ci.yml`): migrations first, then the deploy.
+  Never deploy by hand, and never push to `main` to "just fix" something.
+- After merging, watch the CI run until `deploy` succeeds, and check the live page.
+
+## Before every PR
+- `npm run lint`, `npm run typecheck`, `npm test`. Try it locally. Say in the PR what you checked and what you didn't.
+
+## Local development
+- `npm run db:local` (PGlite on :5433), then with `L=postgres://postgres:postgres@localhost:5433/postgres`:
+  `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run db:migrate` and `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L DATABASE_POOL_MAX=1 npm run dev`.
+- **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live database URLs:
+  override both, as above.
+- Test accounts and data you create locally stay local; remove them when you're done.
+
+## Anonymity comes first
+- Reviews must never be traceable to a student: no names, emails, IPs or exact times stored with a review (dates only),
+  comments shown in random order, nothing about reviewers in the activity log. Read README → "Anonymity — what is and
+  isn't stored" before touching reviews, exports or logging.
+
+## Database migrations (`drizzle/`)
+- Edit `src/db/schema.ts`, `npm run db:generate`, rename the file to say what it does, keep the journal in step.
+- Additive only while old code is live; drop things in a later PR. Never edit a migration that's already on `main`.
+- Anything that deletes data: run the backup first (`gh workflow run backup.yml`) and say so in the PR.
+- The site is an archive of semesters: never delete a past semester's lectures or reviews to "clean up".
+
+## Commits, secrets, accounts
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
+- Accounts and hand-over: README → "Accounts & hand-over checklist".
+
+## Code conventions that bite
+- Match the surrounding code: comment density, naming, plain-English UI text.
+- Every server action re-checks who's asking (`requireAdmin`, `requireTrainerScope`): they're reachable by direct POST.
+- React 19 clears forms after an action: use `useKeptForm` (src/lib/use-kept-form.ts) for forms that must keep values.
+- Drizzle leaves columns unqualified in a one-table select: spell out `table.column` in raw `sql` subqueries.
+
+## Related repos (PSUT-ACM-Student-Chapter)
+- `pxl-arena`, `psutacm-site`, `pxl-ide`. The apps never share a database or logins.

@@ -1,0 +1,1 @@
+ALTER TABLE "lectures" ADD COLUMN "blocked_reviews" integer DEFAULT 0 NOT NULL;
