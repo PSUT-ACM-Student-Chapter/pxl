@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-// The GIT GUD store was removed; keep old links (Discord messages, bookmarks) working.
+// The old store's address; the shop lives at /shop now (reached from your profile).
 export default function StoreRedirect() {
-  redirect("/gitgud");
+  redirect("/shop");
 }

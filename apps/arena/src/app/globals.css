@@ -639,3 +639,72 @@ summary.chip::-webkit-details-marker {
     background-image: conic-gradient(var(--look-check-dark) 25%, #1a2142 0 50%, var(--look-check-dark) 0 75%, #1a2142 0);
   }
 }
+
+/* ── Shop cosmetics (src/lib/shop-catalog.ts) ───────────────────────────── */
+/* Outlines: the ring is drawn behind the avatar so animations never tint the avatar itself. */
+.pxl-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ring);
+}
+.pxl-frame > svg {
+  position: relative;
+}
+.frame-spin::before {
+  animation: frame-hue 6s linear infinite;
+}
+.frame-pulse {
+  animation: frame-beat 1.2s ease-in-out infinite;
+}
+.frame-glitch::before {
+  animation: frame-glitch 2.4s steps(1) infinite;
+}
+@keyframes frame-hue {
+  to {
+    filter: hue-rotate(360deg);
+  }
+}
+@keyframes frame-beat {
+  0%, 100% { transform: scale(1); }
+  15% { transform: scale(1.06); }
+  30% { transform: scale(1); }
+  45% { transform: scale(1.04); }
+}
+@keyframes frame-glitch {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-2px, 1px); }
+  22% { transform: translate(2px, -1px); }
+  24% { transform: translate(0, 0); }
+  70% { transform: translate(1px, 2px); }
+  72% { transform: translate(0, 0); }
+}
+/* Painted names that flow (background-clip text, moving). */
+.name-flow {
+  animation: name-flow 4s linear infinite;
+}
+@keyframes name-flow {
+  to {
+    background-position: 200% 0;
+  }
+}
+/* Name glows: extra light around the handle. */
+.fx-pixel { text-shadow: 2px 2px 0 rgba(19, 22, 43, 0.35); }
+.fx-gold { text-shadow: 0 0 6px rgba(242, 177, 52, 0.95), 0 0 1px #b8860b; }
+.fx-neon { text-shadow: 0 0 6px rgba(61, 220, 95, 0.95), 0 0 2px rgba(61, 220, 95, 0.8); }
+.fx-ice { text-shadow: 0 0 6px rgba(127, 211, 255, 0.95), 0 0 2px #0085ca; }
+.fx-fire { animation: fx-flicker 1.6s ease-in-out infinite; }
+.fx-sparkle { animation: fx-sparkle 2.2s ease-in-out infinite; }
+@keyframes fx-flicker {
+  0%, 100% { text-shadow: 0 0 4px rgba(255, 140, 0, 0.95), 0 -2px 8px rgba(215, 38, 61, 0.8); }
+  50% { text-shadow: 0 0 7px rgba(255, 200, 0, 0.95), 0 -3px 12px rgba(215, 38, 61, 0.9); }
+}
+@keyframes fx-sparkle {
+  0%, 100% { text-shadow: 0 0 2px rgba(255, 255, 255, 0.6); }
+  50% { text-shadow: 0 0 10px rgba(255, 255, 255, 0.95), 0 0 18px rgba(154, 138, 230, 0.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .frame-spin::before, .frame-pulse, .frame-glitch::before, .name-flow, .fx-fire, .fx-sparkle {
+    animation: none;
+  }
+}

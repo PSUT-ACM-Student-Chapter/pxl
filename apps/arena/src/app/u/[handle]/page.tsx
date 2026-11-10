@@ -22,6 +22,9 @@ import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
 import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
+import { TitleChip } from "@/components/Handle";
+import { type BadgeItem, equippedItem, nameStyle, SHOP_ITEMS } from "@/lib/shop-catalog";
+import { ownedItems, wallet } from "@/lib/shop";
 import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
 import { setHelp, toggleShowcase } from "./actions";
@@ -71,6 +74,14 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   // Head of training / trainer / student this semester, so members know who to ask.
   const semester = await currentSemester();
   const roles = await trainingRoles(member.id, semester.id);
+  // Shop: what they wear, what they own (for the collection), and your wallet on your own profile.
+  const [shop, owned] = await Promise.all([isMe ? wallet(member.id) : null, ownedItems(member.id)]);
+  const paint = equippedItem(member.equipped, "name");
+  const glow = equippedItem(member.equipped, "effect");
+  const icon = equippedItem(member.equipped, "icon");
+  const badge = equippedItem(member.equipped, "badge");
+  const banner = equippedItem(member.equipped, "banner");
+  const collection = SHOP_ITEMS.filter((i): i is BadgeItem => i.slot === "badge" && owned.has(i.id));
   const [prog, toMark] = await Promise.all([memberProgress(member.id), isMe ? recentForMarking(member.id) : null]);
 
   // Head-to-head record between the viewer and this member.
@@ -127,24 +138,43 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   return (
     <div className="space-y-6">
       {/* Search for another member, in the page's corner (not inside the card). */}
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        {/* The shop is only reachable from your own profile. */}
+        {isMe && shop && (
+          <Link href="/shop" className="btn" data-tour="profile-shop">
+            🛒 SHOP · {shop.balance} GP
+          </Link>
+        )}
         <Link href="/u" className="btn btn-ghost" data-tour="find-player">🔍 FIND A PLAYER</Link>
       </div>
       {/* Player card: rank-colored band, avatar, level and rank progress, the duel button. */}
       <section className="window overflow-hidden" data-tour="profile-card">
-        <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
+        {banner ? (
+          <div aria-hidden className="h-6 border-b-2 border-line" style={{ background: banner.background }} title={banner.name} />
+        ) : (
+          <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
+        )}
         <div className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
           <div className="relative justify-self-center">
-            <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} />
+            <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
             <span className="absolute -right-2 -bottom-2 border-2 border-line bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
           </div>
           <div className="min-w-0 space-y-1 text-center sm:text-left">
             <p className="font-term text-lg capitalize" style={{ color: rankInk(member.cfRating) }}>
               {member.cfRank ?? "unrated"}
             </p>
-            <h1 className="truncate font-pixel text-lg leading-relaxed sm:text-2xl" style={{ color: rankInk(member.cfRating) }}>
-              {member.cfHandle}
+            <h1 className="flex items-center justify-center gap-2 font-pixel text-lg leading-relaxed sm:justify-start sm:text-2xl">
+              <span className={`truncate ${paint?.anim ? "name-flow" : ""} ${glow?.className ?? ""}`} style={paint ? nameStyle(paint) : { color: rankInk(member.cfRating) }}>
+                {member.cfHandle}
+              </span>
+              {icon && <span aria-hidden title={icon.name}>{icon.glyph}</span>}
+              {badge && (
+                <span className="grid h-8 w-8 shrink-0 place-items-center border-2 border-line text-base" style={{ background: badge.color }} title={badge.name}>
+                  {badge.glyph}
+                </span>
+              )}
             </h1>
+            <TitleChip equipped={member.equipped} />
             <p className="text-sm">
               {member.name}
               {member.batch ? ` · batch ${member.batch}` : ""}
@@ -270,6 +300,21 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
           <Window title="ACTIVITY.MAP" tour="profile-activity">
             <Heatmap perDay={p.perDay} />
           </Window>
+
+          {collection.length > 0 && (
+            <Window title={`SHOP_COLLECTION · ${collection.length}`}>
+              <ul className="flex flex-wrap gap-3">
+                {collection.map((b) => (
+                  <li key={b.id} className="flex w-24 flex-col items-center gap-1 text-center" title={b.description}>
+                    <span className="grid h-14 w-14 place-items-center border-[3px] border-line text-2xl shadow-[3px_3px_0_0_var(--color-shadow)]" style={{ background: b.color }}>
+                      {b.glyph}
+                    </span>
+                    <span className="text-xs font-semibold leading-tight">{b.name}</span>
+                  </li>
+                ))}
+              </ul>
+            </Window>
+          )}
 
           <Window title={`BADGE_CABINET · ${earned} EARNED`} tour="profile-badges">
             <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />

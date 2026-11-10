@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import type { Equipped } from "@/lib/shop-catalog";
 import { rankColor, rankInk } from "@/lib/scoring";
 
 // The Mini Div's players piled in a bucket: each one's own Arena avatar (the
@@ -10,7 +11,7 @@ import { rankColor, rankInk } from "@/lib/scoring";
 // Rows fill from the bottom, the middle first, every other row shifted half a
 // figure (like bricks). Someone who joins while you watch drops in.
 
-type Player = { userId: string; handle: string; rating: number | null };
+type Player = { userId: string; handle: string; rating: number | null; equipped?: Equipped };
 
 const CELL_W = 60;
 const CELL_H = 84;
@@ -23,7 +24,7 @@ function hash(s: string) {
 }
 
 /** One player: their avatar in a rank-coloured frame, a pixel crown for the host. */
-function Tile({ handle, rating, crown }: { handle: string; rating: number | null; crown: boolean }) {
+function Tile({ handle, rating, crown, equipped }: { handle: string; rating: number | null; crown: boolean; equipped?: Equipped }) {
   return (
     <span className="relative block" style={{ padding: 3, background: rating ? rankColor(rating) : "#3a3f5c", boxShadow: "2px 2px 0 #13162b" }}>
       {crown && (
@@ -31,7 +32,7 @@ function Tile({ handle, rating, crown }: { handle: string; rating: number | null
           <path d="M0 6V1h1v1h1V0h2v2h2V0h2v2h1V1h1v5z" fill="var(--color-amber)" stroke="#13162b" strokeWidth="0.5" />
         </svg>
       )}
-      <Avatar seed={handle} size={TILE} />
+      <Avatar seed={handle} size={TILE} equipped={equipped} />
     </span>
   );
 }
@@ -135,7 +136,7 @@ export function PlayerBucket({ players, host }: { players: Player[]; host: strin
                     } as React.CSSProperties
                   }
                 >
-                  <Tile handle={p.handle} rating={p.rating} crown={p.handle === host} />
+                  <Tile handle={p.handle} rating={p.rating} crown={p.handle === host} equipped={p.equipped} />
                   <span className="mt-1 max-w-full truncate px-0.5 font-term text-sm leading-none" style={{ color: rankInk(p.rating) }}>
                     {p.handle}
                   </span>

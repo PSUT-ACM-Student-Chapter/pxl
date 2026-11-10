@@ -286,7 +286,7 @@ type Cell = { acSec: number | null; wrong: number; pending: boolean };
 
 async function standingsOf(md: Minidiv) {
   const players = await db
-    .select({ userId: users.id, handle: users.cfHandle, rating: users.cfRating })
+    .select({ userId: users.id, handle: users.cfHandle, rating: users.cfRating, equipped: users.equipped })
     .from(minidivPlayers)
     .innerJoin(users, eq(users.id, minidivPlayers.userId))
     .where(eq(minidivPlayers.minidivId, md.id));
@@ -306,6 +306,7 @@ async function standingsOf(md: Minidiv) {
       userId: p.userId,
       handle: p.handle ?? "?",
       rating: p.rating,
+      equipped: p.equipped,
       cells,
       solved: solvedCells.length,
       penalty: solvedCells.reduce((s, c) => s + c.acSec! + c.wrong * PENALTY_SEC, 0),

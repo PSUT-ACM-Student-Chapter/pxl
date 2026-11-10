@@ -1,7 +1,7 @@
 import { Avatar } from "./Avatar";
 import { Empty } from "./Empty";
 import { formatValue, unitLabel } from "./format";
-import { Handle } from "./Handle";
+import { Handle, TitleChip } from "./Handle";
 import type { Row } from "@/lib/boards";
 
 const MEDALS = ["bg-amber", "bg-beige", "bg-beige-dark"];
@@ -52,10 +52,11 @@ export function BoardTable({
                 <Move now={rank} before={moves.ranks.get(r.id)} since={moves.since} />
               </span>
             )}
-            <Avatar seed={r.handle} size={36} />
+            <Avatar seed={r.handle} size={36} equipped={r.equipped} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2 text-base">
-                <Handle handle={r.handle} rating={r.rating} className="font-semibold" />
+                <Handle handle={r.handle} rating={r.rating} className="font-semibold" equipped={r.equipped} />
+                <TitleChip equipped={r.equipped} />
                 {me && <span className="text-xs font-semibold text-acm-dark">(you)</span>}
               </div>
               <div className="truncate text-sm text-ink/75">

@@ -169,6 +169,13 @@
       "when": 1794221029817,
       "tag": "0023_remove_ask_pxl",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1794327297641,
+      "tag": "0024_shop",
+      "breakpoints": true
     }
   ]
 }

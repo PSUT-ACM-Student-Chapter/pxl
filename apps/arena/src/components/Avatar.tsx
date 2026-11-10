@@ -2,6 +2,8 @@
 // palette, derived from the handle so each member always gets the same one.
 // (Codeforces userpics are often rate-limited, and this matches the theme.)
 
+import { type Equipped, equippedItem } from "@/lib/shop-catalog";
+
 // Fixed colors (not the theme tokens): an avatar looks the same in light and dark mode.
 const INKS = ["#0085ca", "#0b1f4b", "#5b4b9a", "#d7263d", "#005f91", "#0f2a1a"];
 const PAPERS = ["#f5f0e3", "#cfe8f7", "#d9c9a0", "#f2b134", "#3ddc5f"];
@@ -46,15 +48,22 @@ function sprite(seed: string) {
   return { ink, paper, cells: cells.filter(([x, y]) => !isEye(x, y)), eyes };
 }
 
-export function Avatar({ seed, size = 32, label }: { seed: string; size?: number; label?: string }) {
-  const { ink, paper, cells, eyes } = sprite(seed);
-  return (
+export function Avatar({ seed, size = 32, label, equipped }: { seed: string; size?: number; label?: string; equipped?: Equipped | null }) {
+  const sprited = sprite(seed);
+  // Shop cosmetics: a skin recolors the invader, an outline adds a ring around it.
+  const skin = equippedItem(equipped, "skin");
+  const frame = equippedItem(equipped, "frame");
+  const ink = skin?.ink ?? sprited.ink;
+  const paper = skin?.paper ?? sprited.paper;
+  const eyeFill = skin?.eyes ?? "#f5f0e3";
+  const { cells, eyes } = sprited;
+  const svg = (
     <svg
       viewBox="-1 -1 10 10"
       width={size}
       height={size}
       shapeRendering="crispEdges"
-      className="shrink-0 border-2 border-[#13162b]"
+      className="relative shrink-0 border-2 border-[#13162b]"
       style={{ background: paper }}
       role={label ? "img" : undefined}
       aria-label={label}
@@ -64,8 +73,15 @@ export function Avatar({ seed, size = 32, label }: { seed: string; size?: number
         <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={ink} />
       ))}
       {eyes.map(([x, y]) => (
-        <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} fill="#f5f0e3" />
+        <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} fill={eyeFill} />
       ))}
     </svg>
+  );
+  if (!frame) return svg;
+  const ring = Math.max(2, Math.round(size / 14));
+  return (
+    <span className={`pxl-frame relative inline-flex shrink-0 ${frame.anim ? `frame-${frame.anim}` : ""}`} style={{ padding: ring, boxShadow: frame.glow, "--ring": frame.ring } as React.CSSProperties} title={frame.name}>
+      {svg}
+    </span>
   );
 }
