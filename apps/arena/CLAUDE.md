@@ -1,1 +1,54 @@
 @AGENTS.md
+
+# Working on PXL Arena (arena.psutacm.com)
+
+Rules every committee member (and every Claude session) follows, so we all ship the same way. Details live in the
+README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: put project rules here, not there.)
+
+## Branch → PR → merge (merging is deploying)
+- Never commit or push to `main`. One branch per change, named after it (`shop`, `minidiv-solo`…).
+- Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
+- **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
+- A merge to `main` deploys to production through CI (`.github/workflows/ci.yml`): migrations first, then the deploy.
+  Never deploy by hand (`vercel deploy --prod`), and never push to `main` to "just fix" something.
+- After merging, watch the CI run until `deploy` succeeds, and check the live page.
+
+## Before every PR
+- `npm run lint`, `npm run typecheck` (route types + `tsc`), `npm test` (`src/lib/*.test.ts`).
+- Try it locally (below). Say in the PR what you checked and what you didn't.
+
+## Local development
+- `npm run db:local` (PGlite on :5434), then
+  `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-kit migrate` and `npm run dev`.
+- **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live `DATABASE_URL`:
+  override it as above. Previews use `PREVIEW_DATABASE_URL`, never production's.
+- `DEV_LOGIN=1` gives "sign in as any email" on /login (dev only). `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+- Discord: test against a fake server (`DISCORD_API_BASE=http://localhost:5999`, `DISCORD_BOT_TOKEN=fake`), never the club's.
+- Throwaway scripts go in `.tmp-test/` inside the repo (so `@/` resolves) and are deleted afterwards.
+
+## Database migrations (`drizzle/`, see drizzle/README.md)
+- Edit `src/db/schema.ts`, `npm run db:generate`, rename the file to say what it does, keep the journal in step.
+- Additive only while old code is live (new tables, nullable or defaulted columns). Drop things in a later PR,
+  after the code that used them is gone.
+- Never edit, rename or delete a migration that's already on `main`; fix forward.
+- Anything that deletes data: run the backup first (`gh workflow run backup.yml`) and say so in the PR.
+
+## Commits, secrets, accounts
+- Commit as your GitHub account (`git config user.email <id>+<login>@users.noreply.github.com`): Vercel refuses to
+  deploy commits from unknown emails.
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
+- External accounts (Vercel, Neon, Discord, Google, GitHub org) and what to hand over: `HANDOVER.md`.
+
+## Code conventions that bite
+- Match the surrounding code: comment density, naming, plain-English UI text.
+- React lint rules: no `Date.now()`/`new Date()` in render (use `serverNow()` from `@/lib/clock` or an effect); set
+  state in effects inside a `setTimeout`; don't reassign variables during render.
+- `.chip` is unlayered CSS and beats Tailwind backgrounds: use plain badge classes for colored labels.
+- Raw `sql` can't take `Date` parameters: pass ISO strings with `::timestamptz`.
+- Times are Amman time (`dayKey`, `ammanMidnight` in `src/lib/scoring.ts`).
+- New or moved pages: update PXL's tour (`src/components/PxlTour.tsx`, `data-tour` anchors) and the README.
+
+## Related repos (PSUT-ACM-Student-Chapter)
+- `pxl-ide` (ide.psutacm.com) runs code through `/api/ide/public-run` here and keeps a copy of `src/lib/ide.ts`:
+  change both together.
+- `pxl-reviews` (reviews.psutacm.com) and `psutacm-site` (psutacm.com) never share a database or logins with the Arena.
