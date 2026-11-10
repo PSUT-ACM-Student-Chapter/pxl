@@ -109,7 +109,7 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
                 Any number of players can join the lobby. At the start, PXL picks problems within ±300 of the players&apos;
                 average rating (plus your difficulty choice) that no player has solved, ordered A (easiest) to the hardest. By letter,
                 A is a real A from a round of the division you chose, B a B from another round, and so on.
-                Scoring: problems solved, then penalty (minutes to accepted + 20 per wrong try). Needs 2+ players to start.
+                Scoring: problems solved, then penalty (minutes to accepted + 20 per wrong try). One player is enough: solo, it&apos;s a timed practice round.
               </p>
             </>
           ) : (
