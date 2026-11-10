@@ -22,10 +22,11 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Files live in the browser's localStorage; nothing about visitors or their code is stored on a server. Keep it that way.
 
 ## It depends on PXL Arena
-- Code runs on the Arena's `POST /api/ide/public-run` (sandbox, CORS to this site, per-visitor and daily limits).
+- Code runs on the Arena's `POST /api/ide/public-run` (sandbox, CORS to this site, no run limits; usage shows in the Arena's /admin → IDE).
   Changes to what's sent or returned change `apps/arena` too: do both in one PR.
 - `src/lib/ide.ts` is a copy of the Arena's `src/lib/ide.ts` (only the header comment differs): change both together.
-- Raising run limits is an `apps/arena` change (`PUBLIC_LIMITS`), and it spends the club's shared sandbox allowance.
+- Every run spends the club's shared sandbox allowance (the same one members' Arena IDE uses). Run limits, if we
+  ever bring them back, belong in `apps/arena`'s `public-run` route.
 
 ## Commits, secrets, dependencies
 - Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.

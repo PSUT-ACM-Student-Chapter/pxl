@@ -7,7 +7,7 @@ import { PrepareRunnerForm } from "../forms";
 /** The PXL IDE: the code runner (a Vercel Sandbox) and how much it's used. */
 export async function Ide() {
   const [status, usage] = await Promise.all([runnerStatus(), ideUsage()]);
-  const { today, last30, langs } = usage;
+  const { today, last30, langs, publicToday, public30 } = usage;
   return (
     <div className="space-y-6">
       <Window title="RUNNER">
@@ -32,6 +32,8 @@ export async function Ide() {
             { label: "RUNS (30 DAYS)", value: last30.n, hint: `${last30.users} members` },
             { label: "RUN TIME (30 DAYS)", value: `${Math.round(last30.ms / 60000)} min`, hint: "wall-clock, incl. compiling" },
             { label: "FILES", value: usage.files, hint: "saved by members" },
+            { label: "PUBLIC IDE TODAY", value: publicToday.n, hint: `${publicToday.visitors} visitors` },
+            { label: "PUBLIC IDE (30 DAYS)", value: public30.n, hint: `${Math.round(public30.ms / 60000)} min run time` },
           ].map((t) => (
             <li key={t.label} className="border-[3px] border-line bg-surface p-3">
               <span className="block font-pixel text-[8px] tracking-widest text-ink/70">{t.label}</span>
@@ -42,8 +44,8 @@ export async function Ide() {
         </ul>
         <p className="mt-3 text-sm text-ink/75">
           By language (30 days): {langs.map((l) => `${l.language} ${l.n}`).join(" · ") || "none yet"}. Each member can run {LIMITS.runsPerHour} times an hour and{" "}
-          {LIMITS.runsPerDay} a day. The free plan includes 5 hours of sandbox CPU and 5,000 sandbox starts a month; when they run out, the IDE pauses until next
-          month (no charge).
+          {LIMITS.runsPerDay} a day; the public IDE (ide.psutacm.com) has no run limits, so watch its numbers above. The free plan includes 5 hours of sandbox CPU and 5,000 sandbox starts a month; when they run out, the IDE pauses until next
+          month (no charge), for members and the public IDE alike.
         </p>
       </Window>
     </div>
