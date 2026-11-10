@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import { LookFx } from "@/components/LookFx";
+import { themeScript } from "@/lib/themes";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -18,8 +19,6 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { themeColor: "#0b1f4b" };
 
-// Light/dark before the first paint: the choice saved in this browser, else the device's.
-const themeScript = `try{var t=localStorage.getItem("pxl-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
