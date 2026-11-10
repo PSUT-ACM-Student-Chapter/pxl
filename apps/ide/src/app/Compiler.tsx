@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Editor, type Jump } from "@/components/Editor";
+import { OutputDiff } from "@/components/OutputDiff";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { LANGUAGES, type Language, PUBLIC_LIMITS, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
@@ -208,6 +209,7 @@ export function Compiler() {
           <span className="font-term text-lg">{out.ms} ms</span>
           {out.exitCode !== 0 && out.verdict !== "time-limit" && <span className="font-term text-lg text-ink/70">exit code {out.exitCode}</span>}
         </p>
+        {out.verdict === "wrong-answer" && out.expected !== undefined && <OutputDiff expected={out.expected} got={out.stdout} />}
         {result.data.compile && <pre className="out !border-amber">{result.data.compile}</pre>}
         <pre className="out min-h-16">{out.stdout || "(nothing printed)"}</pre>
         {out.truncated && <p className="text-xs text-ink/70">Output cut after 64,000 characters.</p>}
@@ -216,12 +218,6 @@ export function Compiler() {
             <Problems list={diagnostics} onPick={goTo} />
             <pre className="out !border-signal">{out.stderr}</pre>
           </>
-        )}
-        {out.verdict === "wrong-answer" && out.expected !== undefined && (
-          <div>
-            <p className="text-xs font-semibold">Expected</p>
-            <pre className="out">{out.expected}</pre>
-          </div>
         )}
       </>
     )

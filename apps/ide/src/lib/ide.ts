@@ -80,6 +80,45 @@ export type RunResult =
   | { ok: true; compile: string; runs: (RunOutput & { expected?: string })[] }
   | { ok: false; error: string; compile?: string };
 
+/** Output split into lines the way judges compare them: no \r, no trailing spaces, no blank lines at the end. */
+export function judgeLines(s: string) {
+  const lines = s.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd());
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+export type LineDiff = {
+  /** 1-based number of the first line that differs. */
+  line: number;
+  /** 1-based column where that line first differs (null when one side has no such line). */
+  col: number | null;
+  expected: string | null;
+  got: string | null;
+  /** Every differing line number (1-based), for highlighting. */
+  bad: number[];
+  expectedLines: string[];
+  gotLines: string[];
+};
+
+/** Where the output first goes wrong (null if it matches, judged like sameOutput). */
+export function firstDiff(expected: string, got: string): LineDiff | null {
+  const e = judgeLines(expected);
+  const g = judgeLines(got);
+  const bad: number[] = [];
+  for (let i = 0; i < Math.max(e.length, g.length); i++) if (e[i] !== g[i]) bad.push(i + 1);
+  if (!bad.length) return null;
+  const i = bad[0] - 1;
+  const a = e[i] ?? null;
+  const b = g[i] ?? null;
+  let col: number | null = null;
+  if (a !== null && b !== null) {
+    col = 0;
+    while (col < a.length && col < b.length && a[col] === b[col]) col++;
+    col++;
+  }
+  return { line: bad[0], col, expected: a, got: b, bad, expectedLines: e, gotLines: g };
+}
+
 /** Compare outputs the way judges usually do: ignore trailing spaces and blank lines at the end. */
 export function sameOutput(a: string, b: string) {
   const norm = (s: string) =>
