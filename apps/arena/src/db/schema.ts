@@ -1,0 +1,766 @@
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+/**
+ * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
+ * "guest" or "other-uni"). Shown on profiles and picked when allowlisting.
+ */
+export const memberKinds = pgTable("member_kinds", {
+  slug: text("slug").primaryKey(),
+  label: text("label").notNull(),
+  description: text("description"),
+  // The three original kinds; they can be renamed but not deleted.
+  builtIn: boolean("built_in").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    email: text("email").notNull().unique(),
+    name: text("name").notNull(),
+    kind: text("kind")
+      .notNull()
+      .default("student")
+      .references(() => memberKinds.slug, { onUpdate: "cascade" }),
+    isAdmin: boolean("is_admin").notNull().default(false),
+    // Intake year, picked by the student (used for batch boards).
+    batch: integer("batch"),
+    // Hidden members don't appear on public boards or profiles.
+    hidden: boolean("hidden").notNull().default(false),
+    banned: boolean("banned").notNull().default(false),
+    // Bumped to log a user out everywhere.
+    sessionVersion: integer("session_version").notNull().default(0),
+
+    // Codeforces handle, set only after the compile-error check succeeds.
+    cfHandle: text("cf_handle"),
+    cfHandleLower: text("cf_handle_lower").unique(),
+    cfVerifiedAt: timestamp("cf_verified_at", { withTimezone: true }),
+    cfRating: integer("cf_rating"),
+    cfMaxRating: integer("cf_max_rating"),
+    cfRank: text("cf_rank"),
+    cfAvatar: text("cf_avatar"),
+    cfLastOnline: timestamp("cf_last_online", { withTimezone: true }),
+    // Newest Codeforces submission id already processed (incremental sync).
+    cfLastSubmissionId: bigint("cf_last_submission_id", { mode: "number" }),
+    cfSyncedAt: timestamp("cf_synced_at", { withTimezone: true }),
+    // Optional: the member's own Codeforces API key, AES-256-GCM encrypted, so
+    // syncs can see their private group / mashup submissions too.
+    cfApiKeyEnc: text("cf_api_key_enc"),
+
+    // Up to 3 badge ids the member pinned to the top of their profile.
+    showcase: text("showcase").array().notNull().default([]),
+    // The shop's cosmetics this member wears, by slot ({ frame: "frame-gold", … }; see shop-catalog.ts).
+    equipped: jsonb("equipped").$type<Record<string, string>>().notNull().default({}),
+    // When badges were last evaluated (null = never: first unlocks are recorded quietly).
+    badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
+
+    // The member's Discord account, linked with /link in the club server (PXL bot).
+    discordId: text("discord_id").unique(),
+    discordLinkedAt: timestamp("discord_linked_at", { withTimezone: true }),
+
+    // When the member last opened /help: replies newer than this light the dot on "help".
+    helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
+
+    // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
+    questCombo: integer("quest_combo").notNull().default(0),
+
+    duelRating: integer("duel_rating").notNull().default(1200),
+    duelWins: integer("duel_wins").notNull().default(0),
+    duelLosses: integer("duel_losses").notNull().default(0),
+    duelDraws: integer("duel_draws").notNull().default(0),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("users_rating_idx").on(t.cfRating)],
+);
+
+/** Non-student emails an admin has let in (alumni, trainers, other admins). */
+export const allowlist = pgTable("allowlist", {
+  email: text("email").primaryKey(),
+  kind: text("kind")
+    .notNull()
+    .default("alumni")
+    .references(() => memberKinds.slug, { onUpdate: "cascade" }),
+  note: text("note"),
+  // Optional: access ends after this (guests, visiting trainers). Null = no end.
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** An open "submit a compile error to this problem" handle check. One per user. */
+export const handleChecks = pgTable("handle_checks", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  handle: text("handle").notNull(),
+  contestId: integer("contest_id").notNull(),
+  problemIndex: text("problem_index").notNull(),
+  problemName: text("problem_name").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+/** Codeforces problemset, refreshed daily. Used to pick duel problems. */
+export const problems = pgTable(
+  "problems",
+  {
+    key: text("key").primaryKey(), // `${contestId}-${index}`
+    contestId: integer("contest_id").notNull(),
+    index: text("index").notNull(),
+    name: text("name").notNull(),
+    rating: integer("rating"),
+    tags: text("tags").array().notNull().default([]),
+  },
+  (t) => [index("problems_rating_idx").on(t.rating)],
+);
+
+/**
+ * One row per problem a member has solved (first accepted submission only).
+ * Points are fixed when the solve is first seen, from the member's rating then.
+ */
+export const solves = pgTable(
+  "solves",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    contestId: integer("contest_id").notNull(),
+    problemIndex: text("problem_index").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating"),
+    tags: text("tags").array().notNull().default([]),
+    submissionId: bigint("submission_id", { mode: "number" }).notNull(),
+    solvedAt: timestamp("solved_at", { withTimezone: true }).notNull(),
+    points: integer("points").notNull(),
+    // Only visible with the member's API key (private group / mashup): counted,
+    // but its name is never shown publicly.
+    private: boolean("private").notNull().default(false),
+    // PROGRESS: true = the member says they used hints or the editorial,
+    // false = they confirmed it was solo, null = not marked (counts as solo).
+    help: boolean("help"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("solves_time_idx").on(t.solvedAt)],
+);
+
+/**
+ * Rejected tries per member and problem, counted by the sync until the first
+ * accepted one (PROGRESS asks "solo?" about solves that took a struggle).
+ * `lastSubmissionId` makes counting idempotent when a batch is re-fetched.
+ */
+export const problemTries = pgTable(
+  "problem_tries",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    wrong: integer("wrong").notNull().default(0),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
+    lastSubmissionId: bigint("last_submission_id", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.problemKey] })],
+);
+
+export const ratingChanges = pgTable(
+  "rating_changes",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    contestId: integer("contest_id").notNull(),
+    contestName: text("contest_name").notNull(),
+    rank: integer("rank").notNull(),
+    oldRating: integer("old_rating").notNull(),
+    newRating: integer("new_rating").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.contestId] }), index("rating_changes_time_idx").on(t.at)],
+);
+
+// pending: waiting for the opponent · active: problem revealed (or about to be)
+// finished: decided · declined / cancelled / expired: never started.
+export const duelStatusEnum = pgEnum("duel_status", ["pending", "active", "finished", "declined", "cancelled", "expired"]);
+
+export const duels = pgTable(
+  "duels",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    challengerId: uuid("challenger_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    opponentId: uuid("opponent_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: duelStatusEnum("status").notNull().default("pending"),
+    targetRating: integer("target_rating").notNull(),
+    durationMin: integer("duration_min").notNull(),
+    rated: boolean("rated").notNull().default(true),
+
+    problemKey: text("problem_key"),
+    problemName: text("problem_name"),
+    problemRating: integer("problem_rating"),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    // Only one request at a time polls Codeforces for a duel.
+    polledAt: timestamp("polled_at", { withTimezone: true }),
+
+    // CPC scoring per side: time of the accepted submission + rejected tries before it.
+    challengerSolvedAt: timestamp("challenger_solved_at", { withTimezone: true }),
+    challengerWrong: integer("challenger_wrong").notNull().default(0),
+    opponentSolvedAt: timestamp("opponent_solved_at", { withTimezone: true }),
+    opponentWrong: integer("opponent_wrong").notNull().default(0),
+
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    // Who resigned, if anyone.
+    resignedBy: uuid("resigned_by").references(() => users.id, { onDelete: "set null" }),
+    challengerDelta: integer("challenger_delta"),
+    opponentDelta: integer("opponent_delta"),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("duels_challenger_idx").on(t.challengerId),
+    index("duels_opponent_idx").on(t.opponentId),
+    index("duels_status_idx").on(t.status),
+  ],
+);
+
+/** Every judged submission on the duel problem during a duel (the live feed). */
+export const duelEvents = pgTable(
+  "duel_events",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    duelId: uuid("duel_id")
+      .notNull()
+      .references(() => duels.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull().default(0),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("duel_events_duel_idx").on(t.duelId)],
+);
+
+/** PXL IDE files: a member's code, its stdin and test cases, optionally tied to a Codeforces problem. */
+export const codeFiles = pgTable(
+  "code_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    language: text("language").$type<"cpp" | "java" | "python">().notNull().default("cpp"),
+    code: text("code").notNull().default(""),
+    stdin: text("stdin").notNull().default(""),
+    // Sample tests the member pasted: [{ input, expected }].
+    tests: jsonb("tests").$type<{ input: string; expected: string }[]>().notNull().default([]),
+    problemKey: text("problem_key"),
+    // Set when the member shares a read-only link (/ide/s/<token>).
+    shareToken: text("share_token").unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("code_files_user_idx").on(t.userId, t.updatedAt)],
+);
+
+/**
+ * A Codeforces problem's sample tests, imported by a member pasting the problem
+ * page into the PXL IDE. Shared: later files for the problem start with them.
+ */
+export const problemSamples = pgTable("problem_samples", {
+  problemKey: text("problem_key").primaryKey(), // `${contestId}-${index}`, like problems.key
+  tests: jsonb("tests").$type<{ input: string; expected: string }[]>().notNull(),
+  addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Ideas and bug reports sent from /help. The committee sets the status and can reply. */
+export const feedback = pgTable(
+  "feedback",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"idea" | "bug">().notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    // The page they were on when they opened Help (a path like /ide/…), if any.
+    page: text("page"),
+    status: text("status").$type<"new" | "planned" | "done" | "declined">().notNull().default("new"),
+    // A note from the committee, shown to the sender.
+    reply: text("reply"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("feedback_created_idx").on(t.createdAt), index("feedback_user_idx").on(t.userId)],
+);
+
+/** One row per PXL IDE run, for the per-member run limits and the admin stats. */
+export const codeRuns = pgTable(
+  "code_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    language: text("language").notNull(),
+    tests: integer("tests").notNull().default(1),
+    ok: boolean("ok").notNull(),
+    ms: integer("ms").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at)],
+);
+
+/**
+ * Runs from the public online IDE (ide.psutacm.com), counted for its limits.
+ * `visitor` is an HMAC of the visitor's network address and the day, so no
+ * IP address is ever stored and visitors can't be linked across days.
+ */
+export const publicRuns = pgTable(
+  "public_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    visitor: text("visitor").notNull(),
+    language: text("language").notNull(),
+    ok: boolean("ok").notNull(),
+    ms: integer("ms").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("public_runs_at_idx").on(t.at), index("public_runs_visitor_idx").on(t.visitor, t.at)],
+);
+
+/** What admins did, newest first in /admin (who, what, to whom). */
+export const adminLog = pgTable(
+  "admin_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    adminId: uuid("admin_id").references(() => users.id, { onDelete: "set null" }),
+    // Who it was at the time, in case the account is deleted later.
+    adminLabel: text("admin_label").notNull(),
+    action: text("action").notNull(),
+    target: text("target"),
+    detail: text("detail"),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("admin_log_at_idx").on(t.at)],
+);
+
+export const kv = pgTable("kv", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+/**
+ * Members' submissions during official Codeforces rounds (contestant or out of
+ * competition only), collected while /live is open. Feeds the live terminal and
+ * the unofficial PSUT standings.
+ */
+export const liveEvents = pgTable(
+  "live_events",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    contestId: integer("contest_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    problemIndex: text("problem_index").notNull(),
+    problemName: text("problem_name").notNull(),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull().default(0),
+    // Seconds since the contest started (Codeforces' relativeTimeSeconds).
+    relativeSec: integer("relative_sec").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("live_events_contest_idx").on(t.contestId, t.at)],
+);
+
+/** Official Codeforces rounds (from contest.list), for contest-window badges. */
+export const contests = pgTable("contests", {
+  id: integer("id").primaryKey(),
+  name: text("name").notNull(),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  durationSec: integer("duration_sec").notNull(),
+});
+
+/**
+ * Earned badges. `badgeId` is `${family}:${tier}` for automatic badges and
+ * `club:${slug}` for badges an admin awarded. `announced` = shown in the feed
+ * (false for unlocks found on a member's first evaluation).
+ */
+/**
+ * Shop purchases: one row per member and item, paid in GIT GUD points (the
+ * wallet is all-time GP minus these prices; the scoreboards keep counting
+ * earned GP, so buying never lowers anyone's rank).
+ */
+export const purchases = pgTable(
+  "purchases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull(),
+    price: integer("price").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
+);
+
+export const userBadges = pgTable(
+  "user_badges",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    badgeId: text("badge_id").notNull(),
+    detail: text("detail"),
+    announced: boolean("announced").notNull().default(true),
+    awardedBy: uuid("awarded_by").references(() => users.id, { onDelete: "set null" }),
+    earnedAt: timestamp("earned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.badgeId] }), index("user_badges_time_idx").on(t.earnedAt)],
+);
+
+/** Badges the committee hands out (Marathon finalist, PCPC team…). */
+export const clubBadges = pgTable("club_badges", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  icon: text("icon").notNull(),
+  description: text("description").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Top 3 gitgudders of each finished week / month (`weekStart` = the period start). */
+export const weeklyResults = pgTable(
+  "weekly_results",
+  {
+    weekStart: timestamp("week_start", { withTimezone: true }).notNull(),
+    scope: text("scope").notNull(), // "gg-week" | "gg-month": GIT GUD GP top 3 for that period
+    rank: integer("rank").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    points: integer("points").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.weekStart, t.scope, t.rank] })],
+);
+
+// active: being worked on · solved: accepted after rolling (GP paid) · abandoned /
+// expired: gave up or 7 days passed (combo reset) · void: it turned out to be
+// solved before the roll (no GP, combo untouched).
+export const questStatusEnum = pgEnum("quest_status", ["active", "solved", "abandoned", "expired", "void"]);
+
+/** GIT GUD quests: a random unsolved problem a member committed to. */
+export const quests = pgTable(
+  "quests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: questStatusEnum("status").notNull().default("active"),
+    chosenRating: integer("chosen_rating").notNull(),
+    chosenTag: text("chosen_tag"),
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating").notNull(),
+    tags: text("tags").array().notNull().default([]),
+    // The member's Codeforces rating when they rolled (for points and SPEEDRUNNER).
+    ratingAtRoll: integer("rating_at_roll"),
+    // When the current problem was shown; the speed bonus counts from here.
+    rolledAt: timestamp("rolled_at", { withTimezone: true }).notNull().defaultNow(),
+    rerolls: integer("rerolls").notNull().default(0),
+    // Combo before this quest (sets its multiplier).
+    comboBefore: integer("combo_before").notNull().default(0),
+    solvedAt: timestamp("solved_at", { withTimezone: true }),
+    submissionId: bigint("submission_id", { mode: "number" }),
+    gp: integer("gp"),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("quests_one_active_idx").on(t.userId).where(sql`${t.status} = 'active'`),
+    index("quests_user_idx").on(t.userId, t.endedAt),
+  ],
+);
+
+/** Daily Gud: one problem per tier, the same for all of PSUT, released at 00:00 Amman (08:00 before 2026-10-24). */
+export const dailyProblems = pgTable(
+  "daily_problems",
+  {
+    day: text("day").notNull(), // "YYYY-MM-DD" of the release
+    tier: integer("tier").notNull(), // 800 · 1200 · 1600 · 2000
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.tier] })],
+);
+
+export const dailySolves = pgTable(
+  "daily_solves",
+  {
+    day: text("day").notNull(),
+    tier: integer("tier").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    solvedAt: timestamp("solved_at", { withTimezone: true }).notNull(),
+    // Seconds after the release.
+    seconds: integer("seconds").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.tier, t.userId] }), index("daily_solves_user_idx").on(t.userId)],
+);
+
+// ---------------------------------------------------------------------------
+// Mini Div: a timed mashup contest between members (TLE's ;mashup, upgraded)
+// ---------------------------------------------------------------------------
+
+export const minidivStatusEnum = pgEnum("minidiv_status", ["lobby", "running", "finished", "cancelled"]);
+
+export const minidivs = pgTable("minidivs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  hostId: uuid("host_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  status: minidivStatusEnum("status").notNull().default("lobby"),
+  problemCount: integer("problem_count").notNull(),
+  durationMin: integer("duration_min").notNull(),
+  // Problems are picked around the players' average rating + this offset.
+  ratingOffset: integer("rating_offset").notNull().default(100),
+  tag: text("tag"),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  endsAt: timestamp("ends_at", { withTimezone: true }),
+  polledAt: timestamp("polled_at", { withTimezone: true }),
+  // Set when it finishes; ties go to the earlier last accepted submission.
+  winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+  playerCount: integer("player_count"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const minidivPlayers = pgTable(
+  "minidiv_players",
+  {
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // Round-robin polling bookmark.
+    polledAt: timestamp("polled_at", { withTimezone: true }),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.minidivId, t.userId] })],
+);
+
+export const minidivProblems = pgTable(
+  "minidiv_problems",
+  {
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    letter: text("letter").notNull(), // A, B, C…
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemRating: integer("problem_rating").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.minidivId, t.letter] })],
+);
+
+/** Every judged submission on a Mini Div problem during the round. */
+export const minidivEvents = pgTable(
+  "minidiv_events",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    letter: text("letter").notNull(),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull().default(0),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("minidiv_events_idx").on(t.minidivId)],
+);
+
+// ---------------------------------------------------------------------------
+// Training (TLE's ;training): an adaptive ladder. Solve → next problem +100,
+// skip → −100. Survival has 3 lives; timed modes give a clock per problem.
+// ---------------------------------------------------------------------------
+
+export const trainingModeEnum = pgEnum("training_mode", ["infinite", "survival", "timed15", "timed30", "timed60"]);
+
+export const trainings = pgTable(
+  "trainings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    mode: trainingModeEnum("mode").notNull(),
+    active: boolean("active").notNull().default(true),
+    score: integer("score").notNull().default(0),
+    // null = unlimited (infinite mode).
+    lives: integer("lives"),
+    // Seconds on the clock for the current problem (timed modes).
+    timeLeftSec: integer("time_left_sec"),
+    rating: integer("rating").notNull(),
+    peakRating: integer("peak_rating").notNull(),
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    // Every problem served in this run, so it never repeats.
+    seen: text("seen").array().notNull().default([]),
+  },
+  (t) => [
+    uniqueIndex("trainings_one_active_idx").on(t.userId).where(sql`${t.active}`),
+    index("trainings_mode_score_idx").on(t.mode, t.score),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Training: the club's lecture series per level (tracks: Beginner = level 0,
+// Intermediate, Skillful), run once per semester. Tracks are permanent;
+// trainers, students, the head of training and every post belong to one
+// semester, so each semester stays in the archive when the next one starts
+// (/admin → TRAINING → START A NEW SEMESTER). Every member reads everything.
+// ---------------------------------------------------------------------------
+
+export const semesters = pgTable(
+  "semesters",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // URL id, e.g. "fall-2026".
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    // Set when the next semester starts.
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    // Exactly one semester is current: new trainers, students and posts go there.
+    isCurrent: boolean("is_current").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("semesters_one_current_idx").on(t.isCurrent).where(sql`${t.isCurrent}`)],
+);
+
+// New rows default to the current semester (a SQL function, see migration 0018).
+const semesterId = () =>
+  uuid("semester_id")
+    .notNull()
+    .default(sql`current_semester_id()`)
+    .references(() => semesters.id, { onDelete: "restrict" });
+
+/** The head(s) of training of each semester: trainer powers on every track. */
+export const semesterHeads = pgTable(
+  "semester_heads",
+  {
+    semesterId: semesterId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.semesterId, t.userId] })],
+);
+
+export const tracks = pgTable("tracks", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  // Display order (Beginner first); the level shown is position − 1.
+  position: integer("position").notNull().default(0),
+  description: text("description"),
+  // Where PXL posts this track's new lectures (null = not posted).
+  discordChannelId: text("discord_channel_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const trackTrainers = pgTable(
+  "track_trainers",
+  {
+    semesterId: semesterId(),
+    trackSlug: text("track_slug")
+      .notNull()
+      .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.semesterId, t.trackSlug, t.userId] }), index("track_trainers_user_idx").on(t.userId)],
+);
+
+export const trackStudents = pgTable(
+  "track_students",
+  {
+    semesterId: semesterId(),
+    trackSlug: text("track_slug")
+      .notNull()
+      .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // The trainer (or admin) who added them.
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.semesterId, t.trackSlug, t.userId] }), index("track_students_user_idx").on(t.userId)],
+);
+
+export const trackItemKindEnum = pgEnum("track_item_kind", ["lecture", "resource", "announcement"]);
+
+export type TrackLink = { label: string; url: string };
+
+export const trackItems = pgTable(
+  "track_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    semesterId: semesterId(),
+    trackSlug: text("track_slug")
+      .notNull()
+      .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    kind: trackItemKindEnum("kind").notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    // Slides, recording, problem set… (http/https only).
+    links: jsonb("links").$type<TrackLink[]>().notNull().default([]),
+    // When a lecture happens (or happened); null for resources and announcements.
+    happensAt: timestamp("happens_at", { withTimezone: true }),
+    pinned: boolean("pinned").notNull().default(false),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt)],
+);
+

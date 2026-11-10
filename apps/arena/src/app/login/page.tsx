@@ -1,0 +1,53 @@
+import { redirect } from "next/navigation";
+import { Flash } from "@/components/Flash";
+import { Pxl } from "@/components/Pxl";
+import { Window } from "@/components/Window";
+import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
+
+const ERRORS: Record<string, string> = {
+  domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee to add your email.`,
+  banned: "This account has been suspended. Contact the PSUT ACM committee.",
+  expired: "Your guest access has ended. Ask the committee to extend it.",
+  google: "Google sign-in didn't finish. Try again.",
+  setup: "Google sign-in isn't configured on this server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+};
+
+export default async function LoginPage({ searchParams }: PageProps<"/login">) {
+  if (await currentUser()) redirect("/");
+  const { e } = await searchParams;
+  const error = typeof e === "string" ? ERRORS[e] : undefined;
+  const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
+
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <Pxl mood={error ? "think" : "happy"} size={120} />
+      <Window title="LOGIN.EXE" className="w-full max-w-md">
+        <div className="space-y-4">
+          <p>
+            Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>). Then link your Codeforces
+            handle and you&apos;re in.
+          </p>
+          {error && <Flash>{error}</Flash>}
+          <a href="/auth/google" className="btn w-full">
+            ▶ SIGN IN WITH GOOGLE
+          </a>
+          <p className="text-xs text-ink/70">
+            We only receive your name and university email from Google. Nothing here is shared with PXL Reviews.
+          </p>
+        </div>
+      </Window>
+
+      {devLogin && (
+        <Window title="DEV_LOGIN (local only)" className="w-full max-w-md">
+          <form action="/auth/dev" method="post" className="space-y-3">
+            <label className="label block" htmlFor="email">Email</label>
+            <input id="email" name="email" type="email" required className="field" placeholder={`you@${STUDENT_DOMAIN}`} />
+            <label className="label block" htmlFor="name">Name</label>
+            <input id="name" name="name" className="field" placeholder="Test Student" />
+            <button className="btn btn-ghost w-full">SIGN IN (DEV)</button>
+          </form>
+        </Window>
+      )}
+    </div>
+  );
+}

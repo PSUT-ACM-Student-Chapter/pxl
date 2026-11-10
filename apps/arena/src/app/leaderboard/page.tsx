@@ -1,0 +1,290 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { Avatar } from "@/components/Avatar";
+import { BoardTable } from "@/components/BoardTable";
+import { Empty } from "@/components/Empty";
+import { formatValue, unitLabel } from "@/components/format";
+import { Podium } from "@/components/Podium";
+import { ScopeSelect } from "@/components/ScopeSelect";
+import { currentUser } from "@/lib/auth";
+import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains, semesterBoard } from "@/lib/boards";
+import { allSemesters } from "@/lib/semesters";
+import { rankInk } from "@/lib/scoring";
+import { syncIfStale } from "@/lib/sync";
+
+// Four scoreboards, one page: GIT GUD points (this week, month or all time),
+// Codeforces rating (with this season's gain), streaks and duels. Everyone who
+// isn't on the board yet is listed underneath, so nobody is left out.
+
+const VIEWS = {
+  gp: { label: "GIT GUD POINTS", icon: "★", unit: "GP", blurb: "Points from gitguds: harder, faster, no rerolls and combos pay more." },
+  rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
+  streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
+  duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
+} as const;
+type View = keyof typeof VIEWS;
+const PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
+type Period = keyof typeof PERIODS;
+
+// Older links (?board=gg-month, improved, zzz…) land on the matching view.
+const OLD: Record<string, { view: View; period?: Period }> = {
+  "gg-day": { view: "gp", period: "day" },
+  "gg-week": { view: "gp", period: "week" },
+  "gg-month": { view: "gp", period: "month" },
+  "gg-all": { view: "gp", period: "all" },
+  improved: { view: "rating" },
+  pace: { view: "gp" },
+  zzz: { view: "gp" },
+};
+
+const PAGE = 25;
+
+function countdown(to: Date) {
+  const s = Math.max(0, Math.floor((to.getTime() - Date.now()) / 1000));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return d ? `${d}d ${h}h` : `${h}h ${m}m`;
+}
+
+function parseScope(scope: unknown): { batch?: number; value: string } {
+  if (typeof scope !== "string") return { value: "all" };
+  const [kind, v] = scope.split(":");
+  if (kind === "batch" && Number(v)) return { batch: Number(v), value: scope };
+  return { value: "all" };
+}
+
+export default async function LeaderboardPage({ searchParams }: PageProps<"/leaderboard">) {
+  const sp = await searchParams;
+  const old = typeof sp.board === "string" ? OLD[sp.board] : undefined;
+  if (old) {
+    const q = new URLSearchParams({ view: old.view, ...(old.period ? { period: old.period } : {}), ...(typeof sp.scope === "string" ? { scope: sp.scope } : {}) });
+    redirect(`/leaderboard?${q}`);
+  }
+  await syncIfStale();
+  const view: View = typeof sp.view === "string" && sp.view in VIEWS ? (sp.view as View) : typeof sp.board === "string" && sp.board in VIEWS ? (sp.board as View) : "gp";
+  const period: Period = typeof sp.period === "string" && sp.period in PERIODS ? (sp.period as Period) : "week";
+  const id: BoardId = view === "gp" ? PERIODS[period].board : view;
+  const scope = parseScope(sp.scope);
+  const filters = { batch: scope.batch };
+  const showAll = sp.all === "1";
+
+  // ?semester=<slug> on the GP and rating views: that semester's points or
+  // rating gains, so every semester's scoreboard stays readable later on.
+  const semesterList = view === "gp" || view === "rating" ? await allSemesters() : [];
+  const semester = typeof sp.semester === "string" ? (semesterList.find((s) => s.slug === sp.semester) ?? null) : null;
+  const [user, rawRows, years, synced, moves, members, gains] = await Promise.all([
+    currentUser(),
+    semester ? semesterBoard(view === "gp" ? "gp" : "rating", semester, filters) : board(id, filters),
+    batches(),
+    lastSyncedLabel(),
+    semester ? null : rankMoves(id, filters),
+    arenaMembers(filters),
+    view === "rating" && !semester ? seasonGains() : null,
+  ]);
+  // The rating board shows this season's gain next to each rating.
+  const rows = gains
+    ? rawRows.map((r) => {
+        const g = gains.get(r.id);
+        return g ? { ...r, detail: `${r.detail} · ${g >= 0 ? "+" : ""}${g} this season` } : r;
+      })
+    : rawRows;
+  const meta = VIEWS[view];
+  const unit = meta.unit;
+  const reset = semester ? null : resetsAt(id);
+  const onBoard = new Set(rows.map((r) => r.id));
+  const notYet = members.filter((m) => !onBoard.has(m.id));
+
+  const href = (patch: Record<string, string | undefined>) => {
+    const q = new URLSearchParams();
+    const next = { view, period: view === "gp" ? period : undefined, scope: scope.value === "all" ? undefined : scope.value, semester: semester?.slug, ...patch };
+    for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, v);
+    return `/leaderboard?${q}`;
+  };
+
+  const myIndex = user ? rows.findIndex((r) => r.id === user.id) : -1;
+  const me = myIndex >= 0 ? rows[myIndex] : null;
+  const above = myIndex > 0 ? rows[myIndex - 1] : null;
+  const usePodium = rows.length > 0;
+  const tableStart = usePodium ? 3 : 0;
+  const tableRows = rows.slice(tableStart, showAll ? undefined : PAGE);
+  const meHiddenBelow = me && !showAll && myIndex >= PAGE;
+  const scopeOptions = [{ value: "all", label: "All PSUT" }, ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" }))];
+  const howToEnter =
+    view === "gp" ? "Solve a gitgud to get on this board." : view === "rating" ? "Play a rated Codeforces round." : view === "streak" ? "Solve a problem today." : "Finish a duel.";
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HIGH SCORES</h1>
+          <p className="text-base text-ink/80">{meta.blurb}</p>
+        </div>
+        {years.length > 0 && <ScopeSelect value={scope.value} options={scopeOptions} />}
+      </div>
+
+      {sp.joined === "1" && scope.batch && (
+        // Arrived from saving your batch in settings.
+        <p role="status" className="border-2 border-line bg-phosphor px-4 py-3 text-base font-semibold">
+          🎯 You&apos;re on the batch {scope.batch} board now
+          {me ? `, at #${myIndex + 1}` : ""}. {me && myIndex === 0 ? "Defend the top spot!" : "Time to climb it: roll a gitgud!"}
+        </p>
+      )}
+
+      <nav aria-label="Scoreboards" className="-mx-4 overflow-x-auto px-4 pb-1" data-tour="lb-tabs">
+        <ul className="flex min-w-max gap-2 md:min-w-0 md:flex-wrap">
+          {(Object.keys(VIEWS) as View[]).map((v) => (
+            <li key={v}>
+              <Link
+                href={href({ view: v, period: v === "gp" ? period : undefined, all: undefined })}
+                aria-current={v === view ? "page" : undefined}
+                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${v === view ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
+              >
+                <span aria-hidden>{VIEWS[v].icon}</span>
+                {VIEWS[v].label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      <section className="window" aria-labelledby="board-title" data-tour="lb-board">
+        <header className="window-bar flex-wrap">
+          <h2 id="board-title">
+            {semester ? (view === "gp" ? "GIT GUD POINTS" : "RATING GAINED") : meta.label}
+            {semester ? ` · ${semester.name.toUpperCase()}` : view === "gp" ? ` · ${PERIODS[period].label.toUpperCase()}` : ""}
+          </h2>
+          {view === "gp" && !semester && (
+            <span role="group" aria-label="Period" className="ml-auto flex gap-1 font-sans">
+              {(Object.keys(PERIODS) as Period[]).map((p) => (
+                <Link
+                  key={p}
+                  href={href({ period: p, all: undefined, semester: undefined })}
+                  aria-current={p === period ? "page" : undefined}
+                  className={`border-2 border-line px-2.5 py-1 text-xs font-semibold tracking-normal ${p === period ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/60"}`}
+                >
+                  {PERIODS[p].label}
+                </Link>
+              ))}
+            </span>
+          )}
+        </header>
+        <div className="p-4 sm:p-6">
+          {semesterList.length > 0 && (
+            <nav aria-label="Semesters" data-tour="lb-semesters" className="mb-4 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 font-pixel text-[8px] text-ink/70">BY SEMESTER</span>
+              {semester && (
+                <Link href={href({ semester: undefined, all: undefined })} className="border-2 border-line bg-surface px-2.5 py-1 text-xs font-semibold hover:bg-sky/60">
+                  ◀ live
+                </Link>
+              )}
+              {semesterList.map((s) => (
+                <Link
+                  key={s.id}
+                  href={href({ semester: s.slug, all: undefined })}
+                  aria-current={s.id === semester?.id ? "page" : undefined}
+                  className={`border-2 border-line px-2.5 py-1 text-xs font-semibold ${s.id === semester?.id ? "bg-acm text-white" : "bg-surface hover:bg-sky/60"}`}
+                >
+                  {s.name}
+                  {s.isCurrent ? " · now" : ""}
+                </Link>
+              ))}
+            </nav>
+          )}
+          {semester && (
+            <p className="mb-4 text-sm text-ink/80">
+              {view === "gp" ? "GIT GUD points earned" : "Codeforces rating gained"} during {semester.name}
+              {semester.isCurrent ? " so far" : ", kept for the record"}.
+            </p>
+          )}
+          {reset && <p className="mb-4 text-sm text-ink/80">Resets in {countdown(reset)}.</p>}
+          {usePodium && (
+            <div className="mx-auto mb-6 max-w-xl">
+              <Podium rows={rows} unit={unit} highlight={user?.id} />
+            </div>
+          )}
+          {rows.length === 0 ? (
+            <Empty action={view === "gp" ? { href: "/gitgud", label: "ROLL A GITGUD ▶" } : undefined}>nobody here yet. {howToEnter.toLowerCase()}</Empty>
+          ) : (
+            tableRows.length > 0 && <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
+          )}
+          {!showAll && rows.length > PAGE && (
+            <Link href={href({ all: "1" })} className="chip mt-4">
+              SHOW ALL {rows.length} ▼
+            </Link>
+          )}
+        </div>
+
+        {/* Your standing, pinned to the bottom while you scroll the board. */}
+        <div data-tour="lb-you" className="sticky bottom-14 border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
+          {!user ? (
+            <>
+              <Link href="/login" className="chip chip-dark align-middle">
+                SIGN IN
+              </Link>{" "}
+              to see where you stand.
+            </>
+          ) : !user.cfHandle ? (
+            <>
+              <Link href="/me" className="chip chip-dark align-middle">
+                LINK YOUR HANDLE
+              </Link>{" "}
+              to get on the scoreboards.
+            </>
+          ) : me ? (
+            <span className="flex flex-wrap items-baseline gap-x-3">
+              <span className="font-pixel text-xs text-amber">YOU #{myIndex + 1}</span>
+              <span>
+                {formatValue(me.value, unit)} {unitLabel(unit)}
+              </span>
+              <span className="text-glow">
+                {!above
+                  ? "you're on top. defend it!"
+                  : above.value === me.value
+                    ? `tied with ${above.handle}`
+                    : `${formatValue(above.value - me.value, unit)} ${unitLabel(unit)} behind ${above.handle}`}
+              </span>
+              {meHiddenBelow && (
+                <Link href={`${href({ all: "1" })}#me`} className="chip chip-dark ml-auto">
+                  FIND ME ▼
+                </Link>
+              )}
+            </span>
+          ) : (
+            <>Not on this board yet. {howToEnter}</>
+          )}
+        </div>
+      </section>
+
+      {notYet.length > 0 && (
+        <section aria-labelledby="not-yet" className="window" data-tour="lb-notyet">
+          <header className="window-bar">
+            <h2 id="not-yet">NOT ON THIS BOARD YET · {notYet.length}</h2>
+          </header>
+          <div className="space-y-3 p-4 sm:p-6">
+            <p className="text-sm text-ink/80">Everyone in the arena counts. {howToEnter}</p>
+            <ul className="flex flex-wrap gap-2">
+              {notYet.map((m) => (
+                <li key={m.id}>
+                  <Link href={`/u/${m.handle}`} className="flex items-center gap-2 border-2 border-ink/20 bg-surface px-2 py-1 text-sm font-semibold hover:border-line">
+                    <Avatar seed={m.handle} size={22} />
+                    <span style={{ color: rankInk(m.rating) }}>{m.handle}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+
+      <details className="text-sm text-ink/80">
+        <summary className="chip">HOW SCORING WORKS</summary>
+        <p className="mt-2 max-w-prose">
+          GP (GIT GUD points): the problem&apos;s points (10 at your own rating, ×2 per 300 above, ½ per 300 below) × 1.5, then × speed (×1.5 within an hour,
+          ×1.25 within a day), × 1.25 if never rerolled, × your combo (up to ×2), and ×2 in the month&apos;s last 7 days. ▲▼ = rank change since midnight this
+          week, since a week ago for the month and all time. {synced}
+        </p>
+      </details>
+    </div>
+  );
+}

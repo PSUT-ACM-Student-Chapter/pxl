@@ -1,0 +1,251 @@
+import "server-only";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { db, liveEvents, users } from "@/db";
+import * as cf from "./cf";
+import { getKv, recordLiveEvents, setKv, tryLock, unlock } from "./sync";
+import { visibleMember } from "./filters";
+
+// Live contest mode. While an official Codeforces round runs, /live polls
+// members' own submissions (user.status — the only per-member data Codeforces
+// still serves during a round) and rebuilds a PSUT-only feed and standings.
+// Polling happens only while someone has /live open, a few members per tick.
+
+const LIVE_PHASES = new Set(["CODING", "PENDING_SYSTEM_TEST", "SYSTEM_TEST"]);
+const TICK_EVERY_MS = 4000;
+const PER_TICK = 3;
+const MEMBERS_EVERY_MS = 60_000;
+// Members with no submission in the round yet are re-polled at most this often,
+// so the ones actually competing get most of the API budget.
+const IDLE_REPOLL_MS = 45_000;
+
+export type ContestInfo = { id: number; name: string; phase: string; start: number; durationSec: number };
+type ContestsState = { checkedAt: number; live: ContestInfo[]; upcoming: ContestInfo[]; recent: ContestInfo[] };
+
+function toInfo(c: cf.CfContest): ContestInfo {
+  return { id: c.id, name: c.name, phase: c.phase, start: (c.startTimeSeconds ?? 0) * 1000, durationSec: c.durationSeconds };
+}
+
+/** Live / upcoming / just-finished rounds, cached so pages don't hit Codeforces. */
+export async function contestsState(): Promise<ContestsState> {
+  const raw = await getKv("live:contests");
+  const cached = raw ? (JSON.parse(raw) as ContestsState) : null;
+  const now = Date.now();
+  const soon = cached?.upcoming.some((c) => c.start - now < 10 * 60_000) ?? false;
+  const maxAge = cached && (cached.live.length || soon) ? 60_000 : 5 * 60_000;
+  if (cached && now - cached.checkedAt < maxAge) return cached;
+
+  try {
+    const list = await cf.contestList();
+    const live = list.filter((c) => LIVE_PHASES.has(c.phase)).map(toInfo);
+    const upcoming = list
+      .filter((c) => c.phase === "BEFORE" && c.startTimeSeconds && c.startTimeSeconds * 1000 - now < 14 * 86400_000)
+      .map(toInfo)
+      .sort((a, b) => a.start - b.start)
+      .slice(0, 12);
+    // The most recent finished round(s) — Div. 1 and Div. 2 often share a start time.
+    const finished = list.filter((c) => c.phase === "FINISHED" && c.startTimeSeconds).map(toInfo);
+    const lastStart = Math.max(0, ...finished.map((c) => c.start));
+    const recent = finished.filter((c) => c.start === lastStart);
+    const state = { checkedAt: now, live, upcoming, recent };
+    await setKv("live:contests", JSON.stringify(state));
+    return state;
+  } catch (e) {
+    if (cached) return cached;
+    throw e;
+  }
+}
+
+/** Cheap check for the nav/home banner: uses only the cached state. */
+export async function cachedLiveContests() {
+  const raw = await getKv("live:contests");
+  if (!raw) return [];
+  const state = JSON.parse(raw) as ContestsState;
+  const now = Date.now();
+  const running = (c: ContestInfo) => c.start <= now && now < c.start + c.durationSec * 1000 + 3 * 3600_000;
+  // Also count "upcoming" rounds whose start time has passed since the cache was written.
+  return [...state.live, ...state.upcoming].filter(running);
+}
+
+type Member = { id: string; handle: string };
+
+/**
+ * Every visible member, plus which ones already submitted in the round(s).
+ * (Codeforces' last-online time can't be used to narrow this: it lags by hours
+ * for members who stay logged in, which once hid half of PSUT from /live.)
+ */
+async function candidates(live: ContestInfo[]): Promise<{ members: Member[]; active: string[] }> {
+  const raw = await getKv("live:candidates");
+  const cached = raw ? (JSON.parse(raw) as { at: number; members: Member[]; active: string[] }) : null;
+  if (cached?.active && Date.now() - cached.at < MEMBERS_EVERY_MS) return cached;
+
+  const all = await db
+    .select({ id: users.id, handle: users.cfHandle })
+    .from(users)
+    .where(visibleMember);
+  const members = all.map((m) => ({ id: m.id, handle: m.handle! }));
+  const active = (
+    await db
+      .selectDistinct({ userId: liveEvents.userId })
+      .from(liveEvents)
+      .where(inArray(liveEvents.contestId, live.map((c) => c.id)))
+  ).map((r) => r.userId);
+  const result = { members, active };
+  await setKv("live:candidates", JSON.stringify({ at: Date.now(), ...result }));
+  return result;
+}
+
+/** One polling step: a few members' latest submissions, least recently checked first. */
+export async function liveTick() {
+  const { live } = await contestsState();
+  if (!live.length) return;
+  const last = Number((await getKv("live:tick")) ?? 0);
+  if (Date.now() - last < TICK_EVERY_MS) return;
+  if (!(await tryLock("live", 30_000))) return;
+  try {
+    await setKv("live:tick", String(Date.now()));
+    const { members, active } = await candidates(live);
+    if (!members.length) return;
+    const polled = JSON.parse((await getKv("live:polled")) ?? "{}") as Record<string, number>;
+    const competing = new Set(active);
+    const due = (m: Member) => (polled[m.id] ?? 0) + (competing.has(m.id) ? 0 : IDLE_REPOLL_MS);
+    const batch = [...members].sort((a, b) => due(a) - due(b)).slice(0, PER_TICK);
+    const liveIds = new Set(live.map((c) => c.id));
+
+    for (const m of batch) {
+      polled[m.id] = Date.now();
+      try {
+        await recordLiveEvents(m.id, await cf.userStatus(m.handle, 1, 30), liveIds);
+      } catch {
+        // Codeforces hiccup: this member is retried on a later tick
+      }
+    }
+    await setKv("live:polled", JSON.stringify(polled));
+  } finally {
+    await unlock("live");
+  }
+}
+
+/**
+ * Once a round is over, fetch every member's submissions one time so nobody is
+ * missing from its results, even if no one had /live open. Run from the cron;
+ * stops at the time budget and resumes on the next run.
+ */
+export async function sweepFinishedRounds(budgetMs = 15_000) {
+  const started = Date.now();
+  const { live, recent } = await contestsState();
+  // By end of coding, not phase: Educational/Div. 3 rounds go FINISHED → hacking
+  // → SYSTEM_TEST → FINISHED over ~12 h, and the results matter the whole time.
+  const ended = (c: ContestInfo) => c.start + c.durationSec * 1000;
+  const due = [...live, ...recent].filter((c) => ended(c) < started && started - ended(c) < 48 * 3600_000);
+  if (!due.length || !(await tryLock("live-sweep", 60_000))) return;
+  try {
+    const done = new Map<number, Set<string>>();
+    for (const c of due) done.set(c.id, new Set(JSON.parse((await getKv(`live:swept:${c.id}`)) ?? "[]") as string[]));
+    const ids = new Set(due.map((c) => c.id));
+    const members = await db
+      .select({ id: users.id, handle: users.cfHandle })
+      .from(users)
+      .where(and(isNotNull(users.cfHandle), eq(users.banned, false)));
+    for (const m of members) {
+      if (due.every((c) => done.get(c.id)!.has(m.id))) continue;
+      if (Date.now() - started > budgetMs) break;
+      try {
+        await recordLiveEvents(m.id, await cf.userStatus(m.handle!, 1, 100), ids);
+        for (const c of due) done.get(c.id)!.add(m.id);
+      } catch {
+        // retried next run
+      }
+    }
+    for (const c of due) await setKv(`live:swept:${c.id}`, JSON.stringify([...done.get(c.id)!]));
+  } finally {
+    await unlock("live-sweep");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What /live shows
+// ---------------------------------------------------------------------------
+
+export type LiveView = Awaited<ReturnType<typeof liveView>>;
+
+export async function liveView() {
+  const state = await contestsState();
+  const focus = state.live.length ? state.live : state.recent;
+  const ids = focus.map((c) => c.id);
+  const rows = ids.length
+    ? await db
+        .select({
+          id: liveEvents.submissionId,
+          contestId: liveEvents.contestId,
+          userId: liveEvents.userId,
+          handle: users.cfHandle,
+          rating: users.cfRating,
+          index: liveEvents.problemIndex,
+          name: liveEvents.problemName,
+          verdict: liveEvents.verdict,
+          passedTests: liveEvents.passedTests,
+          sec: liveEvents.relativeSec,
+          at: liveEvents.at,
+        })
+        .from(liveEvents)
+        .innerJoin(users, eq(users.id, liveEvents.userId))
+        .where(and(inArray(liveEvents.contestId, ids), eq(users.hidden, false)))
+        .orderBy(desc(liveEvents.at))
+    : [];
+
+  // First PSUT accepted submission on each problem.
+  const firstBlood = new Map<string, number>();
+  for (const r of [...rows].reverse()) {
+    const key = `${r.contestId}-${r.index}`;
+    if (r.verdict === "OK" && !firstBlood.has(key)) firstBlood.set(key, r.id);
+  }
+
+  // Unofficial PSUT standings: solved count, then total minutes + 10 per rejected try before AC.
+  type Cell = { acSec: number | null; wrong: number; pending: boolean };
+  const table = new Map<string, { handle: string; rating: number | null; contestId: number; cells: Map<string, Cell> }>();
+  for (const r of [...rows].sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    const key = `${r.userId}:${r.contestId}`;
+    if (!table.has(key)) table.set(key, { handle: r.handle!, rating: r.rating, contestId: r.contestId, cells: new Map() });
+    const cells = table.get(key)!.cells;
+    const cell = cells.get(r.index) ?? { acSec: null, wrong: 0, pending: false };
+    if (cell.acSec == null) {
+      if (r.verdict === "OK") cell.acSec = r.sec;
+      else if (r.verdict === "TESTING") cell.pending = true;
+      else if (r.verdict !== "COMPILATION_ERROR" && r.verdict !== "SKIPPED") cell.wrong++;
+    }
+    cells.set(r.index, cell);
+  }
+  const standings = [...table.values()]
+    .map((t) => {
+      const solved = [...t.cells.values()].filter((c) => c.acSec != null);
+      return {
+        handle: t.handle,
+        rating: t.rating,
+        contestId: t.contestId,
+        solved: solved.length,
+        penalty: solved.reduce((n, c) => n + Math.floor(c.acSec! / 60) + 10 * c.wrong, 0),
+        cells: Object.fromEntries(t.cells),
+      };
+    })
+    .sort((a, b) => b.solved - a.solved || a.penalty - b.penalty);
+
+  return {
+    serverNow: Date.now(),
+    isLive: state.live.length > 0,
+    contests: focus,
+    upcoming: state.upcoming,
+    feed: rows.slice(0, 120).map((r) => ({
+      id: r.id,
+      contestId: r.contestId,
+      handle: r.handle!,
+      rating: r.rating,
+      index: r.index,
+      name: r.name,
+      verdict: r.verdict,
+      passedTests: r.passedTests,
+      sec: r.sec,
+      firstBlood: firstBlood.get(`${r.contestId}-${r.index}`) === r.id,
+    })),
+    standings,
+  };
+}

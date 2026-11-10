@@ -1,0 +1,536 @@
+"use client";
+
+import { useActionState } from "react";
+import { Flash } from "@/components/Flash";
+import { SubmitButton } from "@/components/SubmitButton";
+import {
+  addHeadOfTraining,
+  startNewSemester,
+  addToAllowlist,
+  assignTrainers,
+  type AdminState,
+  awardClubBadge,
+  createClubBadge,
+  createKind,
+  deleteKind,
+  deleteMember,
+  prepareIdeRunner,
+  publishDiscordGuide,
+  publishDiscordWelcome,
+  registerDiscordCommands,
+  rerollDaily,
+  saveTrackSettings,
+  saveDiscordEvents,
+  sendDiscordTest,
+  setAnnouncement,
+  setDiscordGuild,
+  setupDiscordChannels,
+  setSeasonStart,
+  syncNow,
+  updateAllowlist,
+  updateKind,
+} from "./actions";
+
+// The admin panel's forms that report back (success or what went wrong).
+
+type Kind = { slug: string; label: string };
+
+function Result({ state }: { state: AdminState }) {
+  return (
+    <div aria-live="polite">
+      {state?.error && <Flash>{state.error}</Flash>}
+      {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
+    </div>
+  );
+}
+
+function Field({ label, htmlFor, hint, children }: { label: string; htmlFor: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <label className="label block" htmlFor={htmlFor}>
+        {label}
+      </label>
+      <div className="mt-1">{children}</div>
+      {hint && <p className="mt-1 text-xs text-ink/70">{hint}</p>}
+    </div>
+  );
+}
+
+/** A submit button that asks first (bans, deletes, unlinks…). Works inside any server-action <form>. */
+export function ConfirmButton({ message, className = "chip chip-danger", children }: { message: string; className?: string; children: React.ReactNode }) {
+  return (
+    <button className={className} onClick={(e) => !confirm(message) && e.preventDefault()}>
+      {children}
+    </button>
+  );
+}
+
+function KindSelect({ id, kinds, defaultValue }: { id: string; kinds: Kind[]; defaultValue?: string }) {
+  return (
+    <select id={id} name="kind" className="field" defaultValue={defaultValue ?? kinds.find((k) => k.slug !== "student")?.slug}>
+      {kinds.map((k) => (
+        <option key={k.slug} value={k.slug}>
+          {k.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function AllowForm({ kinds }: { kinds: Kind[] }) {
+  const [state, action] = useActionState<AdminState, FormData>(addToAllowlist, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <Field label="Emails" htmlFor="allow-emails" hint="One or many: separate with spaces, commas or new lines (up to 200).">
+        <textarea id="allow-emails" name="emails" required rows={3} placeholder={"graduate@gmail.com\nvisiting.trainer@uni.edu"} className="field font-mono text-sm" />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Type" htmlFor="allow-kind" hint="Add more under MEMBER TYPES.">
+          <KindSelect id="allow-kind" kinds={kinds} />
+        </Field>
+        <Field label="Access ends" htmlFor="allow-expires" hint="Optional. Empty = no end.">
+          <input id="allow-expires" name="expires" type="date" className="field" />
+        </Field>
+        <Field label="Note" htmlFor="allow-note" hint="Optional, only admins see it.">
+          <input id="allow-note" name="note" maxLength={200} placeholder="e.g. JUST ICPC team" className="field" />
+        </Field>
+      </div>
+      <SubmitButton>+ ALLOW</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function AllowEditForm({ entry, kinds }: { entry: { email: string; kind: string; note: string | null; expires: string }; kinds: Kind[] }) {
+  const [state, action] = useActionState<AdminState, FormData>(updateAllowlist, undefined);
+  const id = entry.email.replace(/[^a-z0-9]/gi, "-");
+  return (
+    <form action={action} className="mt-2 grid gap-3 border-2 border-ink/20 bg-surface p-3 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-end">
+      <input type="hidden" name="email" value={entry.email} />
+      <Field label="Type" htmlFor={`k-${id}`}>
+        <KindSelect id={`k-${id}`} kinds={kinds} defaultValue={entry.kind} />
+      </Field>
+      <Field label="Access ends" htmlFor={`e-${id}`}>
+        <input id={`e-${id}`} name="expires" type="date" defaultValue={entry.expires} className="field" />
+      </Field>
+      <Field label="Note" htmlFor={`n-${id}`}>
+        <input id={`n-${id}`} name="note" defaultValue={entry.note ?? ""} maxLength={200} className="field" />
+      </Field>
+      <SubmitButton>SAVE</SubmitButton>
+      <div className="sm:col-span-4">
+        <Result state={state} />
+      </div>
+    </form>
+  );
+}
+
+export function KindForm() {
+  const [state, action] = useActionState<AdminState, FormData>(createKind, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+        <Field label="Name" htmlFor="kind-label">
+          <input id="kind-label" name="label" required maxLength={30} placeholder="Guest" className="field" />
+        </Field>
+        <Field label="What it means" htmlFor="kind-desc" hint="Optional, shown to admins.">
+          <input id="kind-desc" name="description" maxLength={140} placeholder="Students from other universities joining our trainings" className="field" />
+        </Field>
+      </div>
+      <SubmitButton>+ CREATE TYPE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function KindEditForm({ kind }: { kind: { slug: string; label: string; description: string | null; builtIn: boolean } }) {
+  const [state, action] = useActionState<AdminState, FormData>(updateKind, undefined);
+  const [delState, del] = useActionState<AdminState, FormData>(deleteKind, undefined);
+  return (
+    <div className="space-y-2">
+      <form action={action} className="grid gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-end">
+        <input type="hidden" name="slug" value={kind.slug} />
+        <Field label="Name" htmlFor={`kl-${kind.slug}`}>
+          <input id={`kl-${kind.slug}`} name="label" required maxLength={30} defaultValue={kind.label} className="field" />
+        </Field>
+        <Field label="What it means" htmlFor={`kd-${kind.slug}`}>
+          <input id={`kd-${kind.slug}`} name="description" maxLength={140} defaultValue={kind.description ?? ""} className="field" />
+        </Field>
+        <SubmitButton>SAVE</SubmitButton>
+      </form>
+      {!kind.builtIn && (
+        <form action={del}>
+          <input type="hidden" name="slug" value={kind.slug} />
+          <ConfirmButton message={`Delete the "${kind.label}" type?`}>DELETE TYPE</ConfirmButton>
+        </form>
+      )}
+      <Result state={state} />
+      <Result state={delState} />
+    </div>
+  );
+}
+
+export function DeleteMemberForm({ id, email }: { id: string; email: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(deleteMember, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <input type="hidden" name="id" value={id} />
+      <p className="text-xs text-ink/80">
+        Deletes the account, solves, quests, badges and duels for good. Use it for data-deletion requests. To keep someone out, ban instead.
+      </p>
+      <label className="label block" htmlFor={`del-${id}`}>
+        Type {email} to confirm
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <input id={`del-${id}`} name="confirm" autoComplete="off" className="field max-w-xs" />
+        <button className="chip chip-danger">DELETE FOREVER</button>
+      </div>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function SeasonForm({ current }: { current: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(setSeasonStart, undefined);
+  return (
+    <form action={action} className="flex flex-wrap items-end gap-3">
+      <Field label="Season starts" htmlFor="season-date">
+        <input id="season-date" name="date" type="date" defaultValue={current} className="field" />
+      </Field>
+      <SubmitButton>SAVE</SubmitButton>
+      <div className="w-full">
+        <Result state={state} />
+      </div>
+    </form>
+  );
+}
+
+export function SyncForm() {
+  const [state, action] = useActionState<AdminState, FormData>(syncNow, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <SubmitButton pendingText="SYNCING (UP TO A MINUTE)…">↻ SYNC WITH CODEFORCES NOW</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function AnnouncementForm({ current }: { current: { text: string; tone: string; until: string; link: string } | null }) {
+  const [state, action] = useActionState<AdminState, FormData>(setAnnouncement, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <Field label="Message" htmlFor="ann-text" hint="Up to 280 characters. Shown at the top of every page.">
+        <textarea id="ann-text" name="text" rows={2} maxLength={280} defaultValue={current?.text} placeholder="Marathon 2027 registration is open!" className="field" />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Style" htmlFor="ann-tone">
+          <select id="ann-tone" name="tone" defaultValue={current?.tone ?? "info"} className="field">
+            <option value="info">Info (blue)</option>
+            <option value="celebrate">Celebrate (green)</option>
+            <option value="warning">Warning (amber)</option>
+          </select>
+        </Field>
+        <Field label="Link" htmlFor="ann-link" hint="Optional https:// link.">
+          <input id="ann-link" name="link" type="url" defaultValue={current?.link} placeholder="https://forms.gle/…" className="field" />
+        </Field>
+        <Field label="Show until" htmlFor="ann-until" hint="Optional. Empty = until removed.">
+          <input id="ann-until" name="until" type="date" defaultValue={current?.until} className="field" />
+        </Field>
+      </div>
+      <fieldset className="space-y-1.5">
+        <legend className="sr-only">Discord</legend>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="discord" value="1" className="h-5 w-5 accent-[var(--color-acm)]" />
+          Also post in #arena-announcements on Discord
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="ping" value="1" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" />
+          …and ping @Arena
+        </label>
+      </fieldset>
+      <div className="flex flex-wrap gap-3">
+        <SubmitButton>{current ? "UPDATE" : "▶ PUBLISH"}</SubmitButton>
+        {current && (
+          <button name="clear" value="1" className="btn btn-ghost">
+            REMOVE
+          </button>
+        )}
+      </div>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function RerollForm({ tier, problem }: { tier: number; problem: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(rerollDaily, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <input type="hidden" name="tier" value={tier} />
+      <ConfirmButton message={`Replace today's ${tier} problem (${problem})? Solves so far on it are removed.`} className="chip">
+        ↻ REPLACE
+      </ConfirmButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function ClubBadgeForm() {
+  const [state, action] = useActionState<AdminState, FormData>(createClubBadge, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_6rem]">
+        <Field label="Name" htmlFor="badge-name" hint="Same name again = update its icon and description.">
+          <input id="badge-name" name="name" required maxLength={40} placeholder="MARATHON 2K27 FINALIST" className="field" />
+        </Field>
+        <Field label="Icon" htmlFor="badge-icon">
+          <input id="badge-icon" name="icon" required maxLength={2} placeholder="M" className="field text-center" />
+        </Field>
+      </div>
+      <Field label="Description" htmlFor="badge-desc">
+        <input id="badge-desc" name="description" required maxLength={140} placeholder="Reached the final of PSUT ACM Marathon 2027" className="field" />
+      </Field>
+      <SubmitButton>+ SAVE BADGE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function AwardForm({ badges }: { badges: { slug: string; name: string }[] }) {
+  const [state, action] = useActionState<AdminState, FormData>(awardClubBadge, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+        <Field label="Badge" htmlFor="award-badge">
+          <select id="award-badge" name="slug" className="field">
+            {badges.map((b) => (
+              <option key={b.slug} value={b.slug}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Codeforces handles" htmlFor="award-handles" hint="Separate with spaces or commas.">
+          <input id="award-handles" name="handles" required placeholder="tourist, Barakat." className="field" />
+        </Field>
+      </div>
+      <SubmitButton>★ AWARD</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordGuildForm({ guilds, current }: { guilds: { id: string; name: string }[]; current: string | null }) {
+  const [state, action] = useActionState<AdminState, FormData>(setDiscordGuild, undefined);
+  return (
+    <form action={action} className="flex flex-wrap items-end gap-3">
+      <Field label="Server" htmlFor="discord-guild">
+        <select id="discord-guild" name="guild" defaultValue={current ?? guilds[0]?.id} className="field w-auto">
+          {guilds.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <SubmitButton>USE THIS SERVER</SubmitButton>
+      <div className="w-full">
+        <Result state={state} />
+      </div>
+    </form>
+  );
+}
+
+export function DiscordSetupForm({ ready }: { ready: boolean }) {
+  const [state, action] = useActionState<AdminState, FormData>(setupDiscordChannels, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <SubmitButton pendingText="SETTING UP…">{ready ? "↻ REPAIR CHANNELS & PERMISSIONS" : "▶ CREATE THE CHANNELS"}</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordEventsForm({
+  events,
+  labels,
+  pings,
+  pingLabels,
+}: {
+  events: Record<string, boolean>;
+  labels: Record<string, string>;
+  pings: Record<string, boolean>;
+  pingLabels: Record<string, string>;
+}) {
+  const [state, action] = useActionState<AdminState, FormData>(saveDiscordEvents, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <fieldset className="space-y-2">
+        <legend className="sr-only">Events posted in #arena</legend>
+        {Object.entries(labels).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name={key} defaultChecked={events[key]} className="h-5 w-5 accent-[var(--color-acm)]" />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="label mb-1">Ping @Arena for</legend>
+        {Object.entries(pingLabels).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name={`ping-${key}`} defaultChecked={pings[key]} className="h-5 w-5 accent-[var(--color-acm)]" />
+            {label}
+          </label>
+        ))}
+        <p className="text-xs text-ink/70">First bloods, duels and Mini Divs never ping. Nothing ever pings @everyone.</p>
+      </fieldset>
+      <SubmitButton>SAVE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordTestForm() {
+  const [state, action] = useActionState<AdminState, FormData>(sendDiscordTest, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="flex flex-wrap gap-3">
+        <button name="where" value="arena" className="btn btn-ghost">
+          SEND A TEST TO #ARENA
+        </button>
+        <button name="where" value="announce" className="btn btn-ghost">
+          SEND A TEST TO #ARENA-ANNOUNCEMENTS
+        </button>
+        <button name="where" value="contests" className="btn btn-ghost">
+          SEND A TEST TO #CONTEST-ANNOUNCEMENTS
+        </button>
+      </div>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function DiscordCommandsForm() {
+  const [state, action] = useActionState<AdminState, FormData>(registerDiscordCommands, undefined);
+  const [guideState, postGuide] = useActionState<AdminState, FormData>(publishDiscordGuide, undefined);
+  const [welcomeState, postWelcome] = useActionState<AdminState, FormData>(publishDiscordWelcome, undefined);
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-3">
+        <form action={action}>
+          <SubmitButton pendingText="REGISTERING…">▶ REGISTER SLASH COMMANDS</SubmitButton>
+        </form>
+        <form action={postGuide}>
+          <SubmitButton className="btn btn-ghost" pendingText="POSTING…">
+            📖 PUBLISH THE COMMANDS GUIDE
+          </SubmitButton>
+        </form>
+        <form action={postWelcome}>
+          <SubmitButton className="btn btn-ghost" pendingText="POSTING…">
+            🔔 POST THE WELCOME + PINGS BUTTON
+          </SubmitButton>
+        </form>
+      </div>
+      <Result state={state} />
+      <Result state={guideState} />
+      <Result state={welcomeState} />
+    </div>
+  );
+}
+
+export function PrepareRunnerForm({ ready }: { ready: boolean }) {
+  const [state, action] = useActionState<AdminState, FormData>(prepareIdeRunner, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <SubmitButton pendingText="INSTALLING COMPILERS (1–2 MIN)…">{ready ? "↻ REINSTALL / REPAIR THE RUNNER" : "▶ PREPARE THE IDE RUNNER"}</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** Make members trainers of one track. */
+export function TrainerForm({ track }: { track: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(assignTrainers, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <input type="hidden" name="track" value={track} />
+      <Field label="Add trainers (Codeforces handles)" htmlFor={`trainers-${track}`} hint="They get a trainer panel for this track: lectures, resources and their students.">
+        <div className="flex flex-wrap gap-2">
+          <input id={`trainers-${track}`} name="handles" required placeholder="handle1, handle2" className="field min-w-0 flex-1" />
+          <SubmitButton>+ ADD</SubmitButton>
+        </div>
+      </Field>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** A track's description and Discord channel. */
+export function TrackSettingsForm({ track, description, channel, channels }: { track: string; description: string; channel: string | null; channels: { id: string; name: string }[] | null }) {
+  const [state, action] = useActionState<AdminState, FormData>(saveTrackSettings, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="track" value={track} />
+      <Field label="Description" htmlFor={`desc-${track}`}>
+        <input id={`desc-${track}`} name="description" maxLength={300} defaultValue={description} className="field" />
+      </Field>
+      <Field label="Discord channel for new lectures" htmlFor={`channel-${track}`} hint={channels ? "PXL needs permission to send messages there." : "Connect the Discord bot (DISCORD section) to pick a channel."}>
+        <select id={`channel-${track}`} name="channel" defaultValue={channel ?? ""} className="field" disabled={!channels}>
+          <option value="">Don&apos;t post</option>
+          {channels?.map((c) => (
+            <option key={c.id} value={c.id}>#{c.name}</option>
+          ))}
+          {channel && channels && !channels.some((c) => c.id === channel) && <option value={channel}>(a channel PXL can&apos;t see anymore)</option>}
+        </select>
+      </Field>
+      <SubmitButton>✓ SAVE</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** Make someone head of training (every track). */
+export function HeadOfTrainingForm() {
+  const [state, action] = useActionState<AdminState, FormData>(addHeadOfTraining, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <Field label="Add a head of training (Codeforces handle)" htmlFor="head-handles" hint="For this semester. They can do everything a trainer can on all three tracks (posts and students), and post the site-wide announcement.">
+        <div className="flex flex-wrap gap-2">
+          <input id="head-handles" name="handles" required placeholder="handle" className="field min-w-0 flex-1" />
+          <SubmitButton>+ ADD</SubmitButton>
+        </div>
+      </Field>
+      <Result state={state} />
+    </form>
+  );
+}
+
+/** Start the next semester (the current one goes to the archive). */
+export function NewSemesterForm({ suggested, current }: { suggested: string; current: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(startNewSemester, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="New semester" htmlFor="sem-name" hint="Like Spring 2027 or Summer 2027.">
+          <input id="sem-name" name="name" required maxLength={40} defaultValue={suggested} className="field" />
+        </Field>
+        <Field label="Starts on" htmlFor="sem-starts" hint="The season on the scoreboards restarts from this day.">
+          <input id="sem-starts" name="starts" type="date" required className="field" />
+        </Field>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="copyTrainers" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" /> Keep the same trainers on each track
+      </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="copyHeads" defaultChecked className="h-5 w-5 accent-[var(--color-acm)]" /> Keep the same head of training
+      </label>
+      <p className="text-xs text-ink/70">
+        Students start empty: trainers add the new semester&apos;s students. {current}&apos;s lectures, resources, trainers and students stay in the archive on /training, read-only.
+      </p>
+      <Field label="Type the new semester's name to confirm" htmlFor="sem-confirm">
+        <input id="sem-confirm" name="confirm" required autoComplete="off" className="field" />
+      </Field>
+      <SubmitButton>▶ START THE NEW SEMESTER</SubmitButton>
+      <Result state={state} />
+    </form>
+  );
+}
+

@@ -1,0 +1,163 @@
+import { eq } from "drizzle-orm";
+import Link from "next/link";
+import { db, handleChecks } from "@/db";
+import { Flash } from "@/components/Flash";
+import { Handle } from "@/components/Handle";
+import { Pxl } from "@/components/Pxl";
+import { Window } from "@/components/Window";
+import { requireUser } from "@/lib/auth";
+import { problemUrl } from "@/lib/cf";
+import { CHECK_MINUTES } from "@/lib/verify";
+import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
+import { ApiKeyForm, ConfirmCheckForm, SettingsForm, StartCheckForm } from "./forms";
+import { unlinkDiscord } from "../link/discord/actions";
+
+export default async function MePage() {
+  const user = await requireUser();
+  const [check] = await db.select().from(handleChecks).where(eq(handleChecks.userId, user.id));
+  const checkLive = check && check.expiresAt > new Date();
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <div className="flex items-end gap-4">
+        <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
+        <div>
+          <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
+          <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
+          <p className="text-sm">
+            {user.email} · {user.kind}
+            {user.isAdmin && (
+              <>
+                {" "}<Link href="/admin" className="chip ml-1 align-middle">ADMIN PANEL ▶</Link>
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+
+      <Window title="LINK_HANDLE.EXE" tour="me-handle">
+        {user.cfHandle && !check ? (
+          <div className="space-y-3">
+            <p>
+              Linked to <Handle handle={user.cfHandle} rating={user.cfRating} /> on Codeforces. ✓
+            </p>
+            <details>
+              <summary className="chip">USE A DIFFERENT HANDLE</summary>
+              <div className="mt-3 space-y-2">
+                <p className="text-sm">Your solves and rating history will be replaced by the new handle&apos;s.</p>
+                <StartCheckForm />
+              </div>
+            </details>
+          </div>
+        ) : checkLive ? (
+          <div className="space-y-4">
+            <p className="font-term text-xl">&gt; prove <strong>{check.handle}</strong> is yours:</p>
+            <ol className="list-decimal space-y-2 pl-5">
+              <li>
+                Log in to Codeforces as <strong>{check.handle}</strong>.
+              </li>
+              <li>
+                Open{" "}
+                <a href={problemUrl(`${check.contestId}-${check.problemIndex}`)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                  {check.contestId}
+                  {check.problemIndex} · {check.problemName}
+                </a>{" "}
+                and submit anything that <strong>doesn&apos;t compile</strong> (e.g. <code className="bg-surface px-1">hello pxl</code>).
+              </li>
+              <li>
+                Come back and press the button before{" "}
+                <strong>
+                  {check.expiresAt.toLocaleTimeString("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", minute: "2-digit" })}
+                </strong>{" "}
+                (Amman time).
+              </li>
+            </ol>
+            <p className="text-xs text-ink/70">A compilation error doesn&apos;t affect your Codeforces rating or stats.</p>
+            <ConfirmCheckForm />
+            <form action={cancelCheck}>
+              <button className="chip chip-danger">CANCEL</button>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {check && <p className="text-sm text-signal">Your last check expired. Start again.</p>}
+            <p>
+              Enter your Codeforces handle. You&apos;ll prove it&apos;s yours by submitting a compile error to a problem we
+              pick, within {CHECK_MINUTES} minutes.
+            </p>
+            <StartCheckForm current={check?.handle} />
+          </div>
+        )}
+      </Window>
+
+      {user.cfHandle && (
+        <Window title="PRIVATE_GROUP_SOLVES">
+          <p className="mb-3">
+            Codeforces hides solves inside <strong>private groups and mashups</strong> (like ACM training sheets) from public
+            data, so your Arena count can be lower than your Codeforces profile. To count them, connect your own
+            <strong> read-only API key</strong>.
+          </p>
+          {user.cfApiKeyEnc ? (
+            <div className="space-y-3">
+              <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
+              <form action={disconnectApiKey}>
+                <button className="btn btn-ghost">REMOVE KEY</button>
+              </form>
+              <p className="text-sm text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <ol className="list-decimal space-y-1 pl-5 text-sm">
+                <li>
+                  Open{" "}
+                  <a href="https://codeforces.com/settings/api" target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                    codeforces.com/settings/api ↗
+                  </a>{" "}
+                  and press <strong>Add API key</strong> (name it &quot;PXL Arena&quot;).
+                </li>
+                <li>Paste the key and the secret below.</li>
+              </ol>
+              <ApiKeyForm />
+              <p className="text-sm text-ink/75">
+                Stored encrypted, used only to read your own submissions, never shown back. Problem names from private
+                groups stay hidden on your public profile, Stalk and the live feed.
+              </p>
+            </div>
+          )}
+        </Window>
+      )}
+
+      <Window title="SETTINGS.CFG" tour="me-settings">
+        <SettingsForm batch={user.batch} hidden={user.hidden} />
+      </Window>
+
+      <Window title="DISCORD.LNK">
+        {user.discordId ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="flex-1">
+              ✓ Your Discord account is connected
+              {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
+              bot knows you for /rank and /profile.
+            </p>
+            <form action={unlinkDiscord}>
+              <button className="chip chip-danger">DISCONNECT</button>
+            </form>
+          </div>
+        ) : (
+          <p>
+            Not connected. In the PSUT ACM Discord server, type <code className="bg-surface px-1">/link</code> and open the private link PXL sends you.
+          </p>
+        )}
+      </Window>
+
+      <div className="flex flex-wrap gap-3">
+        <form action="/auth/logout" method="post">
+          <button className="btn btn-ghost">⏏ LOG OUT</button>
+        </form>
+        <form action={logoutEverywhere}>
+          <button className="btn btn-ghost">⏏ LOG OUT EVERYWHERE</button>
+        </form>
+      </div>
+    </div>
+  );
+}

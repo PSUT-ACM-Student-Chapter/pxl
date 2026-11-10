@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { matchingPositions, parsePositions, positionLabel, positionsLabel, positionsTag } from "./gitgud";
+
+test("BY LETTER picks round-trip through the stored topic", () => {
+  const picks = [
+    { div: "div2", letter: "C" },
+    { div: "div3", letter: "E" },
+  ] as const;
+  assert.equal(positionsTag([...picks]), "@div2:C,div3:E");
+  assert.deepEqual(parsePositions("@div2:C,div3:E"), picks);
+  // Duplicates collapse; older single-pick gitguds still read.
+  assert.equal(positionsTag([picks[0], picks[0]]), "@div2:C");
+  assert.deepEqual(parsePositions("@div2:D"), [{ div: "div2", letter: "D" }]);
+  assert.equal(positionLabel({ div: "edu", letter: "B" }), "Educational B");
+  assert.equal(positionsLabel([...picks, { div: "edu", letter: "D" }]), "Div. 2 C, Div. 3 E or Educational D");
+  // Ordinary topics and junk aren't picks.
+  assert.equal(parsePositions("greedy"), null);
+  assert.equal(parsePositions(null), null);
+  assert.equal(parsePositions("@div9:D"), null);
+  assert.equal(parsePositions("@div2:C,div2:Z"), null);
+  assert.equal(parsePositions(`@${Array(9).fill("div2:A").join(",")}`), null);
+});
+
+test("which pick a rolled problem came from", () => {
+  const picks = parsePositions("@div2:C,div3:E,edu:C")!;
+  assert.deepEqual(matchingPositions(picks, "E1"), [{ div: "div3", letter: "E" }]);
+  assert.equal(matchingPositions(picks, "C").length, 2);
+});

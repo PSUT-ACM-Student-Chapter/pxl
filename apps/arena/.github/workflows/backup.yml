@@ -1,0 +1,35 @@
+# Monthly backup of the live database (free GitHub Actions).
+# Each run stores a full pg_dump as a downloadable artifact for 90 days:
+# Actions → "Database backup" → pick a run → Artifacts.
+# Restore: pg_restore --clean --no-owner -d "<database url>" pxl-arena-YYYY-MM-DD.dump
+name: Database backup
+
+on:
+  schedule:
+    - cron: "0 3 1 * *" # 03:00 UTC on the 1st of every month
+  workflow_dispatch: # "Run workflow" button for an on-demand backup
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dump the database
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          file="pxl-arena-$(date -u +%F).dump"
+          docker run --rm -e DATABASE_URL postgres:18 \
+            pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" > "$file"
+          test -s "$file"
+          echo "FILE=$file" >> "$GITHUB_ENV"
+          ls -lh "$file"
+
+      - name: Keep it for 90 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.FILE }}
+          path: ${{ env.FILE }}
+          retention-days: 90
+          if-no-files-found: error

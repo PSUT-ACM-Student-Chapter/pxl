@@ -1,0 +1,96 @@
+import "server-only";
+import { and, asc, desc, eq } from "drizzle-orm";
+import { db, kv, semesterHeads, semesters, trackTrainers, users } from "@/db";
+import type { User } from "./auth";
+import { semesterSlug } from "./track-input";
+
+// Semesters: training runs once per semester, and each one stays in the
+// archive. Exactly one is current; starting the next one (from /admin →
+// TRAINING) closes it, optionally carries the trainers and the head of
+// training over, and restarts the season the scoreboards count from.
+
+export type Semester = typeof semesters.$inferSelect;
+
+export async function currentSemester() {
+  const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
+  if (!s) throw new Error("No current semester (migration 0018 creates one).");
+  return s;
+}
+
+/** Every semester, newest first. */
+export async function allSemesters() {
+  return db.select().from(semesters).orderBy(desc(semesters.startsAt));
+}
+
+/** The semester a page asks for (?semester=<slug>), else the current one. */
+export async function semesterFor(slug: unknown) {
+  if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
+    const [s] = await db.select().from(semesters).where(eq(semesters.slug, slug));
+    if (s) return s;
+  }
+  return currentSemester();
+}
+
+export async function getSemester(id: string) {
+  const [s] = await db.select().from(semesters).where(eq(semesters.id, id));
+  return s ?? null;
+}
+
+/** "?semester=<slug>" for links to an archived semester ("" for the current one). */
+export function semesterQuery(s: Pick<Semester, "slug" | "isCurrent">, prefix: "?" | "&" = "?") {
+  return s.isCurrent ? "" : `${prefix}semester=${s.slug}`;
+}
+
+/** The head(s) of training of a semester. */
+export async function headsOf(semesterId: string) {
+  return db
+    .select({ userId: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, email: users.email })
+    .from(semesterHeads)
+    .innerJoin(users, eq(users.id, semesterHeads.userId))
+    .where(eq(semesterHeads.semesterId, semesterId))
+    .orderBy(asc(users.cfHandleLower));
+}
+
+/** Is this member a head of training this semester? */
+export async function isCurrentHead(userId: string) {
+  const s = await currentSemester();
+  const [row] = await db
+    .select({ u: semesterHeads.userId })
+    .from(semesterHeads)
+    .where(and(eq(semesterHeads.semesterId, s.id), eq(semesterHeads.userId, userId)));
+  return Boolean(row);
+}
+
+/** Admins, and this semester's head(s) of training, may post the site-wide announcement. */
+export async function canAnnounce(user: Pick<User, "id" | "isAdmin">) {
+  return user.isAdmin || (await isCurrentHead(user.id));
+}
+
+/**
+ * Start the next semester: the current one ends now (and stays in the
+ * archive), the new one becomes current. Trainers and heads are copied over
+ * when asked; students never are (each semester has its own). The season
+ * start override is cleared so the boards' season follows the semester.
+ */
+export async function startSemester(input: { name: string; startsAt: Date; copyTrainers: boolean; copyHeads: boolean }) {
+  const slug = semesterSlug(input.name);
+  if (!slug) return { ok: false as const, error: "Give the semester a name, like Spring 2027." };
+  const [taken] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.slug, slug));
+  if (taken) return { ok: false as const, error: `There's already a semester called ${input.name}.` };
+  const old = await currentSemester();
+  const created = await db.transaction(async (tx) => {
+    await tx.update(semesters).set({ isCurrent: false, endsAt: new Date() }).where(eq(semesters.id, old.id));
+    const [s] = await tx.insert(semesters).values({ slug, name: input.name, startsAt: input.startsAt, isCurrent: true }).returning();
+    if (input.copyTrainers) {
+      const rows = await tx.select({ trackSlug: trackTrainers.trackSlug, userId: trackTrainers.userId }).from(trackTrainers).where(eq(trackTrainers.semesterId, old.id));
+      if (rows.length) await tx.insert(trackTrainers).values(rows.map((r) => ({ ...r, semesterId: s.id })));
+    }
+    if (input.copyHeads) {
+      const rows = await tx.select({ userId: semesterHeads.userId }).from(semesterHeads).where(eq(semesterHeads.semesterId, old.id));
+      if (rows.length) await tx.insert(semesterHeads).values(rows.map((r) => ({ ...r, semesterId: s.id })));
+    }
+    await tx.delete(kv).where(eq(kv.key, "season:start"));
+    return s;
+  });
+  return { ok: true as const, semester: created, previous: old };
+}
