@@ -4,6 +4,7 @@ import { db, duels, kv, problems, quests, ratingChanges, semesters, solves, user
 import { lastSyncAt } from "./sync";
 import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
+import type { Equipped } from "./shop-catalog";
 
 export const BOARDS = [
   { id: "gg-day", name: "Daily gitgudders", blurb: "GIT GUD points today (since midnight, Amman time). Resets every night." },
@@ -31,6 +32,8 @@ export type Row = {
   detail?: string;
   /** Days since the member's last solve, when it's 7+ (they'd be on the ZZZ board). */
   sleepDays?: number;
+  /** Shop cosmetics, shown next to the name on boards and the podium. */
+  equipped?: Equipped;
 };
 
 export const SLEEP_AFTER_DAYS = 7;
@@ -49,6 +52,7 @@ const base = {
   avatar: users.cfAvatar,
   batch: users.batch,
   kind: users.kind,
+  equipped: users.equipped,
 };
 
 /** Season start: set by an admin, otherwise when the current semester started (the PSUT calendar as a fallback). */

@@ -261,6 +261,14 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "YOU · SHOP",
+    title: "Spend your GP",
+    text: "Only on your own profile: the SHOP. Spend GIT GUD points on outlines, name colors, glows, icons, titles, skins, banners and badges. Some are trophies you unlock with streaks, gitguds or rating. Buying never lowers your rank.",
+    path: "@profile",
+    targets: ["profile-shop"],
+    member: true,
+  },
+  {
     section: "YOU · PROFILE",
     title: "Badge cabinet",
     text: "Every badge and how close you are to the next tier. Pin your favourites so they show on your card.",

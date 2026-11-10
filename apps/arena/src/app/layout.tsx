@@ -217,7 +217,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   items={account}
                   trigger={
                     <span className="flex items-center gap-2 text-glow">
-                      {member && <Avatar seed={member.cfHandle} size={26} />}
+                      {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
                       <span className="hidden sm:inline">
                         {member?.cfHandle ?? "link handle"}
                       </span>

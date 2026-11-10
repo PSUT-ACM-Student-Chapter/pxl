@@ -1,7 +1,6 @@
-import Link from "next/link";
 import { Avatar } from "./Avatar";
+import { Handle } from "./Handle";
 import { formatValue, unitLabel } from "./format";
-import { rankInk } from "@/lib/scoring";
 import type { Row } from "@/lib/boards";
 
 // Pedestal heights and colors for 1st, 2nd, 3rd (arcade trophy colors).
@@ -35,15 +34,11 @@ export function Podium({ rows, unit, highlight }: { rows: Row[]; unit: string; h
           <div key={r.id} role="listitem" className="flex min-w-0 flex-col items-center text-center">
             {step.place === 1 && <span className="font-pixel text-[10px] text-amber [text-shadow:2px_2px_0_var(--color-ink)]">★ 1UP ★</span>}
             <div className={`mt-1 ${r.id === highlight ? "outline-3 outline-offset-2 outline-acm" : ""}`}>
-              <Avatar seed={r.handle} size={step.avatar} label={r.handle} />
+              <Avatar seed={r.handle} size={step.avatar} label={r.handle} equipped={r.equipped} />
             </div>
-            <Link
-              href={`/u/${r.handle}`}
-              className="mt-2 max-w-full truncate font-semibold hover:underline"
-              style={{ color: rankInk(r.rating) }}
-            >
-              {r.handle}
-            </Link>
+            <span className="mt-2 max-w-full truncate">
+              <Handle handle={r.handle} rating={r.rating} equipped={r.equipped} />
+            </span>
             <span className="font-pixel text-[11px] text-title">
               {formatValue(r.value, unit)}
               <span className="ml-1 font-term text-base text-ink/75">{unitLabel(unit)}</span>

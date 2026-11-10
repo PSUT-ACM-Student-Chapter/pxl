@@ -118,6 +118,16 @@ later unlocks are announced in the home feed. Profiles show progress bars, rarit
 pinned badges. Weekly top 3 are saved at the Sunday reset in `weekly_results` for the crown badges.
 Club badges (Marathon finalist, PCPC team…) are created and awarded by admins in `/admin`.
 
+### Shop (`/shop`, from your own profile)
+Members spend GIT GUD points on cosmetics: **outlines** around their avatar, **name colors**, **name glows**, **icons** next
+to their name, « **titles** », **avatar skins**, **banners** on their player card and collectible **badges** (about 110 items,
+`src/lib/shop-catalog.ts`). The wallet is all-time GP minus what's been spent (`purchases`); the scoreboards keep counting
+earned GP, so buying never lowers a rank. Items come in four rarities; some also need a **goal** first (a streak, gitguds
+solved, Daily Gud solves, a rating, a level or duel wins), with a progress bar. Three items are **featured** each week at 25%
+off, and holiday items are only sold on their holidays. Clicking an item tries it on in a live preview; bought items are
+worn right away and can be swapped any time (`users.equipped`). They show on the profile, the scoreboards, the podium, the
+top bar and in Mini Div lobbies. The shop isn't in the menus: it's the 🛒 SHOP button on your own profile.
+
 ### Joining
 - **Sign in with Google**, restricted to `@std.psut.edu.jo`. Graduates/trainers: an admin adds their email to the allowlist.
 - **Handle verification:** submit a compile error to a problem we pick within 10 minutes. One handle per account.

@@ -64,6 +64,8 @@ export const users = pgTable(
 
     // Up to 3 badge ids the member pinned to the top of their profile.
     showcase: text("showcase").array().notNull().default([]),
+    // The shop's cosmetics this member wears, by slot ({ frame: "frame-gold", … }; see shop-catalog.ts).
+    equipped: jsonb("equipped").$type<Record<string, string>>().notNull().default({}),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
     badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
 
@@ -409,6 +411,25 @@ export const contests = pgTable("contests", {
  * `club:${slug}` for badges an admin awarded. `announced` = shown in the feed
  * (false for unlocks found on a member's first evaluation).
  */
+/**
+ * Shop purchases: one row per member and item, paid in GIT GUD points (the
+ * wallet is all-time GP minus these prices; the scoreboards keep counting
+ * earned GP, so buying never lowers anyone's rank).
+ */
+export const purchases = pgTable(
+  "purchases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull(),
+    price: integer("price").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("purchases_user_item_idx").on(t.userId, t.itemId)],
+);
+
 export const userBadges = pgTable(
   "user_badges",
   {
