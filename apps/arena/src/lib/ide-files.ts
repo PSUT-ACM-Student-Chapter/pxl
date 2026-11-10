@@ -1,7 +1,7 @@
 import "server-only";
 import { and, count, desc, eq, gte, sql } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
-import { codeFiles, codeRuns, db, problemSamples, problems, users } from "@/db";
+import { codeFiles, codeRuns, db, problemSamples, problems, publicRuns, users } from "@/db";
 import { type Language, LIMITS, TEMPLATES } from "./ide";
 
 // PXL IDE files: each belongs to one member. A file can be shared as a
@@ -126,11 +126,14 @@ export async function withSamples(file: CodeFile) {
 export async function ideUsage() {
   const day = new Date(Date.now() - 86400_000);
   const month = new Date(Date.now() - 30 * 86400_000);
-  const [[today], [last30], langs, [files]] = await Promise.all([
+  const [[today], [last30], langs, [files], [publicToday], [public30]] = await Promise.all([
     db.select({ n: count(), users: sql<number>`count(distinct ${codeRuns.userId})::int` }).from(codeRuns).where(gte(codeRuns.at, day)),
     db.select({ n: count(), users: sql<number>`count(distinct ${codeRuns.userId})::int`, ms: sql<number>`coalesce(sum(${codeRuns.ms}), 0)::int` }).from(codeRuns).where(gte(codeRuns.at, month)),
     db.select({ language: codeRuns.language, n: count() }).from(codeRuns).where(gte(codeRuns.at, month)).groupBy(codeRuns.language),
     db.select({ n: count() }).from(codeFiles),
+    // The public IDE (ide.psutacm.com): visitors are a daily hash, so "visitors" is per day.
+    db.select({ n: count(), visitors: sql<number>`count(distinct ${publicRuns.visitor})::int` }).from(publicRuns).where(gte(publicRuns.at, day)),
+    db.select({ n: count(), ms: sql<number>`coalesce(sum(${publicRuns.ms}), 0)::int` }).from(publicRuns).where(gte(publicRuns.at, month)),
   ]);
-  return { today, last30, langs, files: files.n };
+  return { today, last30, langs, files: files.n, publicToday, public30 };
 }

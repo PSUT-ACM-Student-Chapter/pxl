@@ -4,13 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Editor, type Jump } from "@/components/Editor";
 import { OutputDiff } from "@/components/OutputDiff";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { LANGUAGES, type Language, PUBLIC_LIMITS, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
+import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
 
 // PXL IDE, the standalone online compiler: files live in this browser
-// (localStorage), code runs on PXL Arena's sandboxed runner (no login,
-// rate-limited there), and share links carry the code in the URL's #hash.
+// (localStorage), code runs on PXL Arena's sandboxed runner (no login, no
+// run limits), and share links carry the code in the URL's #hash.
 
 const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const STORE = "pxl-ide:files";
@@ -383,7 +383,7 @@ export function Compiler() {
         <span>{LANGUAGES[file.language].label}</span>
         <span className="hidden sm:inline">Ctrl/⌘+Enter run</span>
         <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in this browser</span>
-        <span className="ml-auto hidden lg:inline">sandbox: 5 s per run · no internet · {PUBLIC_LIMITS.runsPerHour} runs/hour</span>
+        <span className="ml-auto hidden lg:inline">sandbox: 5 s per run · no internet</span>
         <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
       </footer>
     </div>

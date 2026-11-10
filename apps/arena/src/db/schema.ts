@@ -334,7 +334,7 @@ export const codeRuns = pgTable(
 );
 
 /**
- * Runs from the public online IDE (ide.psutacm.com), counted for its limits.
+ * Runs from the public online IDE (ide.psutacm.com), counted for the admin stats.
  * `visitor` is an HMAC of the visitor's network address and the day, so no
  * IP address is ever stored and visitors can't be linked across days.
  */
