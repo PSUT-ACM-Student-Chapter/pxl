@@ -1,23 +1,26 @@
 "use client";
 
-import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
-import { startLookFx } from "@/lib/look-fx";
+import { useEffect } from "react";
+import { isLook, lookOf, outfitCss } from "@/lib/look-fx";
 
 /**
- * The seasonal and holiday effects (look-fx.ts, shared with Arena):
- * drifting sprites, PXL's outfit, the Halloween ghost on every page, and the
- * music and sound dock. Choices are kept in this browser only.
+ * Today's seasonal or holiday look (look-fx.ts, shared with the Arena), shown
+ * only as PXL's outfit on the logo: the IDE has no drifting effects, music or
+ * sound buttons. ?look=… previews another look.
  */
 export function LookFx() {
-  const fx = useRef<ReturnType<typeof startLookFx> | null>(null);
-  const path = usePathname();
   useEffect(() => {
-    fx.current = startLookFx();
-    return () => fx.current?.stop();
+    const preview = new URLSearchParams(location.search).get("look");
+    const look = isLook(preview) ? preview : lookOf(Date.now());
+    const root = document.documentElement;
+    const style = document.createElement("style");
+    style.textContent = outfitCss(look);
+    document.head.append(style);
+    root.dataset.look = look;
+    return () => {
+      style.remove();
+      delete root.dataset.look;
+    };
   }, []);
-  useEffect(() => {
-    fx.current?.ghost();
-  }, [path]);
   return null;
 }

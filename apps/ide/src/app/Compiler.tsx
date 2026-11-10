@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Editor, type Jump } from "@/components/Editor";
 import { OutputDiff } from "@/components/OutputDiff";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import { FileMenu } from "@/components/FileMenu";
+import { Pxl } from "@/components/Pxl";
 import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
@@ -233,9 +234,8 @@ export function Compiler() {
       {/* Title bar */}
       <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
         <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
-          <span className="grid h-7 w-7 rotate-45 place-items-center border-2 border-line bg-acm">
-            <span className="font-pixel -rotate-45 text-[6px] text-white">acm</span>
-          </span>
+          {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
+          <Pxl size={22} animate={false} />
           <span className="font-pixel hidden text-[9px] lg:inline">
             PXL <span className="text-phosphor">IDE</span>
           </span>
@@ -246,14 +246,12 @@ export function Compiler() {
             <option key={l} value={l}>{LANGUAGES[l].label}</option>
           ))}
         </select>
-        <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
-          {running ? "RUNNING…" : "▶ RUN"}
-        </button>
-        <button type="button" onClick={share} className="h-8 shrink-0 px-2 font-term text-lg hover:text-phosphor" title="Copy a link to this file">⇪ share</button>
-        <button type="button" onClick={download} className="hidden h-8 shrink-0 px-2 font-term text-lg hover:text-phosphor sm:block" title="Download this file">⇩ download</button>
-        <span className="ml-auto flex items-center gap-2 font-term text-lg">
+        <FileMenu onShare={share} onDownload={download} />
+        <span className="ml-auto flex items-center gap-2 font-term text-lg sm:gap-3">
+          <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
+            {running ? "RUNNING…" : "▶ RUN"}
+          </button>
           <a href="https://arena.psutacm.com" className="hidden hover:text-phosphor md:inline">arena ↗</a>
-          <ThemeToggle />
         </span>
       </header>
 

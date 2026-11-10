@@ -307,19 +307,10 @@ summary.chip::-webkit-details-marker {
 }
 
 /* ───────────────────────── Seasons and holidays ─────────────────────────
- * <html data-look> is today's look. src/lib/look-fx.ts draws the effects and
- * the sound dock; the layout's <style> shows PXL's outfit.
+ * <html data-look> is today's look. In the IDE it only shows as PXL's outfit
+ * on the logo (LookFx adds the <style> for it); no effects or sound.
  */
 .pxl-outfit {
-  display: none;
-}
-/* The dock sits above the phone tab bar, and stays out of the IDE. */
-@media (max-width: 767px) {
-  :root {
-    --lookfx-bottom: 4.5rem;
-  }
-}
-:root:has(.ide-workspace) .lookfx-dock {
   display: none;
 }
 /* April Fools: the big headings can't sit still. */
@@ -638,4 +629,199 @@ summary.chip::-webkit-details-marker {
   :root[data-theme="system"][data-look] .checker {
     background-image: conic-gradient(var(--look-check-dark) 25%, #1a2142 0 50%, var(--look-check-dark) 0 75%, #1a2142 0);
   }
+}
+
+/* ───────────────────────── Themes (File → Theme) ─────────────────────────
+ * src/lib/themes.ts lists them. Each palette sits on top of light or dark mode
+ * (data-theme) and sets the window's layers, the title and status bars (navy,
+ * acm) and the editor's colors. PXL Light and PXL Dark are the tokens above.
+ */
+:root[data-palette="github-light"] {
+  --color-page: #f6f8fa;
+  --color-panel: #f6f8fa;
+  --color-surface: #ffffff;
+  --color-ink: #1f2328;
+  --color-line: #d0d7de;
+  --color-control: #8c959f;
+  --color-title: #1f2328;
+  --color-navy: #24292f;
+  --color-acm: #0969da;
+  --code-bg: #ffffff;
+  --code-muted: #6e7781;
+  --code-keyword: #cf222e;
+  --code-type: #953800;
+  --code-string: #0a3069;
+  --code-number: #0550ae;
+  --code-comment: #6e7781;
+  --code-function: #8250df;
+  --code-meta: #116329;
+  --code-def: #1f2328;
+}
+:root[data-palette="one-light"] {
+  --color-page: #eaeaeb;
+  --color-panel: #f0f0f1;
+  --color-surface: #ffffff;
+  --color-ink: #383a42;
+  --color-line: #d4d4d6;
+  --color-control: #a0a1a7;
+  --color-title: #383a42;
+  --color-navy: #383a42;
+  --color-acm: #3367d6;
+  --code-bg: #fafafa;
+  --code-muted: #9d9d9f;
+  --code-keyword: #a626a4;
+  --code-type: #986801;
+  --code-string: #50a14f;
+  --code-number: #986801;
+  --code-comment: #9d9d9f;
+  --code-function: #4078f2;
+  --code-meta: #e45649;
+  --code-def: #383a42;
+}
+:root[data-palette="solarized-light"] {
+  --color-page: #eee8d5;
+  --color-panel: #eee8d5;
+  --color-surface: #fdf6e3;
+  --color-ink: #4f6168;
+  --color-line: #d3cbb7;
+  --color-control: #93a1a1;
+  --color-title: #073642;
+  --color-navy: #073642;
+  --color-acm: #1e6fa6;
+  --code-bg: #fdf6e3;
+  --code-muted: #93a1a1;
+  --code-keyword: #859900;
+  --code-type: #b58900;
+  --code-string: #2aa198;
+  --code-number: #d33682;
+  --code-comment: #93a1a1;
+  --code-function: #268bd2;
+  --code-meta: #cb4b16;
+  --code-def: #586e75;
+}
+:root[data-palette="github-dark"] {
+  --color-page: #010409;
+  --color-panel: #0d1117;
+  --color-surface: #161b22;
+  --color-ink: #e6edf3;
+  --color-line: #30363d;
+  --color-control: #6e7681;
+  --color-title: #e6edf3;
+  --color-navy: #010409;
+  --color-acm: #1f6feb;
+  --code-bg: #0d1117;
+  --code-muted: #8b949e;
+  --code-keyword: #ff7b72;
+  --code-type: #ffa657;
+  --code-string: #a5d6ff;
+  --code-number: #79c0ff;
+  --code-comment: #8b949e;
+  --code-function: #d2a8ff;
+  --code-meta: #7ee787;
+  --code-def: #e6edf3;
+}
+:root[data-palette="one-dark"] {
+  --color-page: #21252b;
+  --color-panel: #21252b;
+  --color-surface: #2c313a;
+  --color-ink: #abb2bf;
+  --color-line: #3e4451;
+  --color-control: #5c6370;
+  --color-title: #d7dae0;
+  --color-navy: #181a1f;
+  --color-acm: #3d6fd6;
+  --code-bg: #282c34;
+  --code-muted: #7f848e;
+  --code-keyword: #c678dd;
+  --code-type: #e5c07b;
+  --code-string: #98c379;
+  --code-number: #d19a66;
+  --code-comment: #7f848e;
+  --code-function: #61afef;
+  --code-meta: #e06c75;
+  --code-def: #abb2bf;
+}
+:root[data-palette="dracula"] {
+  --color-page: #191a21;
+  --color-panel: #21222c;
+  --color-surface: #343746;
+  --color-ink: #f8f8f2;
+  --color-line: #44475a;
+  --color-control: #6272a4;
+  --color-title: #bd93f9;
+  --color-navy: #191a21;
+  --color-acm: #6d4fc2;
+  --code-bg: #282a36;
+  --code-muted: #7a88b8;
+  --code-keyword: #ff79c6;
+  --code-type: #8be9fd;
+  --code-string: #f1fa8c;
+  --code-number: #bd93f9;
+  --code-comment: #7a88b8;
+  --code-function: #50fa7b;
+  --code-meta: #ffb86c;
+  --code-def: #f8f8f2;
+}
+:root[data-palette="monokai"] {
+  --color-page: #1e1f1c;
+  --color-panel: #1e1f1c;
+  --color-surface: #3e3d32;
+  --color-ink: #f8f8f2;
+  --color-line: #49483e;
+  --color-control: #75715e;
+  --color-title: #e6db74;
+  --color-navy: #171814;
+  --color-acm: #b0306b;
+  --code-bg: #272822;
+  --code-muted: #90908a;
+  --code-keyword: #f92672;
+  --code-type: #66d9ef;
+  --code-string: #e6db74;
+  --code-number: #ae81ff;
+  --code-comment: #88846f;
+  --code-function: #a6e22e;
+  --code-meta: #fd971f;
+  --code-def: #f8f8f2;
+}
+:root[data-palette="nord"] {
+  --color-page: #242933;
+  --color-panel: #2e3440;
+  --color-surface: #3b4252;
+  --color-ink: #eceff4;
+  --color-line: #434c5e;
+  --color-control: #616e88;
+  --color-title: #88c0d0;
+  --color-navy: #242933;
+  --color-acm: #5e81ac;
+  --code-bg: #2e3440;
+  --code-muted: #7b88a1;
+  --code-keyword: #81a1c1;
+  --code-type: #8fbcbb;
+  --code-string: #a3be8c;
+  --code-number: #b48ead;
+  --code-comment: #7b88a1;
+  --code-function: #88c0d0;
+  --code-meta: #d08770;
+  --code-def: #eceff4;
+}
+:root[data-palette="solarized-dark"] {
+  --color-page: #00212b;
+  --color-panel: #002b36;
+  --color-surface: #073642;
+  --color-ink: #93a1a1;
+  --color-line: #0f4a57;
+  --color-control: #586e75;
+  --color-title: #eee8d5;
+  --color-navy: #001e26;
+  --color-acm: #2075b0;
+  --code-bg: #002b36;
+  --code-muted: #6c8288;
+  --code-keyword: #859900;
+  --code-type: #b58900;
+  --code-string: #2aa198;
+  --code-number: #d33682;
+  --code-comment: #6c8288;
+  --code-function: #268bd2;
+  --code-meta: #cb4b16;
+  --code-def: #93a1a1;
 }

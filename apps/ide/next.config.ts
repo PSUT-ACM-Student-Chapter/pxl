@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-// Code runs on PXL Arena's sandboxed runner (no login, rate-limited), so the
+// Code runs on PXL Arena's sandboxed runner (no login), so the
 // page may connect there and nowhere else. The page is static, so Next's
 // inline bootstrap scripts need 'unsafe-inline'; nothing a visitor or a third
 // party controls is ever rendered as HTML (code and output are plain text).
