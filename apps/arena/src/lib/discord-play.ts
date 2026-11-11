@@ -4,7 +4,7 @@ import { db, duels, users } from "@/db";
 import { evaluateBadges } from "./badges";
 import { COLOR, type Embed, md, SITE } from "./discord";
 import { accept, createChallenge, respond } from "./duels";
-import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel } from "./gitgud";
+import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel, ratingLabel, ratingRange } from "./gitgud";
 import { gimme } from "./practice";
 import { abandonQuest, activeQuest, checkQuest, rerollQuest, rollQuest } from "./quests";
 import { isDoubleWeek, questGp } from "./scoring";
@@ -53,7 +53,7 @@ async function questView(m: Member, note?: string): Promise<Reply> {
   if (!q) {
     const level = levelOf(m);
     return {
-      content: `${note ? `${note}\n` : ""}${whose}: none active. Roll one at your level, or use **/gitgud rating: topic:** to pick.`,
+      content: `${note ? `${note}\n` : ""}${whose}: none active. Roll one at your level, or use **/gitgud rating: to: topic:** to pick (to: for a range).`,
       embeds: [],
       components: [row(button(`Roll a ${level}`, `quest:roll:${m.id}:${level}`, 1, "🎲"), linkButton("GIT GUD", `${SITE}/gitgud`))],
     };
@@ -69,8 +69,8 @@ async function questView(m: Member, note?: string): Promise<Reply> {
         title: `⚑ ${q.problemKey.replace("-", "")} · ${q.problemName}`,
         url: problemUrl(q.problemKey),
         color: COLOR.signal,
-        // BY LETTER hides the rating (that's the point of picking a Div. 2 D).
-        description: `${picks ? `**${positionsLabel(matchingPositions(picks, q.problemKey.split("-")[1]))}**` : `Rated **${q.problemRating}**`} · rolled <t:${rolled}:R>\nIf you solve it now: **+${gp.total} GP**${gp.speed > 1 ? ` (speed ×${gp.speed})` : ""}`,
+        // BY LETTER and ranges hide the rating (that's the point of picking a Div. 2 D).
+        description: `${picks ? `**${positionsLabel(matchingPositions(picks, q.problemKey.split("-")[1]))}**` : `Rated **${q.chosenRatingTo ? ratingLabel(q.chosenRating, q.chosenRatingTo) : q.problemRating}**`} · rolled <t:${rolled}:R>\nIf you solve it now: **+${gp.total} GP**${gp.speed > 1 ? ` (speed ×${gp.speed})` : ""}`,
         footer: { text: "Solve it on Codeforces, then press ✔. Abandoning is allowed 2 hours after rolling and resets your combo." },
       },
     ],
@@ -86,11 +86,12 @@ async function questView(m: Member, note?: string): Promise<Reply> {
 }
 
 /** /gitgud: public. Problems (not linked, nothing left to roll) are shown to the sender only. */
-export async function questCommand(discordId: string, rating?: number, topic?: string): Promise<Reply> {
+export async function questCommand(discordId: string, rating?: number, topic?: string, to?: number): Promise<Reply> {
   const m = await memberByDiscord(discordId);
   if (!m) return { content: linkHint, flags: 64 };
   if (rating && !(await activeQuest(m.id))) {
-    const r = await rollQuest(m, rating, topic ?? null);
+    const range = ratingRange(rating, to);
+    const r = await rollQuest(m, range.from, topic ?? null, { ratingTo: range.to });
     if (!r.ok) return { content: `⚠ ${r.error}`, flags: 64 };
     return questView(m, "🎲 New gitgud rolled!");
   }
