@@ -1,0 +1,1 @@
+ALTER TABLE "quests" ADD COLUMN "chosen_rating_to" integer;

@@ -176,6 +176,13 @@
       "when": 1794327297641,
       "tag": "0024_shop",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1794408713270,
+      "tag": "0025_gitgud_rating_range",
+      "breakpoints": true
     }
   ]
 }
