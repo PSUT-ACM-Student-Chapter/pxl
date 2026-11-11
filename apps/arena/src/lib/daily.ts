@@ -3,14 +3,13 @@ import { and, asc, count, desc, eq, inArray, like, notInArray, sql } from "drizz
 import { dailyProblems, dailySolves, db, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { DAILY_TIERS, dailyNumber, dailyWindow } from "./scoring";
-import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { NEWEST_POOL, normalProblem, notHidden, pickRandom } from "./filters";
 
 // Daily Gud: every day at 00:00 Amman, one problem per tier (800 · 1200 · 1600 ·
 // 2000), the same for all of PSUT, picked from problems no member has solved
 // yet. Solving it within the 24-hour window ranks you by time after release;
 // the first PSUT solver of each tier takes FIRST BLOOD.
 
-const visible = and(eq(users.hidden, false), eq(users.banned, false));
 
 /** Today's four problems, picking them on first use. */
 export async function ensureDaily(now = new Date()) {
@@ -119,7 +118,7 @@ export async function dailyView(viewerId?: string, day?: string) {
     .select({ tier: dailySolves.tier, userId: dailySolves.userId, handle: users.cfHandle, rating: users.cfRating, seconds: dailySolves.seconds })
     .from(dailySolves)
     .innerJoin(users, eq(users.id, dailySolves.userId))
-    .where(and(eq(dailySolves.day, theDay), visible))
+    .where(and(eq(dailySolves.day, theDay), notHidden))
     .orderBy(asc(dailySolves.seconds));
   const { start, end } = dailyWindowFor(theDay);
   return {
@@ -172,13 +171,13 @@ export async function dailyMonth(month: string): Promise<DailyMonth> {
       })
       .from(dailySolves)
       .innerJoin(users, eq(users.id, dailySolves.userId))
-      .where(and(inMonth(dailySolves.day), visible))
+      .where(and(inMonth(dailySolves.day), notHidden))
       .orderBy(dailySolves.day, dailySolves.tier, asc(dailySolves.seconds)),
     db
       .select({ day: dailySolves.day, tier: dailySolves.tier, n: count() })
       .from(dailySolves)
       .innerJoin(users, eq(users.id, dailySolves.userId))
-      .where(and(inMonth(dailySolves.day), visible))
+      .where(and(inMonth(dailySolves.day), notHidden))
       .groupBy(dailySolves.day, dailySolves.tier),
   ]);
 

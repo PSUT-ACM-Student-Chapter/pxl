@@ -12,6 +12,7 @@ import { addDaysKey, ammanMidnight, dailyNumber, dailyWindow, dayKey } from "./s
 import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
+import { notHidden } from "./filters";
 
 // The PXL Discord bot, phase 1: the Arena posts to the club's Discord.
 //
@@ -758,7 +759,7 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
       .select({ tier: dailySolves.tier, seconds: dailySolves.seconds, handle: users.cfHandle })
       .from(dailySolves)
       .innerJoin(users, eq(users.id, dailySolves.userId))
-      .where(and(eq(dailySolves.day, day), eq(users.hidden, false), eq(users.banned, false)))
+      .where(and(eq(dailySolves.day, day), notHidden))
       .orderBy(asc(dailySolves.seconds));
     for (const p of problems) {
       const first = solves.find((s) => s.tier === p.tier);
