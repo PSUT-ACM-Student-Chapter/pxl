@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
 import { GIT_GUD_SECTIONS } from "@/components/sections";
-import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel } from "@/lib/gitgud";
+import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel, ratingLabel } from "@/lib/gitgud";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
@@ -191,6 +191,7 @@ async function QuestTab({
               comboBefore: active.comboBefore,
               ratingAtRoll: active.ratingAtRoll,
               position: parsePositions(active.chosenTag) ? positionsLabel(matchingPositions(parsePositions(active.chosenTag)!, active.problemKey.split("-")[1])) : null,
+              ratingRange: active.chosenRatingTo ? ratingLabel(active.chosenRating, active.chosenRatingTo) : null,
             }
           }
           combo={combo}

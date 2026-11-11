@@ -19,6 +19,8 @@ export type QuestProps = {
   ratingAtRoll: number | null;
   /** "Div. 2 D" when it was rolled BY LETTER. */
   position?: string | null;
+  /** "1400–1700" when it was rolled from a rating range. */
+  ratingRange?: string | null;
 };
 
 function problemHref(key: string) {
@@ -41,6 +43,8 @@ export function GitGud({
   serverNow: number;
 }) {
   const [rating, setRating] = useState(defaultRating);
+  // The top of the range: the same as `rating` for a single rating.
+  const [ratingTo, setRatingTo] = useState(defaultRating);
   const [tag, setTag] = useState(defaultTag);
   // BY RATING (a rating and topic) or BY LETTER (a division and problem letter, e.g. a Div. 2 D).
   const [mode, setMode] = useState<"rating" | "letter">("rating");
@@ -171,8 +175,25 @@ export function GitGud({
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label className="label block" htmlFor="gg-rating">Rating</label>
-            <select id="gg-rating" value={rating} onChange={(e) => setRating(Number(e.target.value))} className="field mt-1 w-auto">
+            <select
+              id="gg-rating"
+              value={rating}
+              onChange={(e) => {
+                const r = Number(e.target.value);
+                setRating(r);
+                setRatingTo((to) => Math.max(r, to));
+              }}
+              className="field mt-1 w-auto"
+            >
               {PROBLEM_RATINGS.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label block" htmlFor="gg-rating-to">to</label>
+            <select id="gg-rating-to" value={ratingTo} onChange={(e) => setRatingTo(Number(e.target.value))} className="field mt-1 w-auto">
+              {PROBLEM_RATINGS.filter((r) => r >= rating).map((r) => (
                 <option key={r} value={r}>{r}</option>
               ))}
             </select>
@@ -195,6 +216,7 @@ export function GitGud({
               run(() => {
                 const form = new FormData();
                 form.set("rating", String(rating));
+                form.set("ratingTo", String(ratingTo));
                 form.set("tag", tag);
                 return roll(form);
               })
@@ -209,7 +231,7 @@ export function GitGud({
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
         <p className="font-term text-lg text-acm-dark">
-          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1/D2). Its rating stays hidden until you solve it; GP still comes from it." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
+          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1/D2). Its rating stays hidden until you solve it; GP still comes from it." : ratingTo > rating ? "PXL picks a problem you've never solved, anywhere in that range. Its rating stays hidden until you solve it; GP still comes from it." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
         </p>
         <details>
           <summary className="chip">HOW GP WORKS</summary>
@@ -243,13 +265,13 @@ export function GitGud({
           <a href={problemHref(quest.problemKey)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
             {quest.problemKey.replace("-", "")} · {quest.problemName} ↗
           </a>{" "}
-          {/* BY LETTER hides the rating: knowing it's a "1900 D" defeats the point. */}
-          {quest.position ? <span className="text-glow">· {quest.position}</span> : <span className="text-amber">[{quest.problemRating}]</span>}
+          {/* BY LETTER and ranges hide the rating: knowing it's a "1900 D" defeats the point. */}
+          {quest.position || quest.ratingRange ? <span className="text-glow">· {quest.position ?? quest.ratingRange}</span> : <span className="text-amber">[{quest.problemRating}]</span>}
         </p>
         <p className="mt-2 text-lg">
           if you solve it now: <strong className="text-phosphor">+{gp.total} GP</strong>{" "}
           <span className="opacity-80">
-            ({quest.position ? "rating hidden" : `${gp.base.toFixed(0)} base`}
+            ({quest.position || quest.ratingRange ? "rating hidden" : `${gp.base.toFixed(0)} base`}
             {gp.speed > 1 && ` · speed ×${gp.speed}`}
             {gp.noReroll > 1 && " · no reroll ×1.25"}
             {gp.rerollPenalty < 1 && ` · rerolls ×${gp.rerollPenalty.toFixed(1)}`}
