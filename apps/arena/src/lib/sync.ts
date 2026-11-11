@@ -1,9 +1,10 @@
 import "server-only";
 import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { contests, db, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { decrypt } from "./crypto";
+import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
 
 // How Codeforces data gets into the Arena (see README "Syncing"):
@@ -14,46 +15,11 @@ import { isFreeVerdict, solvePoints } from "./scoring";
 // Everything is incremental, so a typical run is 1–10 API calls.
 
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
-const LOCK_MS = 4 * 60 * 1000;
 const LIVE_KEEP_DAYS = 60;
 // Refresh members at least this often, even if Codeforces says they were offline.
 const STALE_AFTER_MS = 6 * 3600_000;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
-
-/** Read a value from the small `kv` table (null if unset). */
-export async function getKv(key: string) {
-  const [row] = await db.select().from(kv).where(eq(kv.key, key));
-  return row?.value ?? null;
-}
-
-/** Write a value to the `kv` table (insert or overwrite). */
-export async function setKv(key: string, value: string) {
-  await db
-    .insert(kv)
-    .values({ key, value })
-    .onConflictDoUpdate({ target: kv.key, set: { value, updatedAt: new Date() } });
-}
-
-/** Take a short-lived named lock; false if someone else holds it. */
-export async function tryLock(name: string, ms = LOCK_MS) {
-  const until = String(Date.now() + ms);
-  const rows = await db
-    .insert(kv)
-    .values({ key: `lock:${name}`, value: until })
-    .onConflictDoUpdate({
-      target: kv.key,
-      set: { value: until, updatedAt: new Date() },
-      setWhere: sql`${kv.value}::bigint < ${Date.now()}`,
-    })
-    .returning();
-  return rows.length > 0;
-}
-
-/** Release a lock taken with tryLock (it also expires on its own). */
-export async function unlock(name: string) {
-  await db.update(kv).set({ value: "0" }).where(eq(kv.key, `lock:${name}`));
-}
 
 // ---------------------------------------------------------------------------
 // Per-member

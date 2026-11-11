@@ -2,7 +2,7 @@ import "server-only";
 import { Sandbox } from "@vercel/sandbox";
 import { randomBytes } from "node:crypto";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 
 // Runs PXL IDE code in a Vercel Sandbox (an isolated Firecracker microVM).
 //

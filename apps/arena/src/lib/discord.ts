@@ -7,7 +7,7 @@ import { start } from "workflow/api";
 import { roundReminder } from "@/workflows/round-reminder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 import { addDaysKey, ammanMidnight, dailyNumber, dailyWindow, dayKey } from "./scoring";
 import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";

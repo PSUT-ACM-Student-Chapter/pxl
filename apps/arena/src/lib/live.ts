@@ -2,7 +2,8 @@ import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, liveEvents, users } from "@/db";
 import * as cf from "./cf";
-import { getKv, recordLiveEvents, setKv, tryLock, unlock } from "./sync";
+import { getKv, setKv, tryLock, unlock } from "./kv";
+import { recordLiveEvents } from "./sync";
 import { visibleMember } from "./filters";
 
 // Live contest mode. While an official Codeforces round runs, /live polls

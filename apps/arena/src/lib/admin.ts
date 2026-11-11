@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 import { weekStart } from "./scoring";
 
 // Helpers for the admin panel (/admin): the activity log, the overview

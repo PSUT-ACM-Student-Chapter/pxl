@@ -4,7 +4,7 @@ import { db, ratingChanges, users } from "@/db";
 import * as cf from "./cf";
 import { visibleMember } from "./filters";
 import { roundMoves } from "./rating-moves";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 
 // Rated rounds and how PSUT did in them: the /ratings page, and the post in
 // #arena-announcements once Codeforces publishes a round's rating changes
