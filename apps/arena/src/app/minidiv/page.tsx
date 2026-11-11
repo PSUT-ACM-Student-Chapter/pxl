@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Tabs } from "@/components/Tabs";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -65,23 +66,15 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
         </div>
       </div>
 
-      <nav aria-label="Mini Div" className="-mx-4 overflow-x-auto px-4 pb-1">
-        <ul className="flex min-w-max gap-2">
-          {(Object.keys(TABS) as Tab[]).map((t) => (
-            <li key={t}>
-              <Link
-                href={t === "join" ? "/minidiv" : "/minidiv?tab=host"}
-                aria-current={t === tab ? "page" : undefined}
-                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${t === tab ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
-              >
-                <span aria-hidden>{TABS[t].icon}</span>
-                {TABS[t].label}
-                {t === "join" && <span className={`border border-current px-1.5 font-term text-base leading-tight ${t === tab ? "" : "text-ink/75"}`}>{open.length}</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <Tabs
+        label="Mini Div"
+        tabs={(Object.keys(TABS) as Tab[]).map((t) => ({
+          ...TABS[t],
+          href: t === "join" ? "/minidiv" : "/minidiv?tab=host",
+          current: t === tab,
+          count: t === "join" ? open.length : undefined,
+        }))}
+      />
 
       {tab === "join" ? (
         <div className="space-y-6">

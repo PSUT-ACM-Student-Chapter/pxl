@@ -1,6 +1,7 @@
 import { asc, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Tabs } from "@/components/Tabs";
 import { db, minidivs } from "@/db";
 import { CopyButton } from "@/components/CopyButton";
 import { Pxl } from "@/components/Pxl";
@@ -82,24 +83,17 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
         </div>
       </div>
 
-      <nav aria-label="Contest sites" data-tour="contests-tabs" className="-mx-4 overflow-x-auto px-4 pb-1">
-        <ul className="flex min-w-max gap-2">
-          {(Object.keys(TABS) as Tab[]).map((t) => (
-            <li key={t}>
-              <Link
-                href={t === "codeforces" ? "/contests" : `/contests?tab=${t}`}
-                aria-current={t === tab ? "page" : undefined}
-                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${t === tab ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
-              >
-                <span aria-hidden>{TABS[t].icon}</span>
-                {TABS[t].label}
-                <span className={`border border-current px-1.5 font-term text-base leading-tight ${t === tab ? "" : "text-ink/75"}`}>{counts[t]}</span>
-                {liveIn[t] && <span className="bg-signal px-1 font-pixel text-[7px] text-white">LIVE</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <Tabs
+        label="Contest sites"
+        tour="contests-tabs"
+        tabs={(Object.keys(TABS) as Tab[]).map((t) => ({
+          ...TABS[t],
+          href: t === "codeforces" ? "/contests" : `/contests?tab=${t}`,
+          current: t === tab,
+          count: counts[t],
+          live: liveIn[t],
+        }))}
+      />
 
       {tab === "codeforces" && (
         <Window title="CODEFORCES.ROUNDS" tour="contests-cf">
