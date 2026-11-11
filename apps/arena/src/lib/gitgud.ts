@@ -79,3 +79,24 @@ export function matchingPositions(list: Position[], problemIndex: string) {
   const same = list.filter((p) => p.letter === problemIndex[0]);
   return same.length ? same : list;
 }
+
+/**
+ * BY RATING takes a range ("1400 to 1700"); a single rating is a range whose
+ * ends match. Ratings are clamped to 800–3500 in steps of 100, and `to` is
+ * never below `from` (like Gimme).
+ */
+export function ratingRange(from: number, to = from) {
+  const clamp = (r: number) => Math.min(3500, Math.max(800, Math.round(r / 100) * 100));
+  const lo = clamp(from);
+  return { from: lo, to: Math.max(lo, clamp(to)) };
+}
+
+/** "1400", or "1400–1700" for a range. */
+export function ratingLabel(from: number, to?: number | null) {
+  return to && to > from ? `${from}–${to}` : `${from}`;
+}
+
+/** BY LETTER and rating ranges keep the rating secret until it's solved (knowing it's a "1900 D" defeats the point). */
+export function hidesRating(q: { chosenTag: string | null; chosenRatingTo: number | null }) {
+  return !!q.chosenTag?.startsWith("@") || q.chosenRatingTo != null;
+}

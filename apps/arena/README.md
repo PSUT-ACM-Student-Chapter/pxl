@@ -65,12 +65,13 @@ All timing comes from **Codeforces' submission timestamps**, never the browser. 
 `decideDuel` / `elo` in `src/lib/scoring.ts`.)
 
 ### GIT GUD (gitguds)
-Home page or `/gitgud` → pick a rating (and optionally a topic) → **GIT GUD** rolls a random problem you've never
+Home page or `/gitgud` → pick a rating or a range like 1400 to 1700 (and optionally a topic) → **GIT GUD** rolls a random problem you've never
 solved and makes it your active **gitgud** (one at a time, expires after 7 days; the code calls it a *quest*: `quests` table, `src/lib/quests.ts`). Solve it on Codeforces, then press
 **✔ I SOLVED IT** (or wait for the sync). Gud Points: solve points × 1.5, × 1.5 if accepted within an hour of
 rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo
 (×1 → 1.2 → 1.5 → 2 for quests finished in a row; abandoning or expiring resets it). An accepted submission from
-*before* the roll voids the quest (no GP, combo kept). Quest problems can be turned into an unrated duel.
+*before* the roll voids the quest (no GP, combo kept). A gitgud rolled from a range (`quests.chosen_rating_to`) or BY LETTER
+hides its rating until it's finished; rerolls stay in the same range. Quest problems can be turned into an unrated duel.
 (Code: `src/lib/quests.ts`, `questGp` in `src/lib/scoring.ts`.)
 
 ### From the PSUT TLE bot

@@ -484,6 +484,8 @@ export const quests = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     status: questStatusEnum("status").notNull().default("active"),
     chosenRating: integer("chosen_rating").notNull(),
+    // Top of a rating range ("1400 to 1700"); null = just chosen_rating.
+    chosenRatingTo: integer("chosen_rating_to"),
     chosenTag: text("chosen_tag"),
     problemKey: text("problem_key").notNull(),
     problemName: text("problem_name").notNull(),

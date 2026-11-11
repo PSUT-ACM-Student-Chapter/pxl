@@ -104,7 +104,7 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
-  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), topicOption] },
+  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption] },
   { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption] },
   {
     name: "duel",
@@ -243,7 +243,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
 
-  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"));
+  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
 
@@ -460,7 +460,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every midnight, the weekly winners and Arena announcements.
 
 ## ▶ Play
-**\`/gitgud\`** \`rating\` \`topic\` Your gitgud: a problem to solve for GP. Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
+**\`/gitgud\`** \`rating\` \`to\` \`topic\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
 **\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
 **\`/duel\`** \`@opponent\` \`rating\` \`minutes\` A 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchingPositions, parsePositions, positionLabel, positionsLabel, positionsTag } from "./gitgud";
+import { hidesRating, matchingPositions, parsePositions, positionLabel, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
 
 test("BY LETTER picks round-trip through the stored topic", () => {
   const picks = [
@@ -26,4 +26,25 @@ test("which pick a rolled problem came from", () => {
   const picks = parsePositions("@div2:C,div3:E,edu:C")!;
   assert.deepEqual(matchingPositions(picks, "E1"), [{ div: "div3", letter: "E" }]);
   assert.equal(matchingPositions(picks, "C").length, 2);
+});
+
+test("BY RATING ranges", () => {
+  assert.deepEqual(ratingRange(1400), { from: 1400, to: 1400 });
+  assert.deepEqual(ratingRange(1400, 1700), { from: 1400, to: 1700 });
+  // "to" below "from" collapses to one rating; out-of-range and odd values are clamped and rounded.
+  assert.deepEqual(ratingRange(1700, 1400), { from: 1700, to: 1700 });
+  assert.deepEqual(ratingRange(500, 9000), { from: 800, to: 3500 });
+  assert.deepEqual(ratingRange(1449, 1651), { from: 1400, to: 1700 });
+  assert.equal(ratingLabel(1400), "1400");
+  assert.equal(ratingLabel(1400, null), "1400");
+  assert.equal(ratingLabel(1400, 1400), "1400");
+  assert.equal(ratingLabel(1400, 1700), "1400–1700");
+});
+
+test("which gitguds hide their rating", () => {
+  // Older quests (no range) and single ratings show it; BY LETTER and ranges don't.
+  assert.equal(hidesRating({ chosenTag: null, chosenRatingTo: null }), false);
+  assert.equal(hidesRating({ chosenTag: "dp", chosenRatingTo: null }), false);
+  assert.equal(hidesRating({ chosenTag: "@div2:D", chosenRatingTo: null }), true);
+  assert.equal(hidesRating({ chosenTag: "dp", chosenRatingTo: 1700 }), true);
 });

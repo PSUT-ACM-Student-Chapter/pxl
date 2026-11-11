@@ -1,10 +1,10 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
+import { and, between, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { contests, db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
 import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
-import { DIVISIONS, parsePositions, type Position, positionsLabel } from "./gitgud";
+import { DIVISIONS, parsePositions, type Position, positionsLabel, ratingLabel } from "./gitgud";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -13,15 +13,15 @@ import { DIVISIONS, parsePositions, type Position, positionsLabel } from "./gitg
 export type Quest = typeof quests.$inferSelect;
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
-/** Random problem at `rating` (optionally with `tag`) the member has never solved. */
-export async function pickProblem(userId: string, rating: number, tag: string | null, skip: string[] = []) {
+/** Random problem rated `from` to `to` (optionally with `tag`) the member has never solved. */
+export async function pickProblem(userId: string, from: number, to: number, tag: string | null, skip: string[] = []) {
   const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
   const newest = await db
     .select()
     .from(problems)
     .where(
       and(
-        eq(problems.rating, rating),
+        between(problems.rating, from, to),
         notInArray(problems.key, solved),
         skip.length ? notInArray(problems.key, skip) : undefined,
         tag ? sql`${tag} = any(${problems.tags})` : undefined,
@@ -100,19 +100,25 @@ async function endQuest(q: Quest, status: "abandoned" | "expired" | "void") {
 }
 
 /**
- * Start a quest: a random unsolved problem at `rating` (and `tag`), a
- * specific one, or (when `tag` is a position like "@div2:D", from BY LETTER)
- * one at that division and letter, whatever its rating.
+ * Start a quest: a random unsolved problem at `rating` (up to `ratingTo` for a
+ * range, and with `tag`), a specific one, or (when `tag` is a position like
+ * "@div2:D", from BY LETTER) one at that division and letter, whatever its rating.
  */
 export async function rollQuest(
   user: { id: string; cfRating: number | null; questCombo: number },
   rating: number,
   tag: string | null,
-  /** A specific problem (from Gimme / Upsolve) instead of a random one. */
-  fixedKey?: string,
+  opts: {
+    /** A specific problem (from Gimme / Upsolve) instead of a random one. */
+    fixedKey?: string;
+    /** The top of a rating range ("1400 to 1700"). */
+    ratingTo?: number;
+  } = {},
 ): Promise<Result> {
+  const { fixedKey } = opts;
   if (await activeQuest(user.id)) return { ok: false, error: "Finish or abandon your current gitgud first." };
   let problem: typeof problems.$inferSelect | null;
+  let ratingTo: number | null = null;
   if (fixedKey) {
     [problem] = await db.select().from(problems).where(eq(problems.key, fixedKey));
     if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a gitgud." };
@@ -124,13 +130,17 @@ export async function rollQuest(
     if (!problem) return { ok: false, error: `No unsolved ${positionsLabel(parsePositions(tag)!)} problems left. Try other letters or divisions!` };
     rating = problem.rating!;
   } else {
-    problem = await pickProblem(user.id, rating, tag);
+    // Only a real range is stored: a "1400 to 1400" gitgud is a plain 1400 one.
+    if (opts.ratingTo && opts.ratingTo > rating) ratingTo = opts.ratingTo;
+    problem = await pickProblem(user.id, rating, ratingTo ?? rating, tag);
   }
-  if (!problem) return { ok: false, error: tag ? `No unsolved ${rating} "${tag}" problems left. Try another rating or topic!` : `You've solved every ${rating} problem. Legend.` };
+  const ratings = ratingLabel(rating, ratingTo);
+  if (!problem) return { ok: false, error: tag ? `No unsolved ${ratings} "${tag}" problems left. Try another rating or topic!` : `You've solved every ${ratings} problem. Legend.` };
   try {
     await db.insert(quests).values({
       userId: user.id,
       chosenRating: rating,
+      chosenRatingTo: ratingTo,
       chosenTag: tag,
       problemKey: problem.key,
       problemName: problem.name,
@@ -145,13 +155,13 @@ export async function rollQuest(
   return { ok: true };
 }
 
-/** Swap the active quest's problem for another with the same rating and topic. */
+/** Swap the active quest's problem for another with the same rating (or range) and topic. */
 export async function rerollQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
   if (!q) return { ok: false, error: "No active gitgud to reroll." };
   const position = parsePositions(q.chosenTag);
-  const problem = position ? await pickByPosition(userId, q.chosenTag!, [q.problemKey]) : await pickProblem(userId, q.chosenRating, q.chosenTag, [q.problemKey]);
-  if (!problem) return { ok: false, error: position ? `No other unsolved ${positionsLabel(position)} problem.` : "No other unsolved problem with that rating and topic." };
+  const problem = position ? await pickByPosition(userId, q.chosenTag!, [q.problemKey]) : await pickProblem(userId, q.chosenRating, q.chosenRatingTo ?? q.chosenRating, q.chosenTag, [q.problemKey]);
+  if (!problem) return { ok: false, error: position ? `No other unsolved ${positionsLabel(position)} problem.` : `No other unsolved ${ratingLabel(q.chosenRating, q.chosenRatingTo)}${q.chosenTag ? ` "${q.chosenTag}"` : ""} problem.` };
   await db
     .update(quests)
     .set({
