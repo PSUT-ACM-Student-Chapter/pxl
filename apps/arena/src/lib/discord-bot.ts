@@ -6,7 +6,7 @@ import { board, type BoardId, profile, seasonGains } from "./boards";
 import { problemFromLink } from "./ide";
 import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
-import { api, COLOR, type Embed, getDiscordConfig, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE } from "./discord";
+import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
 import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
@@ -202,7 +202,7 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
     return {
       flags: EPHEMERAL,
       content: `⌨ **${key.replace("-", "")}** in PXL IDE: write it, run the samples, then submit on Codeforces.`,
-      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open in PXL IDE", url: `${SITE}/ide/open?problem=${key}`, emoji: { name: "⌨️" } }] }],
+      components: [{ type: 1, components: [linkButton("Open in PXL IDE", `${SITE}/ide/open?problem=${key}`, "⌨️")] }],
     };
   }
 
@@ -210,7 +210,7 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
     return {
       flags: EPHEMERAL,
       content: "Got an idea for the Arena or found a bug? Tell the committee on the Help page. You'll see when they pick it up or reply.",
-      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open Help", url: `${SITE}/help`, emoji: { name: "🆘" } }] }],
+      components: [{ type: 1, components: [linkButton("Open Help", `${SITE}/help`, "🆘")] }],
     };
   }
 
@@ -219,7 +219,7 @@ export async function quickReply(i: Interaction): Promise<Reply | null> {
     return {
       flags: EPHEMERAL,
       content: `Open this link while signed in to PXL Arena to connect **${md(user.global_name || user.username)}** to your Arena account. It works once, for ${LINK_MINUTES} minutes, and only you can see it.`,
-      components: [{ type: 1, components: [{ type: 2, style: 5, label: "Connect to PXL Arena", url: `${SITE}/link/discord?t=${encodeURIComponent(token)}` }] }],
+      components: [{ type: 1, components: [linkButton("Connect to PXL Arena", `${SITE}/link/discord?t=${encodeURIComponent(token)}`)] }],
     };
   }
 
@@ -306,7 +306,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
           description: rows.length
             ? rows
                 .slice(0, 10)
-                .map((r) => `\`${String(r.rating ?? "?").padStart(4)}\` [${r.key.replace("-", "")} · ${md(r.name)}](${cf.problemUrl(r.key)}) <t:${Math.floor(r.at.getTime() / 1000)}:R>`)
+                .map((r) => `\`${String(r.rating ?? "?").padStart(4)}\` [${r.key.replace("-", "")} · ${md(r.name)}](${cf.problemUrl(r.key)}) ${stamp(r.at.getTime(), "R")}`)
                 .join("\n")
             : "Nothing matches. Try fewer filters.",
           footer: {
@@ -314,7 +314,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
           },
         },
       ],
-      components: [{ type: 1, components: [{ type: 2, style: 5, label: rows.length > 10 ? `See all ${rows.length} on the Arena` : "Open on the Arena", url: `${SITE}/stalk?${q}`, emoji: { name: "🔍" } }] }],
+      components: [{ type: 1, components: [linkButton(rows.length > 10 ? `See all ${rows.length} on the Arena` : "Open on the Arena", `${SITE}/stalk?${q}`, "🔍")] }],
     };
   }
 
@@ -411,7 +411,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       atcoderUpcoming().catch(() => []),
       db.select().from(minidivs).where(and(inArray(minidivs.status, ["lobby", "running"]), gte(minidivs.createdAt, new Date(Date.now() - 30 * 86400_000)))).orderBy(asc(minidivs.startsAt)),
     ]);
-    const t = (ms: number) => `<t:${Math.floor(ms / 1000)}:f> (<t:${Math.floor(ms / 1000)}:R>)`;
+    const t = (ms: number) => `${stamp(ms, "f")} (${stamp(ms, "R")})`;
     const lines = [
       ...state.live.map((c) => `🔴 **LIVE** [${md(c.name)}](https://codeforces.com/contests/${c.id})`),
       ...state.upcoming.slice(0, 5).map((c) => `• [${md(c.name)}](https://codeforces.com/contests/${c.id}) · ${t(c.start)}`),
@@ -540,7 +540,7 @@ export async function publishWelcome() {
         type: 1,
         components: [
           { type: 2, style: 1, label: "Arena pings on / off", emoji: { name: "🔔" }, custom_id: "pings" },
-          { type: 2, style: 5, label: "Open PXL Arena", url: SITE },
+          linkButton("Open PXL Arena", SITE),
         ],
       },
     ],

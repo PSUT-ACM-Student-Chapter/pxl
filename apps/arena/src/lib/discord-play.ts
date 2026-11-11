@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db, duels, users } from "@/db";
 import { evaluateBadges } from "./badges";
-import { COLOR, type Embed, md, SITE } from "./discord";
+import { COLOR, type Embed, linkButton, md, SITE, stamp } from "./discord";
 import { accept, createChallenge, respond } from "./duels";
 import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel } from "./gitgud";
 import { gimme } from "./practice";
@@ -28,7 +28,6 @@ const problemUrl = (key: string) => {
 };
 // Button emoji must be real emoji (Discord rejects the whole message otherwise), e.g. 🚩 not ⚑.
 const button = (label: string, custom_id: string, style = 2, emoji?: string) => ({ type: 2, style, label, custom_id, ...(emoji ? { emoji: { name: emoji } } : {}) });
-const linkButton = (label: string, url: string) => ({ type: 2, style: 5, label, url });
 const row = (...components: unknown[]) => ({ type: 1, components });
 /** The member's level for a quick roll: their rating + 100, rounded to a problem rating. */
 const levelOf = (m: Member) => Math.min(3500, Math.max(800, Math.round(((m.cfRating || 800) + 100) / 100) * 100));
@@ -60,7 +59,6 @@ async function questView(m: Member, note?: string): Promise<Reply> {
   }
   const elapsed = (Date.now() - q.rolledAt.getTime()) / 1000;
   const gp = questGp({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll, elapsedSec: elapsed, rerolls: q.rerolls, comboBefore: q.comboBefore, doubleWeek: isDoubleWeek() });
-  const rolled = Math.floor(q.rolledAt.getTime() / 1000);
   const picks = parsePositions(q.chosenTag);
   return {
     content: note ? `${note}\n${whose}` : whose,
@@ -70,7 +68,7 @@ async function questView(m: Member, note?: string): Promise<Reply> {
         url: problemUrl(q.problemKey),
         color: COLOR.signal,
         // BY LETTER hides the rating (that's the point of picking a Div. 2 D).
-        description: `${picks ? `**${positionsLabel(matchingPositions(picks, q.problemKey.split("-")[1]))}**` : `Rated **${q.problemRating}**`} · rolled <t:${rolled}:R>\nIf you solve it now: **+${gp.total} GP**${gp.speed > 1 ? ` (speed ×${gp.speed})` : ""}`,
+        description: `${picks ? `**${positionsLabel(matchingPositions(picks, q.problemKey.split("-")[1]))}**` : `Rated **${q.problemRating}**`} · rolled ${stamp(q.rolledAt.getTime(), "R")}\nIf you solve it now: **+${gp.total} GP**${gp.speed > 1 ? ` (speed ×${gp.speed})` : ""}`,
         footer: { text: "Solve it on Codeforces, then press ✔. Abandoning is allowed 2 hours after rolling and resets your combo." },
       },
     ],
@@ -227,7 +225,7 @@ export async function pressButton(customId: string, discordId: string): Promise<
       const r = await accept(id, presser.id);
       if (!r.ok) return { whisper: `⚠ ${r.error}` };
       const [started] = await db.select().from(duels).where(eq(duels.id, id));
-      const at = started?.startsAt ? Math.floor(started.startsAt.getTime() / 1000) : null;
+      const at = started?.startsAt?.getTime();
       return {
         edit: {
           content: "",
@@ -236,7 +234,7 @@ export async function pressButton(customId: string, discordId: string): Promise<
               title: "⚔ Duel accepted!",
               url: `${SITE}/duels/${id}`,
               color: COLOR.phosphor,
-              description: `${at ? `The problem appears <t:${at}:R>. ` : ""}Open the duel on the Arena to see it, and may the fastest AC win.`,
+              description: `${at ? `The problem appears ${stamp(at, "R")}. ` : ""}Open the duel on the Arena to see it, and may the fastest AC win.`,
             },
           ],
           components: [row(linkButton("Go to the duel", `${SITE}/duels/${id}`))],
