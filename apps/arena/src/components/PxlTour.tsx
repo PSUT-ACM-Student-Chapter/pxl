@@ -76,7 +76,7 @@ const STEPS: Step[] = [
   {
     section: "PRACTICE · GITGUD",
     title: "Roll a gitgud",
-    text: "BY RATING: pick a rating and a topic. BY LETTER: pick one or more spots like Div. 2 C or Div. 3 E and I roll one of them at random, with its rating hidden so you don't know how hard it is. Solve it on Codeforces, then press ✔ I SOLVED IT. Harder problems, fast solves and no rerolls pay more GP.",
+    text: "BY RATING: pick a rating (or a range, which hides the exact rating) and a topic. BY LETTER: pick one or more spots like Div. 2 C or Div. 3 E and I roll one of them at random, with its rating hidden so you don't know how hard it is. Solve it on Codeforces, then press ✔ I SOLVED IT. Harder problems, fast solves and no rerolls pay more GP.",
     path: "/gitgud",
     essential: true,
     targets: ["gg-roll"],
