@@ -7,10 +7,10 @@ import { LANGUAGES } from "@/lib/ide";
 import { listFiles } from "@/lib/ide-files";
 import { deleteFileAction, newFile } from "./actions";
 import { Empty } from "@/components/Empty";
+import { dateTimeFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "PXL IDE · PXL Arena" };
 
-const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 /** PXL IDE: your saved files, and a new one (optionally for a Codeforces problem link). */
 export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
@@ -89,7 +89,7 @@ export default async function IdeHome({ searchParams }: PageProps<"/ide">) {
                   {f.title}
                 </Link>
                 {f.shared && <span className="font-pixel text-[7px] text-acm-dark">SHARED</span>}
-                <span className="font-term text-base text-ink/70">{when.format(f.updatedAt)}</span>
+                <span className="font-term text-base text-ink/70">{dateTimeFmt.format(f.updatedAt)}</span>
                 <Link href={`/ide/${f.id}`} className="chip">
                   OPEN ▶
                 </Link>

@@ -6,10 +6,10 @@ import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFee
 import { TourButton } from "@/components/PxlTour";
 import { HelpForm } from "./HelpForm";
 import { Empty } from "@/components/Empty";
+import { fullDateFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Help · PXL Arena" };
 
-const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
 const STATUS_COLOR = { new: "bg-sky", planned: "bg-amber", done: "bg-phosphor", declined: "bg-beige" } as const;
 
 /** Help: suggest an add-on or report a bug, and follow what happened to yours. */
@@ -48,7 +48,7 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
                   <p className="flex flex-wrap items-center gap-2">
                     <span className={`border-2 border-line px-1.5 font-pixel text-[7px] leading-relaxed ${STATUS_COLOR[f.status]}`}>{FEEDBACK_STATUSES[f.status]}</span>
                     <span className="font-term text-base text-ink/70">
-                      {FEEDBACK_KINDS[f.kind]} · {when.format(f.createdAt)}
+                      {FEEDBACK_KINDS[f.kind]} · {fullDateFmt.format(f.createdAt)}
                     </span>
                   </p>
                   <p className="mt-1 font-semibold">{f.title}</p>

@@ -7,14 +7,14 @@ import { Window } from "@/components/Window";
 import { ammanMidnight, dayKey, rankInk, weekStart } from "@/lib/scoring";
 import { firstWrapupMonth, weeksInMonth, wrapup } from "@/lib/wrapup";
 import { type Wrapup, WrapupReport } from "./Report";
+import { dayMonthFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Weekly wrap-up · PXL Arena" };
 
-const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
 
 /** "12 Oct – 18 Oct" for the week starting at `start`. */
 function weekRange(w: Wrapup) {
-  return `${dayFmt.format(w.start)} – ${dayFmt.format(new Date(w.end.getTime() - 1))}`;
+  return `${dayMonthFmt.format(w.start)} – ${dayMonthFmt.format(new Date(w.end.getTime() - 1))}`;
 }
 
 /**

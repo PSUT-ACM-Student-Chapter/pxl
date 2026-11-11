@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { fullDateFmt } from "@/components/format";
 
 // Codeforces rating history: one 2px line over pale rank bands, with a
 // crosshair + tooltip on hover, arrow-key navigation, range presets and a
@@ -27,7 +28,6 @@ const RANGES = [
 
 const H = 260;
 const PAD = { l: 44, r: 12, t: 16, b: 26 };
-const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
 
 export function RatingChart({ history }: { history: Point[] }) {
   const wrap = useRef<HTMLDivElement>(null);
@@ -234,13 +234,13 @@ export function RatingChart({ history }: { history: Point[] }) {
             </div>
             <div className="mt-1 line-clamp-2 text-xs">{sel.contestName}</div>
             <div className="text-xs text-ink/75">
-              rank #{sel.rank} · {dateFmt.format(sel.t)}
+              rank #{sel.rank} · {fullDateFmt.format(sel.t)}
             </div>
           </div>
         )}
         {/* Screen readers hear the focused contest */}
         <p className="sr-only" aria-live="polite">
-          {sel ? `${sel.contestName}: rating ${sel.newRating}, ${delta(sel) >= 0 ? "up" : "down"} ${Math.abs(delta(sel))}, rank ${sel.rank}, ${dateFmt.format(sel.t)}` : ""}
+          {sel ? `${sel.contestName}: rating ${sel.newRating}, ${delta(sel) >= 0 ? "up" : "down"} ${Math.abs(delta(sel))}, rank ${sel.rank}, ${fullDateFmt.format(sel.t)}` : ""}
         </p>
       </div>
 
@@ -260,7 +260,7 @@ export function RatingChart({ history }: { history: Point[] }) {
             <tbody className="divide-y divide-ink/10" style={{ fontVariantNumeric: "tabular-nums" }}>
               {[...points].reverse().map((p) => (
                 <tr key={p.contestId}>
-                  <td className="whitespace-nowrap p-2">{dateFmt.format(p.t)}</td>
+                  <td className="whitespace-nowrap p-2">{fullDateFmt.format(p.t)}</td>
                   <td className="p-2">
                     <a href={`https://codeforces.com/contest/${p.contestId}`} target="_blank" rel="noreferrer" className="hover:underline">
                       {p.contestName}

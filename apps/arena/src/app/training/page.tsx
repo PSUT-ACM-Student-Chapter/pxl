@@ -7,11 +7,10 @@ import { rankInk } from "@/lib/scoring";
 import { allSemesters, canAnnounce, headsOf, semesterFor, semesterQuery } from "@/lib/semesters";
 import { manageableTracks, myTrackSlugs, nextLectures, trackOverview } from "@/lib/tracks";
 import { serverNow } from "@/lib/clock";
+import { dayMonthFmt, weekdayTimeFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Training · PXL Arena" };
 
-const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
-const nextFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 const COLORS = ["bg-phosphor", "bg-sky", "bg-grape text-white", "bg-amber"];
 
 function People({ list, empty }: { list: { userId: string; handle: string | null; name: string; rating: number | null }[]; empty: string }) {
@@ -87,7 +86,7 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
 
       {!semester.isCurrent && (
         <p className="border-2 border-line bg-amber/40 px-3 py-2 font-term text-lg">
-          &gt; archive: {semester.name} ({dayFmt.format(semester.startsAt)} – {semester.endsAt ? dayFmt.format(semester.endsAt) : "?"}). Read-only.{" "}
+          &gt; archive: {semester.name} ({dayMonthFmt.format(semester.startsAt)} – {semester.endsAt ? dayMonthFmt.format(semester.endsAt) : "?"}). Read-only.{" "}
           <Link href="/training" className="underline">Back to this semester ▶</Link>
         </p>
       )}
@@ -108,13 +107,13 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
               {t.description && <p className="text-sm leading-relaxed">{t.description}</p>}
               <p className="font-term text-lg text-ink/75">
                 {t.lectures} lecture{t.lectures === 1 ? "" : "s"} · {t.resources} resource{t.resources === 1 ? "" : "s"} · {t.students} student{t.students === 1 ? "" : "s"}
-                {t.lastPost ? ` · updated ${dayFmt.format(t.lastPost)}` : ""}
+                {t.lastPost ? ` · updated ${dayMonthFmt.format(t.lastPost)}` : ""}
               </p>
               {next.get(t.slug) && (
                 <Link href={`/training/${t.slug}/lecture/${next.get(t.slug)!.id}`} className="block border-2 border-line bg-amber/30 px-2 py-1 text-sm hover:bg-amber/50">
                   <span className="font-pixel text-[8px]">NEXT LECTURE</span>
                   <span className="block truncate font-semibold">{next.get(t.slug)!.title}</span>
-                  <span className="font-term text-base text-ink/75">{nextFmt.format(next.get(t.slug)!.at)}</span>
+                  <span className="font-term text-base text-ink/75">{weekdayTimeFmt.format(next.get(t.slug)!.at)}</span>
                 </Link>
               )}
               <p className="text-sm">

@@ -6,10 +6,10 @@ import { requireUser } from "@/lib/auth";
 import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
 import { CreateForm } from "./CreateForm";
 import { Empty } from "@/components/Empty";
+import { weekdayTimeFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Mini Div · PXL Arena" };
 
-const whenFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 const STATUS: Record<string, string> = { lobby: "bg-amber", running: "bg-signal text-white", finished: "bg-phosphor", cancelled: "bg-beige" };
 
 // Two tabs (?tab=): JOIN (open lobbies and running rounds, then past ones)
@@ -32,7 +32,7 @@ function RoundList({ rows }: { rows: Round[] }) {
             <Link href={`/minidiv/${r.id}`} className="font-semibold hover:underline">{r.title}</Link>
             <div className="text-xs text-ink/75">
               by {r.host} · {r.players} player{r.players === 1 ? "" : "s"} · {r.problemCount} problems · {r.durationMin} min
-              {r.startsAt ? ` · ${whenFmt.format(r.startsAt)}` : ""}
+              {r.startsAt ? ` · ${weekdayTimeFmt.format(r.startsAt)}` : ""}
               {r.winner ? ` · 🏆 ${r.winner}` : ""}
             </div>
           </div>

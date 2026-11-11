@@ -1,10 +1,10 @@
 import type { TrackItem } from "@/lib/tracks";
 import { TIME_ZONE } from "@/lib/scoring";
+import { fullDateFmt, weekdayTimeFmt } from "@/components/format";
 
 // One lecture, resource or announcement, as members see it (and trainers, above their edit controls).
 
 const whenFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE });
-const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: TIME_ZONE });
 
 /** `now` (ms) marks lectures that haven't happened yet as UPCOMING. */
 export function Item({ item, author, now, children }: { item: TrackItem; author?: string | null; now: number; children?: React.ReactNode }) {
@@ -18,7 +18,7 @@ export function Item({ item, author, now, children }: { item: TrackItem; author?
           {item.title}
         </h3>
         <span className="font-term text-lg text-ink/70">
-          {item.happensAt ? whenFmt.format(item.happensAt) : dayFmt.format(item.createdAt)}
+          {item.happensAt ? whenFmt.format(item.happensAt) : fullDateFmt.format(item.createdAt)}
           {author ? ` · ${author}` : ""}
         </span>
       </div>
@@ -39,7 +39,6 @@ export function Item({ item, author, now, children }: { item: TrackItem; author?
   );
 }
 
-const shortFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE });
 
 /** A lecture as one compact row in a track's list; its page has the notes and links. */
 export function LectureRow({ item, number, href, now }: { item: TrackItem; number: number; href: string; now: number }) {
@@ -53,7 +52,7 @@ export function LectureRow({ item, number, href, now }: { item: TrackItem; numbe
           {item.title}
         </span>
         <span className="font-term text-lg text-ink/70">
-          {shortFmt.format(item.happensAt ?? item.createdAt)}
+          {weekdayTimeFmt.format(item.happensAt ?? item.createdAt)}
           {item.links.length ? ` · ${item.links.length} link${item.links.length === 1 ? "" : "s"}` : ""}
         </span>
         <span className="chip">OPEN ▶</span>
@@ -63,6 +62,6 @@ export function LectureRow({ item, number, href, now }: { item: TrackItem; numbe
 
 /** What a track search matches for an item: "#n", title, notes, link names and its date. */
 export function searchText(item: TrackItem, number?: number) {
-  return [number ? `#${number}` : "", item.title, item.body ?? "", ...item.links.map((l) => l.label), shortFmt.format(item.happensAt ?? item.createdAt)].join(" ").toLowerCase();
+  return [number ? `#${number}` : "", item.title, item.body ?? "", ...item.links.map((l) => l.label), weekdayTimeFmt.format(item.happensAt ?? item.createdAt)].join(" ").toLowerCase();
 }
 
