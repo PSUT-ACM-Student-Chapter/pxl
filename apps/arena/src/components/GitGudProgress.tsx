@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type GitGudTrend, type TrendVerdict, rollingRating } from "@/lib/scoring";
+import { dayMonthFmt } from "@/components/format";
 
 // Is this member getting better at GIT GUD? Each solved quest is a dot at its
 // problem rating; the line is the average of the last 5; the dashed step is
@@ -20,7 +21,6 @@ export type ProgressQuest = {
 
 const H = 240;
 const PAD = { l: 44, r: 12, t: 14, b: 26 };
-const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
 
 const VERDICTS: Record<TrendVerdict, { icon: string; title: string; line: (t: GitGudTrend) => string }> = {
   improving: {
@@ -179,7 +179,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
           ))}
           {xTicks.map((t, i) => (
             <text key={i} x={x(t)} y={H - 8} textAnchor={i === 0 ? "start" : i === 2 ? "end" : "middle"} fontSize="11" className="fill-(--chart-label)">
-              {dateFmt.format(t)}
+              {dayMonthFmt.format(t)}
             </text>
           ))}
           {cfPath && <path d={cfPath} fill="none" stroke="var(--color-grape)" strokeWidth="2" strokeDasharray="5 4" />}
@@ -196,7 +196,7 @@ export function GitGudProgress({ quests, trend }: { quests: ProgressQuest[]; tre
             style={{ left: Math.min(Math.max(0, x(a.solvedAt) - 112), width - 224) }}
             aria-live="polite"
           >
-            <div className="font-pixel text-[9px] text-title">{dateFmt.format(a.solvedAt)}</div>
+            <div className="font-pixel text-[9px] text-title">{dayMonthFmt.format(a.solvedAt)}</div>
             <div className="mt-1 truncate font-semibold">{a.key.replace("-", "")} · {a.name}</div>
             <div style={{ fontVariantNumeric: "tabular-nums" }}>
               problem <strong>{a.problemRating}</strong>

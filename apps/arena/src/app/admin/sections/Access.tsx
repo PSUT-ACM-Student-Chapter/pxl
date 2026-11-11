@@ -4,8 +4,8 @@ import { allowlistEntries, memberKindsWithUsage } from "@/lib/admin";
 import { dayKey } from "@/lib/scoring";
 import { removeFromAllowlist } from "../actions";
 import { AllowEditForm, AllowForm, ConfirmButton, KindEditForm, KindForm } from "../forms";
+import { fullDateFmt } from "@/components/format";
 
-const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
 
 /** The allowlist: people without a @std.psut.edu.jo email who may sign in, by type and with an optional end date. */
 export async function Access({ kind }: { kind: string }) {
@@ -58,9 +58,9 @@ export async function Access({ kind }: { kind: string }) {
                     <span className="flex flex-wrap gap-1.5 font-pixel text-[7px] leading-relaxed">
                       <span className="bg-sky px-1.5 py-0.5">{label(e.kind).toUpperCase()}</span>
                       {expired ? (
-                        <span className="bg-signal px-1.5 py-0.5 text-white">EXPIRED {day.format(e.expiresAt!).toUpperCase()}</span>
+                        <span className="bg-signal px-1.5 py-0.5 text-white">EXPIRED {fullDateFmt.format(e.expiresAt!).toUpperCase()}</span>
                       ) : e.expiresAt ? (
-                        <span className="bg-amber px-1.5 py-0.5">UNTIL {day.format(e.expiresAt).toUpperCase()}</span>
+                        <span className="bg-amber px-1.5 py-0.5">UNTIL {fullDateFmt.format(e.expiresAt).toUpperCase()}</span>
                       ) : (
                         <span className="bg-panel px-1.5 py-0.5">NO END DATE</span>
                       )}

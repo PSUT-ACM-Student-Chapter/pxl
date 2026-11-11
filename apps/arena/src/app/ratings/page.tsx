@@ -7,10 +7,10 @@ import { profileUrl } from "@/lib/cf";
 import { ratedRounds, roundResult } from "@/lib/rated-rounds";
 import { type RankMove, signed } from "@/lib/rating-moves";
 import { rankInk } from "@/lib/scoring";
+import { fullDateFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Rating changes · PXL Arena" };
 
-const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
 
 /**
  * Every rated Codeforces round PSUT played: who gained, who lost, who ranked
@@ -48,7 +48,7 @@ export default async function RatingsPage({ searchParams }: PageProps<"/ratings"
                 </a>
               </h2>
               <p className="font-term text-xl text-acm-dark">
-                &gt; {dateFmt.format(result.at)} · {result.deltas.length} member{result.deltas.length === 1 ? "" : "s"} · {result.gained} gained · {result.lost} lost
+                &gt; {fullDateFmt.format(result.at)} · {result.deltas.length} member{result.deltas.length === 1 ? "" : "s"} · {result.gained} gained · {result.lost} lost
               </p>
             </Window>
 
@@ -118,7 +118,7 @@ export default async function RatingsPage({ searchParams }: PageProps<"/ratings"
                   >
                     <span className="block truncate text-sm font-semibold">{r.contestName}</span>
                     <span className="font-term text-base text-ink/75">
-                      {dateFmt.format(r.at)} · {r.members} played · ▲{r.gained} ▼{r.lost}
+                      {fullDateFmt.format(r.at)} · {r.members} played · ▲{r.gained} ▼{r.lost}
                     </span>
                   </Link>
                 </li>

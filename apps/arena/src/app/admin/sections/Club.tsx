@@ -8,6 +8,7 @@ import { ensureDaily } from "@/lib/daily";
 import { dayKey } from "@/lib/scoring";
 import { cancelDuelAsAdmin, cancelMinidivAsAdmin, deleteClubBadge, revokeClubBadge } from "../actions";
 import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, RerollForm } from "../forms";
+import { dateTimeFmt } from "@/components/format";
 
 /** Club badges for real chapter events: create, award, revoke, delete. */
 export async function Badges() {
@@ -92,7 +93,6 @@ export async function Announce() {
   );
 }
 
-const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 /** Today's Daily Gud (replace a broken problem), open duels and Mini Divs (stop them). */
 export async function Games() {
@@ -140,7 +140,7 @@ export async function Games() {
                   {d.status.toUpperCase()}
                 </span>
                 <span className="min-w-0 flex-1">
-                  {d.a} vs {d.b} · {d.rating} · {when.format(d.createdAt)}
+                  {d.a} vs {d.b} · {d.rating} · {dateTimeFmt.format(d.createdAt)}
                 </span>
                 <Link href={`/duels/${d.id}`} className="chip">
                   OPEN ▶
@@ -167,7 +167,7 @@ export async function Games() {
                 </span>
                 <span className="min-w-0 flex-1">
                   {m.title}
-                  {m.startsAt ? ` · ${when.format(m.startsAt)}` : ""}
+                  {m.startsAt ? ` · ${dateTimeFmt.format(m.startsAt)}` : ""}
                 </span>
                 <Link href={`/minidiv/${m.id}`} className="chip">
                   OPEN ▶

@@ -3,6 +3,7 @@ import { TourButton } from "@/components/PxlTour";
 import { Window } from "@/components/Window";
 import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";
+import { weekdayTimeFmt } from "@/components/format";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
 function nextUp(t: Today) {
@@ -108,7 +109,6 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
   );
 }
 
-const lectureFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 /** Your training tracks this semester and each one's next lecture (or where to find the tracks). */
 function TrainingBox({ t }: { t: Today }) {
@@ -132,7 +132,7 @@ function TrainingBox({ t }: { t: Today }) {
           {tr.next ? (
             <Link href={`/training/${tr.slug}/lecture/${tr.next.id}`} className="mt-1 block border-2 border-line bg-amber/30 px-2 py-1 hover:bg-amber/50">
               <span className="block truncate font-semibold">{tr.next.title}</span>
-              <span className="font-term text-base text-ink/75">{lectureFmt.format(tr.next.at)}</span>
+              <span className="font-term text-base text-ink/75">{weekdayTimeFmt.format(tr.next.at)}</span>
             </Link>
           ) : (
             <span className="block text-ink/70">No upcoming lecture posted yet.</span>

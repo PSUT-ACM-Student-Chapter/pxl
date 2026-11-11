@@ -1,3 +1,5 @@
+import { TIME_ZONE } from "@/lib/scoring";
+
 /** "+120" for rating deltas, plain numbers otherwise. */
 export function formatValue(value: number, unit: string) {
   return `${unit === "delta" && value > 0 ? "+" : ""}${value}`;
@@ -12,3 +14,14 @@ export function hms(sec: number) {
 export function unitLabel(unit: string) {
   return unit === "delta" ? "" : unit;
 }
+
+// Dates and times as members read them, in Amman time.
+const amman = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { ...options, timeZone: TIME_ZONE });
+/** "8 Nov" */
+export const dayMonthFmt = amman({ day: "numeric", month: "short" });
+/** "8 Nov 2026" */
+export const fullDateFmt = amman({ day: "numeric", month: "short", year: "numeric" });
+/** "8 Nov, 21:00" */
+export const dateTimeFmt = amman({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+/** "Sun 8 Nov, 21:00" */
+export const weekdayTimeFmt = amman({ weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });

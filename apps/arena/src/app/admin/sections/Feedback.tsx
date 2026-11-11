@@ -2,8 +2,8 @@ import Link from "next/link";
 import { Window } from "@/components/Window";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, type FeedbackKind, type FeedbackStatus, feedbackInbox } from "@/lib/feedback";
 import { saveFeedback } from "../actions";
+import { dateTimeFmt } from "@/components/format";
 
-const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 /** Ideas and bug reports from /help: read them, set a status, reply to the sender. */
 export async function Feedback({ status, kind }: { status?: FeedbackStatus; kind?: FeedbackKind }) {
@@ -43,7 +43,7 @@ export async function Feedback({ status, kind }: { status?: FeedbackStatus; kind
                 <p className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="font-semibold">{FEEDBACK_KINDS[f.kind]}</span>
                   <span className="font-term text-base text-ink/70">
-                    from {handle ? <Link href={`/u/${handle}`} className="underline">{handle}</Link> : email} · {when.format(f.createdAt)}
+                    from {handle ? <Link href={`/u/${handle}`} className="underline">{handle}</Link> : email} · {dateTimeFmt.format(f.createdAt)}
                     {f.page && (
                       <>
                         {" "}

@@ -8,11 +8,11 @@ import { Window } from "@/components/Window";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { contestsState } from "@/lib/live";
+import { dayMonthFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Contests · PXL Arena" };
 
 const dayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "Asia/Amman" });
-const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 // One tab per kind of contest (?tab=), so each list is short and easy to scan.
@@ -44,7 +44,7 @@ function When({ at, live }: { at: Date | number; live: boolean }) {
   return (
     <div className={`w-20 shrink-0 border-2 border-line px-1 py-1 text-center leading-tight ${live ? "bg-signal text-white" : "bg-sky/50"}`}>
       <div className="font-pixel text-[8px]">{live ? "LIVE" : dayFmt.format(at).toUpperCase()}</div>
-      <div className="text-sm font-semibold">{dateFmt.format(at)}</div>
+      <div className="text-sm font-semibold">{dayMonthFmt.format(at)}</div>
       <div className="font-term text-lg">{timeFmt.format(at)}</div>
     </div>
   );
