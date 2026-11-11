@@ -1,6 +1,7 @@
 import { QuestThis } from "@/components/QuestThis";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
+import { LETTERS, MAX_POSITIONS, parsePositions, positionLabel } from "@/lib/gitgud";
 import { allTags, cachedRetryList, DIVISIONS, type DivisionId, gimme, type RetryRow, upsolveList } from "@/lib/practice";
 import { PROBLEM_RATINGS } from "@/lib/scoring";
 import { Empty } from "@/components/Empty";
@@ -20,7 +21,18 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
   const want = list(sp.t).filter((t) => tags.includes(t));
   const ban = list(sp.x).filter((t) => tags.includes(t));
   const div = DIVISIONS.find((d) => d.id === sp.div)?.id as DivisionId | undefined;
-  const pick = asked ? await gimme(userId, { from, to, tags: want, ban, div, skip: typeof sp.skip === "string" ? sp.skip : undefined }) : null;
+  // BY LETTER, like gitgud's: division + letter picks ("div2:C") at any rating, kept secret.
+  const byLetter = sp.by === "letter";
+  const positions = list(sp.p).flatMap((p) => parsePositions(`@${p}`) ?? []).slice(0, MAX_POSITIONS);
+  const picked = new Set(positions.map((p) => `${p.div}:${p.letter}`));
+  const skip = typeof sp.skip === "string" ? sp.skip : undefined;
+  const pick = !asked
+    ? null
+    : !byLetter
+      ? await gimme(userId, { from, to, tags: want, ban, div, skip })
+      : positions.length
+        ? await gimme(userId, { from: 800, to: 3500, tags: want, ban, positions, skip })
+        : null;
   const again = new URLSearchParams();
   for (const [k, v] of Object.entries(sp)) for (const x of list(v)) if (k !== "skip") again.append(k, x);
   // Skipping the current pick also makes the URL differ, so "another" always re-rolls.
@@ -32,13 +44,15 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
       {asked && (
         <Window title="SUGGESTION.TXT">
           {!pick ? (
-            <p className="font-term text-xl text-signal">&gt; nothing unsolved matches those filters. loosen them up!</p>
+            <p className="font-term text-xl text-signal">
+              &gt; {byLetter && !positions.length ? "pick at least one division and letter." : "nothing unsolved matches those filters. loosen them up!"}
+            </p>
           ) : (
             <PickCard pick={pick} another={`/gitgud?${again}`}>
               <p className="text-lg opacity-80">{pick.contest}</p>
               <div className="text-lg">
                 rating:{" "}
-                {from === to ? (
+                {!byLetter && from === to ? (
                   <span className="text-amber">{pick.rating}</span>
                 ) : (
                   <details className="inline">
@@ -52,10 +66,28 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
         </Window>
       )}
       <Window title="GIMME.EXE">
-        <form method="get" action="/gitgud" className="space-y-4">
+        {/* BY RATING or BY LETTER is a radio in the form: CSS (`group-has`) shows that part, no JavaScript. */}
+        <form method="get" action="/gitgud" className="group space-y-4">
           <input type="hidden" name="tab" value="gimme" />
           <input type="hidden" name="go" value="1" />
-          <div className="flex flex-wrap gap-3">
+          <fieldset className="inline-flex border-[3px] border-line shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <legend className="sr-only">How to pick</legend>
+            {(
+              [
+                { id: "rating", label: "BY RATING" },
+                { id: "letter", label: "BY LETTER" },
+              ] as const
+            ).map((m, i) => (
+              <label
+                key={m.id}
+                className={`cursor-pointer bg-surface px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige has-[:checked]:bg-acm has-[:checked]:text-white has-[:focus-visible]:outline-2 ${i > 0 ? "border-l-[3px] border-line" : ""}`}
+              >
+                <input type="radio" id={`by-${m.id}`} name="by" value={m.id} defaultChecked={byLetter === (m.id === "letter")} className="sr-only" />
+                {m.label}
+              </label>
+            ))}
+          </fieldset>
+          <div className="flex flex-wrap gap-3 group-has-[#by-letter:checked]:hidden">
             <div>
               <label className="label block" htmlFor="from">Rating from</label>
               <select id="from" name="from" defaultValue={from} className="field mt-1 w-auto">
@@ -76,6 +108,34 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
               </select>
             </div>
           </div>
+          <fieldset className="hidden group-has-[#by-letter:checked]:block">
+            <legend className="label">Pick up to {MAX_POSITIONS}: PXL picks one at random (D also covers D1/D2; the rating stays hidden)</legend>
+            <div className="-mx-4 overflow-x-auto px-4">
+              <table className="mt-2 border-separate border-spacing-1 font-pixel text-[9px]">
+                <thead>
+                  <tr>
+                    <td />
+                    {LETTERS.map((l) => <th key={l} scope="col">{l}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {DIVISIONS.map((d) => (
+                    <tr key={d.id}>
+                      <th scope="row" className="pr-2 text-left font-sans text-sm font-semibold">{d.label}</th>
+                      {LETTERS.map((l) => (
+                        <td key={l}>
+                          <label className="flex size-8 cursor-pointer items-center justify-center border-2 border-line bg-surface hover:bg-beige has-[:checked]:bg-acm has-[:checked]:text-white has-[:focus-visible]:outline-2">
+                            <input type="checkbox" name="p" value={`${d.id}:${l}`} defaultChecked={picked.has(`${d.id}:${l}`)} aria-label={positionLabel({ div: d.id, letter: l })} className="sr-only" />
+                            {l}
+                          </label>
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </fieldset>
           <fieldset>
             <legend className="label">Must have tags (+)</legend>
             <div className="mt-2 flex flex-wrap gap-2">
