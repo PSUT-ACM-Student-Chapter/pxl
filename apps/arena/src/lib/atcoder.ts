@@ -1,6 +1,6 @@
 import "server-only";
 import { type AtCoderContest, parseUpcoming } from "./atcoder-parse";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 
 // AtCoder has no contest API (and the community one only lists contests after
 // they start), so we read the "Upcoming Contests" table on atcoder.jp — at most

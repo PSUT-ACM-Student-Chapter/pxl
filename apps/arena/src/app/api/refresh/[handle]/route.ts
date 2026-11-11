@@ -2,7 +2,8 @@ import { and, eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { sameOrigin } from "@/lib/origin";
-import { refreshMember, tryLock, unlock } from "@/lib/sync";
+import { tryLock, unlock } from "@/lib/kv";
+import { refreshMember } from "@/lib/sync";
 
 // Called by a profile page whose data is older than 5 minutes: fetch that
 // member's newest Codeforces data. refreshMember refuses to run more than once
