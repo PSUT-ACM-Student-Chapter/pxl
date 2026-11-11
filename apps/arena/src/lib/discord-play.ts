@@ -201,7 +201,7 @@ export async function pressButton(customId: string, discordId: string): Promise<
     }
     if (kind === "gimme" && action === "quest") {
       // With a fixed problem, rollQuest uses that problem's own rating.
-      const r = await rollQuest(presser, levelOf(presser), null, rest.join(":"));
+      const r = await rollQuest(presser, levelOf(presser), null, { fixedKey: rest.join(":") });
       if (!r.ok) return { edit: { content: `⚠ ${r.error}`, embeds: [], components: [] } };
       // Gimme is private, a gitgud is public: say so here, and post the card in the channel.
       return {

@@ -7,7 +7,7 @@ import { currentUser } from "@/lib/auth";
 import { evaluateBadges } from "@/lib/badges";
 import { checkDaily } from "@/lib/daily";
 import { discordTick } from "@/lib/discord";
-import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag } from "@/lib/gitgud";
+import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag, ratingRange } from "@/lib/gitgud";
 import { abandonQuest, checkQuest, rerollQuest, rollQuest } from "@/lib/quests";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
@@ -23,22 +23,26 @@ export async function questThis(form: FormData): Promise<ActionResult> {
   if (!me) return { ok: false, error: "Link your Codeforces handle first." };
   const key = z.string().regex(/^\d+-[A-Z]\d?$/).safeParse(form.get("problem"));
   if (!key.success) return { ok: false, error: "Unknown problem." };
-  const res = await rollQuest(me, 800, null, key.data);
+  const res = await rollQuest(me, 800, null, { fixedKey: key.data });
   revalidatePath("/gitgud");
   return res.ok ? { ok: true, message: "It's your gitgud now. The clock is running!" } : res;
 }
 
+const rating = z.coerce.number().int().min(800).max(3500).multipleOf(100);
 const rollInput = z.object({
-  rating: z.coerce.number().int().min(800).max(3500).multipleOf(100),
+  rating,
+  // The top of a range ("1400 to 1700"); missing = just `rating`.
+  ratingTo: rating.optional(),
   tag: z.union([z.literal(""), z.enum(GIT_GUD_TAGS)]),
 });
 
 export async function roll(form: FormData): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Link your Codeforces handle first." };
-  const parsed = rollInput.safeParse({ rating: form.get("rating"), tag: form.get("tag") ?? "" });
-  if (!parsed.success) return { ok: false, error: "Pick a rating between 800 and 3500." };
-  const res = await rollQuest(me, parsed.data.rating, parsed.data.tag || null);
+  const parsed = rollInput.safeParse({ rating: form.get("rating"), ratingTo: form.get("ratingTo") || undefined, tag: form.get("tag") ?? "" });
+  if (!parsed.success) return { ok: false, error: "Pick ratings between 800 and 3500." };
+  const { from, to } = ratingRange(parsed.data.rating, parsed.data.ratingTo);
+  const res = await rollQuest(me, from, parsed.data.tag || null, { ratingTo: to });
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
 }
