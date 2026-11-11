@@ -1,10 +1,10 @@
-import Link from "next/link";
 import { QuestThis } from "@/components/QuestThis";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
 import { allTags, cachedRetryList, DIVISIONS, type DivisionId, gimme, type RetryRow, upsolveList } from "@/lib/practice";
 import { PROBLEM_RATINGS } from "@/lib/scoring";
 import { Empty } from "@/components/Empty";
+import { PickCard } from "./pick-card";
 
 // The TLE bot's ;gimme, ;upsolve and ;retry, as tabs of the GIT GUD page.
 
@@ -34,32 +34,20 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
           {!pick ? (
             <p className="font-term text-xl text-signal">&gt; nothing unsolved matches those filters. loosen them up!</p>
           ) : (
-            <div className="space-y-3">
-              <div className="crt px-4 py-3 text-xl">
-                <a href={problemUrl(pick.key)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
-                  {pick.key.replace("-", "")} · {pick.name} ↗
-                </a>
-                <p className="text-lg opacity-80">{pick.contest}</p>
-                <div className="text-lg">
-                  rating:{" "}
-                  {from === to ? (
-                    <span className="text-amber">{pick.rating}</span>
-                  ) : (
-                    <details className="inline">
-                      <summary className="chip chip-dark">REVEAL (SPOILER)</summary> <span className="text-amber">{pick.rating}</span>
-                    </details>
-                  )}
-                </div>
-                {want.length > 0 && <p className="text-lg opacity-80">matched: {want.join(", ")}</p>}
+            <PickCard pick={pick} another={`/gitgud?${again}`}>
+              <p className="text-lg opacity-80">{pick.contest}</p>
+              <div className="text-lg">
+                rating:{" "}
+                {from === to ? (
+                  <span className="text-amber">{pick.rating}</span>
+                ) : (
+                  <details className="inline">
+                    <summary className="chip chip-dark">REVEAL (SPOILER)</summary> <span className="text-amber">{pick.rating}</span>
+                  </details>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <QuestThis problemKey={pick.key} />
-                <a href={`/ide/open?problem=${encodeURIComponent(pick.key)}`} className="btn btn-ghost">
-                  ⌨ OPEN IN PXL IDE
-                </a>
-                <Link href={`/gitgud?${again}`} className="btn btn-ghost">↻ ANOTHER</Link>
-              </div>
-            </div>
+              {want.length > 0 && <p className="text-lg opacity-80">matched: {want.join(", ")}</p>}
+            </PickCard>
           )}
         </Window>
       )}
