@@ -1,9 +1,8 @@
 import { lt } from "drizzle-orm";
-import { z } from "zod";
 import { db, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { LIMITS } from "@/lib/ide";
-import { localRunner, runCode, runLocally } from "@/lib/ide-runner";
+import { runBody, timedRun } from "@/lib/ide-runner";
 import { dayKey } from "@/lib/scoring";
 
 // POST /api/ide/public-run — the public online IDE (ide.psutacm.com, its own
@@ -29,14 +28,7 @@ function cors(origin: string | null): Record<string, string> {
     : { Vary: "Origin" };
 }
 
-const body = z.object({
-  language: z.enum(["cpp", "java", "python"]),
-  code: z.string().min(1).max(LIMITS.codeChars),
-  inputs: z
-    .array(z.object({ input: z.string().max(LIMITS.inputChars), expected: z.string().max(LIMITS.inputChars).optional() }))
-    .min(1)
-    .max(LIMITS.tests),
-});
+const body = runBody(LIMITS.tests);
 
 export function OPTIONS(request: Request) {
   const origin = request.headers.get("origin");
@@ -58,10 +50,8 @@ export async function POST(request: Request) {
   const visitor = hmac(`public-ide:${today}:${ip}`);
 
   const { language, code, inputs } = parsed.data;
-  const started = Date.now();
-  const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs);
-  const ok = result.ok && result.runs.every((r) => r.verdict === "ok" || r.verdict === "accepted");
-  await db.insert(publicRuns).values({ visitor, language, ok, ms: Date.now() - started });
+  const { result, ok, ms } = await timedRun(language, code, inputs);
+  await db.insert(publicRuns).values({ visitor, language, ok, ms });
   // The admin usage counts look back 30 days; drop older rows now and then.
   if (Math.random() < 0.02) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
   return reply(result);

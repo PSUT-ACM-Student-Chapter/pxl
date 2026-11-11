@@ -1,6 +1,7 @@
 import "server-only";
 import { Sandbox } from "@vercel/sandbox";
 import { randomBytes } from "node:crypto";
+import { z } from "zod";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
 import { getKv, setKv } from "./kv";
 
@@ -147,9 +148,9 @@ export async function runCode(language: Language, code: string, inputs: { input:
 // editor without Vercel credentials (IDE_LOCAL_RUNNER=1, never in production).
 // ---------------------------------------------------------------------------
 
-export const localRunner = process.env.NODE_ENV !== "production" && process.env.IDE_LOCAL_RUNNER === "1";
+const localRunner = process.env.NODE_ENV !== "production" && process.env.IDE_LOCAL_RUNNER === "1";
 
-export async function runLocally(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
+async function runLocally(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
   const { execFile } = await import("node:child_process");
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -182,4 +183,30 @@ export async function runLocally(language: Language, code: string, inputs: { inp
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+// ---------------------------------------------------------------------------
+// For the run endpoints (/api/ide/run for members, /api/ide/public-run)
+// ---------------------------------------------------------------------------
+
+/** What a run endpoint takes: { language, code, inputs: [{ input, expected? }] }, at most `maxInputs` inputs. */
+export const runBody = (maxInputs: number) =>
+  z.object({
+    language: z.enum(["cpp", "java", "python"]),
+    code: z.string().min(1).max(LIMITS.codeChars),
+    inputs: z
+      .array(z.object({ input: z.string().max(LIMITS.inputChars), expected: z.string().max(LIMITS.inputChars).optional() }))
+      .min(1)
+      .max(maxInputs),
+  });
+
+/**
+ * Run the code (on this machine with IDE_LOCAL_RUNNER=1), timed. `ok` when it
+ * compiled and every input ran cleanly; both are kept with the run's row.
+ */
+export async function timedRun(language: Language, code: string, inputs: { input: string; expected?: string }[]) {
+  const started = Date.now();
+  const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs);
+  const ok = result.ok && result.runs.every((r) => r.verdict === "ok" || r.verdict === "accepted");
+  return { result, ok, ms: Date.now() - started };
 }
