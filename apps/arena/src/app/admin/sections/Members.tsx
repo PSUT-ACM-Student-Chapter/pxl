@@ -5,8 +5,8 @@ import { Window } from "@/components/Window";
 import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, searchMembers } from "@/lib/admin";
 import { setMemberBatch, setMemberKind, updateMember } from "../actions";
 import { ConfirmButton, DeleteMemberForm } from "../forms";
+import { fullDateFmt } from "@/components/format";
 
-const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
 const STATUS_LABEL: Record<MemberStatus, string> = { all: "everyone", visible: "visible", hidden: "hidden", banned: "banned", admins: "admins", unlinked: "no handle yet" };
 
 type Me = { id: string };
@@ -97,8 +97,8 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
                     {m.banned && <span className="bg-signal px-1.5 py-0.5 text-white">BANNED</span>}
                     {m.hidden && <span className="bg-beige px-1.5 py-0.5">HIDDEN</span>}
                     {m.id === me.id && <span className="bg-phosphor px-1.5 py-0.5">YOU</span>}
-                    <span className="bg-sky px-1.5 py-0.5">JOINED {day.format(m.createdAt).toUpperCase()}</span>
-                    {m.cfSyncedAt && <span className="bg-panel px-1.5 py-0.5">SYNCED {day.format(m.cfSyncedAt).toUpperCase()}</span>}
+                    <span className="bg-sky px-1.5 py-0.5">JOINED {fullDateFmt.format(m.createdAt).toUpperCase()}</span>
+                    {m.cfSyncedAt && <span className="bg-panel px-1.5 py-0.5">SYNCED {fullDateFmt.format(m.cfSyncedAt).toUpperCase()}</span>}
                   </p>
                 </div>
               </div>

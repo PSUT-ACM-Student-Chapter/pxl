@@ -9,12 +9,11 @@ import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { canManage, getTrack, roster, trackContent } from "@/lib/tracks";
 import { deleteItem, removeStudent } from "../../actions";
 import { ConfirmSubmit, ItemForm, StudentsForm } from "../../forms";
+import { dayMonthFmt, weekdayTimeFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Trainer panel · PXL Arena" };
 
-const rowFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 const KIND_COLOR = { lecture: "bg-sky", resource: "bg-phosphor", announcement: "bg-amber" } as const;
-const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
 
 /** The trainer panel: post and edit the track's content, and keep the list of students. Trainers of this track and admins only. */
 export default async function ManagePage({ params, searchParams }: PageProps<"/training/[track]/manage">) {
@@ -71,7 +70,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
                       {it.title}
                     </span>
                     <span className="font-term text-lg text-ink/70">
-                      {rowFmt.format(it.happensAt ?? it.createdAt)}
+                      {weekdayTimeFmt.format(it.happensAt ?? it.createdAt)}
                       {it.links.length ? ` · ${it.links.length} link${it.links.length === 1 ? "" : "s"}` : ""}
                     </span>
                   </div>
@@ -145,7 +144,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
                         <td className={`py-1.5 pr-2 text-right font-term text-lg ${s.week === 0 ? "text-signal" : ""}`}>{s.week}</td>
                         <td className="py-1.5 pr-2 text-right font-term text-lg">{s.month}</td>
                         <td className="py-1.5 pr-2 text-right font-term text-lg">{s.total}</td>
-                        <td className="py-1.5 pr-2 font-term text-lg">{s.last ? dayFmt.format(s.last) : "never"}</td>
+                        <td className="py-1.5 pr-2 font-term text-lg">{s.last ? dayMonthFmt.format(s.last) : "never"}</td>
                         <td className="py-1.5 text-right">
                           <form action={removeStudent}>
                             <input type="hidden" name="track" value={track.slug} />

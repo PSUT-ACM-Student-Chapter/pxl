@@ -6,6 +6,7 @@ import { problemUrl } from "@/lib/cf";
 import { sheetBoard, sheetPick, sheetProgress, suggestedLevel } from "@/lib/sheet";
 import { rankInk } from "@/lib/scoring";
 import { SHEET_RATINGS, SHEET_URL } from "@/lib/tle-sheet";
+import { PickCard } from "./pick-card";
 
 // The TLE bot's ;tle and ;tle_lb as a GIT GUD section: the CP-31 sheet with
 // your progress, "pick one for me" at a rating, and the PSUT sheet board.
@@ -31,19 +32,9 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
           {!pick ? (
             <p className="font-term text-xl text-acm-dark">&gt; you cleared every {rating} on the sheet. move up a level!</p>
           ) : (
-            <div className="space-y-3">
-              <div className="crt px-4 py-3 text-xl">
-                <a href={problemUrl(pick.key)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
-                  {pick.key.replace("-", "")} · {pick.name} ↗
-                </a>
-                <p className="text-lg opacity-80">CP-31 sheet · {pick.rating}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <QuestThis problemKey={pick.key} />
-                <a href={`/ide/open?problem=${encodeURIComponent(pick.key)}`} className="btn btn-ghost">⌨ OPEN IN PXL IDE</a>
-                <Link href={href(rating, `&pick=1&skip=${pick.key}`)} className="btn btn-ghost">↻ ANOTHER</Link>
-              </div>
-            </div>
+            <PickCard pick={pick} another={href(rating, `&pick=1&skip=${pick.key}`)}>
+              <p className="text-lg opacity-80">CP-31 sheet · {pick.rating}</p>
+            </PickCard>
           )}
         </Window>
       )}

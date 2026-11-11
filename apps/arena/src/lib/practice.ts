@@ -4,7 +4,7 @@ import { contests, db, problems, ratingChanges, solves } from "@/db";
 import * as cf from "./cf";
 import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
 import { DIVISIONS, type DivisionId } from "./gitgud";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 
 // Practice tools from the PSUT TLE bot, on the web: ;gimme, ;upsolve, ;retry.
 

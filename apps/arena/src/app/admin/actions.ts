@@ -51,23 +51,29 @@ async function kindExists(slug: string) {
 
 const emailSchema = z.string().email();
 
+/** An allowlist form's member type, note and end date, or what's wrong with them. */
+async function allowlistEntry(form: FormData): Promise<{ kind: string; note: string | null; expiresAt: Date | null } | { error: string }> {
+  const kind = String(form.get("kind") ?? "");
+  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
+  if (!(await kindExists(kind))) return { error: "Pick a member type." };
+  try {
+    return { kind, note, expiresAt: endOfDay(form.get("expires")) };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}
+
 /** Add one or many emails (pasted, separated by spaces, commas or new lines). Existing entries are updated. */
 export async function addToAllowlist(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
   const emails = [...new Set(emailList(form.get("emails")))];
-  const kind = String(form.get("kind") ?? "");
-  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
   if (!emails.length) return { error: "Enter at least one email." };
   const bad = emails.filter((e) => !emailSchema.safeParse(e).success);
   if (bad.length) return { error: `Not valid emails: ${bad.join(", ")}` };
   if (emails.length > 200) return { error: "At most 200 emails at once." };
-  if (!(await kindExists(kind))) return { error: "Pick a member type." };
-  let expiresAt: Date | null;
-  try {
-    expiresAt = endOfDay(form.get("expires"));
-  } catch (e) {
-    return { error: (e as Error).message };
-  }
+  const entry = await allowlistEntry(form);
+  if ("error" in entry) return entry;
+  const { kind, note, expiresAt } = entry;
   if (expiresAt && expiresAt <= new Date()) return { error: "The end date is already in the past." };
   await db
     .insert(allowlist)
@@ -82,15 +88,9 @@ export async function addToAllowlist(_prev: AdminState, form: FormData): Promise
 export async function updateAllowlist(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
   const email = String(form.get("email") ?? "").toLowerCase();
-  const kind = String(form.get("kind") ?? "");
-  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
-  if (!(await kindExists(kind))) return { error: "Pick a member type." };
-  let expiresAt: Date | null;
-  try {
-    expiresAt = endOfDay(form.get("expires"));
-  } catch (e) {
-    return { error: (e as Error).message };
-  }
+  const entry = await allowlistEntry(form);
+  if ("error" in entry) return entry;
+  const { kind, note, expiresAt } = entry;
   await db.update(allowlist).set({ kind, note, expiresAt }).where(eq(allowlist.email, email));
   // Keep a member who already joined on the same type.
   await db.update(users).set({ kind }).where(and(eq(users.email, email), sql`${users.kind} <> 'student'`));

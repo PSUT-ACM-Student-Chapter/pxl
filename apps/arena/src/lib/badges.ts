@@ -8,7 +8,7 @@ import { completeDailyFromSolves, dailyStats } from "./daily";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
 import { bestTraining } from "./training";
 import { dayKey, isDoubleWeek, longestStreak, longestWeekendRun, monthStart, PENALTY_SEC, weekStart } from "./scoring";
-import { getKv, setKv } from "./sync";
+import { getKv, setKv } from "./kv";
 import { visibleMember } from "./filters";
 
 // Badge engine: measure each family for a member, store every tier reached.

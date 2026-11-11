@@ -1,5 +1,6 @@
 import { and, eq, or } from "drizzle-orm";
 import Link from "next/link";
+import { Tabs } from "@/components/Tabs";
 import { notFound } from "next/navigation";
 import { db, duels, memberKinds, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
@@ -278,22 +279,14 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
       <ProfileRefresher handle={member.cfHandle!} stale={!member.cfSyncedAt || isStale(member.cfSyncedAt)} />
 
-      <nav aria-label="Profile sections" className="-mx-4 overflow-x-auto px-4 pb-1">
-        <ul className="flex min-w-max gap-2">
-          {PROFILE_TABS.map((t) => (
-            <li key={t.id}>
-              <Link
-                href={`/u/${encodeURIComponent(member.cfHandle!)}${t.id === "overview" ? "" : `?tab=${t.id}`}`}
-                aria-current={t.id === tab ? "page" : undefined}
-                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${t.id === tab ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
-              >
-                <span aria-hidden>{t.icon}</span>
-                {t.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <Tabs
+        label="Profile sections"
+        tabs={PROFILE_TABS.map((t) => ({
+          ...t,
+          href: `/u/${encodeURIComponent(member.cfHandle!)}${t.id === "overview" ? "" : `?tab=${t.id}`}`,
+          current: t.id === tab,
+        }))}
+      />
 
       {tab === "overview" && (
         <>

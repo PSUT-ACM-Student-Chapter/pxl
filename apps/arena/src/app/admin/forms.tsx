@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { Flash } from "@/components/Flash";
+import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
   addHeadOfTraining,
@@ -34,15 +34,6 @@ import {
 // The admin panel's forms that report back (success or what went wrong).
 
 type Kind = { slug: string; label: string };
-
-function Result({ state }: { state: AdminState }) {
-  return (
-    <div aria-live="polite">
-      {state?.error && <Flash>{state.error}</Flash>}
-      {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
-    </div>
-  );
-}
 
 function Field({ label, htmlFor, hint, children }: { label: string; htmlFor: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -96,7 +87,7 @@ export function AllowForm({ kinds }: { kinds: Kind[] }) {
         </Field>
       </div>
       <SubmitButton>+ ALLOW</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -118,7 +109,7 @@ export function AllowEditForm({ entry, kinds }: { entry: { email: string; kind: 
       </Field>
       <SubmitButton>SAVE</SubmitButton>
       <div className="sm:col-span-4">
-        <Result state={state} />
+        <FormResult state={state} />
       </div>
     </form>
   );
@@ -137,7 +128,7 @@ export function KindForm() {
         </Field>
       </div>
       <SubmitButton>+ CREATE TYPE</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -163,8 +154,8 @@ export function KindEditForm({ kind }: { kind: { slug: string; label: string; de
           <ConfirmButton message={`Delete the "${kind.label}" type?`}>DELETE TYPE</ConfirmButton>
         </form>
       )}
-      <Result state={state} />
-      <Result state={delState} />
+      <FormResult state={state} />
+      <FormResult state={delState} />
     </div>
   );
 }
@@ -184,7 +175,7 @@ export function DeleteMemberForm({ id, email }: { id: string; email: string }) {
         <input id={`del-${id}`} name="confirm" autoComplete="off" className="field max-w-xs" />
         <button className="chip chip-danger">DELETE FOREVER</button>
       </div>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -198,7 +189,7 @@ export function SeasonForm({ current }: { current: string }) {
       </Field>
       <SubmitButton>SAVE</SubmitButton>
       <div className="w-full">
-        <Result state={state} />
+        <FormResult state={state} />
       </div>
     </form>
   );
@@ -209,7 +200,7 @@ export function SyncForm() {
   return (
     <form action={action} className="space-y-3">
       <SubmitButton pendingText="SYNCING (UP TO A MINUTE)…">↻ SYNC WITH CODEFORCES NOW</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -255,7 +246,7 @@ export function AnnouncementForm({ current }: { current: { text: string; tone: s
           </button>
         )}
       </div>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -268,7 +259,7 @@ export function RerollForm({ tier, problem }: { tier: number; problem: string })
       <ConfirmButton message={`Replace today's ${tier} problem (${problem})? Solves so far on it are removed.`} className="chip">
         ↻ REPLACE
       </ConfirmButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -289,7 +280,7 @@ export function ClubBadgeForm() {
         <input id="badge-desc" name="description" required maxLength={140} placeholder="Reached the final of PSUT ACM Marathon 2027" className="field" />
       </Field>
       <SubmitButton>+ SAVE BADGE</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -313,7 +304,7 @@ export function AwardForm({ badges }: { badges: { slug: string; name: string }[]
         </Field>
       </div>
       <SubmitButton>★ AWARD</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -333,7 +324,7 @@ export function DiscordGuildForm({ guilds, current }: { guilds: { id: string; na
       </Field>
       <SubmitButton>USE THIS SERVER</SubmitButton>
       <div className="w-full">
-        <Result state={state} />
+        <FormResult state={state} />
       </div>
     </form>
   );
@@ -344,7 +335,7 @@ export function DiscordSetupForm({ ready }: { ready: boolean }) {
   return (
     <form action={action} className="space-y-3">
       <SubmitButton pendingText="SETTING UP…">{ready ? "↻ REPAIR CHANNELS & PERMISSIONS" : "▶ CREATE THE CHANNELS"}</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -383,7 +374,7 @@ export function DiscordEventsForm({
         <p className="text-xs text-ink/70">First bloods, duels and Mini Divs never ping. Nothing ever pings @everyone.</p>
       </fieldset>
       <SubmitButton>SAVE</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -403,7 +394,7 @@ export function DiscordTestForm() {
           SEND A TEST TO #CONTEST-ANNOUNCEMENTS
         </button>
       </div>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -429,9 +420,9 @@ export function DiscordCommandsForm() {
           </SubmitButton>
         </form>
       </div>
-      <Result state={state} />
-      <Result state={guideState} />
-      <Result state={welcomeState} />
+      <FormResult state={state} />
+      <FormResult state={guideState} />
+      <FormResult state={welcomeState} />
     </div>
   );
 }
@@ -441,7 +432,7 @@ export function PrepareRunnerForm({ ready }: { ready: boolean }) {
   return (
     <form action={action} className="space-y-3">
       <SubmitButton pendingText="INSTALLING COMPILERS (1–2 MIN)…">{ready ? "↻ REINSTALL / REPAIR THE RUNNER" : "▶ PREPARE THE IDE RUNNER"}</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -458,7 +449,7 @@ export function TrainerForm({ track }: { track: string }) {
           <SubmitButton>+ ADD</SubmitButton>
         </div>
       </Field>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -482,7 +473,7 @@ export function TrackSettingsForm({ track, description, channel, channels }: { t
         </select>
       </Field>
       <SubmitButton>✓ SAVE</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -498,7 +489,7 @@ export function HeadOfTrainingForm() {
           <SubmitButton>+ ADD</SubmitButton>
         </div>
       </Field>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -529,7 +520,7 @@ export function NewSemesterForm({ suggested, current }: { suggested: string; cur
         <input id="sem-confirm" name="confirm" required autoComplete="off" className="field" />
       </Field>
       <SubmitButton>▶ START THE NEW SEMESTER</SubmitButton>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }

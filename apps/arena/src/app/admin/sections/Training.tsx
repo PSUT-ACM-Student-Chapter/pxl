@@ -6,8 +6,8 @@ import { nextSemesterName } from "@/lib/track-input";
 import { trackOverview } from "@/lib/tracks";
 import { removeHeadOfTraining, removeTrainer } from "../actions";
 import { ConfirmButton, HeadOfTrainingForm, NewSemesterForm, TrackSettingsForm, TrainerForm } from "../forms";
+import { fullDateFmt } from "@/components/format";
 
-const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" });
 
 /**
  * Training: the current semester (and starting the next), its head(s) of
@@ -32,7 +32,7 @@ export async function Training() {
       <Window title="SEMESTER.EXE">
         <div className="space-y-4">
           <p className="font-term text-xl">
-            &gt; now: <strong>{semester.name}</strong> (since {dayFmt.format(semester.startsAt)}). Trainers, students, the head of training and every post below belong to it.
+            &gt; now: <strong>{semester.name}</strong> (since {fullDateFmt.format(semester.startsAt)}). Trainers, students, the head of training and every post below belong to it.
           </p>
           {semesters.length > 1 && (
             <p className="text-sm">

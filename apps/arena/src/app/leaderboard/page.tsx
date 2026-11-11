@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Tabs } from "@/components/Tabs";
 import { redirect } from "next/navigation";
 import { Avatar } from "@/components/Avatar";
 import { BoardTable } from "@/components/BoardTable";
@@ -131,22 +132,17 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </p>
       )}
 
-      <nav aria-label="Scoreboards" className="-mx-4 overflow-x-auto px-4 pb-1" data-tour="lb-tabs">
-        <ul className="flex min-w-max gap-2 md:min-w-0 md:flex-wrap">
-          {(Object.keys(VIEWS) as View[]).map((v) => (
-            <li key={v}>
-              <Link
-                href={href({ view: v, period: v === "gp" ? period : undefined, all: undefined })}
-                aria-current={v === view ? "page" : undefined}
-                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${v === view ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
-              >
-                <span aria-hidden>{VIEWS[v].icon}</span>
-                {VIEWS[v].label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <Tabs
+        label="Scoreboards"
+        tour="lb-tabs"
+        wrap
+        tabs={(Object.keys(VIEWS) as View[]).map((v) => ({
+          icon: VIEWS[v].icon,
+          label: VIEWS[v].label,
+          href: href({ view: v, period: v === "gp" ? period : undefined, all: undefined }),
+          current: v === view,
+        }))}
+      />
 
       <section className="window" aria-labelledby="board-title" data-tour="lb-board">
         <header className="window-bar flex-wrap">

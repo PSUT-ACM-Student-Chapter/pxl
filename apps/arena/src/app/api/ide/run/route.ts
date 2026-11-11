@@ -1,9 +1,8 @@
 import { and, count, eq, gte } from "drizzle-orm";
-import { z } from "zod";
 import { codeRuns, db } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { LIMITS } from "@/lib/ide";
-import { localRunner, runCode, runLocally } from "@/lib/ide-runner";
+import { runBody, timedRun } from "@/lib/ide-runner";
 import { sameOrigin } from "@/lib/origin";
 
 // POST /api/ide/run — run PXL IDE code: { language, code, inputs: [{ input, expected? }] }.
@@ -11,14 +10,7 @@ import { sameOrigin } from "@/lib/origin";
 
 export const maxDuration = 60;
 
-const body = z.object({
-  language: z.enum(["cpp", "java", "python"]),
-  code: z.string().min(1).max(LIMITS.codeChars),
-  inputs: z
-    .array(z.object({ input: z.string().max(LIMITS.inputChars), expected: z.string().max(LIMITS.inputChars).optional() }))
-    .min(1)
-    .max(LIMITS.tests),
-});
+const body = runBody(LIMITS.tests);
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ ok: false, error: "Forbidden." }, { status: 403 });
@@ -34,9 +26,7 @@ export async function POST(request: Request) {
   }
 
   const { language, code, inputs } = parsed.data;
-  const started = Date.now();
-  const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs);
-  const ok = result.ok && result.runs.every((r) => r.verdict === "ok" || r.verdict === "accepted");
-  await db.insert(codeRuns).values({ userId: me.id, language, tests: inputs.length, ok, ms: Date.now() - started });
+  const { result, ok, ms } = await timedRun(language, code, inputs);
+  await db.insert(codeRuns).values({ userId: me.id, language, tests: inputs.length, ok, ms });
   return Response.json(result);
 }

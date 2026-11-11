@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { Window } from "@/components/Window";
 import { adminLogActions, recentAdminLog } from "@/lib/admin";
+import { dateTimeFmt } from "@/components/format";
 
-const when = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 type Entry = Awaited<ReturnType<typeof recentAdminLog>>[number];
 
@@ -14,7 +14,7 @@ export function LogList({ entries, compact = false }: { entries: Entry[]; compac
       {entries.map((e) => (
         <li key={e.id} className="grid gap-x-3 py-1.5 text-sm sm:grid-cols-[8.5rem_1fr]">
           <time dateTime={e.at.toISOString()} className="font-term text-base text-ink/70">
-            {when.format(e.at)}
+            {dateTimeFmt.format(e.at)}
           </time>
           <span className="min-w-0">
             <span className="font-semibold">{e.adminLabel}</span> <code className="bg-sky/60 px-1 text-xs">{e.action}</code>

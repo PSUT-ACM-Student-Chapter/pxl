@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db, solves, users } from "@/db";
 import * as cf from "./cf";
+import { notHidden } from "./filters";
 
 // TLE's ;stalk: what has someone solved? Members come from our database;
 // any other Codeforces handle is fetched live (one API call). Used by /stalk
@@ -11,7 +12,7 @@ export type Solve = { key: string; name: string; rating: number | null; tags: st
 export type StalkSort = "recent" | "hardest";
 
 export async function stalk(handle: string): Promise<{ handle: string; rating: number | null; member: boolean; solves: Solve[] } | { error: string }> {
-  const [m] = await db.select().from(users).where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.hidden, false), eq(users.banned, false)));
+  const [m] = await db.select().from(users).where(and(eq(users.cfHandleLower, handle.toLowerCase()), notHidden));
   if (m?.cfHandle) {
     // Private group problems (seen through the member's API key) are counted but never listed.
     const rows = await db.select().from(solves).where(and(eq(solves.userId, m.id), eq(solves.private, false)));

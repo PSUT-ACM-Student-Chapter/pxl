@@ -5,6 +5,7 @@ import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
 import { create, type MinidivState } from "./actions";
+import { weekdayTimeFmt } from "@/components/format";
 
 const OFFSETS = [
   { v: -300, label: "much easier (avg −300)" },
@@ -14,7 +15,6 @@ const OFFSETS = [
   { v: 500, label: "brutal (avg +500)" },
 ];
 const MAX_AHEAD_DAYS = 7;
-const amman = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 /** A Date as the "YYYY-MM-DDTHH:mm" a datetime-local input wants, in the browser's time zone. */
 function localInput(d: Date) {
@@ -75,7 +75,7 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
           {/* Sent as an exact moment (ISO, UTC), so the server never guesses the time zone. */}
           <input type="hidden" name="startsAt" value={startDate && !Number.isNaN(startDate.getTime()) ? startDate.toISOString() : ""} />
           {startDate && !sameZone && !Number.isNaN(startDate.getTime()) && (
-            <p className="mt-1 text-xs text-ink/75">= {amman.format(startDate)} in Amman</p>
+            <p className="mt-1 text-xs text-ink/75">= {weekdayTimeFmt.format(startDate)} in Amman</p>
           )}
         </div>
         <div>

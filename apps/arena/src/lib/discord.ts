@@ -7,11 +7,12 @@ import { start } from "workflow/api";
 import { roundReminder } from "@/workflows/round-reminder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
-import { getKv, setKv } from "./sync";
-import { addDaysKey, ammanMidnight, dailyNumber, dailyWindow, dayKey } from "./scoring";
+import { getKv, setKv } from "./kv";
+import { addDaysKey, ammanMidnight, DAILY_TIER_NAMES, dailyNumber, dailyWindow, dayKey } from "./scoring";
 import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
+import { notHidden } from "./filters";
 
 // The PXL Discord bot, phase 1: the Arena posts to the club's Discord.
 //
@@ -134,6 +135,9 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return data as T;
 }
 
+/** Discord answered 404: the message, event or endpoint isn't there (any other error is real). */
+const isNotFound = (e: unknown) => e instanceof DiscordError && e.status === 404;
+
 // ---------------------------------------------------------------------------
 // Permissions (Discord sends them as bit strings)
 // ---------------------------------------------------------------------------
@@ -200,7 +204,7 @@ export async function guildTextChannels(guildId: string) {
  */
 export async function postLecture(channelId: string, lecture: { track: string; title: string; when: Date | null; body: string | null; links: { label: string; url: string }[]; url: string }) {
   if (!discordConfigured()) return false;
-  const when = lecture.when ? `<t:${Math.floor(lecture.when.getTime() / 1000)}:F> (<t:${Math.floor(lecture.when.getTime() / 1000)}:R>)` : "";
+  const when = lecture.when ? `${stamp(lecture.when.getTime(), "F")} (${stamp(lecture.when.getTime(), "R")})` : "";
   const embed: Embed = {
     title: `📚 ${lecture.track} · ${lecture.title}`.slice(0, 256),
     url: lecture.url,
@@ -339,6 +343,17 @@ export type Embed = {
 
 type Component = { type: number; style?: number; url?: string; components?: Component[] };
 
+/** A button that opens `url` (Discord's link button: component type 2, style 5). */
+export const linkButton = (label: string, url: string, emoji?: string) => ({ type: 2, style: 5, label, url, ...(emoji && { emoji: { name: emoji } }) });
+
+/**
+ * A Discord timestamp: each reader sees it in their own time zone. Styles:
+ * F full date and time, f the same without the weekday, D date, T time with seconds, t time, R "in 2 hours".
+ */
+export const stamp = (ms: number, style: "F" | "f" | "D" | "T" | "t" | "R") => `<t:${Math.floor(ms / 1000)}:${style}>`;
+
+const MEDALS = ["🥇", "🥈", "🥉"];
+
 /**
  * Every message the bot sends ends with an "Open PXL Arena" link button: at
  * the end of its last row of buttons if there's room (5 per row), otherwise
@@ -348,7 +363,7 @@ export function withArenaButton<T extends object>(message: T & { components?: un
   const rows = [...((message.components ?? []) as Component[])];
   const hasIt = rows.some((r) => r.components?.some((c) => c.url === SITE || c.url === `${SITE}/`));
   if (hasIt) return message;
-  const button = { type: 2, style: 5, label: "Open PXL Arena", url: SITE, emoji: { name: "👾" } };
+  const button = linkButton("Open PXL Arena", SITE, "👾");
   const last = rows.at(-1);
   if (last?.type === 1 && (last.components?.length ?? 0) < 5 && last.components?.every((c) => c.type === 2)) {
     rows[rows.length - 1] = { ...last, components: [...last.components!, button] };
@@ -439,7 +454,7 @@ export async function pinMessage(channelId: string, messageId: string) {
       await api(path, { method: "PUT" });
       return true;
     } catch (e) {
-      if (!(e instanceof DiscordError) || e.status !== 404) return false;
+      if (!isNotFound(e)) return false;
     }
   }
   return false;
@@ -453,7 +468,7 @@ export async function postOrEdit(channelId: string, messageId: string | null, me
       await api(`/channels/${channelId}/messages/${messageId}`, { method: "PATCH", body });
       return messageId;
     } catch (e) {
-      if (!(e instanceof DiscordError) || e.status !== 404) throw e;
+      if (!isNotFound(e)) throw e;
     }
   }
   return (await api<{ id: string }>(`/channels/${channelId}/messages`, { method: "POST", body })).id;
@@ -488,7 +503,6 @@ async function cursor(name: string) {
   return { since: new Date(raw), advance: (to: Date) => setKv(key, to.toISOString()) };
 }
 
-const TIER_NAMES: Record<number, string> = { 800: "WARM-UP", 1200: "EASY", 1600: "MEDIUM", 2000: "HARD" };
 const problemUrl = (key: string) => {
   const [c, i] = key.split("-");
   return `https://codeforces.com/problemset/problem/${c}/${i}`;
@@ -552,8 +566,10 @@ async function contestEvents(guildId: string | null) {
   for (const r of jobs) if (r.status === "rejected") console.error("[discord] contests", r.reason);
 }
 
-const roundButtons = (rounds: Round[]) =>
-  rounds.slice(0, 5).map((r) => ({ type: 2, style: 5, label: rounds.length > 1 ? `Register · ${r.name.slice(0, 40)}` : "Register", url: r.registerUrl }));
+const roundButtons = (rounds: Round[]) => rounds.slice(0, 5).map((r) => linkButton(rounds.length > 1 ? `Register · ${r.name.slice(0, 40)}` : "Register", r.registerUrl));
+
+/** "Watch PSUT live" when one of the rounds is on Codeforces (the only site /live follows). */
+const liveButton = (rounds: Round[]) => (rounds.some((r) => r.site === "Codeforces") ? [linkButton("Watch PSUT live", `${SITE}/live`, "📡")] : []);
 
 async function announceRounds(rounds: Round[]) {
   if (!rounds.length) return;
@@ -568,7 +584,6 @@ async function announceRounds(rounds: Round[]) {
     // Remember first, so a failed post is skipped rather than repeated.
     await Promise.all(group.rounds.map((r) => setKv(doneKey(r.key), "1")));
     const sites = [...new Set(group.rounds.map((r) => r.site))].join(" & ");
-    const t = Math.floor(group.start / 1000);
     const embed: Embed = {
       title: `📣 New ${sites} round`,
       url: group.rounds.length === 1 ? group.rounds[0].url : `${SITE}/contests`,
@@ -577,11 +592,11 @@ async function announceRounds(rounds: Round[]) {
         ...group.rounds.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`),
         "",
         // Discord shows these in each reader's own time zone.
-        `Starts <t:${t}:F> (<t:${t}:R>)`,
+        `Starts ${stamp(group.start, "F")} (${stamp(group.start, "R")})`,
       ].join("\n"),
       footer: { text: `Register on ${sites} before it starts. Mark it "Interested" under the server's Events for a reminder.` },
     };
-    const buttons = [...roundButtons(group.rounds).slice(0, 4), { type: 2, style: 5, label: "Add to my calendar", url: `${SITE}/contests`, emoji: { name: "📅" } }];
+    const buttons = [...roundButtons(group.rounds).slice(0, 4), linkButton("Add to my calendar", `${SITE}/contests`, "📅")];
     await postToDiscord("contests", { embeds: [embed], components: [{ type: 1, components: buttons }] });
   }
 }
@@ -598,14 +613,11 @@ async function contestDigest(rounds: Round[]) {
     url: `${SITE}/contests`,
     color: COLOR.amber,
     description: today
-      .map((r) => {
-        const t = Math.floor(r.start / 1000);
-        return `**[${md(r.name)}](${r.url})** · ${r.site} · ${length(r.durationSec)}\n<t:${t}:t> (<t:${t}:R>)`;
-      })
+      .map((r) => `**[${md(r.name)}](${r.url})** · ${r.site} · ${length(r.durationSec)}\n${stamp(r.start, "t")} (${stamp(r.start, "R")})`)
       .join("\n\n"),
     footer: { text: 'Register now. Mark a round "Interested" under the server\'s Events and Discord reminds you when it starts.' },
   };
-  const live = today.some((r) => r.site === "Codeforces") ? [{ type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }] : [];
+  const live = liveButton(today);
   const buttons = [...roundButtons(today).slice(0, 5 - live.length), ...live];
   await once(`contest-digest:${day}`, () =>
     postToDiscord("contests", { content: `${today.length === 1 ? "A round" : `${today.length} rounds`} today. Good luck!`, embeds: [embed], components: [{ type: 1, components: buttons }] }, "contests"),
@@ -645,15 +657,14 @@ export async function remindRound(key: string): Promise<{ sleepUntil: number } |
   const together = rounds.filter((r) => r.start === round.start);
   await once(`contest:hour:${round.start}`, async () => {
     const sites = [...new Set(together.map((r) => r.site))].join(" & ");
-    const t = Math.floor(round.start / 1000);
     const embed: Embed = {
       title: `🚨 Starting in 1 hour on ${sites}`,
       url: together.length === 1 ? round.url : `${SITE}/contests`,
       color: COLOR.signal,
-      description: [...together.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`), "", `Starts <t:${t}:t> (<t:${t}:R>)`].join("\n"),
+      description: [...together.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`), "", `Starts ${stamp(round.start, "t")} (${stamp(round.start, "R")})`].join("\n"),
       footer: { text: "Not registered yet? There's still time. Good luck!" },
     };
-    const live = together.some((r) => r.site === "Codeforces") ? [{ type: 2, style: 5, label: "Watch PSUT live", url: `${SITE}/live`, emoji: { name: "📡" } }] : [];
+    const live = liveButton(together);
     const buttons = [...roundButtons(together).slice(0, 4 - live.length), ...live];
     await postToDiscord("contests", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
   });
@@ -700,7 +711,7 @@ async function syncRoundEvents(guildId: string, rounds: Round[]) {
           next[r.key] = { ...had, start: r.start, end };
           return;
         } catch (e) {
-          if (!(e instanceof DiscordError) || e.status !== 404) throw e;
+          if (!isNotFound(e)) throw e;
         }
       }
       const made = await api<{ id: string }>(`/guilds/${guildId}/scheduled-events`, { method: "POST", body });
@@ -712,7 +723,7 @@ async function syncRoundEvents(guildId: string, rounds: Round[]) {
     if (next[key]) continue;
     if (had.start > now && !rounds.some((r) => r.key === key)) {
       // Cancelled (or moved past the horizon): take it off the Events list.
-      await tryEvent(() => api(`/guilds/${guildId}/scheduled-events/${had.id}`, { method: "DELETE" }).catch((e) => (e instanceof DiscordError && e.status === 404 ? undefined : Promise.reject(e))));
+      await tryEvent(() => api(`/guilds/${guildId}/scheduled-events/${had.id}`, { method: "DELETE" }).catch((e) => (isNotFound(e) ? undefined : Promise.reject(e))));
     } else if (had.end > now) {
       next[key] = had; // running now (Discord ends it on time)
     }
@@ -741,7 +752,7 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
       color: COLOR.amber,
       description: "Same 4 problems for all of PSUT. The fastest solve after midnight takes **FIRST BLOOD**.",
       fields: problems.map((p) => ({
-        name: `${TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`,
+        name: `${DAILY_TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`,
         value: `[${p.problemKey.replace("-", "")} · ${md(p.problemName)}](${problemUrl(p.problemKey)})`,
         inline: true,
       })),
@@ -751,14 +762,13 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
     await once(`daily:${day}`, () => postToDiscord("arena", { content: "New Daily Gud just dropped. Don't slack!", embeds: [embed] }, "daily"));
   }
 
-
   if (firstBlood) {
     // The fastest visible solver per tier so far today.
     const solves = await db
       .select({ tier: dailySolves.tier, seconds: dailySolves.seconds, handle: users.cfHandle })
       .from(dailySolves)
       .innerJoin(users, eq(users.id, dailySolves.userId))
-      .where(and(eq(dailySolves.day, day), eq(users.hidden, false), eq(users.banned, false)))
+      .where(and(eq(dailySolves.day, day), notHidden))
       .orderBy(asc(dailySolves.seconds));
     for (const p of problems) {
       const first = solves.find((s) => s.tier === p.tier);
@@ -767,7 +777,7 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
         postToDiscord("arena", {
           embeds: [
             {
-              title: `🩸 FIRST BLOOD · ${TIER_NAMES[p.tier] ?? p.tier} ${p.tier}`,
+              title: `🩸 FIRST BLOOD · ${DAILY_TIER_NAMES[p.tier] ?? p.tier} ${p.tier}`,
               url,
               color: COLOR.signal,
               description: `**${md(first.handle!)}** solved ${p.problemKey.replace("-", "")} · ${md(p.problemName)} in **${hms(first.seconds)}**.`,
@@ -797,7 +807,6 @@ async function resultEvents() {
     await setKv("discord:results:init", "1");
     return;
   }
-  const medals = ["🥇", "🥈", "🥉"];
   for (const [key, top] of periods) {
     const weekly = top[0].scope === "gg-week";
     await once(`results:${key}`, () =>
@@ -807,7 +816,7 @@ async function resultEvents() {
             title: weekly ? "🏆 This week's top gitgudders" : "👑 This month's top gitgudders",
             url: weekly ? `${SITE}/wrapup` : `${SITE}/leaderboard?view=gp&period=month`,
             color: COLOR.phosphor,
-            description: top.map((r, i) => `${medals[i] ?? `${i + 1}.`} **${md(r.handle ?? "?")}** · ${r.points} GP`).join("\n"),
+            description: top.map((r, i) => `${MEDALS[i] ?? `${i + 1}.`} **${md(r.handle ?? "?")}** · ${r.points} GP`).join("\n"),
             footer: { text: weekly ? "Read the full weekly wrap-up on the Arena." : "A new month of GIT GUD starts now." },
           },
         ],
@@ -825,7 +834,6 @@ async function dailyGitgudders() {
   const yesterday = addDaysKey(today, -1);
   const top = (await gitGudBoard(ammanMidnight(yesterday), ammanMidnight(today))).slice(0, 3);
   if (!top.length) return;
-  const medals = ["🥇", "🥈", "🥉"];
   await once(`dgg:${yesterday}`, () =>
     postToDiscord("arena", {
       embeds: [
@@ -833,7 +841,7 @@ async function dailyGitgudders() {
           title: "☀ Yesterday's top gitgudders",
           url: `${SITE}/leaderboard?view=gp&period=day`,
           color: COLOR.amber,
-          description: top.map((r, i) => `${medals[i]} **${md(r.handle)}** · ${r.value} GP (${r.detail})`).join("\n"),
+          description: top.map((r, i) => `${MEDALS[i]} **${md(r.handle)}** · ${r.value} GP (${r.detail})`).join("\n"),
           footer: { text: "A new day of GIT GUD started at midnight." },
         },
       ],

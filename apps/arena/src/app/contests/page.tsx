@@ -1,6 +1,7 @@
 import { asc, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Tabs } from "@/components/Tabs";
 import { db, minidivs } from "@/db";
 import { CopyButton } from "@/components/CopyButton";
 import { Pxl } from "@/components/Pxl";
@@ -8,11 +9,11 @@ import { Window } from "@/components/Window";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { contestsState } from "@/lib/live";
+import { dayMonthFmt } from "@/components/format";
 
 export const metadata: Metadata = { title: "Contests · PXL Arena" };
 
 const dayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "Asia/Amman" });
-const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Amman" });
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 // One tab per kind of contest (?tab=), so each list is short and easy to scan.
@@ -44,7 +45,7 @@ function When({ at, live }: { at: Date | number; live: boolean }) {
   return (
     <div className={`w-20 shrink-0 border-2 border-line px-1 py-1 text-center leading-tight ${live ? "bg-signal text-white" : "bg-sky/50"}`}>
       <div className="font-pixel text-[8px]">{live ? "LIVE" : dayFmt.format(at).toUpperCase()}</div>
-      <div className="text-sm font-semibold">{dateFmt.format(at)}</div>
+      <div className="text-sm font-semibold">{dayMonthFmt.format(at)}</div>
       <div className="font-term text-lg">{timeFmt.format(at)}</div>
     </div>
   );
@@ -82,24 +83,17 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
         </div>
       </div>
 
-      <nav aria-label="Contest sites" data-tour="contests-tabs" className="-mx-4 overflow-x-auto px-4 pb-1">
-        <ul className="flex min-w-max gap-2">
-          {(Object.keys(TABS) as Tab[]).map((t) => (
-            <li key={t}>
-              <Link
-                href={t === "codeforces" ? "/contests" : `/contests?tab=${t}`}
-                aria-current={t === tab ? "page" : undefined}
-                className={`flex min-h-11 items-center gap-2 border-2 border-line px-4 py-2 text-sm font-semibold ${t === tab ? "bg-navy text-paper" : "bg-panel hover:bg-sky/60"}`}
-              >
-                <span aria-hidden>{TABS[t].icon}</span>
-                {TABS[t].label}
-                <span className={`border border-current px-1.5 font-term text-base leading-tight ${t === tab ? "" : "text-ink/75"}`}>{counts[t]}</span>
-                {liveIn[t] && <span className="bg-signal px-1 font-pixel text-[7px] text-white">LIVE</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <Tabs
+        label="Contest sites"
+        tour="contests-tabs"
+        tabs={(Object.keys(TABS) as Tab[]).map((t) => ({
+          ...TABS[t],
+          href: t === "codeforces" ? "/contests" : `/contests?tab=${t}`,
+          current: t === tab,
+          count: counts[t],
+          live: liveIn[t],
+        }))}
+      />
 
       {tab === "codeforces" && (
         <Window title="CODEFORCES.ROUNDS" tour="contests-cf">
