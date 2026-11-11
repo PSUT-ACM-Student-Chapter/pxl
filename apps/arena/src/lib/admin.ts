@@ -3,6 +3,7 @@ import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type
 import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
 import { getKv, setKv } from "./kv";
 import { weekStart } from "./scoring";
+import { notHidden } from "./filters";
 
 // Helpers for the admin panel (/admin): the activity log, the overview
 // numbers, member search and the site announcement.
@@ -91,7 +92,7 @@ export async function searchMembers({ q, kind, status, page }: { q: string; kind
     where.push(or(ilike(users.cfHandle, like), ilike(users.name, like), ilike(users.email, like)));
   }
   if (kind) where.push(eq(users.kind, kind));
-  if (status === "visible") where.push(and(eq(users.hidden, false), eq(users.banned, false)));
+  if (status === "visible") where.push(notHidden);
   if (status === "hidden") where.push(eq(users.hidden, true));
   if (status === "banned") where.push(eq(users.banned, true));
   if (status === "admins") where.push(eq(users.isAdmin, true));
