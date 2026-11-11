@@ -278,6 +278,8 @@ export function questGp(opts: {
 // ---------------------------------------------------------------------------
 
 export const DAILY_TIERS = [800, 1200, 1600, 2000] as const;
+/** What each Daily Gud tier is called. */
+export const DAILY_TIER_NAMES: Record<number, string> = { 800: "WARM-UP", 1200: "EASY", 1600: "MEDIUM", 2000: "HARD" };
 export const DAILY_EPOCH = "2026-10-12";
 export const DAILY_MIDNIGHT_FROM = "2026-10-24";
 const OLD_RELEASE_HOUR = 8;

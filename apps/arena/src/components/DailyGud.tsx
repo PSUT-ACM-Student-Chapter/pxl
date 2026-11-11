@@ -4,11 +4,9 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { type ActionResult, solvedDaily } from "@/app/quest-actions";
 import type { DailyView } from "@/lib/daily";
-import { rankInk } from "@/lib/scoring";
+import { DAILY_TIER_NAMES, rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
-
-const TIER_NAMES: Record<number, string> = { 800: "WARM-UP", 1200: "EASY", 1600: "MEDIUM", 2000: "HARD" };
 
 function problemHref(key: string) {
   const [c, i] = key.split("-");
@@ -60,7 +58,7 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
             return (
               <li key={t.tier} className={`flex flex-col gap-2 border-[3px] border-line bg-surface p-3 ${t.mine ? "shadow-[4px_4px_0_0_var(--color-acm)]" : "shadow-[4px_4px_0_0_var(--color-shadow)]"}`}>
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-pixel text-[9px] text-title">{TIER_NAMES[t.tier] ?? t.tier}</span>
+                  <span className="font-pixel text-[9px] text-title">{DAILY_TIER_NAMES[t.tier] ?? t.tier}</span>
                   <span className="font-term text-lg text-ink/75">{t.rating}</span>
                 </div>
                 <a href={problemHref(t.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">

@@ -8,7 +8,7 @@ import { roundReminder } from "@/workflows/round-reminder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
 import { getKv, setKv } from "./kv";
-import { addDaysKey, ammanMidnight, dailyNumber, dailyWindow, dayKey } from "./scoring";
+import { addDaysKey, ammanMidnight, DAILY_TIER_NAMES, dailyNumber, dailyWindow, dayKey } from "./scoring";
 import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
@@ -489,7 +489,6 @@ async function cursor(name: string) {
   return { since: new Date(raw), advance: (to: Date) => setKv(key, to.toISOString()) };
 }
 
-const TIER_NAMES: Record<number, string> = { 800: "WARM-UP", 1200: "EASY", 1600: "MEDIUM", 2000: "HARD" };
 const problemUrl = (key: string) => {
   const [c, i] = key.split("-");
   return `https://codeforces.com/problemset/problem/${c}/${i}`;
@@ -742,7 +741,7 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
       color: COLOR.amber,
       description: "Same 4 problems for all of PSUT. The fastest solve after midnight takes **FIRST BLOOD**.",
       fields: problems.map((p) => ({
-        name: `${TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`,
+        name: `${DAILY_TIER_NAMES[p.tier] ?? p.tier} · ${p.tier}`,
         value: `[${p.problemKey.replace("-", "")} · ${md(p.problemName)}](${problemUrl(p.problemKey)})`,
         inline: true,
       })),
@@ -768,7 +767,7 @@ async function dailyEvents(drop: boolean, firstBlood: boolean) {
         postToDiscord("arena", {
           embeds: [
             {
-              title: `🩸 FIRST BLOOD · ${TIER_NAMES[p.tier] ?? p.tier} ${p.tier}`,
+              title: `🩸 FIRST BLOOD · ${DAILY_TIER_NAMES[p.tier] ?? p.tier} ${p.tier}`,
               url,
               color: COLOR.signal,
               description: `**${md(first.handle!)}** solved ${p.problemKey.replace("-", "")} · ${md(p.problemName)} in **${hms(first.seconds)}**.`,
