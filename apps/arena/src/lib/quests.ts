@@ -3,8 +3,8 @@ import { and, between, desc, eq, gte, inArray, lt, notInArray, sql } from "drizz
 import { contests, db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
-import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
-import { DIVISIONS, parsePositions, type Position, positionsLabel, ratingLabel } from "./gitgud";
+import { atRandomPosition, NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { parsePositions, positionsLabel, ratingLabel } from "./gitgud";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -36,44 +36,32 @@ export async function pickProblem(userId: string, from: number, to: number, tag:
 }
 
 /**
- * BY LETTER: a random unsolved problem at one division + letter (e.g. Div. 2
- * D; "D" also covers D1/D2), newest rounds first. Only rated problems, since
- * GP comes from the rating.
+ * BY LETTER: a random unsolved problem at one of the picked division + letter
+ * pairs ("@div2:C,div3:E"), newest rounds first. Only rated problems, since GP
+ * comes from the rating.
  */
-async function pickAt(userId: string, p: Position, skip: string[]) {
-  const div = DIVISIONS.find((d) => d.id === p.div)!;
-  const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
-  const newest = await db
-    .select({ problem: problems })
-    .from(problems)
-    .innerJoin(contests, eq(contests.id, problems.contestId))
-    .where(
-      and(
-        sql`${contests.name} ~ ${div.re}`,
-        // A combined "Div. 1 + Div. 2" round's D is far harder than a Div. 2 D: those rounds don't count as either.
-        p.div === "div1" || p.div === "div2" ? sql`${contests.name} !~ ${"Div\\. ?1 ?\\+ ?Div\\. ?2"}` : undefined,
-        sql`${problems.index} ~ ${`^${p.letter}[0-9]?$`}`,
-        sql`${problems.rating} is not null`,
-        notInArray(problems.key, solved),
-        skip.length ? notInArray(problems.key, skip) : undefined,
-        normalProblem,
-      ),
-    )
-    .orderBy(desc(contests.startsAt))
-    .limit(NEWEST_POOL);
-  return pickRandom(newest)?.problem ?? null;
-}
-
-/** BY LETTER with several picks ("@div2:C,div3:E"): one of them at random, trying the others if it has nothing left. */
 export async function pickByPosition(userId: string, tag: string, skip: string[] = []) {
   const picks = parsePositions(tag);
   if (!picks) return null;
-  const order = [...picks].sort(() => Math.random() - 0.5);
-  for (const p of order) {
-    const problem = await pickAt(userId, p, skip);
-    if (problem) return problem;
-  }
-  return null;
+  const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
+  return atRandomPosition(picks, async (at) => {
+    const newest = await db
+      .select({ problem: problems })
+      .from(problems)
+      .innerJoin(contests, eq(contests.id, problems.contestId))
+      .where(
+        and(
+          at,
+          sql`${problems.rating} is not null`,
+          notInArray(problems.key, solved),
+          skip.length ? notInArray(problems.key, skip) : undefined,
+          normalProblem,
+        ),
+      )
+      .orderBy(desc(contests.startsAt))
+      .limit(NEWEST_POOL);
+    return pickRandom(newest)?.problem ?? null;
+  });
 }
 
 /** The member's active quest, expiring it first if it's older than 7 days. */

@@ -1,6 +1,7 @@
 import "server-only";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
-import { problems, users } from "@/db";
+import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
+import { contests, problems, users } from "@/db";
+import { DIVISIONS, type Position } from "./gitgud";
 
 // Query conditions shared by many modules, so "who is public" and "which
 // problems are fair game" are decided in exactly one place.
@@ -25,3 +26,30 @@ export function pickRandom<T>(rows: T[]): T | null {
 
 /** Problems fit for quests, duels, dailies and practice: not interactive, not "*special" (joke/unusual rules). */
 export const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`;
+
+/**
+ * BY LETTER: problems at one division + letter (e.g. Div. 2 D; "D" also covers
+ * D1/D2). Needs `contests` joined. A combined "Div. 1 + Div. 2" round's D is far
+ * harder than a Div. 2 D: those rounds don't count as either.
+ */
+export function atPosition(p: Position) {
+  const div = DIVISIONS.find((d) => d.id === p.div)!;
+  return and(
+    sql`${contests.name} ~ ${div.re}`,
+    p.div === "div1" || p.div === "div2" ? sql`${contests.name} !~ ${"Div\\. ?1 ?\\+ ?Div\\. ?2"}` : undefined,
+    sql`${problems.index} ~ ${`^${p.letter}[0-9]?$`}`,
+  )!;
+}
+
+/**
+ * BY LETTER with several picks ("Div. 2 C or Div. 3 E"): `pick` at one of them
+ * at random, trying the others if it finds nothing. One pick at a time keeps
+ * them equally likely, though Div. 2 rounds are far more common than Div. 4.
+ */
+export async function atRandomPosition<T>(picks: Position[], pick: (at: SQL) => Promise<T | null>) {
+  for (const p of [...picks].sort(() => Math.random() - 0.5)) {
+    const found = await pick(atPosition(p));
+    if (found) return found;
+  }
+  return null;
+}
