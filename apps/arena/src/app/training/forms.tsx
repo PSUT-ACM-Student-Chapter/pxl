@@ -1,21 +1,12 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
-import { Flash } from "@/components/Flash";
+import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { MAX_LINKS, type TrackKind } from "@/lib/track-input";
 import { addStudents, saveItem, type TrainingState } from "./actions";
 
 // The trainer panel's forms (/training/<track>/manage).
-
-function Result({ state }: { state: TrainingState }) {
-  return (
-    <div aria-live="polite">
-      {state?.error && <Flash>{state.error}</Flash>}
-      {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
-    </div>
-  );
-}
 
 /**
  * A form that keeps what was typed when the action returns an error (React
@@ -86,7 +77,7 @@ export function ItemForm({ track, semester, initial, discord }: { track: string;
         <SubmitButton pending={pending}>{initial ? "✓ SAVE" : `+ ADD ${KIND_LABEL[kind].toUpperCase()}`}</SubmitButton>
         {!initial && kind === "lecture" && <span className="text-xs text-ink/70">{discord ? "New lectures are also posted in this track's Discord channel." : "This track has no Discord channel yet (an admin can set one)."}</span>}
       </div>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
@@ -104,7 +95,7 @@ export function StudentsForm({ track, semester }: { track: string; semester: str
         <SubmitButton pending={pending}>+ ADD</SubmitButton>
       </div>
       <p className="text-xs text-ink/70">They need an Arena account with a verified handle. Separate with spaces or commas.</p>
-      <Result state={state} />
+      <FormResult state={state} />
     </form>
   );
 }
