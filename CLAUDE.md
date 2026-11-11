@@ -8,6 +8,43 @@ Rules every committee member (and every Claude session) follows, for every app. 
   `apps/ide` (ide.psutacm.com). Each is its own Next.js project: run `npm` commands **inside its folder**.
 - CI and deploys: `.github/workflows/<app>.yml` (plus `arena-sync`, `arena-backup`, `reviews-backup`).
 
+## Architecture
+Four separate Next.js 16 / React 19 apps on Vercel. They share no database, logins or packages; the only link between
+them is HTTP: the IDE runs code on the Arena's `/api/ide/public-run`, and the site reads the Arena's contest
+calendar (`/api/contests.ics`).
+
+- **Arena** (~27k lines, the big one): Postgres via Drizzle (`src/db/schema.ts`, migrations in `drizzle/`).
+  - `src/lib/` holds the logic, one module per job (its README lists them):
+    - `sync.ts`: Codeforces data in.
+    - `kv.ts`: the `kv` table for settings, caches, "posted once" markers and locks.
+    - `scoring.ts`: pure rules and Amman time.
+    - `filters.ts`: who is public, which problems count.
+    - `discord*.ts`: the PXL bot.
+    - `ide*.ts`: the IDE and its Vercel Sandbox runner.
+    - `boards.ts`, `badges.ts`, `duels.ts`, `minidiv.ts`, `training.ts`, `shop.ts`: the rest.
+  - Pages live in `src/app/`; shared UI in `src/components/`. That includes `Tabs`, `Window` and `Flash`/`FormResult`,
+    plus `format.ts` for the Amman date formatters.
+  - Background work: `/api/cron/sync` (GitHub Actions every ~30 min, Vercel Cron daily) and Vercel Workflow for the
+    1-hour round reminders (`src/workflows/`).
+- **Reviews**: Postgres via Drizzle. Anonymous lecture reviews, a trainer portal, an admin dashboard, and comment
+  moderation (`src/lib/moderation*.ts`).
+- **Site**: static. Content is data in `src/data/`.
+- **IDE**: static. Files live in the visitor's browser (localStorage); share links carry the code in the URL hash.
+
+## Build, run, test
+- In each app: `npm ci`, then `npm run dev` / `npm run build` / `npm run lint` / `npm run typecheck` / `npm test`.
+  - The site has no `npm test`.
+  - Unit tests are `src/lib/*.test.ts` (node:test via tsx).
+- Arena and Reviews run locally on PGlite, never production.
+  - Arena: `npm run db:local`, on port 5434. Reviews: port 5433.
+  - Then migrate with a local `DATABASE_URL` (exact commands in each app's `CLAUDE.md`).
+  - The Arena's `DEV_LOGIN=1` gives a dev sign-in; `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+- To try the IDE end to end, run the Arena too and start the IDE with
+  `NEXT_PUBLIC_RUN_URL=http://localhost:<arena port>/api/ide/public-run`.
+- Arena characterization tests: `src/lib/characterization/` pins down behavior of kv/locks, `visibleMember` and the
+  Discord helpers. They need a migrated local PGlite and the react-server condition, so `npm test` skips them:
+  `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --conditions=react-server --test --test-force-exit src/lib/characterization/*.test.ts`
+
 ## Branch → PR → merge (merging is deploying)
 - Never commit or push to `main`. One branch per change, named after it. A change that spans apps (e.g. the IDE and
   the Arena's run endpoint) goes in **one** PR.
@@ -29,6 +66,56 @@ Rules every committee member (and every Claude session) follows, for every app. 
 
 ## Conventions
 - Match the surrounding code: comment density, naming, plain-English UI text.
-- Shared pieces are still copied between apps (the PXL mascot, styles, holiday effects in `look-fx`, `ide.ts`):
-  change every copy, or move it into a shared package first.
+- Shared pieces are still copied between apps: the PXL mascot (Arena, Reviews, site), the styles, the holiday
+  effects in `look-fx`, `ide.ts`, `ide-diagnostics.ts`, `Editor.tsx` and `OutputDiff.tsx` (Arena and IDE).
+  Change every copy, or move it into a shared package first.
 - Pick work from the issues / PXL Roadmap board and write `Closes #N` in the PR.
+
+## Don't "simplify" these: they handle real bugs or edge cases
+Arena, Discord (`src/lib/discord.ts`):
+- **Mini Div posts are claimed once per Mini Div** in `kv`. An insert that conflicts claims nothing.
+  - Why: a millisecond time cursor kept re-announcing the newest Mini Div, because Postgres stores microseconds.
+    The legacy cursor (+1 ms) and the old key name `discord:minidiv-reminded:` are kept on purpose.
+  - Source: PR #81 (`c36e3fb`).
+- **Only Mini Divs still in the lobby, with a future start, are announced.** The tick can run up to 30 minutes late.
+  Source: PR #73 (`9040dc3`, `873fcc6`).
+- **Mini Div post times are written out as `<t:…:D> at <t:…:T>`**, with seconds. Source: PR #76 (`459be14`).
+- **`once()` sets its key before posting**, so a failed post is skipped, never repeated.
+  - First runs prime silently (`discord:contests-primed`, `discord:results:init`), so switching Discord on doesn't
+    flood the channels.
+- **The bot answers interactions directly, and only falls back to a deferred edit when slow.** Before this, replies
+  got stuck on "thinking". Source: PR #13 (`95d0741`).
+- **Discord and some client components build Codeforces links as `/problemset/problem/…`**, while `cf.problemUrl`
+  also handles gyms (contest ids ≥ 100000). Unifying them changes links, so decide that on purpose (refactor audit,
+  2026-11).
+
+Arena, time and data:
+- **The morning digest's "today" is today's Amman date, not the next 24 hours** (`todaysRounds`). Source: PR #61
+  (`3efaa59`).
+- **Daily Gud rounds before `DAILY_MIDNIGHT_FROM` keep their 08:00 start**, so old results don't change. Source:
+  PR #14 (`86f9eb3`).
+- **Raw `sql` takes ISO strings with `::timestamptz`, never `Date`.** Times are Amman time (`scoring.ts`).
+- **`recordTries` runs before solves are stored**, and skips submissions it already counted. Source: PR #74
+  (`fd46664`).
+- **Gitgud BY LETTER skips combined Div. 1 + Div. 2 rounds**: their D is far harder. Source: PR #69 (`f2c144f`).
+- **The Upsolve retry list is cached in `kv` and streamed in `<Suspense>`.** Every Codeforces call waits in one
+  2-second queue. Source: PR #46 (`7254c2f`).
+
+Arena, UI:
+- **`.chip` is unlayered CSS and beats Tailwind backgrounds**: use badge classes for colored labels. Source: PR #60
+  (`8b8659c`).
+- **The dark-mode colors appear twice in `globals.css` on purpose**: once for the dark button, once inside
+  `@media (prefers-color-scheme)` for "follow device". CSS can't share one block between the two.
+- **React lint rules**: no `Date.now()` in render (use `serverNow()`), and set state in effects inside a `setTimeout`
+  (see PR #44, `0ea1887`).
+
+Reviews:
+- **Anonymity**: no names, emails, IPs or exact times with a review; comments in random order (`stats.ts`).
+- **The comment filter (`moderation.ts`) is tuned against evasion and covered by stress tests**: change it only
+  with new tests. Sources: `d367ea1`, `2862c38`.
+- **Never more reviews than attendees** (`3ec92d2`), and the review window is a fixed 30 minutes (`8bb11e8`).
+- **React 19 clears forms after an action**: forms that must keep their values use `useKeptForm`.
+
+IDE:
+- **`lightningcss` is pinned to 1.32 in `overrides`**: 1.33's native module doesn't load.
+- **The strict CSP allows only the Arena's run endpoint**, and nothing about visitors is stored on a server.
