@@ -118,6 +118,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         ...(training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
         ...(training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
         { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
+        { href: "/coach", label: "Coaching", hint: "get a coach, or coach someone" },
         { href: REVIEWS_URL, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
       ],
     },
