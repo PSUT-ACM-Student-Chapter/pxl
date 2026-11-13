@@ -39,7 +39,7 @@ database or network access and are safe to import from client components and uni
 | `training.ts` | Training was retired from the site; this keeps `bestTraining` so the two training badges still count past runs |
 | `semesters.ts` | Training semesters: the current one, the archive, heads of training, `canAnnounce` (admins and current heads post the site announcement), and `startSemester()` (archive the current one, carry trainers/heads over, restart the season) |
 | `tracks.ts`, `track-input.ts` | Training tracks (every query is for one semester): reading tracks and their posts, `canManage` (admins, the head of training, or that track's trainers), each trainer's students with their recent solves. `track-input.ts` (**pure**, tested) reads what trainers type: links (http/https only), lecture times in Amman time, handle lists |
-| `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and the tag list |
+| `practice.ts` | `;gimme` (by rating range and division, or BY LETTER picks like gitgud's), `;upsolve`, `;retry` problem pickers and the tag list |
 | `tle-sheet.ts`, `sheet.ts` | The TLE Eliminators CP-31 sheet (**pure data**: 31 problems per rating, 800–1900) and the GIT GUD → TLE SHEET section: progress from `solves`, the TLE bot's `;tle` pick and `;tle_lb` board |
 | `rating-moves.ts` | **Pure.** Codeforces ranks by rating and a round's deltas, rank-ups and rank drops. Tested in `rating-moves.test.ts` |
 | `rated-rounds.ts` | Rated rounds PSUT played (`/ratings`), and `newRatedRounds()`: when a round's ratings come out, one `contest.ratingChanges` call fills in every member, then the round is posted once (`postRatedRound` in `discord.ts`) |
@@ -57,7 +57,7 @@ database or network access and are safe to import from client components and uni
 | `auth.ts` | Sessions (signed cookie, checked against the DB each request), `requireUser` / `requireMember` / `requireAdmin`, `admit()` (who may sign in) |
 | `google.ts` | Google OAuth with PKCE, hand-rolled |
 | `crypto.ts` | HMAC signing with `APP_SECRET`, constant-time compare, AES-256-GCM for stored API keys |
-| `filters.ts` | Shared query conditions: `visibleMember` (who may appear publicly) and `normalProblem` (no interactive/special problems) |
+| `filters.ts` | Shared query conditions: `visibleMember` (who may appear publicly), `normalProblem` (no interactive/special problems), and `atPosition` / `atRandomPosition` (BY LETTER's division + letter, for gitgud and Gimme) |
 | `origin.ts` | `sameOrigin()` CSRF check for POST route handlers |
 | `base-url.ts` | The site's origin for redirects and absolute links |
 | `clock.ts` | `serverNow()` for client countdowns |

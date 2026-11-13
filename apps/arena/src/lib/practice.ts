@@ -1,9 +1,9 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, notInArray, type SQL, sql } from "drizzle-orm";
 import { contests, db, problems, ratingChanges, solves } from "@/db";
 import * as cf from "./cf";
-import { NEWEST_POOL, normalProblem, pickRandom } from "./filters";
-import { DIVISIONS, type DivisionId } from "./gitgud";
+import { atRandomPosition, NEWEST_POOL, normalProblem, pickRandom } from "./filters";
+import { DIVISIONS, type DivisionId, type Position } from "./gitgud";
 import { getKv, setKv } from "./kv";
 
 // Practice tools from the PSUT TLE bot, on the web: ;gimme, ;upsolve, ;retry.
@@ -15,16 +15,30 @@ function textArray(list: string[]) {
   return sql`array[${sql.join(list.map((t) => sql`${t}`), sql`, `)}]::text[]`;
 }
 
-export type GimmeFilters = { from: number; to: number; tags: string[]; ban: string[]; div?: DivisionId; skip?: string };
+export type GimmeFilters = {
+  from: number;
+  to: number;
+  tags: string[];
+  ban: string[];
+  div?: DivisionId;
+  /** BY LETTER picks, like gitgud's (e.g. Div. 2 C or Div. 3 E): one of them at random, instead of `div`. */
+  positions?: Position[];
+  skip?: string;
+};
 
 /**
  * ;gimme — a random unsolved problem in the rating range, with all `tags`, none
- * of `ban`, optionally from one division. Newer problems first: a random one
- * of the newest matches (by contest date).
+ * of `ban`, optionally from one division or at one of the BY LETTER picks.
+ * Newer problems first: a random one of the newest matches (by contest date).
  */
 export async function gimme(userId: string, f: GimmeFilters) {
-  const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
+  if (f.positions?.length) return atRandomPosition(f.positions, (at) => gimmeWhere(userId, f, at));
   const div = DIVISIONS.find((d) => d.id === f.div);
+  return gimmeWhere(userId, f, div ? sql`${contests.name} ~ ${div.re}` : undefined);
+}
+
+async function gimmeWhere(userId: string, f: GimmeFilters, where: SQL | undefined) {
+  const solved = db.select({ k: solves.problemKey }).from(solves).where(eq(solves.userId, userId));
   const rows = await db
     .select({ key: problems.key, name: problems.name, rating: problems.rating, tags: problems.tags, contest: contests.name, startsAt: contests.startsAt })
     .from(problems)
@@ -37,7 +51,7 @@ export async function gimme(userId: string, f: GimmeFilters) {
         f.skip ? sql`${problems.key} <> ${f.skip}` : undefined,
         f.tags.length ? sql`${problems.tags} @> ${textArray(f.tags)}` : undefined,
         f.ban.length ? sql`not (${problems.tags} && ${textArray(f.ban)})` : undefined,
-        div ? sql`${contests.name} ~ ${div.re}` : undefined,
+        where,
         normalProblem,
       ),
     )

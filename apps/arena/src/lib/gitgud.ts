@@ -20,7 +20,7 @@ export const GIT_GUD_TAGS = [
   "geometry",
 ] as const;
 
-// Divisions, for Gimme's filter and the gitgud picker's BY LETTER mode
+// Divisions, for Gimme's filter and the BY LETTER mode of gitgud and Gimme
 // (matched against the contest's name).
 export const DIVISIONS = [
   { id: "div1", label: "Div. 1", re: "Div\\. ?1" },
