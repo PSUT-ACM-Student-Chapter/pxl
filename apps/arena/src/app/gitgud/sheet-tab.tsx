@@ -9,7 +9,7 @@ import { SHEET_RATINGS, SHEET_URL } from "@/lib/tle-sheet";
 import { PickCard } from "./pick-card";
 
 // The TLE bot's ;tle and ;tle_lb as a GIT GUD section: the CP-31 sheet with
-// your progress, "pick one for me" at a rating, and the PSUT sheet board.
+// your progress, "pick one for me" at a rating or in a range, and the PSUT sheet board.
 
 export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, string | string[] | undefined>; userId: string; cfRating: number | null }) {
   const [{ levels, done, total }, board] = await Promise.all([sheetProgress(userId), sheetBoard()]);
@@ -19,20 +19,26 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
   const href = (r: number, extra = "") => `/gitgud?tab=sheet&r=${r}${extra}`;
   // Pick once, then keep the pick in the URL: "make it my gitgud" re-renders
   // the page, and a fresh roll there would show a different problem.
+  // "Pick one for me" works at the open rating, or anywhere in a range of sheet
+  // ratings (`from`/`to`), which stays in the URL so ↻ ANOTHER rolls in it too.
+  const ends = [Number(sp.from), Number(sp.to)];
+  const range = ends.every((r) => SHEET_RATINGS.includes(r)) ? [Math.min(...ends), Math.max(...ends)] : null;
+  const [lo, hi] = range ?? [rating, rating];
+  const inRange = range ? `&from=${lo}&to=${hi}` : "";
   if (sp.pick === "1") {
-    const rolled = sheetPick(levels, rating, rating, typeof sp.skip === "string" ? sp.skip : undefined);
-    redirect(href(rating, rolled ? `&show=${rolled.key}` : "&show=none"));
+    const rolled = sheetPick(levels, lo, hi, typeof sp.skip === "string" ? sp.skip : undefined);
+    redirect(href(rating, `${inRange}${rolled ? `&show=${rolled.key}` : "&show=none"}`));
   }
-  const pick = typeof sp.show === "string" ? (level.problems.find((p) => p.key === sp.show) ?? null) : null;
+  const pick = typeof sp.show === "string" ? (levels.flatMap((l) => l.problems).find((p) => p.key === sp.show) ?? null) : null;
 
   return (
     <div className="space-y-6">
       {typeof sp.show === "string" && (
         <Window title="TLE_PICK.TXT">
           {!pick ? (
-            <p className="font-term text-xl text-acm-dark">&gt; you cleared every {rating} on the sheet. move up a level!</p>
+            <p className="font-term text-xl text-acm-dark">&gt; {lo === hi ? `you cleared every ${lo} on the sheet. move up a level!` : `you cleared every sheet problem from ${lo} to ${hi}. move up!`}</p>
           ) : (
-            <PickCard pick={pick} another={href(rating, `&pick=1&skip=${pick.key}`)}>
+            <PickCard pick={pick} another={href(rating, `${inRange}&pick=1&skip=${pick.key}`)}>
               <p className="text-lg opacity-80">CP-31 sheet · {pick.rating}</p>
             </PickCard>
           )}
@@ -72,6 +78,24 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
             <Link href={href(rating, "&pick=1")} className="btn btn-danger">▶ PICK A {rating} FOR ME</Link>
             <span className="font-term text-lg text-ink/75">make it your gitgud to earn GP for it.</span>
           </div>
+          <form method="get" action="/gitgud" className="flex flex-wrap items-end gap-3">
+            <input type="hidden" name="tab" value="sheet" />
+            <input type="hidden" name="r" value={rating} />
+            <input type="hidden" name="pick" value="1" />
+            <div>
+              <label className="label block" htmlFor="sheet-from">Rating from</label>
+              <select id="sheet-from" name="from" defaultValue={lo} className="field mt-1 w-auto">
+                {SHEET_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="label block" htmlFor="sheet-to">to</label>
+              <select id="sheet-to" name="to" defaultValue={hi} className="field mt-1 w-auto">
+                {SHEET_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+            <button type="submit" className="btn btn-danger">▶ PICK FROM THIS RANGE</button>
+          </form>
         </div>
       </Window>
 
