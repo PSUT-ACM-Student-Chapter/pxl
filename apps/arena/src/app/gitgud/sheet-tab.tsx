@@ -7,6 +7,7 @@ import { sheetBoard, sheetPick, sheetProgress, suggestedLevel } from "@/lib/shee
 import { rankInk } from "@/lib/scoring";
 import { SHEET_RATINGS, SHEET_URL } from "@/lib/tle-sheet";
 import { PickCard } from "./pick-card";
+import { SheetRange } from "./sheet-range";
 
 // The TLE bot's ;tle and ;tle_lb as a GIT GUD section: the CP-31 sheet with
 // your progress, "pick one for me" at a rating or in a range, and the PSUT sheet board.
@@ -21,8 +22,9 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
   // the page, and a fresh roll there would show a different problem.
   // "Pick one for me" works at the open rating, or anywhere in a range of sheet
   // ratings (`from`/`to`), which stays in the URL so ↻ ANOTHER rolls in it too.
-  const ends = [Number(sp.from), Number(sp.to)];
-  const range = ends.every((r) => SHEET_RATINGS.includes(r)) ? [Math.min(...ends), Math.max(...ends)] : null;
+  // "to" never goes below "from" (the form only offers ratings at or above it).
+  const [f, t] = [Number(sp.from), Number(sp.to)];
+  const range = SHEET_RATINGS.includes(f) && SHEET_RATINGS.includes(t) ? [f, Math.max(f, t)] : null;
   const [lo, hi] = range ?? [rating, rating];
   const inRange = range ? `&from=${lo}&to=${hi}` : "";
   if (sp.pick === "1") {
@@ -78,24 +80,7 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
             <Link href={href(rating, "&pick=1")} className="btn btn-danger">▶ PICK A {rating} FOR ME</Link>
             <span className="font-term text-lg text-ink/75">make it your gitgud to earn GP for it.</span>
           </div>
-          <form method="get" action="/gitgud" className="flex flex-wrap items-end gap-3">
-            <input type="hidden" name="tab" value="sheet" />
-            <input type="hidden" name="r" value={rating} />
-            <input type="hidden" name="pick" value="1" />
-            <div>
-              <label className="label block" htmlFor="sheet-from">Rating from</label>
-              <select id="sheet-from" name="from" defaultValue={lo} className="field mt-1 w-auto">
-                {SHEET_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="label block" htmlFor="sheet-to">to</label>
-              <select id="sheet-to" name="to" defaultValue={hi} className="field mt-1 w-auto">
-                {SHEET_RATINGS.map((r) => <option key={r} value={r}>{r}</option>)}
-              </select>
-            </div>
-            <button type="submit" className="btn btn-danger">▶ PICK FROM THIS RANGE</button>
-          </form>
+          <SheetRange ratings={SHEET_RATINGS} rating={rating} from={range?.[0]} to={range?.[1]} />
         </div>
       </Window>
 
