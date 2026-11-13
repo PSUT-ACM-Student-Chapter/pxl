@@ -57,8 +57,11 @@ describe("the roster", () => {
     await coaching.approveCoach(admin, ana.id);
     assert.equal(coaching.isActiveCoach(await coaching.coachRow(ana.id)), false, "approving someone who left does nothing");
     assert.ok("error" in (await coaching.volunteer(ana, { capacity: 8, bio: "" })), "the manager's cap went with leaving");
+    const before = await coaching.coachRow(ana.id);
     await coaching.volunteer(ana, { capacity: 2, bio: "" });
-    assert.equal(coaching.isActiveCoach(await coaching.coachRow(ana.id)), false);
+    const row = await coaching.coachRow(ana.id);
+    assert.equal(coaching.isActiveCoach(row), false);
+    assert.ok(row!.createdAt > before!.createdAt, "\"since\" is the latest sign-up");
   });
 
   test("the list has waiting and approved coaches, not those who left", async () => {
@@ -67,6 +70,13 @@ describe("the roster", () => {
     const ids = (await coaching.coachList()).map((c) => c.id);
     assert.ok(ids.includes(ana.id));
     assert.ok(!ids.includes(ben.id));
+  });
+
+  test("a coach hidden or banned after volunteering drops off the list", async () => {
+    await coaching.volunteer(ben, { capacity: 1, bio: "" });
+    assert.ok((await coaching.coachList()).some((c) => c.id === ben.id));
+    await db.update(users).set({ banned: true }).where(eq(users.id, ben.id));
+    assert.ok(!(await coaching.coachList()).some((c) => c.id === ben.id));
   });
 
   test("admins are managers; members aren't", async () => {

@@ -69,7 +69,7 @@ export default async function ManageCoachingPage() {
             {active.map((c) => (
               <li key={c.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
                 <span className="min-w-0 flex-1">
-                  {c.handle && <Handle handle={c.handle} rating={c.rating} />} <span className="text-ink/70">{c.email}</span>
+                  {c.handle && <Handle handle={c.handle} rating={c.rating} />} <span className="text-ink/70">{c.name} · {c.rating ?? "unrated"}</span>
                 </span>
                 <form action={setCapacityAction} className="flex items-center gap-1">
                   <input type="hidden" name="user" value={c.id} />

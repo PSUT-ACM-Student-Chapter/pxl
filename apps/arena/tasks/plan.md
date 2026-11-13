@@ -88,7 +88,7 @@ T1 schema + migration + wouldCycle
 - [ ] T11: New-semester KEEP/END question
 - [ ] T12: COACH badge on profiles
 - [ ] T13: Discord DMs
-- [ ] T14: Tour, README and the full walkthrough
+- [ ] T14: Tour, README and the full walkthrough; delete `tasks/` (SPEC.md stays as the record)
 
 ### Checkpoint D: complete
 - [ ] Every acceptance criterion in SPEC.md met

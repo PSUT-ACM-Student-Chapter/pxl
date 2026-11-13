@@ -47,13 +47,13 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
       />
 
       {tab === "trainee" && (
-        <Window title="GET_COACHED.EXE">
+        <Window title="GET_COACHED.EXE" tour="coach">
           <p className="font-term text-xl text-ink/70">&gt; finding a coach opens soon: coaches are signing up first. check back in a few days.</p>
         </Window>
       )}
 
       {tab === "coach" && (
-        <Window title={volunteered ? "COACH_SETTINGS.EXE" : "VOLUNTEER.EXE"}>
+        <Window title={volunteered ? "COACH_SETTINGS.EXE" : "VOLUNTEER.EXE"} tour="coach">
           <div className="space-y-4">
             {!volunteered && (
               <p className="text-sm">

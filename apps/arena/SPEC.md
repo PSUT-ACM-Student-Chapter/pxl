@@ -29,7 +29,8 @@ The tree
 Roster
 - A member can volunteer with a cap (1–5) and a bio (≤500 chars); they wait until a manager approves them.
 - Approval lasts across semesters until the coach leaves or is removed. Volunteering again after that needs
-  approving again.
+  approving again. Approval is of the member: a cap or bio edited later goes live without a new review.
+- A coach who is hidden or banned drops off the coach list (and so out of matching) without losing their sign-up.
 - Leaving or removal ends the coach's pairs (trainees back to the pool), withdraws their open offers and clears the
   stars on them.
 

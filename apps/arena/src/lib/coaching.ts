@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { coaches, db, users } from "@/db";
 import type { User } from "./auth";
+import { visibleMember } from "./filters";
 import { isCurrentHead } from "./semesters";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
@@ -44,6 +45,7 @@ export async function volunteer(user: User, input: { capacity: number; bio: stri
   if (input.capacity > Math.max(MAX_CAPACITY, active ? existing.capacity : 0)) return { error: `Pick ${MAX_CAPACITY} or fewer (the head of training can raise it).` };
   const bio = input.bio || null;
   if (active) {
+    // Approval is of the member, not the bio: edits go live without a new review (SPEC.md, Roster).
     await db.update(coaches).set({ capacity: input.capacity, bio }).where(eq(coaches.userId, user.id));
     return { ok: "Saved." };
   }
@@ -51,7 +53,7 @@ export async function volunteer(user: User, input: { capacity: number; bio: stri
   await db
     .insert(coaches)
     .values({ userId: user.id, capacity: input.capacity, bio })
-    .onConflictDoUpdate({ target: coaches.userId, set: { capacity: input.capacity, bio, approvedAt: null, approvedBy: null, leftAt: null } });
+    .onConflictDoUpdate({ target: coaches.userId, set: { capacity: input.capacity, bio, approvedAt: null, approvedBy: null, leftAt: null, createdAt: new Date() } });
   return { ok: "Thanks! The head of training will approve you soon." };
 }
 
@@ -73,14 +75,13 @@ export async function setCapacity(userId: string, capacity: number) {
   await db.update(coaches).set({ capacity }).where(and(eq(coaches.userId, userId), isNull(coaches.leftAt)));
 }
 
-/** Everyone who volunteered and hasn't left: waiting ones and approved ones, by handle. */
+/** Everyone who volunteered and hasn't left: waiting ones and approved ones, by handle. Members hidden or banned since then drop off. */
 export async function coachList() {
   return db
     .select({
       id: users.id,
       handle: users.cfHandle,
       name: users.name,
-      email: users.email,
       rating: users.cfRating,
       capacity: coaches.capacity,
       bio: coaches.bio,
@@ -89,6 +90,6 @@ export async function coachList() {
     })
     .from(coaches)
     .innerJoin(users, eq(users.id, coaches.userId))
-    .where(isNull(coaches.leftAt))
+    .where(and(isNull(coaches.leftAt), visibleMember))
     .orderBy(asc(users.cfHandleLower));
 }

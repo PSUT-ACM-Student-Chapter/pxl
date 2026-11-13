@@ -43,6 +43,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/me` | Link and verify your Codeforces handle, your batch (required: until it's set every page asks for it, and saving takes you to your batch's scoreboard), hide yourself, API key, log out everywhere |
 | `/admin` | Admin panel: members (search, type, batch, ban, delete…), allowlist with custom member types and end dates, club badges, site announcement, Daily Gud/duel/Mini Div tools, sync and season, CSV export, activity log |
 | `/privacy` | What the Arena stores and what it never does |
+| `/coach` | Coaching (see [`SPEC.md`](SPEC.md)): any member can get a coach and coach others, so coaches form a tree. Volunteer with a cap and a bio; the head of training (or an admin) approves coaches, sets caps up to 10 and removes them in `/coach/manage`. Matching and the pair's workspace come in later phases |
 | `/help` | **help ?** in the top bar (and the footer): suggest an add-on or report a bug (the page you came from is filled in), and see the status and the committee's reply on yours. 5 a day per member. Admins answer in `/admin` → FEEDBACK |
 
 ### Points
@@ -140,7 +141,7 @@ top bar and in Mini Div lobbies. The shop isn't in the menus: it's the 🛒 SHOP
   Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
 - **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
 - **PXL's tour** (`src/components/PxlTour.tsx`): for anyone who's lost, PXL walks through the real pages (home, Git gud,
-  Daily Gud, Duels, Mini Div, Live, Contests, Wrap-up, Scoreboards, Stalk, PXL IDE, profile, Settings, Help, then search
+  Daily Gud, Duels, Mini Div, Live, Contests, Coaching, Wrap-up, Scoreboards, Stalk, PXL IDE, profile, Settings, Help, then search
   and colors). Each step opens its page, scrolls to the part it explains (marked `data-tour="…"`, e.g. `Window`'s `tour` prop)
   and spotlights it. Signed-out visitors get only the public pages. Start it with **🗺 Tour with PXL** on the home page, Help,
   the account or ☰ menu, or "tour" in Ctrl/⌘+K; first-time visitors to the home page get a one-time offer.
