@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -126,6 +126,41 @@ export function AssignForm({ pair }: { pair: string }) {
         </label>
       </div>
       <SubmitButton pending={pending}>ASSIGN</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach sets a goal for a trainee: a rating, a number of solves, or anything else (ticked by hand). */
+export function GoalForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <input type="hidden" name="pair" value={pair} />
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block">
+          <span className="label">Kind</span>
+          <select name="kind" defaultValue="rating" className="field mt-1 w-auto">
+            <option value="rating">Reach a rating</option>
+            <option value="solves">Solve N problems</option>
+            <option value="custom">Something else</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="label">Target (rating or solves)</span>
+          <input name="target" type="number" min={1} max={4000} className="field mt-1 w-auto" />
+        </label>
+        <label className="block min-w-0 flex-1">
+          <span className="label">Goal (needed for something else)</span>
+          <input name="title" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <SubmitButton pending={pending}>SET GOAL</SubmitButton>
       <FormResult state={state} />
     </form>
   );

@@ -167,12 +167,12 @@ problems tick off from `solves`. Add `parseProblem` and assignment state/summary
 ones, deletes any. Progress from `goalProgress` (pure, tested).
 
 **Acceptance criteria:**
-- [ ] Rating goal measures from the rating when it was set; solves goal counts solves since then
-- [ ] Only the current coach can add, tick or delete
+- [x] Rating goal measures from the rating when it was set; solves goal counts solves since then
+- [x] Only the current coach can add, tick or delete
 
 **Verification:**
-- [ ] `npm test` (goalProgress)
-- [ ] Manual: add each kind, tick a custom one
+- [x] `npm test` (goalProgress)
+- [x] Manual: add each kind, tick a custom one
 
 **Dependencies:** T7
 **Files:** `src/lib/coaching.ts`, `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`, `src/app/coach/actions.ts`

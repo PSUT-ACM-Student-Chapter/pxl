@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coaches, coachings, coachOffers, coachPool, coachStars, db, problems, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
 import { visibleMember } from "./filters";
@@ -517,4 +517,63 @@ export async function problemSet(pairId: string, traineeId: string | null) {
     .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), traineeId ? eq(solves.userId, traineeId) : sql`false`))
     .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)))
     .orderBy(desc(coachAssignments.assignedAt));
+}
+
+/**
+ * The current coach sets a goal: a rating to reach (≤4000), a number of solves
+ * from now on, or a custom one they tick by hand. Rating and solves goals get
+ * a title if the coach leaves it blank.
+ */
+export async function addGoal(coach: Who, pairId: string, input: { kind: "rating" | "solves" | "custom"; title: string; target: number | null; dueAt: Date | null }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set goals." };
+  const { kind, target } = input;
+  if (kind === "custom" ? !input.title : !target) return { error: kind === "custom" ? "Say what the goal is." : "Pick a target." };
+  if (kind === "rating" && target! > 4000) return { error: "Pick a rating up to 4000." };
+  const title = input.title || (kind === "rating" ? `Reach ${target}` : `Solve ${target} problems`);
+  await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target: kind === "custom" ? null : target, dueAt: input.dueAt });
+  return { ok: "Goal set." };
+}
+
+/** The goal, if `coach` is its pair's current coach. */
+async function goalOfCoach(coach: Who, goalId: string) {
+  const [g] = await db.select().from(coachGoals).where(eq(coachGoals.id, goalId));
+  return g && (await pairOfCoach(coach, g.coachingId)) ? g : null;
+}
+
+/** The current coach ticks (or unticks) a custom goal; rating and solves goals tick themselves. */
+export async function tickGoal(coach: Who, goalId: string, done: boolean): Promise<Result> {
+  const g = await goalOfCoach(coach, goalId);
+  if (!g || g.kind !== "custom") return { error: "Only their current coach can tick custom goals." };
+  await db.update(coachGoals).set({ doneAt: done ? new Date() : null }).where(eq(coachGoals.id, goalId));
+  return { ok: done ? "Done!" : "Not done yet." };
+}
+
+export async function deleteGoal(coach: Who, goalId: string): Promise<Result> {
+  if (!(await goalOfCoach(coach, goalId))) return { error: "Only their current coach can delete goals." };
+  await db.delete(coachGoals).where(eq(coachGoals.id, goalId));
+  return { ok: "Deleted." };
+}
+
+/**
+ * A pair's goals, oldest first, with what goalProgress needs: the trainee's
+ * rating when each was set (their last rating change before it) and their
+ * solves since.
+ */
+export async function goals(pairId: string, traineeId: string | null) {
+  const who = traineeId ?? sql`null`;
+  return db
+    .select({
+      id: coachGoals.id,
+      kind: coachGoals.kind,
+      title: coachGoals.title,
+      target: coachGoals.target,
+      dueAt: coachGoals.dueAt,
+      createdAt: coachGoals.createdAt,
+      doneAt: coachGoals.doneAt,
+      ratingThen: sql<number | null>`(select ${ratingChanges.newRating} from ${ratingChanges} where ${ratingChanges.userId} = ${who} and ${ratingChanges.at} <= ${coachGoals.createdAt} order by ${ratingChanges.at} desc limit 1)`,
+      solvesSince: sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`,
+    })
+    .from(coachGoals)
+    .where(eq(coachGoals.coachingId, pairId))
+    .orderBy(asc(coachGoals.createdAt));
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assignmentState, assignmentSummary, parseProblem, treeRoots, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -85,4 +85,24 @@ test("assignmentSummary: counts each state", () => {
   ];
   assert.deepEqual(assignmentSummary(list, now), { total: 4, done: 1, open: 2, overdue: 1 });
   assert.deepEqual(assignmentSummary([], now), { total: 0, done: 0, open: 0, overdue: 0 });
+});
+
+test("goalProgress: rating from the rating when it was set, solves since then, custom ticked by hand", () => {
+  const none = { ratingThen: null, ratingNow: null, solvesSince: 0 };
+  const rating = { kind: "rating" as const, target: 1600, doneAt: null };
+  assert.deepEqual(goalProgress(rating, { ratingThen: 1200, ratingNow: 1400, solvesSince: 0 }), { done: false, from: 1200, now: 1400, target: 1600, fraction: 0.5 });
+  assert.deepEqual(goalProgress(rating, { ratingThen: 1200, ratingNow: 1100, solvesSince: 0 }).fraction, 0, "a drop isn't negative");
+  assert.equal(goalProgress(rating, { ratingThen: 1200, ratingNow: 1650, solvesSince: 0 }).done, true);
+  assert.equal(goalProgress(rating, { ratingThen: 1200, ratingNow: 1650, solvesSince: 0 }).fraction, 1);
+  assert.deepEqual(goalProgress(rating, { ratingThen: null, ratingNow: 1300, solvesSince: 0 }).from, 1300, "no history: from today's rating");
+  assert.deepEqual(goalProgress(rating, none), { done: false, from: 0, now: 0, target: 1600, fraction: 0 }, "unrated");
+  assert.equal(goalProgress(rating, { ratingThen: 1700, ratingNow: 1700, solvesSince: 0 }).done, true, "already there");
+  assert.equal(goalProgress(rating, { ratingThen: 1700, ratingNow: 1500, solvesSince: 0 }).fraction, 0, "set above the target, then dropped below it");
+
+  const solves = { kind: "solves" as const, target: 20, doneAt: null };
+  assert.deepEqual(goalProgress(solves, { ...none, solvesSince: 5 }), { done: false, from: 0, now: 5, target: 20, fraction: 0.25 });
+  assert.equal(goalProgress(solves, { ...none, solvesSince: 25 }).done, true);
+
+  assert.equal(goalProgress({ kind: "custom", target: null, doneAt: null }, none).done, false);
+  assert.deepEqual(goalProgress({ kind: "custom", target: null, doneAt: new Date() }, none), { done: true, from: 0, now: 1, target: 1, fraction: 1 });
 });

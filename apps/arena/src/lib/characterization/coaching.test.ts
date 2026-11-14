@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachings, coachOffers, coachPool, coachStars, db, problems, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -351,9 +351,48 @@ describe("the pair's workspace", () => {
     assert.ok("error" in (await coaching.assign(old, oldPair, { problem: "99998Z", name: "", note: "", dueAt: null })));
   });
 
+  test("only the current coach adds, ticks or deletes goals", async () => {
+    const goal = { kind: "custom" as const, title: "Read the DP editorial", target: null, dueAt: null };
+    for (const u of [kid, old, boss, nosy]) assert.ok("error" in (await coaching.addGoal(u, pair, goal)));
+    assert.ok("error" in (await coaching.addGoal(old, oldPair, goal)), "not on an ended pair");
+    assert.ok("ok" in (await coaching.addGoal(coach, pair, goal)));
+    const [g] = await coaching.goals(pair, kid.id);
+    for (const u of [kid, old, boss]) {
+      assert.ok("error" in (await coaching.tickGoal(u, g.id, true)));
+      assert.ok("error" in (await coaching.deleteGoal(u, g.id)));
+    }
+    assert.ok("ok" in (await coaching.tickGoal(coach, g.id, true)));
+    assert.ok((await coaching.goals(pair, kid.id))[0].doneAt);
+    assert.ok("ok" in (await coaching.tickGoal(coach, g.id, false)));
+    assert.equal((await coaching.goals(pair, kid.id))[0].doneAt, null);
+    assert.ok("ok" in (await coaching.deleteGoal(coach, g.id)));
+    assert.deepEqual(await coaching.goals(pair, kid.id), []);
+  });
+
+  test("a rating goal starts from the rating when it was set; a solves goal counts solves since", async () => {
+    await db.insert(ratingChanges).values([
+      { userId: kid.id, contestId: 99001, contestName: "a", rank: 1, oldRating: 0, newRating: 1200, at: new Date("2020-01-01") },
+      { userId: kid.id, contestId: 99002, contestName: "b", rank: 1, oldRating: 1200, newRating: 1350, at: new Date("2021-01-01") },
+    ]);
+    await solve(kid, "99996-B", new Date("2021-01-01"));
+    assert.ok("ok" in (await coaching.addGoal(coach, pair, { kind: "rating", title: "", target: 1600, dueAt: null })));
+    assert.ok("ok" in (await coaching.addGoal(coach, pair, { kind: "solves", title: "", target: 30, dueAt: null })));
+    await db.update(coachGoals).set({ createdAt: new Date("2020-06-01") }).where(eq(coachGoals.coachingId, pair));
+    const list = await coaching.goals(pair, kid.id);
+    const rating = list.find((g) => g.kind === "rating")!;
+    const count = list.find((g) => g.kind === "solves")!;
+    assert.equal(rating.title, "Reach 1600");
+    assert.equal(rating.ratingThen, 1200);
+    // 99998-Z (2020-01) came before; 99996-B (2021) and 104114-K (today) after.
+    assert.equal(count.solvesSince, 2);
+    assert.equal(count.title, "Solve 30 problems");
+    assert.ok("error" in (await coaching.tickGoal(coach, rating.id, true)), "only custom goals are ticked");
+  });
+
   after(async () => {
     const ids = [coach, kid, old, boss, nosy].map((u) => u.id);
     await db.delete(solves).where(inArray(solves.userId, ids));
+    await db.delete(ratingChanges).where(inArray(ratingChanges.userId, ids));
     await db.delete(coachings).where(inArray(coachings.traineeId, ids));
     await db.delete(coachPool).where(inArray(coachPool.userId, ids));
     await db.delete(coaches).where(inArray(coaches.userId, ids));

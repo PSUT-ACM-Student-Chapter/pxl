@@ -59,3 +59,21 @@ export function assignmentSummary(list: { dueAt: Date | null; solvedAt: Date | n
   for (const a of list) n[assignmentState(a, now)]++;
   return n;
 }
+
+/**
+ * How far a goal is: a rating goal measures from the rating when it was set
+ * (today's if there's no history), a solves goal counts solves since it was
+ * set, and a custom goal is done once the coach ticks it.
+ */
+export function goalProgress(
+  goal: { kind: "rating" | "solves" | "custom"; target: number | null; doneAt: Date | null },
+  n: { ratingThen: number | null; ratingNow: number | null; solvesSince: number },
+) {
+  if (goal.kind === "custom") return { done: Boolean(goal.doneAt), from: 0, now: goal.doneAt ? 1 : 0, target: 1, fraction: goal.doneAt ? 1 : 0 };
+  const target = goal.target ?? 0;
+  const from = goal.kind === "rating" ? (n.ratingThen ?? n.ratingNow ?? 0) : 0;
+  const now = goal.kind === "rating" ? (n.ratingNow ?? from) : n.solvesSince;
+  const done = now >= target;
+  const fraction = done ? 1 : target > from ? Math.max(0, (now - from) / (target - from)) : 0;
+  return { done, from, now, target, fraction };
+}

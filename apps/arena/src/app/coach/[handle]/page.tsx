@@ -3,16 +3,17 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
+import { Meter } from "@/components/Meter";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { assignmentState, assignmentSummary, type AssignmentState } from "@/lib/coach-stats";
-import { coachingAccess, memberForPage, problemSet } from "@/lib/coaching";
+import { assignmentState, assignmentSummary, type AssignmentState, goalProgress } from "@/lib/coach-stats";
+import { coachingAccess, goals, memberForPage, problemSet } from "@/lib/coaching";
 import { ConfirmSubmit } from "../../training/forms";
-import { unassignAction } from "../actions";
-import { AssignForm } from "../forms";
+import { deleteGoalAction, tickGoalAction, unassignAction } from "../actions";
+import { AssignForm, GoalForm } from "../forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -24,7 +25,7 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
 };
 
 /**
- * One member's coaching: their problem set from the current pair. The member,
+ * One member's coaching: their problem set and goals from the current pair. The member,
  * their current coach and managers see it; a past coach sees only the pairs
  * they coached; anyone else gets a 404 (coachingAccess).
  */
@@ -34,7 +35,7 @@ export default async function TraineePage({ params }: PageProps<"/coach/[handle]
   const access = trainee && (await coachingAccess(me, trainee.id));
   if (!trainee || !access) notFound();
   const pair = access.current;
-  const [set, now] = await Promise.all([pair ? problemSet(pair.id, trainee.id) : [], serverNow().then((t) => new Date(t))]);
+  const [set, goalList, now] = await Promise.all([pair ? problemSet(pair.id, trainee.id) : [], pair ? goals(pair.id, trainee.id) : [], serverNow().then((t) => new Date(t))]);
   const sum = assignmentSummary(set, now);
 
   return (
@@ -89,6 +90,47 @@ export default async function TraineePage({ params }: PageProps<"/coach/[handle]
                         <form action={unassignAction}>
                           <input type="hidden" name="assignment" value={a.id} />
                           <ConfirmSubmit message={`Take ${a.problemKey.replace("-", "")} out of the set?`}>REMOVE</ConfirmSubmit>
+                        </form>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </Window>
+      )}
+
+      {pair && (
+        <Window title={`GOALS (${goalList.length})`}>
+          <div className="space-y-4">
+            {access.role === "coach" && <GoalForm pair={pair.id} />}
+            {goalList.length === 0 ? (
+              <p className="font-term text-xl text-ink/70">&gt; no goals yet.</p>
+            ) : (
+              <ul className="space-y-3">
+                {goalList.map((g) => {
+                  const p = goalProgress(g, { ratingThen: g.ratingThen, ratingNow: trainee.rating, solvesSince: g.solvesSince });
+                  const late = !p.done && g.dueAt && g.dueAt <= now;
+                  return (
+                    <li key={g.id} className="flex flex-wrap items-end gap-2 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <Meter label={`${p.done ? "✓ " : ""}${g.title}`} value={Math.round(p.fraction * 100)} max={100} color={late ? "bg-signal" : "bg-phosphor"}>
+                          {g.kind === "rating" ? `${p.from} → ${p.now} / ${p.target}` : g.kind === "solves" ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}` : p.done ? "done" : "to do"}
+                          {g.dueAt && ` · due ${dateTimeFmt.format(g.dueAt)}`}
+                        </Meter>
+                      </div>
+                      {access.role === "coach" && g.kind === "custom" && (
+                        <form action={tickGoalAction}>
+                          <input type="hidden" name="goal" value={g.id} />
+                          <input type="hidden" name="done" value={g.doneAt ? "0" : "1"} />
+                          <button className="chip" aria-pressed={Boolean(g.doneAt)}>{g.doneAt ? "UNTICK" : "✓ TICK"}</button>
+                        </form>
+                      )}
+                      {access.role === "coach" && (
+                        <form action={deleteGoalAction}>
+                          <input type="hidden" name="goal" value={g.id} />
+                          <ConfirmSubmit message={`Delete the goal "${g.title}"?`}>DELETE</ConfirmSubmit>
                         </form>
                       )}
                     </li>
