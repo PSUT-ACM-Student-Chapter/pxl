@@ -40,8 +40,19 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
           {!pick ? (
             <p className="font-term text-xl text-acm-dark">&gt; {lo === hi ? `you cleared every ${lo} on the sheet. move up a level!` : `you cleared every sheet problem from ${lo} to ${hi}. move up!`}</p>
           ) : (
-            <PickCard pick={pick} another={href(rating, `${inRange}&pick=1&skip=${pick.key}`)}>
-              <p className="text-lg opacity-80">CP-31 sheet · {pick.rating}</p>
+            <PickCard pick={pick} another={href(rating, `${inRange}&pick=1&skip=${pick.key}`)} range={lo < hi ? [lo, hi] : undefined}>
+              {/* From a range, the rating stays a secret (as in a range gitgud) until you reveal it. */}
+              <div className="text-lg opacity-80">
+                CP-31 sheet · {lo < hi ? `${lo}–${hi}` : pick.rating}
+                {lo < hi && (
+                  <>
+                    {" "}
+                    <details className="inline">
+                      <summary className="chip chip-dark">REVEAL (SPOILER)</summary> <span className="text-amber">{pick.rating}</span>
+                    </details>
+                  </>
+                )}
+              </div>
             </PickCard>
           )}
         </Window>

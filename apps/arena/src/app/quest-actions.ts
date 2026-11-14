@@ -17,18 +17,22 @@ async function member() {
   return user?.cfHandle ? (user as typeof user & { cfHandle: string }) : null;
 }
 
-/** "Make it my gitgud" from Gimme / Upsolve / Retry. */
+const rating = z.coerce.number().int().min(800).max(3500).multipleOf(100);
+
+/** "Make it my gitgud" from Gimme / Upsolve / Retry / the TLE sheet. */
 export async function questThis(form: FormData): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Link your Codeforces handle first." };
   const key = z.string().regex(/^\d+-[A-Z]\d?$/).safeParse(form.get("problem"));
   if (!key.success) return { ok: false, error: "Unknown problem." };
-  const res = await rollQuest(me, 800, null, { fixedKey: key.data });
+  // Picked from a rating range (the TLE sheet): keep the range, so the rating stays hidden.
+  const from = rating.safeParse(form.get("from"));
+  const to = rating.safeParse(form.get("to"));
+  const res = from.success && to.success ? await rollQuest(me, from.data, null, { fixedKey: key.data, ratingTo: to.data }) : await rollQuest(me, 800, null, { fixedKey: key.data });
   revalidatePath("/gitgud");
   return res.ok ? { ok: true, message: "It's your gitgud now. The clock is running!" } : res;
 }
 
-const rating = z.coerce.number().int().min(800).max(3500).multipleOf(100);
 const rollInput = z.object({
   rating,
   // The top of a range ("1400 to 1700"); missing = just `rating`.

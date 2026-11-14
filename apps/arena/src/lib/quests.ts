@@ -97,9 +97,9 @@ export async function rollQuest(
   rating: number,
   tag: string | null,
   opts: {
-    /** A specific problem (from Gimme / Upsolve) instead of a random one. */
+    /** A specific problem (from Gimme / Upsolve / the TLE sheet) instead of a random one. */
     fixedKey?: string;
-    /** The top of a rating range ("1400 to 1700"). */
+    /** The top of a rating range ("1400 to 1700"). With `fixedKey`, the range it was picked from (its rating stays hidden). */
     ratingTo?: number;
   } = {},
 ): Promise<Result> {
@@ -112,7 +112,9 @@ export async function rollQuest(
     if (!problem?.rating) return { ok: false, error: "That problem has no rating yet, so it can't be a gitgud." };
     const [already] = await db.select().from(solves).where(and(eq(solves.userId, user.id), eq(solves.problemKey, fixedKey)));
     if (already) return { ok: false, error: "You've already solved that one." };
-    rating = problem.rating;
+    // Picked from a range it really is in: store the range, so the rating stays hidden like a range gitgud's.
+    if (opts.ratingTo && opts.ratingTo > rating && problem.rating >= rating && problem.rating <= opts.ratingTo) ratingTo = opts.ratingTo;
+    else rating = problem.rating;
   } else if (parsePositions(tag)) {
     problem = await pickByPosition(user.id, tag!);
     if (!problem) return { ok: false, error: `No unsolved ${positionsLabel(parsePositions(tag)!)} problems left. Try other letters or divisions!` };
