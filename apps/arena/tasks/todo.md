@@ -216,9 +216,9 @@ tab gets suggestions from `gimme` for the 3 worst topics. Reuse `RatingChart`, `
 **Scope:** M
 
 ### Checkpoint C
-- [ ] A problem (including a gym one) ticks off after a sync
-- [ ] The trainee can't see notes; the past coach sees only their pairs; a stranger gets 404
-- [ ] Human review (and PR 2)
+- [x] A problem (including a gym one) ticks off after a sync
+- [x] The trainee can't see notes; the past coach sees only their pairs; a stranger gets 404
+- [x] Human review (and PR 2)
 
 ---
 
