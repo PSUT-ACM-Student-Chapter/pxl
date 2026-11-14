@@ -264,13 +264,13 @@ pool); KEEP from both clears it. Nothing ends on its own.
 for unlinked members; failures logged and never block the action.
 
 **Acceptance criteria:**
-- [ ] Each of the five events sends exactly one DM to the right person
-- [ ] No DM for unlinked members; a failed DM doesn't fail the action
-- [ ] Nothing is posted to any channel
+- [x] Each of the five events sends exactly one DM to the right person
+- [x] No DM for unlinked members; a failed DM doesn't fail the action
+- [x] Nothing is posted to any channel
 
 **Verification:**
-- [ ] Characterization test with the fake Discord (`DISCORD_API_BASE`), like `refactor.test.ts`
-- [ ] Manual against a fake server on :5999, never the club's
+- [x] Characterization test with the fake Discord (`DISCORD_API_BASE`), like `refactor.test.ts`
+- [x] Manual against a fake server on :5999, never the club's
 
 **Dependencies:** T5, T6, T11
 **Files:** `src/lib/discord.ts`, `src/lib/coaching.ts`, `src/lib/characterization/coaching.test.ts`

@@ -15,6 +15,32 @@ import * as coaching from "../coaching";
 
 const tag = `coach${Date.now()}`;
 
+// A fake Discord for the whole file (coaching DMs members who linked it): Discord
+// calls are kept in `calls` and never leave the machine; `failFor` makes DMs to
+// that Discord id fail.
+process.env.DISCORD_BOT_TOKEN = "fake";
+const realFetch = globalThis.fetch;
+let calls: { path: string; body: { recipient_id?: string; content?: string } }[] = [];
+let failFor: string | null = null;
+globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+  const u = String(url);
+  if (!u.includes("/api/v10")) return realFetch(url, init);
+  const path = u.replace(/^.*\/api\/v10/, "");
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  calls.push({ path, body });
+  if (path === "/users/@me/channels") {
+    if (body.recipient_id === failFor) return new Response(JSON.stringify({ message: "Cannot send messages to this user" }), { status: 403 });
+    return Response.json({ id: `dm-${body.recipient_id}` });
+  }
+  return Response.json({ id: "msg" });
+}) as typeof fetch;
+/** Who got a DM since the last call (Discord ids, in order); fails if anything was posted to a channel. */
+const dmsSent = () => {
+  const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.path.match(/^\/channels\/dm-([^/]+)\/messages$/)?.[1] ?? `NOT A DM: ${c.path}`);
+  calls = [];
+  return sent;
+};
+
 async function member(name: string, extra: Partial<typeof users.$inferInsert> = {}): Promise<User> {
   const cfHandle = extra.cfHandle === undefined ? `${tag}_${name}` : extra.cfHandle;
   const [u] = await db
@@ -550,5 +576,97 @@ describe("the profile badge", () => {
     await db.delete(coachPool).where(inArray(coachPool.userId, ids));
     await db.delete(coaches).where(inArray(coaches.userId, ids));
     await db.delete(users).where(inArray(users.id, ids));
+  });
+});
+
+describe("Discord DMs", () => {
+  // coach coaches nobody yet; kid and lone (unlinked) are in the pool.
+  let coach: User, kid: User, lone: User, admin: User;
+  let oldSemester: string, newSemester: string;
+  const pairOf = async (t: User) => (await coaching.myCoach(t.id))!.id;
+  before(async () => {
+    [coach, kid, lone, admin] = await Promise.all([
+      member("dcoach", { discordId: `${tag}-coach` }),
+      member("dkid", { discordId: `${tag}-kid` }),
+      member("dlone"),
+      member("dadm", { isAdmin: true, discordId: `${tag}-adm` }),
+    ]);
+    await coaching.volunteer(coach, { capacity: 3, bio: "" });
+    await coaching.approveCoach(admin, coach.id);
+    for (const u of [kid, lone]) await coaching.joinPool(u, "");
+    dmsSent();
+  });
+
+  test("a star DMs the coach once; an offer DMs the trainee; accepting DMs the coach", async () => {
+    await coaching.star(kid.id, coach.id);
+    await coaching.star(kid.id, coach.id);
+    assert.deepEqual(dmsSent(), [coach.discordId], "starring again sends nothing");
+    await coaching.sendOffer(coach, kid.id, "");
+    assert.deepEqual(dmsSent(), [kid.discordId]);
+    const [offer] = await coaching.offersFor(kid.id);
+    assert.ok("ok" in (await coaching.acceptOffer(kid.id, offer.id)));
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+  });
+
+  test("unlinked members get nothing", async () => {
+    await coaching.star(lone.id, coach.id);
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+    await coaching.sendOffer(coach, lone.id, "");
+    assert.deepEqual(dmsSent(), []);
+    const [offer] = await coaching.offersFor(lone.id);
+    await coaching.acceptOffer(lone.id, offer.id);
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+  });
+
+  test("the other side ending DMs the one left; a manager ending DMs nobody", async () => {
+    assert.ok("ok" in (await coaching.endPair(coach, await pairOf(kid))));
+    assert.deepEqual(dmsSent(), [kid.discordId]);
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    assert.ok("ok" in (await coaching.endPair(kid, await pairOf(kid))));
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    assert.ok("ok" in (await coaching.endPair(admin, await pairOf(kid))));
+    assert.deepEqual(dmsSent(), []);
+  });
+
+  test("a failed DM doesn't fail the action", async () => {
+    failFor = coach.discordId;
+    assert.ok("ok" in (await coaching.star(kid.id, coach.id)));
+    failFor = null;
+    assert.deepEqual(dmsSent(), []);
+  });
+
+  test("the new-semester question: both sides once per semester; ending it there DMs the other side", async () => {
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    await coaching.renewalDms();
+    assert.deepEqual(dmsSent(), [], "nothing for pairs from this semester");
+    [{ id: oldSemester }] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true));
+    newSemester = await db.transaction(async (tx) => {
+      await tx.update(semesters).set({ isCurrent: false }).where(eq(semesters.id, oldSemester));
+      const [s] = await tx.insert(semesters).values({ slug: `${tag}-dm`, name: `${tag}-dm`, startsAt: new Date(), isCurrent: true }).returning();
+      return s.id;
+    });
+    await coaching.renewalDms();
+    assert.deepEqual(dmsSent().sort(), [coach.discordId, coach.discordId, kid.discordId].sort(), "the coach for each pair, kid once, lone (unlinked) never");
+    await coaching.renewalDms();
+    assert.deepEqual(dmsSent(), [], "once per semester");
+    await coaching.answerRenewal(coach, await pairOf(kid), "end");
+    assert.deepEqual(dmsSent(), [kid.discordId]);
+  });
+
+  after(async () => {
+    const ids = [coach, kid, lone, admin].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachStars).where(inArray(coachStars.traineeId, ids));
+    await db.delete(coachOffers).where(inArray(coachOffers.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+    if (newSemester)
+      await db.transaction(async (tx) => {
+        await tx.delete(semesters).where(eq(semesters.id, newSemester));
+        await tx.update(semesters).set({ isCurrent: true }).where(eq(semesters.id, oldSemester));
+      });
+    globalThis.fetch = realFetch;
   });
 });
