@@ -184,13 +184,13 @@ ones, deletes any. Progress from `goalProgress` (pure, tested).
 A past coach sees only the pairs they coached (set, goals, their notes), read-only.
 
 **Acceptance criteria:**
-- [ ] The trainee never sees notes (no tab, no data loaded)
-- [ ] A past coach sees their old pair, not the current pair's set, goals or notes
-- [ ] A deleted user's pairs still render ("deleted member")
+- [x] The trainee never sees notes (no tab, no data loaded)
+- [x] A past coach sees their old pair, not the current pair's set, goals or notes
+- [x] A deleted user's pairs still render ("deleted member")
 
 **Verification:**
-- [ ] Characterization tests for access (self, coach, past coach, manager, stranger) and deleted user
-- [ ] Manual as each role
+- [x] Characterization tests for access (self, coach, past coach, manager, stranger) and deleted user
+- [x] Manual as each role
 
 **Dependencies:** T7
 **Files:** `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`, `src/app/coach/actions.ts`, `src/lib/characterization/coaching.test.ts`

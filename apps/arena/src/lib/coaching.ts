@@ -1,7 +1,7 @@
 import "server-only";
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coaches, coachGoals, coachings, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
 import { visibleMember } from "./filters";
@@ -449,7 +449,12 @@ export async function memberForPage(handle: string) {
  * one). Null for anyone else: the page 404s.
  */
 export async function coachingAccess(viewer: Who, traineeId: string) {
-  const pairs = await db.select().from(coachings).where(eq(coachings.traineeId, traineeId)).orderBy(desc(coachings.startedAt));
+  const pairs = await db
+    .select({ ...getTableColumns(coachings), coachHandle: users.cfHandle, coachRating: users.cfRating })
+    .from(coachings)
+    .leftJoin(users, eq(users.id, coachings.coachId))
+    .where(eq(coachings.traineeId, traineeId))
+    .orderBy(desc(coachings.startedAt));
   const current = pairs.find((p) => !p.endedAt) ?? null;
   const role = viewer.id === traineeId ? "self" : current?.coachId === viewer.id ? "coach" : (await isManager(viewer)) ? "manager" : pairs.some((p) => p.coachId === viewer.id) ? "past" : null;
   if (!role) return null;
@@ -576,4 +581,28 @@ export async function goals(pairId: string, traineeId: string | null) {
     .from(coachGoals)
     .where(eq(coachGoals.coachingId, pairId))
     .orderBy(asc(coachGoals.createdAt));
+}
+
+/** The current coach writes a private note on the pair (the trainee never sees it). */
+export async function addNote(coach: Who, pairId: string, body: string): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can write notes." };
+  await db.insert(coachNotes).values({ coachingId: pairId, authorId: coach.id, body });
+  return { ok: "Saved." };
+}
+
+export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
+  const [n] = await db.select({ coachingId: coachNotes.coachingId }).from(coachNotes).where(eq(coachNotes.id, noteId));
+  if (!n || !(await pairOfCoach(coach, n.coachingId))) return { error: "Only their current coach can delete notes." };
+  await db.delete(coachNotes).where(eq(coachNotes.id, noteId));
+  return { ok: "Deleted." };
+}
+
+/**
+ * A pair's notes, newest first, for someone coachingAccess let in: null for
+ * the trainee (never loaded for them) and for a pair outside `access.pairs`
+ * (a past coach only reads the pairs they coached).
+ */
+export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coachingAccess>>>, pairId: string) {
+  if (access.role === "self" || !access.pairs.some((p) => p.id === pairId)) return null;
+  return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
 }

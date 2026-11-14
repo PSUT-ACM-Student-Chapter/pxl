@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addGoalAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -161,6 +161,23 @@ export function GoalForm({ pair }: { pair: string }) {
         </label>
       </div>
       <SubmitButton pending={pending}>SET GOAL</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach writes a private note on a trainee (the trainee never sees notes). */
+export function NoteForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(addNoteAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <input type="hidden" name="pair" value={pair} />
+      <label className="block">
+        <span className="label">Note (only you and the head of training see it)</span>
+        <textarea name="body" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
+      </label>
+      <SubmitButton pending={pending}>SAVE NOTE</SubmitButton>
       <FormResult state={state} />
     </form>
   );

@@ -77,7 +77,7 @@ T1 schema + migration + wouldCycle
 ### Phase 3: The pair's workspace
 - [x] T7: The trainee page with access rules and the problem set
 - [x] T8: Goals
-- [ ] T9: Private notes and a past coach's read-only archive
+- [x] T9: Private notes and a past coach's read-only archive
 - [ ] T10: The tracker: overview, topics and suggestions
 
 ### Checkpoint C (after T7–T10)

@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachGoals, coachings, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -387,6 +387,43 @@ describe("the pair's workspace", () => {
     assert.equal(count.solvesSince, 2);
     assert.equal(count.title, "Solve 30 problems");
     assert.ok("error" in (await coaching.tickGoal(coach, rating.id, true)), "only custom goals are ticked");
+  });
+
+  test("notes: only the current coach writes or deletes; the trainee never reads them", async () => {
+    for (const u of [kid, old, boss, nosy]) assert.ok("error" in (await coaching.addNote(u, pair, "kid rushes greedy")));
+    assert.ok("error" in (await coaching.addNote(old, oldPair, "too late")), "not on an ended pair");
+    assert.ok("ok" in (await coaching.addNote(coach, pair, "kid rushes greedy")));
+    const read = async (u: User, p = pair) => coaching.notesFor((await coaching.coachingAccess(u, kid.id))!, p);
+    assert.equal(await read(kid), null, "the trainee");
+    assert.deepEqual((await read(coach))?.map((n) => n.body), ["kid rushes greedy"]);
+    assert.deepEqual((await read(boss))?.map((n) => n.body), ["kid rushes greedy"]);
+    assert.equal(await read(old), null, "a past coach can't read the current pair's notes");
+    const [n] = (await read(coach))!;
+    for (const u of [kid, old, boss]) assert.ok("error" in (await coaching.deleteNote(u, n.id)));
+    assert.ok("ok" in (await coaching.deleteNote(coach, n.id)));
+    assert.deepEqual(await read(coach), []);
+  });
+
+  test("a past coach reads their own old pair: its set, goals and notes", async () => {
+    await db.insert(coachNotes).values({ coachingId: oldPair, authorId: old.id, body: "from the old days" });
+    await db.insert(coachAssignments).values({ coachingId: oldPair, problemKey: known.key, name: known.name });
+    const past = (await coaching.coachingAccess(old, kid.id))!;
+    assert.deepEqual((await coaching.notesFor(past, oldPair))?.map((n) => n.body), ["from the old days"]);
+    assert.deepEqual((await coaching.problemSet(oldPair, kid.id)).map((a) => a.problemKey), [known.key]);
+    assert.equal(past.pairs[0].coachHandle, old.cfHandle);
+  });
+
+  test("a deleted coach's pairs, sets and notes stay, shown as a deleted member", async () => {
+    await db.delete(coaches).where(eq(coaches.userId, old.id));
+    await db.delete(users).where(eq(users.id, old.id));
+    const mine = (await coaching.coachingAccess(kid, kid.id))!;
+    const gone = mine.pairs.find((p) => p.id === oldPair)!;
+    assert.equal(gone.coachId, null);
+    assert.equal(gone.coachHandle, null);
+    const boss_ = (await coaching.coachingAccess(boss, kid.id))!;
+    const kept = (await coaching.notesFor(boss_, oldPair))!;
+    assert.deepEqual(kept.map((n) => [n.body, n.authorId]), [["from the old days", null]]);
+    assert.equal((await coaching.problemSet(oldPair, kid.id)).length, 1);
   });
 
   after(async () => {

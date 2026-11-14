@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, approveCoach, assign, declineOffer, deleteGoal, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, approveCoach, assign, declineOffer, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { ammanDateTime } from "@/lib/track-input";
 
 // Coaching's actions. Each checks who's asking again (server actions are
@@ -179,6 +179,25 @@ export async function deleteGoalAction(form: FormData) {
   const id = uuid.safeParse(form.get("goal"));
   if (!id.success) return;
   await deleteGoal(me, id.data);
+  refresh();
+}
+
+export async function addNoteAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({ pair: uuid, body: z.string().trim().min(1, "Write something first.").max(2000, "Keep it under 2000 characters.") })
+    .safeParse({ pair: form.get("pair"), body: form.get("body") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await addNote(me, parsed.data.pair, parsed.data.body);
+  refresh();
+  return r;
+}
+
+export async function deleteNoteAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("note"));
+  if (!id.success) return;
+  await deleteNote(me, id.data);
   refresh();
 }
 
