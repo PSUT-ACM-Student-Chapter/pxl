@@ -65,12 +65,12 @@ T1 schema + migration + wouldCycle
 - [ ] Volunteer → approve → leave → volunteer again (needs approving) works with two dev accounts
 
 ### Phase 2: Matching (the tree)
-- [ ] T4: A member can join the pool and star coaches
-- [ ] T5: A coach can send offers; a member can accept or decline
-- [ ] T6: A manager can pair directly; anyone in a pair can end it; the panel shows the tree
+- [x] T4: A member can join the pool and star coaches
+- [x] T5: A coach can send offers; a member can accept or decline
+- [x] T6: A manager can pair directly; anyone in a pair can end it; the panel shows the tree
 
 ### Checkpoint B (after T4–T6)
-- [ ] Characterization tests for matching pass (one coach, cap, cycles, concurrent accepts, leaving)
+- [x] Characterization tests for matching pass (one coach, cap, cycles, concurrent accepts, leaving)
 - [ ] Four accounts: A coaches B, B coaches C, C can't star/offer A; ending sends the trainee to the pool
 - [ ] Human review before the workspace
 

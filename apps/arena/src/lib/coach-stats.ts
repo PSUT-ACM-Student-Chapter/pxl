@@ -1,4 +1,5 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
+import { progress, type ProgressSolve } from "./progress-rules";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -12,4 +13,20 @@ export function wouldCycle(coachOf: ReadonlyMap<string, string>, coachId: string
     seen.add(at);
   }
   return false;
+}
+
+/** Up to 3 topics PROGRESS flags as critical or practice, worst first (what a coach sees in the pool). */
+export function weakTopics(list: ProgressSolve[]) {
+  return progress(list)
+    .weakness.filter((w) => w.status === "critical" || w.status === "practice")
+    .slice(0, 3)
+    .map((w) => w.tag);
+}
+
+/** The coaching tree from its active pairs: the coaches nobody coaches, and each coach's trainees. */
+export function treeRoots(pairs: { coachId: string; traineeId: string }[]) {
+  const trainees = new Map<string, string[]>();
+  for (const p of pairs) trainees.set(p.coachId, [...(trainees.get(p.coachId) ?? []), p.traineeId]);
+  const coached = new Set(pairs.map((p) => p.traineeId));
+  return { roots: [...trainees.keys()].filter((id) => !coached.has(id)), trainees };
 }

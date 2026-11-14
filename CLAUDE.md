@@ -43,7 +43,7 @@ calendar (`/api/contests.ics`).
   `NEXT_PUBLIC_RUN_URL=http://localhost:<arena port>/api/ide/public-run`.
 - Arena characterization tests: `src/lib/characterization/` pins down behavior of kv/locks, `visibleMember` and the
   Discord helpers. They need a migrated local PGlite and the react-server condition, so `npm test` skips them:
-  `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --conditions=react-server --test --test-force-exit src/lib/characterization/*.test.ts`
+  `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --conditions=react-server --test --test-concurrency=1 --test-force-exit src/lib/characterization/*.test.ts`
 
 ## Branch → PR → merge (merging is deploying)
 - Never commit or push to `main`. One branch per change, named after it. A change that spans apps (e.g. the IDE and

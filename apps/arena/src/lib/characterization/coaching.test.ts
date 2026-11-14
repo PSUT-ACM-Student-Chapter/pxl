@@ -1,14 +1,15 @@
 // Coaching's rules that live in the database (see SPEC.md): the roster now,
 // matching and the pair as they're built. Like refactor.test.ts, these need a
 // migrated local PGlite and the react-server condition, so `npm test` leaves
-// them out:
+// them out (one file at a time: the local PGlite server mixes up queries from
+// two test processes at once):
 //   DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres \
-//     npx tsx --conditions=react-server --test --test-force-exit src/lib/characterization/*.test.ts
+//     npx tsx --conditions=react-server --test --test-concurrency=1 --test-force-exit src/lib/characterization/*.test.ts
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { eq } from "drizzle-orm";
-import { coaches, db, users } from "@/db";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { coaches, coachings, coachOffers, coachPool, coachStars, db, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -86,5 +87,197 @@ describe("the roster", () => {
 
   after(async () => {
     for (const u of [ana, ben, hidden, admin]) await db.delete(coaches).where(eq(coaches.userId, u.id));
+  });
+});
+
+describe("matching", () => {
+  // a coaches b (set up directly); c and d are in the pool.
+  let a: User, b: User, c: User, d: User, hid: User, admin: User;
+  const extra: User[] = [];
+  const coach = async (u: User, capacity = 2) => {
+    await coaching.volunteer(u, { capacity, bio: "" });
+    await coaching.approveCoach(admin, u.id);
+  };
+  before(async () => {
+    [a, b, c, d, hid, admin] = await Promise.all([member("ma"), member("mb"), member("mc"), member("md"), member("mh"), member("madm", { isAdmin: true })]);
+    for (const u of [a, b, c]) await coach(u);
+    await db.insert(coachings).values({ coachId: a.id, traineeId: b.id });
+  });
+
+  test("a coach can be in the pool too; someone with a coach can't join", async () => {
+    assert.ok("ok" in (await coaching.joinPool(c, "help")));
+    assert.ok("error" in (await coaching.joinPool(b, "")));
+    assert.ok("ok" in (await coaching.joinPool(d, "")));
+  });
+
+  test("starring needs the pool, and never someone below you", async () => {
+    await coaching.joinPool(a, "");
+    assert.ok("error" in (await coaching.star(a.id, b.id)), "b is below a");
+    assert.ok(!(await coaching.openCoaches(a.id)).some((x) => x.id === b.id));
+    assert.ok("ok" in (await coaching.star(c.id, b.id)));
+    assert.ok("ok" in (await coaching.star(d.id, a.id)));
+    await coaching.leavePool(a.id);
+  });
+
+  test("the pool a coach sees: starred-me first, never themselves or anyone above", async () => {
+    const seenByB = (await coaching.poolFor(b.id)).map((m) => m.id);
+    assert.equal(seenByB[0], c.id, "c starred b");
+    assert.ok(!seenByB.includes(b.id));
+    await coaching.joinPool(a, "");
+    assert.ok(!(await coaching.poolFor(b.id)).some((m) => m.id === a.id), "a coaches b");
+    await coaching.leavePool(a.id);
+  });
+
+  test("hidden and banned members never appear in the pool", async () => {
+    await coaching.joinPool(hid, "");
+    await db.update(users).set({ hidden: true }).where(eq(users.id, hid.id));
+    assert.ok(!(await coaching.poolFor(a.id)).some((m) => m.id === hid.id));
+  });
+
+  test("leaving the pool clears your stars", async () => {
+    await coaching.leavePool(d.id);
+    assert.equal((await db.select().from(coachStars).where(eq(coachStars.traineeId, d.id))).length, 0);
+    assert.equal(await coaching.poolEntry(d.id), null);
+  });
+
+  test("an offer, accepted, starts the pair and clears the rest", async () => {
+    await coaching.joinPool(d, "");
+    await coaching.star(d.id, a.id);
+    const fromA = await coaching.sendOffer(a, d.id, "hi");
+    assert.ok("ok" in fromA);
+    assert.ok("error" in (await coaching.sendOffer(a, d.id, "again")), "one pending offer per pair");
+    await coaching.sendOffer(c, d.id, "");
+    const offers = await coaching.offersFor(d.id);
+    assert.equal(offers.length, 2);
+    const mine = offers.find((o) => o.coachId === a.id)!;
+    assert.ok("ok" in (await coaching.acceptOffer(d.id, mine.id)));
+    assert.equal((await coaching.myCoach(d.id))?.coachId, a.id);
+    assert.equal(await coaching.poolEntry(d.id), null);
+    assert.equal((await db.select().from(coachStars).where(eq(coachStars.traineeId, d.id))).length, 0);
+    assert.equal((await coaching.offersFor(d.id)).length, 0, "c's offer was declined");
+  });
+
+  test("an accept that would make a loop is refused", async () => {
+    // a coaches b and d. b offers to a (a is above b).
+    await coaching.joinPool(a, "");
+    assert.ok("error" in (await coaching.sendOffer(b, a.id, "")));
+    // Sneak one in as if made before the tree changed: accept still refuses.
+    const [o] = await db.insert(coachOffers).values({ coachId: b.id, traineeId: a.id }).returning();
+    assert.ok("error" in (await coaching.acceptOffer(a.id, o.id)));
+    await coaching.leavePool(a.id);
+  });
+
+  test("two accepts at once never give two coaches or pass the cap", async () => {
+    const [e, f, g] = await Promise.all([member("me"), member("mf"), member("mg")]);
+    extra.push(e, f, g);
+    await coach(e, 1);
+    await coach(f, 1);
+    await Promise.all([coaching.joinPool(g, ""), coaching.joinPool(c, "")]);
+    // g gets offers from e and f; e offers c too (e's cap is 1).
+    const [o1, o2, o3] = await Promise.all([coaching.sendOffer(e, g.id, ""), coaching.sendOffer(f, g.id, ""), coaching.sendOffer(e, c.id, "")]);
+    assert.ok("ok" in o1 && "ok" in o2 && "ok" in o3);
+    const offersG = await coaching.offersFor(g.id);
+    const [eToC] = await coaching.offersFor(c.id);
+    const results = await Promise.all([...offersG.map((o) => coaching.acceptOffer(g.id, o.id)), coaching.acceptOffer(c.id, eToC.id)]);
+    const pairs = await db.select().from(coachings).where(and(isNull(coachings.endedAt), inArray(coachings.traineeId, [g.id, c.id])));
+    assert.equal(pairs.filter((p) => p.traineeId === g.id).length, 1);
+    assert.ok(pairs.filter((p) => p.coachId === e.id).length <= 1, "e's cap is 1");
+    assert.equal(results.filter((r) => "ok" in r).length, pairs.length);
+  });
+
+  test("a coach leaving ends only their coaching pairs and sends trainees back to the pool", async () => {
+    // b is coached by a; give b a trainee, then b leaves.
+    const h = await member("mhh");
+    extra.push(h);
+    await coaching.joinPool(h, "");
+    await coaching.star(h.id, b.id);
+    await coaching.sendOffer(b, h.id, "");
+    const [o] = await coaching.offersFor(h.id);
+    await coaching.acceptOffer(h.id, o.id);
+    const i = await member("mi");
+    extra.push(i);
+    await coaching.joinPool(i, "");
+    await coaching.star(i.id, b.id);
+    await coaching.sendOffer(b, i.id, "");
+    await coaching.stopCoaching(b.id);
+    assert.equal(await coaching.myCoach(h.id), null);
+    assert.ok(await coaching.poolEntry(h.id), "h is back in the pool");
+    assert.equal((await coaching.myCoach(b.id))?.coachId, a.id, "b keeps their own coach");
+    assert.equal((await coaching.offersFor(i.id)).length, 0, "b's offers are withdrawn");
+    assert.equal((await db.select().from(coachStars).where(eq(coachStars.coachId, b.id))).length, 0, "stars on b are gone");
+  });
+
+  test("a full or departed coach's offer can't be accepted", async () => {
+    const j = await member("mj");
+    extra.push(j);
+    await coaching.joinPool(j, "");
+    const [o] = await db.insert(coachOffers).values({ coachId: b.id, traineeId: j.id }).returning();
+    assert.ok("error" in (await coaching.acceptOffer(j.id, o.id)), "b left");
+  });
+
+  test("a manager pairs directly: any cap, never a loop or a second coach", async () => {
+    const [k, l] = await Promise.all([member("mk"), member("ml")]);
+    extra.push(k, l);
+    await coach(k, 1);
+    assert.ok("ok" in (await coaching.pairDirectly(admin, k.cfHandle!, l.cfHandle!)));
+    assert.ok("error" in (await coaching.pairDirectly(admin, a.cfHandle!, l.cfHandle!)), "l has a coach");
+    assert.ok("error" in (await coaching.pairDirectly(admin, k.cfHandle!, k.cfHandle!)), "no coaching yourself");
+    await coach(l);
+    assert.ok("error" in (await coaching.pairDirectly(admin, l.cfHandle!, k.cfHandle!)), "k is above l");
+    assert.ok("error" in (await coaching.pairDirectly(b, k.cfHandle!, d.cfHandle!)), "only managers");
+    const m2 = await member("mm");
+    extra.push(m2);
+    assert.ok("ok" in (await coaching.pairDirectly(admin, k.cfHandle!, m2.cfHandle!)), "past k's cap of 1");
+  });
+
+  test("the coach, the trainee or a manager can end a pair; nobody else", async () => {
+    // a coaches b and d.
+    const [n, o, p] = await Promise.all([member("mn"), member("mo"), member("mp")]);
+    extra.push(n, o, p);
+    await coach(n, 3);
+    for (const t of [o, p]) await coaching.pairDirectly(admin, n.cfHandle!, t.cfHandle!);
+    const pairOf = async (t: User) => (await coaching.myCoach(t.id))!.id;
+    assert.ok("error" in (await coaching.endPair(c, await pairOf(o))), "a stranger can't");
+    assert.ok("ok" in (await coaching.endPair(n, await pairOf(o))), "the coach can");
+    assert.ok(await coaching.poolEntry(o.id), "o is back in the pool");
+    const byTrainee = await coaching.endPair(p, await pairOf(p));
+    assert.ok("ok" in byTrainee && !byTrainee.managed);
+    await coaching.pairDirectly(admin, n.cfHandle!, p.cfHandle!);
+    const byManager = await coaching.endPair(admin, await pairOf(p));
+    assert.ok("ok" in byManager && byManager.managed);
+  });
+
+  test("the tree has every active pair", async () => {
+    // a → b, and b's own coach a; a → d.
+    const tree = await coaching.coachingTree();
+    assert.ok(tree.some((p) => p.coachId === a.id && p.traineeId === b.id));
+    assert.ok(tree.some((p) => p.coachId === a.id && p.traineeId === d.id));
+    assert.ok(tree.every((p) => p.coachHandle !== undefined && p.traineeHandle !== undefined));
+  });
+
+  test("deleting a member ends their pairs first, so their trainees can get a new coach", async () => {
+    const [q, r] = await Promise.all([member("mq"), member("mr")]);
+    extra.push(r);
+    await coach(q);
+    await coaching.pairDirectly(admin, q.cfHandle!, r.cfHandle!);
+    await coaching.endPairsOf(q.id, admin.id);
+    await db.delete(users).where(eq(users.id, q.id));
+    assert.equal(await coaching.myCoach(r.id), null);
+    assert.ok("ok" in (await coaching.pairDirectly(admin, a.cfHandle!, r.cfHandle!)));
+    const [kept] = await db.select().from(coachings).where(and(eq(coachings.traineeId, r.id), isNull(coachings.coachId)));
+    assert.ok(kept?.endedAt, "the old pair stays in the archive");
+  });
+
+  after(async () => {
+    const ids = [a, b, c, d, hid, admin, ...extra].map((u) => u.id);
+    for (const id of ids) {
+      await db.delete(coachOffers).where(eq(coachOffers.traineeId, id));
+      await db.delete(coachOffers).where(eq(coachOffers.coachId, id));
+      await db.delete(coachStars).where(eq(coachStars.traineeId, id));
+      await db.delete(coachPool).where(eq(coachPool.userId, id));
+      await db.delete(coachings).where(eq(coachings.traineeId, id));
+      await db.delete(coachings).where(eq(coachings.coachId, id));
+      await db.delete(coaches).where(eq(coaches.userId, id));
+    }
   });
 });

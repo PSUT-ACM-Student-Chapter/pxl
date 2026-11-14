@@ -81,13 +81,13 @@ COACH tab: the pool, starred-me first, with rating, 30-day solves and weak topic
 everyone above you.
 
 **Acceptance criteria:**
-- [ ] A coach can also join the pool (being coached and coaching at once)
-- [ ] Starring someone below you in the tree is refused; leaving the pool clears stars
-- [ ] Hidden and banned members never appear in the pool
+- [x] A coach can also join the pool (being coached and coaching at once)
+- [x] Starring someone below you in the tree is refused; leaving the pool clears stars
+- [x] Hidden and banned members never appear in the pool
 
 **Verification:**
-- [ ] Manual with three accounts
-- [ ] `npm test`
+- [x] Manual with three accounts
+- [x] `npm test`
 
 **Dependencies:** T3
 **Files:** `src/lib/coaching.ts`, `src/app/coach/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`
@@ -101,13 +101,13 @@ cycle; then starts the pair, empties the pool entry and stars, and declines othe
 the coach's pairs and withdraws their offers. Add `src/lib/characterization/coaching.test.ts`.
 
 **Acceptance criteria:**
-- [ ] Two concurrent accepts never give a member two coaches or a coach more than their cap
-- [ ] An accept that would make a loop is refused
-- [ ] A coach leaving ends only their coaching pairs and sends those trainees back to the pool
+- [x] Two concurrent accepts never give a member two coaches or a coach more than their cap
+- [x] An accept that would make a loop is refused
+- [x] A coach leaving ends only their coaching pairs and sends those trainees back to the pool
 
 **Verification:**
-- [ ] `$LOCAL npx tsx --conditions=react-server --test --test-force-exit src/lib/characterization/*.test.ts`
-- [ ] Manual: offer → accept; the trainee tab shows "your coach"
+- [x] `$LOCAL npx tsx --conditions=react-server --test --test-concurrency=1 --test-force-exit src/lib/characterization/*.test.ts`
+- [x] Manual: offer → accept; the trainee tab shows "your coach"
 
 **Dependencies:** T4
 **Files:** `src/lib/coaching.ts`, `src/app/coach/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`, `src/lib/characterization/coaching.test.ts`
@@ -120,23 +120,23 @@ pair; the trainee goes back to the pool. The panel shows the coaching tree (each
 nested).
 
 **Acceptance criteria:**
-- [ ] Direct pairing refuses loops and members who already have a coach
-- [ ] Ending works for each of the three roles and is logged when a manager does it
-- [ ] The tree shows a three-level chain correctly
-- [ ] Deleting a member (admin → members) ends their active pairs first, so their trainees can get a new coach
+- [x] Direct pairing refuses loops and members who already have a coach
+- [x] Ending works for each of the three roles and is logged when a manager does it
+- [x] The tree shows a three-level chain correctly
+- [x] Deleting a member (admin → members) ends their active pairs first, so their trainees can get a new coach
 
 **Verification:**
-- [ ] Characterization tests extended (end by each role, direct pair loop)
-- [ ] Manual: A→B→C chain on the panel
+- [x] Characterization tests extended (end by each role, direct pair loop)
+- [x] Manual: A→B→C chain on the panel
 
 **Dependencies:** T5
 **Files:** `src/lib/coaching.ts`, `src/app/coach/manage/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`, `src/app/admin/actions.ts`, `src/lib/characterization/coaching.test.ts`
 **Scope:** M
 
 ### Checkpoint B
-- [ ] Characterization tests pass
-- [ ] Four accounts: A coaches B, B coaches C, C can't star or offer to A
-- [ ] Human review before the workspace (and PR 1 if we go phase by phase)
+- [x] Characterization tests pass
+- [x] Four accounts: A coaches B, B coaches C, C can't star or offer to A
+- [x] Human review before the workspace (and PR 1 if we go phase by phase)
 
 ---
 

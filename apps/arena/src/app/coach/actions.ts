@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { approveCoach, isManager, MAX_MANAGER_CAPACITY, setCapacity, stopCoaching, volunteer } from "@/lib/coaching";
+import { acceptOffer, approveCoach, declineOffer, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 
 // Coaching's actions. Each checks who's asking again (server actions are
 // public endpoints, so a hidden button is not enough). Manager actions are
@@ -40,6 +40,81 @@ export async function stopCoachingAction() {
 }
 
 // ---------------------------------------------------------------------------
+// Matching
+// ---------------------------------------------------------------------------
+
+export async function joinPoolAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const note = z.string().trim().max(300, "Keep it under 300 characters.").safeParse(form.get("note") ?? "");
+  if (!note.success) return { error: note.error.issues[0]?.message ?? "Check the form." };
+  const r = await joinPool(me, note.data);
+  refresh();
+  return r;
+}
+
+export async function leavePoolAction() {
+  const me = await requireMember();
+  await leavePool(me.id);
+  refresh();
+}
+
+/** Star or unstar a coach (`on` = "1" stars). */
+export async function starAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("coach"));
+  if (!id.success) return;
+  if (form.get("on") === "1") await star(me.id, id.data);
+  else await unstar(me.id, id.data);
+  refresh();
+}
+
+export async function sendOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({ trainee: uuid, message: z.string().trim().max(300, "Keep it under 300 characters.") })
+    .safeParse({ trainee: form.get("trainee"), message: form.get("message") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await sendOffer(me, parsed.data.trainee, parsed.data.message);
+  refresh();
+  return r;
+}
+
+export async function withdrawOfferAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("offer"));
+  if (!id.success) return;
+  await withdrawOffer(me.id, id.data);
+  refresh();
+}
+
+export async function acceptOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("offer"));
+  if (!id.success) return { error: "That offer is no longer open." };
+  const r = await acceptOffer(me.id, id.data);
+  refresh();
+  return r;
+}
+
+export async function declineOfferAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("offer"));
+  if (!id.success) return;
+  await declineOffer(me.id, id.data);
+  refresh();
+}
+
+/** End a pair: its coach, its trainee or a manager (logged when it's a manager's call). */
+export async function endPairAction(form: FormData) {
+  const me = await requireUser();
+  const id = uuid.safeParse(form.get("pair"));
+  if (!id.success) return;
+  const r = await endPair(me, id.data);
+  if ("ok" in r && r.managed) await logAdmin(me, "coaching.end", id.data);
+  refresh();
+}
+
+// ---------------------------------------------------------------------------
 // Managers (the head of training, admins)
 // ---------------------------------------------------------------------------
 
@@ -62,7 +137,7 @@ export async function removeCoachAction(form: FormData) {
   const me = await requireManager();
   const id = uuid.safeParse(form.get("user"));
   if (!me || !id.success) return;
-  await stopCoaching(id.data);
+  await stopCoaching(id.data, me.id);
   await logAdmin(me, "coaching.remove", id.data);
   refresh();
 }
@@ -75,4 +150,16 @@ export async function setCapacityAction(form: FormData) {
   await setCapacity(id.data, cap.data);
   await logAdmin(me, "coaching.capacity", id.data, String(cap.data));
   refresh();
+}
+
+export async function pairDirectlyAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireManager();
+  if (!me) return { error: "Only the head of training can pair members." };
+  const handle = z.string().trim().min(1, "Enter both handles.").max(64);
+  const parsed = z.object({ coach: handle, trainee: handle }).safeParse({ coach: form.get("coach") ?? "", trainee: form.get("trainee") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await pairDirectly(me, parsed.data.coach, parsed.data.trainee);
+  if ("ok" in r) await logAdmin(me, "coaching.pair", parsed.data.trainee, `coach ${parsed.data.coach}`);
+  refresh();
+  return r;
 }

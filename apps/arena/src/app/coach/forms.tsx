@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { type CoachState, volunteerAction } from "./actions";
+import { acceptOfferAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -27,6 +27,72 @@ export function VolunteerForm({ capacity, bio, max, saved }: { capacity: number;
         <textarea name="bio" defaultValue={bio} maxLength={500} rows={3} className="field mt-1" placeholder="What you're good at, how you like to work, when you're around." />
       </label>
       <SubmitButton pending={pending}>{saved ? "SAVE" : "VOLUNTEER TO COACH"}</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Join the pool, or (with `saved`) change your note. */
+export function PoolForm({ note, saved }: { note: string; saved: boolean }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(joinPoolAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, true);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <label className="block">
+        <span className="label">A note for coaches (optional)</span>
+        <textarea name="note" defaultValue={note} maxLength={300} rows={2} className="field mt-1" placeholder="What you want to get better at, and how much time you have." />
+      </label>
+      <SubmitButton pending={pending}>{saved ? "SAVE" : "FIND ME A COACH"}</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** A coach offers to coach someone in the pool. */
+export function OfferForm({ trainee, handle }: { trainee: string; handle: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(sendOfferAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="trainee" value={trainee} />
+      <div className="flex flex-wrap gap-2">
+        <input name="message" maxLength={300} aria-label={`Message to ${handle}`} placeholder="Why you'd be a good fit (optional)" className="field min-w-0 flex-1 py-1" />
+        <SubmitButton pending={pending} className="chip" pendingText="SENDING…">OFFER TO COACH</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Accept a coach's offer (shows why if it can't be accepted any more). */
+export function AcceptOffer({ offer }: { offer: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(acceptOfferAction, undefined);
+  return (
+    <form action={action}>
+      <input type="hidden" name="offer" value={offer} />
+      <SubmitButton pending={pending} pendingText="ACCEPTING…">✓ ACCEPT</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** A manager pairs two members directly (coaching panel). */
+export function PairForm() {
+  const [state, action, pending] = useActionState<CoachState, FormData>(pairDirectlyAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block">
+          <span className="label">Coach (handle)</span>
+          <input name="coach" required className="field mt-1 w-auto" />
+        </label>
+        <label className="block">
+          <span className="label">Trainee (handle)</span>
+          <input name="trainee" required className="field mt-1 w-auto" />
+        </label>
+        <SubmitButton pending={pending}>PAIR</SubmitButton>
+      </div>
       <FormResult state={state} />
     </form>
   );
