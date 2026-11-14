@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, type CoachState, joinPoolAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -71,6 +71,28 @@ export function AcceptOffer({ offer }: { offer: string }) {
     <form action={action}>
       <input type="hidden" name="offer" value={offer} />
       <SubmitButton pending={pending} pendingText="ACCEPTING…">✓ ACCEPT</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** A manager pairs two members directly (coaching panel). */
+export function PairForm() {
+  const [state, action, pending] = useActionState<CoachState, FormData>(pairDirectlyAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block">
+          <span className="label">Coach (handle)</span>
+          <input name="coach" required className="field mt-1 w-auto" />
+        </label>
+        <label className="block">
+          <span className="label">Trainee (handle)</span>
+          <input name="trainee" required className="field mt-1 w-auto" />
+        </label>
+        <SubmitButton pending={pending}>PAIR</SubmitButton>
+      </div>
       <FormResult state={state} />
     </form>
   );

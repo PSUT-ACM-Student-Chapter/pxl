@@ -5,17 +5,51 @@ import { Handle } from "@/components/Handle";
 import { Window } from "@/components/Window";
 import { dayMonthFmt } from "@/components/format";
 import { requireUser } from "@/lib/auth";
-import { coachList, isManager, MAX_MANAGER_CAPACITY } from "@/lib/coaching";
+import { coachingTree, coachList, isManager, MAX_MANAGER_CAPACITY } from "@/lib/coaching";
+import { treeRoots } from "@/lib/coach-stats";
 import { ConfirmSubmit } from "../../training/forms";
-import { approveCoachAction, removeCoachAction, setCapacityAction } from "../actions";
+import { approveCoachAction, endPairAction, removeCoachAction, setCapacityAction } from "../actions";
+import { PairForm } from "../forms";
 
 export const metadata: Metadata = { title: "Coaching panel · PXL Arena" };
 
-/** The coaching panel: approve or decline volunteers, change caps, remove coaches. Heads of training and admins only. */
+type Pair = Awaited<ReturnType<typeof coachingTree>>[number];
+
+/** One coach's trainees, each with their own trainees nested below (the tree has no loops; `seen` guards anyway). */
+function Branch({ coachId, pairs, trainees, seen }: { coachId: string; pairs: Map<string, Pair>; trainees: Map<string, string[]>; seen: Set<string> }) {
+  const below = (trainees.get(coachId) ?? []).filter((id) => !seen.has(id));
+  if (!below.length) return null;
+  return (
+    <ul className="ml-4 border-l-2 border-ink/10 pl-3">
+      {below.map((id) => {
+        const p = pairs.get(id)!;
+        return (
+          <li key={p.id} className="py-1">
+            <span className="flex flex-wrap items-center gap-2">
+              {p.traineeHandle ? <Handle handle={p.traineeHandle} rating={p.traineeRating} /> : "deleted member"}
+              <span className="text-ink/70">since {dayMonthFmt.format(p.startedAt)}</span>
+              <form action={endPairAction}>
+                <input type="hidden" name="pair" value={p.id} />
+                <ConfirmSubmit message={`End ${p.coachHandle ?? "this coach"} coaching ${p.traineeHandle ?? "this member"}?`}>END</ConfirmSubmit>
+              </form>
+            </span>
+            <Branch coachId={id} pairs={pairs} trainees={trainees} seen={new Set([...seen, id])} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** The coaching panel: approve or decline volunteers, change caps, remove coaches, pair members, see the tree. Heads of training and admins only. */
 export default async function ManageCoachingPage() {
   const me = await requireUser();
   if (!(await isManager(me))) notFound();
-  const list = await coachList();
+  const [list, tree] = await Promise.all([coachList(), coachingTree()]);
+  const known = tree.flatMap((p) => (p.coachId && p.traineeId ? [{ coachId: p.coachId, traineeId: p.traineeId }] : []));
+  const { roots, trainees } = treeRoots(known);
+  const pairByTrainee = new Map(tree.flatMap((p) => (p.traineeId ? [[p.traineeId, p] as const] : [])));
+  const rootPair = (id: string) => tree.find((p) => p.coachId === id)!;
   const waiting = list.filter((c) => !c.approvedAt);
   const active = list.filter((c) => c.approvedAt);
 
@@ -27,7 +61,7 @@ export default async function ManageCoachingPage() {
         </p>
         <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">COACHING PANEL</h1>
         <p className="font-term text-xl text-acm-dark">
-          &gt; {active.length} coach{active.length === 1 ? "" : "es"} · {waiting.length} waiting
+          &gt; {active.length} coach{active.length === 1 ? "" : "es"} · {waiting.length} waiting · {tree.length} pair{tree.length === 1 ? "" : "s"}
         </p>
       </div>
 
@@ -86,6 +120,42 @@ export default async function ManageCoachingPage() {
                 </form>
               </li>
             ))}
+          </ul>
+        )}
+      </Window>
+
+      <Window title="PAIR_DIRECTLY.EXE">
+        <div className="space-y-3">
+          <p className="text-sm">Pair an approved coach with a member who has no coach. Their cap doesn&apos;t apply; nobody can coach someone above them.</p>
+          <PairForm />
+        </div>
+      </Window>
+
+      <Window title={`THE_TREE (${tree.length})`}>
+        {tree.length === 0 ? (
+          <p className="font-term text-xl text-ink/70">&gt; nobody is paired yet.</p>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {roots.map((id) => {
+              const p = rootPair(id);
+              return (
+                <li key={id}>
+                  {p.coachHandle ? <Handle handle={p.coachHandle} rating={p.coachRating} /> : "deleted member"}
+                  <Branch coachId={id} pairs={pairByTrainee} trainees={trainees} seen={new Set([id])} />
+                </li>
+              );
+            })}
+            {tree
+              .filter((p) => !p.coachId || !p.traineeId)
+              .map((p) => (
+                <li key={p.id} className="flex flex-wrap items-center gap-2">
+                  {p.coachHandle ?? "deleted member"} → {p.traineeHandle ?? "deleted member"}
+                  <form action={endPairAction}>
+                    <input type="hidden" name="pair" value={p.id} />
+                    <ConfirmSubmit message="End this pair?">END</ConfirmSubmit>
+                  </form>
+                </li>
+              ))}
           </ul>
         )}
       </Window>

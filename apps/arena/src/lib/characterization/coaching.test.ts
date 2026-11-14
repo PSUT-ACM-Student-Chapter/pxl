@@ -215,6 +215,59 @@ describe("matching", () => {
     assert.ok("error" in (await coaching.acceptOffer(j.id, o.id)), "b left");
   });
 
+  test("a manager pairs directly: any cap, never a loop or a second coach", async () => {
+    const [k, l] = await Promise.all([member("mk"), member("ml")]);
+    extra.push(k, l);
+    await coach(k, 1);
+    assert.ok("ok" in (await coaching.pairDirectly(admin, k.cfHandle!, l.cfHandle!)));
+    assert.ok("error" in (await coaching.pairDirectly(admin, a.cfHandle!, l.cfHandle!)), "l has a coach");
+    assert.ok("error" in (await coaching.pairDirectly(admin, k.cfHandle!, k.cfHandle!)), "no coaching yourself");
+    await coach(l);
+    assert.ok("error" in (await coaching.pairDirectly(admin, l.cfHandle!, k.cfHandle!)), "k is above l");
+    assert.ok("error" in (await coaching.pairDirectly(b, k.cfHandle!, d.cfHandle!)), "only managers");
+    const m2 = await member("mm");
+    extra.push(m2);
+    assert.ok("ok" in (await coaching.pairDirectly(admin, k.cfHandle!, m2.cfHandle!)), "past k's cap of 1");
+  });
+
+  test("the coach, the trainee or a manager can end a pair; nobody else", async () => {
+    // a coaches b and d.
+    const [n, o, p] = await Promise.all([member("mn"), member("mo"), member("mp")]);
+    extra.push(n, o, p);
+    await coach(n, 3);
+    for (const t of [o, p]) await coaching.pairDirectly(admin, n.cfHandle!, t.cfHandle!);
+    const pairOf = async (t: User) => (await coaching.myCoach(t.id))!.id;
+    assert.ok("error" in (await coaching.endPair(c, await pairOf(o))), "a stranger can't");
+    assert.ok("ok" in (await coaching.endPair(n, await pairOf(o))), "the coach can");
+    assert.ok(await coaching.poolEntry(o.id), "o is back in the pool");
+    const byTrainee = await coaching.endPair(p, await pairOf(p));
+    assert.ok("ok" in byTrainee && !byTrainee.managed);
+    await coaching.pairDirectly(admin, n.cfHandle!, p.cfHandle!);
+    const byManager = await coaching.endPair(admin, await pairOf(p));
+    assert.ok("ok" in byManager && byManager.managed);
+  });
+
+  test("the tree has every active pair", async () => {
+    // a → b, and b's own coach a; a → d.
+    const tree = await coaching.coachingTree();
+    assert.ok(tree.some((p) => p.coachId === a.id && p.traineeId === b.id));
+    assert.ok(tree.some((p) => p.coachId === a.id && p.traineeId === d.id));
+    assert.ok(tree.every((p) => p.coachHandle !== undefined && p.traineeHandle !== undefined));
+  });
+
+  test("deleting a member ends their pairs first, so their trainees can get a new coach", async () => {
+    const [q, r] = await Promise.all([member("mq"), member("mr")]);
+    extra.push(r);
+    await coach(q);
+    await coaching.pairDirectly(admin, q.cfHandle!, r.cfHandle!);
+    await coaching.endPairsOf(q.id, admin.id);
+    await db.delete(users).where(eq(users.id, q.id));
+    assert.equal(await coaching.myCoach(r.id), null);
+    assert.ok("ok" in (await coaching.pairDirectly(admin, a.cfHandle!, r.cfHandle!)));
+    const [kept] = await db.select().from(coachings).where(and(eq(coachings.traineeId, r.id), isNull(coachings.coachId)));
+    assert.ok(kept?.endedAt, "the old pair stays in the archive");
+  });
+
   after(async () => {
     const ids = [a, b, c, d, hid, admin, ...extra].map((u) => u.id);
     for (const id of ids) {

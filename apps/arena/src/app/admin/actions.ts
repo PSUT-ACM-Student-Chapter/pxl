@@ -11,6 +11,7 @@ import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedbac
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
+import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
@@ -244,6 +245,8 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
   if (!m) return { error: "That account no longer exists." };
   if (m.id === admin.id) return { error: "You can't delete your own account here." };
   if (String(form.get("confirm") ?? "").trim().toLowerCase() !== m.email) return { error: `Type ${m.email} to confirm.` };
+  // Their pairs stay in the archive, but end first so their trainees can get a new coach.
+  await endPairsOf(id, admin.id);
   await db.delete(users).where(eq(users.id, id));
   await logAdmin(admin, "member.delete", m.cfHandle ?? m.email, m.email);
   done();

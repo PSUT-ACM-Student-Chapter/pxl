@@ -7,7 +7,7 @@ import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
 import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, sentOffers } from "@/lib/coaching";
 import { ConfirmSubmit } from "../training/forms";
-import { declineOfferAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
+import { declineOfferAction, endPairAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
 import { AcceptOffer, OfferForm, PoolForm, VolunteerForm } from "./forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -63,9 +63,15 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
               {!canTakePart(me) ? (
                 <p className="font-term text-xl text-ink/70">&gt; show your profile (and keep your handle linked) to get a coach.</p>
               ) : coach ? (
-                <p className="font-term text-xl">
-                  &gt; your coach: {coach.handle ? <Handle handle={coach.handle} rating={coach.rating} /> : "deleted member"}
-                </p>
+                <>
+                  <p className="font-term text-xl">
+                    &gt; your coach: {coach.handle ? <Handle handle={coach.handle} rating={coach.rating} /> : "deleted member"}
+                  </p>
+                  <form action={endPairAction}>
+                    <input type="hidden" name="pair" value={coach.id} />
+                    <ConfirmSubmit message="Stop being coached? You go back to the pool.">END COACHING</ConfirmSubmit>
+                  </form>
+                </>
               ) : (
                 <>
                   <p className="text-sm">
@@ -165,8 +171,14 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
           ) : (
             <ul className="divide-y-2 divide-ink/10">
               {trainees.map((t) => (
-                <li key={t.id} className="py-2 text-sm">
-                  {t.handle ? <Handle handle={t.handle} rating={t.rating} /> : "deleted member"} <span className="text-ink/70">{t.rating ?? "unrated"}</span>
+                <li key={t.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                  <span className="min-w-0 flex-1">
+                    {t.handle ? <Handle handle={t.handle} rating={t.rating} /> : "deleted member"} <span className="text-ink/70">{t.rating ?? "unrated"}</span>
+                  </span>
+                  <form action={endPairAction}>
+                    <input type="hidden" name="pair" value={t.id} />
+                    <ConfirmSubmit message={`Stop coaching ${t.handle ?? "them"}? They go back to the pool.`}>END</ConfirmSubmit>
+                  </form>
                 </li>
               ))}
             </ul>

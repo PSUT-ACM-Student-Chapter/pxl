@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, approveCoach, declineOffer, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, setCapacity, star, stopCoaching, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, approveCoach, declineOffer, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 
 // Coaching's actions. Each checks who's asking again (server actions are
 // public endpoints, so a hidden button is not enough). Manager actions are
@@ -104,6 +104,16 @@ export async function declineOfferAction(form: FormData) {
   refresh();
 }
 
+/** End a pair: its coach, its trainee or a manager (logged when it's a manager's call). */
+export async function endPairAction(form: FormData) {
+  const me = await requireUser();
+  const id = uuid.safeParse(form.get("pair"));
+  if (!id.success) return;
+  const r = await endPair(me, id.data);
+  if ("ok" in r && r.managed) await logAdmin(me, "coaching.end", id.data);
+  refresh();
+}
+
 // ---------------------------------------------------------------------------
 // Managers (the head of training, admins)
 // ---------------------------------------------------------------------------
@@ -140,4 +150,16 @@ export async function setCapacityAction(form: FormData) {
   await setCapacity(id.data, cap.data);
   await logAdmin(me, "coaching.capacity", id.data, String(cap.data));
   refresh();
+}
+
+export async function pairDirectlyAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireManager();
+  if (!me) return { error: "Only the head of training can pair members." };
+  const handle = z.string().trim().min(1, "Enter both handles.").max(64);
+  const parsed = z.object({ coach: handle, trainee: handle }).safeParse({ coach: form.get("coach") ?? "", trainee: form.get("trainee") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await pairDirectly(me, parsed.data.coach, parsed.data.trainee);
+  if ("ok" in r) await logAdmin(me, "coaching.pair", parsed.data.trainee, `coach ${parsed.data.coach}`);
+  refresh();
+  return r;
 }

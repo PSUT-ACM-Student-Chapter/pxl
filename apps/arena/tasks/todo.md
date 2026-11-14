@@ -120,23 +120,23 @@ pair; the trainee goes back to the pool. The panel shows the coaching tree (each
 nested).
 
 **Acceptance criteria:**
-- [ ] Direct pairing refuses loops and members who already have a coach
-- [ ] Ending works for each of the three roles and is logged when a manager does it
-- [ ] The tree shows a three-level chain correctly
-- [ ] Deleting a member (admin → members) ends their active pairs first, so their trainees can get a new coach
+- [x] Direct pairing refuses loops and members who already have a coach
+- [x] Ending works for each of the three roles and is logged when a manager does it
+- [x] The tree shows a three-level chain correctly
+- [x] Deleting a member (admin → members) ends their active pairs first, so their trainees can get a new coach
 
 **Verification:**
-- [ ] Characterization tests extended (end by each role, direct pair loop)
-- [ ] Manual: A→B→C chain on the panel
+- [x] Characterization tests extended (end by each role, direct pair loop)
+- [x] Manual: A→B→C chain on the panel
 
 **Dependencies:** T5
 **Files:** `src/lib/coaching.ts`, `src/app/coach/manage/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`, `src/app/admin/actions.ts`, `src/lib/characterization/coaching.test.ts`
 **Scope:** M
 
 ### Checkpoint B
-- [ ] Characterization tests pass
-- [ ] Four accounts: A coaches B, B coaches C, C can't star or offer to A
-- [ ] Human review before the workspace (and PR 1 if we go phase by phase)
+- [x] Characterization tests pass
+- [x] Four accounts: A coaches B, B coaches C, C can't star or offer to A
+- [x] Human review before the workspace (and PR 1 if we go phase by phase)
 
 ---
 

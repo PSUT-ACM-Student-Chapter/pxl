@@ -1,5 +1,6 @@
 import "server-only";
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { coaches, coachings, coachOffers, coachPool, coachStars, db, solves, users } from "@/db";
 import type { User } from "./auth";
 import { weakTopics, wouldCycle } from "./coach-stats";
@@ -370,4 +371,61 @@ export async function myTrainees(coachId: string) {
     .leftJoin(users, eq(users.id, coachings.traineeId))
     .where(and(eq(coachings.coachId, coachId), isNull(coachings.endedAt)))
     .orderBy(asc(coachings.startedAt));
+}
+
+/** A public member by Codeforces handle (any case). */
+async function memberByHandle(tx: Tx, handle: string) {
+  const [row] = await tx.select({ id: users.id }).from(users).where(and(eq(users.cfHandleLower, handle.trim().toLowerCase()), visibleMember));
+  return row ?? null;
+}
+
+/** A manager pairs an approved coach with a member who has no coach. The cap doesn't apply; the no-loop rule does. */
+export async function pairDirectly(manager: Who, coachHandle: string, traineeHandle: string): Promise<Result> {
+  if (!(await isManager(manager))) return { error: "Only the head of training can pair members." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const [c, t] = await Promise.all([memberByHandle(tx, coachHandle), memberByHandle(tx, traineeHandle)]);
+    if (!c || !t) return { error: "No public member with that handle." };
+    const why = await cantPair(tx, c.id, t.id, true);
+    if (why) return { error: why };
+    await startPair(tx, c.id, t.id);
+    return { ok: `Paired ${coachHandle.trim()} with ${traineeHandle.trim()}.` };
+  });
+}
+
+/**
+ * End an active pair: its coach, its trainee or a manager can. The trainee
+ * goes back to the pool. `managed` says a manager did it (for the admin log).
+ */
+export async function endPair(user: Who, pairId: string): Promise<{ error: string } | { ok: string; managed: boolean }> {
+  const [pair] = await db.select().from(coachings).where(and(eq(coachings.id, pairId), isNull(coachings.endedAt)));
+  if (!pair) return { error: "That pair already ended." };
+  const inPair = pair.coachId === user.id || pair.traineeId === user.id;
+  if (!inPair && !(await isManager(user))) return { error: "That isn't your pair." };
+  await db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    await endPairs(tx, eq(coachings.id, pairId), user.id);
+  });
+  return { ok: "Ended.", managed: !inPair };
+}
+
+/** End every active pair the member is in (before their account is deleted, so their trainees can find a new coach). */
+export async function endPairsOf(userId: string, by: string) {
+  await db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    await endPairs(tx, or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId))!, by);
+  });
+}
+
+/** Every active pair with both handles (null once deleted), for the tree on the panel. */
+export async function coachingTree() {
+  const coach = alias(users, "coach");
+  const trainee = alias(users, "trainee");
+  return db
+    .select({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId, coachHandle: coach.cfHandle, coachRating: coach.cfRating, traineeHandle: trainee.cfHandle, traineeRating: trainee.cfRating, startedAt: coachings.startedAt })
+    .from(coachings)
+    .leftJoin(coach, eq(coach.id, coachings.coachId))
+    .leftJoin(trainee, eq(trainee.id, coachings.traineeId))
+    .where(isNull(coachings.endedAt))
+    .orderBy(asc(coach.cfHandleLower), asc(trainee.cfHandleLower));
 }
