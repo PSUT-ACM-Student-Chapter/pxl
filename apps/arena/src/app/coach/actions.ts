@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, approveCoach, assign, declineOffer, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, declineOffer, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { ammanDateTime } from "@/lib/track-input";
 
 // Coaching's actions. Each checks who's asking again (server actions are
@@ -113,6 +113,15 @@ export async function endPairAction(form: FormData) {
   if (!id.success) return;
   const r = await endPair(me, id.data);
   if ("ok" in r && r.managed) await logAdmin(me, "coaching.end", id.data);
+  refresh();
+}
+
+/** Answer "keep coaching together this semester?" (either side's END ends the pair). */
+export async function answerRenewalAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ pair: uuid, answer: z.enum(["keep", "end"]) }).safeParse({ pair: form.get("pair"), answer: form.get("answer") });
+  if (!parsed.success) return;
+  await answerRenewal(me, parsed.data.pair, parsed.data.answer);
   refresh();
 }
 

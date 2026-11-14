@@ -231,13 +231,13 @@ semester?" on `/coach` until they answer (`coaching_renewals`). END from either 
 pool); KEEP from both clears it. Nothing ends on its own.
 
 **Acceptance criteria:**
-- [ ] The question appears only for pairs older than the current semester, and only until that person answers
-- [ ] Either END ends the pair; both KEEP removes the question for both
-- [ ] An unanswered pair stays active
+- [x] The question appears only for pairs older than the current semester, and only until that person answers
+- [x] Either END ends the pair; both KEEP removes the question for both
+- [x] An unanswered pair stays active
 
 **Verification:**
-- [ ] Characterization test: switch the current semester, answer each combination
-- [ ] Manual: switch semester on local PGlite and answer as both
+- [x] Characterization test: switch the current semester, answer each combination
+- [x] Manual: switch semester on local PGlite and answer as both
 
 **Dependencies:** T6
 **Files:** `src/lib/coaching.ts`, `src/app/coach/page.tsx`, `src/app/coach/actions.ts`, `src/lib/characterization/coaching.test.ts`

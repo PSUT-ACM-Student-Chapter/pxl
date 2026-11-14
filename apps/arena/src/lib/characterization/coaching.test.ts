@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -452,5 +452,76 @@ describe("the pair's workspace", () => {
     await db.delete(users).where(inArray(users.id, ids));
     await db.delete(problems).where(inArray(problems.contestId, [known.contestId, 99990]));
     await db.delete(contests).where(eq(contests.id, 99990));
+  });
+});
+
+describe("a new semester", () => {
+  // boss coaches kid and kit; then a new semester starts.
+  let boss: User, kid: User, kit: User, nosy: User, admin: User;
+  let oldSemester: string, newSemester: string;
+  const pairOf = async (t: User) => (await coaching.myCoach(t.id))!.id;
+  const asked = async (u: User) => (await coaching.renewalQuestions(u.id)).map((q) => q.id);
+  before(async () => {
+    [boss, kid, kit, nosy, admin] = await Promise.all([member("sboss"), member("skid"), member("skit"), member("snosy"), member("sadm", { isAdmin: true })]);
+    await coaching.volunteer(boss, { capacity: 3, bio: "" });
+    await coaching.approveCoach(admin, boss.id);
+    for (const t of [kid, kit]) await coaching.pairDirectly(admin, boss.cfHandle!, t.cfHandle!);
+    [{ id: oldSemester }] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true));
+    newSemester = await db.transaction(async (tx) => {
+      await tx.update(semesters).set({ isCurrent: false }).where(eq(semesters.id, oldSemester));
+      const [s] = await tx.insert(semesters).values({ slug: tag, name: tag, startsAt: new Date(), isCurrent: true }).returning();
+      return s.id;
+    });
+  });
+
+  test("both sides of an older pair are asked; a pair from this semester isn't", async () => {
+    const [kidPair, kitPair] = [await pairOf(kid), await pairOf(kit)];
+    assert.deepEqual((await asked(boss)).sort(), [kidPair, kitPair].sort());
+    assert.deepEqual(await asked(kid), [kidPair]);
+    const fresh = await member("sfresh");
+    await coaching.pairDirectly(admin, boss.cfHandle!, fresh.cfHandle!);
+    assert.deepEqual(await asked(fresh), []);
+    assert.ok(!(await asked(boss)).includes(await pairOf(fresh)));
+    await coaching.endPair(admin, await pairOf(fresh));
+    await db.delete(coachings).where(eq(coachings.traineeId, fresh.id));
+    await db.delete(coachPool).where(eq(coachPool.userId, fresh.id));
+    await db.delete(users).where(eq(users.id, fresh.id));
+  });
+
+  test("nobody else can answer", async () => {
+    assert.ok("error" in (await coaching.answerRenewal(nosy, await pairOf(kid), "end")));
+    assert.ok(await coaching.myCoach(kid.id));
+  });
+
+  test("KEEP hides the question for that side; once both keep, it's gone and the pair goes on", async () => {
+    const pair = await pairOf(kid);
+    assert.ok("ok" in (await coaching.answerRenewal(boss, pair, "keep")));
+    assert.ok(!(await asked(boss)).includes(pair));
+    assert.deepEqual(await asked(kid), [pair], "the trainee is still asked");
+    assert.ok("ok" in (await coaching.answerRenewal(kid, pair, "keep")));
+    assert.deepEqual(await asked(kid), []);
+    assert.equal(await pairOf(kid), pair);
+  });
+
+  test("an unanswered pair stays active; END from either side ends it", async () => {
+    const pair = await pairOf(kit);
+    assert.ok(await coaching.myCoach(kit.id), "nothing ends on its own");
+    assert.ok("ok" in (await coaching.answerRenewal(kit, pair, "end")));
+    assert.equal(await coaching.myCoach(kit.id), null);
+    assert.ok(await coaching.poolEntry(kit.id), "back in the pool");
+    assert.ok(!(await asked(boss)).includes(pair));
+    assert.ok("error" in (await coaching.answerRenewal(boss, pair, "keep")), "an ended pair can't be answered");
+  });
+
+  after(async () => {
+    const ids = [boss, kid, kit, nosy, admin].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+    await db.transaction(async (tx) => {
+      await tx.delete(semesters).where(eq(semesters.id, newSemester));
+      await tx.update(semesters).set({ isCurrent: true }).where(eq(semesters.id, oldSemester));
+    });
   });
 });

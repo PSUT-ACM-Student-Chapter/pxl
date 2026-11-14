@@ -1,12 +1,12 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
-import { isCurrentHead } from "./semesters";
+import { currentSemester, isCurrentHead } from "./semesters";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
 // each other in a tree. This module holds every rule and permission check;
@@ -415,6 +415,45 @@ export async function endPairsOf(userId: string, by: string) {
   await db.transaction(async (tx) => {
     await lockCoaching(tx);
     await endPairs(tx, or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId))!, by);
+  });
+}
+
+/**
+ * Active pairs the member is in that started in an earlier semester and that
+ * they haven't answered "keep coaching together this semester?" for yet.
+ */
+export async function renewalQuestions(userId: string) {
+  const semester = await currentSemester();
+  const other = alias(users, "other");
+  return db
+    .select({ id: coachings.id, side: sql<"coach" | "trainee">`case when ${coachings.coachId} = ${userId} then 'coach' else 'trainee' end`, handle: other.cfHandle, rating: other.cfRating })
+    .from(coachings)
+    .leftJoin(other, sql`${other.id} = case when ${coachings.coachId} = ${userId} then ${coachings.traineeId} else ${coachings.coachId} end`)
+    .where(
+      and(
+        or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId)),
+        isNull(coachings.endedAt),
+        sql`${coachings.startedSemesterId} <> ${semester.id}`,
+        sql`not exists (select 1 from ${coachingRenewals} r where r.coaching_id = ${coachings.id} and r.semester_id = ${semester.id}
+          and r.side = (case when ${coachings.coachId} = ${userId} then 'coach' else 'trainee' end)::coaching_side)`,
+      ),
+    )
+    .orderBy(asc(coachings.startedAt));
+}
+
+/** Answer the new-semester question for a pair. END ends it (the trainee goes back to the pool); KEEP just records it. */
+export async function answerRenewal(user: Who, pairId: string, answer: "keep" | "end"): Promise<Result> {
+  const semester = await currentSemester();
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const [pair] = await tx.select().from(coachings).where(and(eq(coachings.id, pairId), isNull(coachings.endedAt)));
+    if (!pair) return { error: "That pair already ended." };
+    const side = pair.coachId === user.id ? "coach" : pair.traineeId === user.id ? "trainee" : null;
+    if (!side) return { error: "That isn't your pair." };
+    if (pair.startedSemesterId === semester.id) return { error: "That pair started this semester." };
+    await tx.insert(coachingRenewals).values({ coachingId: pairId, semesterId: semester.id, side, answer }).onConflictDoNothing();
+    if (answer === "end") await endPairs(tx, eq(coachings.id, pairId), user.id);
+    return { ok: answer === "end" ? "Ended." : "Kept." };
   });
 }
 

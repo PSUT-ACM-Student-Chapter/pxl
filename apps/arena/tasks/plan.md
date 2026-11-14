@@ -85,7 +85,7 @@ T1 schema + migration + wouldCycle
 - [ ] Trainee can't see notes; past coach sees only their pairs; a stranger gets 404
 
 ### Phase 4: Across semesters, profiles, Discord
-- [ ] T11: New-semester KEEP/END question
+- [x] T11: New-semester KEEP/END question
 - [ ] T12: COACH badge on profiles
 - [ ] T13: Discord DMs
 - [ ] T14: Tour, README and the full walkthrough; delete `tasks/` (SPEC.md stays as the record)
