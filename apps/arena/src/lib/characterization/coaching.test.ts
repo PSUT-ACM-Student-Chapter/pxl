@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { eq } from "drizzle-orm";
-import { coaches, db, users } from "@/db";
+import { coaches, coachings, coachOffers, coachPool, coachStars, db, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -86,5 +86,66 @@ describe("the roster", () => {
 
   after(async () => {
     for (const u of [ana, ben, hidden, admin]) await db.delete(coaches).where(eq(coaches.userId, u.id));
+  });
+});
+
+describe("matching", () => {
+  // a coaches b (set up directly); c and d are in the pool.
+  let a: User, b: User, c: User, d: User, hid: User, admin: User;
+  const coach = async (u: User, capacity = 2) => {
+    await coaching.volunteer(u, { capacity, bio: "" });
+    await coaching.approveCoach(admin, u.id);
+  };
+  before(async () => {
+    [a, b, c, d, hid, admin] = await Promise.all([member("ma"), member("mb"), member("mc"), member("md"), member("mh"), member("madm", { isAdmin: true })]);
+    for (const u of [a, b, c]) await coach(u);
+    await db.insert(coachings).values({ coachId: a.id, traineeId: b.id });
+  });
+
+  test("a coach can be in the pool too; someone with a coach can't join", async () => {
+    assert.ok("ok" in (await coaching.joinPool(c, "help")));
+    assert.ok("error" in (await coaching.joinPool(b, "")));
+    assert.ok("ok" in (await coaching.joinPool(d, "")));
+  });
+
+  test("starring needs the pool, and never someone below you", async () => {
+    await coaching.joinPool(a, "");
+    assert.ok("error" in (await coaching.star(a.id, b.id)), "b is below a");
+    assert.ok(!(await coaching.openCoaches(a.id)).some((x) => x.id === b.id));
+    assert.ok("ok" in (await coaching.star(c.id, b.id)));
+    assert.ok("ok" in (await coaching.star(d.id, a.id)));
+    await coaching.leavePool(a.id);
+  });
+
+  test("the pool a coach sees: starred-me first, never themselves or anyone above", async () => {
+    const seenByB = (await coaching.poolFor(b.id)).map((m) => m.id);
+    assert.equal(seenByB[0], c.id, "c starred b");
+    assert.ok(!seenByB.includes(b.id));
+    await coaching.joinPool(a, "");
+    assert.ok(!(await coaching.poolFor(b.id)).some((m) => m.id === a.id), "a coaches b");
+    await coaching.leavePool(a.id);
+  });
+
+  test("hidden and banned members never appear in the pool", async () => {
+    await coaching.joinPool(hid, "");
+    await db.update(users).set({ hidden: true }).where(eq(users.id, hid.id));
+    assert.ok(!(await coaching.poolFor(a.id)).some((m) => m.id === hid.id));
+  });
+
+  test("leaving the pool clears your stars", async () => {
+    await coaching.leavePool(d.id);
+    assert.equal((await db.select().from(coachStars).where(eq(coachStars.traineeId, d.id))).length, 0);
+    assert.equal(await coaching.poolEntry(d.id), null);
+  });
+
+  after(async () => {
+    const ids = [a, b, c, d, hid, admin].map((u) => u.id);
+    for (const id of ids) {
+      await db.delete(coachOffers).where(eq(coachOffers.traineeId, id));
+      await db.delete(coachStars).where(eq(coachStars.traineeId, id));
+      await db.delete(coachPool).where(eq(coachPool.userId, id));
+      await db.delete(coachings).where(eq(coachings.traineeId, id));
+      await db.delete(coaches).where(eq(coaches.userId, id));
+    }
   });
 });

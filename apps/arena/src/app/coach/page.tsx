@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
 import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
-import { coachRow, isActiveCoach, isManager, MAX_CAPACITY } from "@/lib/coaching";
+import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, openCoaches, poolEntry, poolFor } from "@/lib/coaching";
 import { ConfirmSubmit } from "../training/forms";
-import { stopCoachingAction } from "./actions";
-import { VolunteerForm } from "./forms";
+import { leavePoolAction, starAction, stopCoachingAction } from "./actions";
+import { PoolForm, VolunteerForm } from "./forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -20,10 +21,14 @@ type Tab = (typeof TABS)[number];
  */
 export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const me = await requireMember();
-  const [row, manager] = await Promise.all([coachRow(me.id), isManager(me)]);
+  const [row, manager, coach, pool] = await Promise.all([coachRow(me.id), isManager(me), myCoach(me.id), poolEntry(me.id)]);
   const volunteered = Boolean(row && !row.leftAt);
   const asked = (await searchParams).tab;
   const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : volunteered ? "coach" : "trainee";
+  const [coachesOpen, poolSeen] = await Promise.all([
+    tab === "trainee" && pool ? openCoaches(me.id) : [],
+    tab === "coach" && isActiveCoach(row) ? poolFor(me.id) : [],
+  ]);
 
   return (
     <div className="space-y-6">
@@ -47,9 +52,62 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
       />
 
       {tab === "trainee" && (
-        <Window title="GET_COACHED.EXE" tour="coach">
-          <p className="font-term text-xl text-ink/70">&gt; finding a coach opens soon: coaches are signing up first. check back in a few days.</p>
-        </Window>
+        <div className="space-y-6">
+          <Window title="GET_COACHED.EXE" tour="coach">
+            <div className="space-y-4">
+              {!canTakePart(me) ? (
+                <p className="font-term text-xl text-ink/70">&gt; show your profile (and keep your handle linked) to get a coach.</p>
+              ) : coach ? (
+                <p className="font-term text-xl">
+                  &gt; your coach: {coach.handle ? <Handle handle={coach.handle} rating={coach.rating} /> : "deleted member"}
+                </p>
+              ) : (
+                <>
+                  <p className="text-sm">
+                    {pool
+                      ? "You're in the pool. Star the coaches you'd like: they see you first, and you accept the offer you want."
+                      : "Join the pool and a coach can pick you: they choose problems for you, set goals and follow your progress."}
+                  </p>
+                  <PoolForm note={pool?.note ?? ""} saved={Boolean(pool)} />
+                  {pool && (
+                    <form action={leavePoolAction}>
+                      <ConfirmSubmit message="Leave the pool? Your stars and offers go too.">LEAVE THE POOL</ConfirmSubmit>
+                    </form>
+                  )}
+                </>
+              )}
+            </div>
+          </Window>
+
+          {pool && !coach && (
+            <Window title={`COACHES (${coachesOpen.length})`}>
+              {coachesOpen.length === 0 ? (
+                <p className="font-term text-xl text-ink/70">&gt; no coach has a free slot right now. stay in the pool: they&apos;ll see you.</p>
+              ) : (
+                <ul className="divide-y-2 divide-ink/10">
+                  {coachesOpen.map((c) => (
+                    <li key={c.id} className="flex flex-wrap items-start gap-3 py-2 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <p>
+                          <Handle handle={c.handle} rating={c.rating} />{" "}
+                          <span className="text-ink/70">
+                            {c.rating ?? "unrated"} · {c.capacity - c.trainees} free slot{c.capacity - c.trainees === 1 ? "" : "s"}
+                          </span>
+                        </p>
+                        {c.bio && <p className="text-ink/80">{c.bio}</p>}
+                      </div>
+                      <form action={starAction}>
+                        <input type="hidden" name="coach" value={c.id} />
+                        <input type="hidden" name="on" value={c.starred ? "0" : "1"} />
+                        <button className="chip" aria-pressed={c.starred}>{c.starred ? "★ STARRED" : "☆ STAR"}</button>
+                      </form>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Window>
+          )}
+        </div>
       )}
 
       {tab === "coach" && (
@@ -61,7 +119,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
               </p>
             )}
             {volunteered && !isActiveCoach(row) && <p className="font-term text-xl">&gt; thanks for volunteering! the head of training will approve you soon.</p>}
-            {isActiveCoach(row) && <p className="font-term text-xl">&gt; you&apos;re an approved coach. trainees can find you once matching opens.</p>}
+            {isActiveCoach(row) && <p className="font-term text-xl">&gt; you&apos;re an approved coach. pick trainees from the pool below.</p>}
             <VolunteerForm capacity={row?.capacity ?? 2} bio={row?.bio ?? ""} max={Math.max(MAX_CAPACITY, volunteered ? row!.capacity : 0)} saved={volunteered} />
             {volunteered && (
               <form action={stopCoachingAction}>
@@ -69,6 +127,30 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
               </form>
             )}
           </div>
+        </Window>
+      )}
+
+      {tab === "coach" && isActiveCoach(row) && (
+        <Window title={`THE_POOL (${poolSeen.length})`}>
+          {poolSeen.length === 0 ? (
+            <p className="font-term text-xl text-ink/70">&gt; nobody is looking for a coach right now.</p>
+          ) : (
+            <ul className="divide-y-2 divide-ink/10">
+              {poolSeen.map((m) => (
+                <li key={m.id} className="space-y-1 py-2 text-sm">
+                  <p>
+                    {m.starredMe && <span title="starred you">★ </span>}
+                    <Handle handle={m.handle} rating={m.rating} />{" "}
+                    <span className="text-ink/70">
+                      {m.rating ?? "unrated"} · {m.recent} solve{m.recent === 1 ? "" : "s"} in 30 days
+                      {m.weak.length > 0 && ` · weak: ${m.weak.join(", ")}`}
+                    </span>
+                  </p>
+                  {m.note && <p className="text-ink/80">{m.note}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
         </Window>
       )}
     </div>

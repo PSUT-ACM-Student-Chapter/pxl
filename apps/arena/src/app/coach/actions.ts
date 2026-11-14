@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { approveCoach, isManager, MAX_MANAGER_CAPACITY, setCapacity, stopCoaching, volunteer } from "@/lib/coaching";
+import { approveCoach, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, setCapacity, star, stopCoaching, unstar, volunteer } from "@/lib/coaching";
 
 // Coaching's actions. Each checks who's asking again (server actions are
 // public endpoints, so a hidden button is not enough). Manager actions are
@@ -36,6 +36,35 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
 export async function stopCoachingAction() {
   const me = await requireMember();
   await stopCoaching(me.id);
+  refresh();
+}
+
+// ---------------------------------------------------------------------------
+// Matching
+// ---------------------------------------------------------------------------
+
+export async function joinPoolAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const note = z.string().trim().max(300, "Keep it under 300 characters.").safeParse(form.get("note") ?? "");
+  if (!note.success) return { error: note.error.issues[0]?.message ?? "Check the form." };
+  const r = await joinPool(me, note.data);
+  refresh();
+  return r;
+}
+
+export async function leavePoolAction() {
+  const me = await requireMember();
+  await leavePool(me.id);
+  refresh();
+}
+
+/** Star or unstar a coach (`on` = "1" stars). */
+export async function starAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("coach"));
+  if (!id.success) return;
+  if (form.get("on") === "1") await star(me.id, id.data);
+  else await unstar(me.id, id.data);
   refresh();
 }
 

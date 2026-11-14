@@ -65,7 +65,7 @@ T1 schema + migration + wouldCycle
 - [ ] Volunteer → approve → leave → volunteer again (needs approving) works with two dev accounts
 
 ### Phase 2: Matching (the tree)
-- [ ] T4: A member can join the pool and star coaches
+- [x] T4: A member can join the pool and star coaches
 - [ ] T5: A coach can send offers; a member can accept or decline
 - [ ] T6: A manager can pair directly; anyone in a pair can end it; the panel shows the tree
 

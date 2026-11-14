@@ -81,13 +81,13 @@ COACH tab: the pool, starred-me first, with rating, 30-day solves and weak topic
 everyone above you.
 
 **Acceptance criteria:**
-- [ ] A coach can also join the pool (being coached and coaching at once)
-- [ ] Starring someone below you in the tree is refused; leaving the pool clears stars
-- [ ] Hidden and banned members never appear in the pool
+- [x] A coach can also join the pool (being coached and coaching at once)
+- [x] Starring someone below you in the tree is refused; leaving the pool clears stars
+- [x] Hidden and banned members never appear in the pool
 
 **Verification:**
-- [ ] Manual with three accounts
-- [ ] `npm test`
+- [x] Manual with three accounts
+- [x] `npm test`
 
 **Dependencies:** T3
 **Files:** `src/lib/coaching.ts`, `src/app/coach/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`
