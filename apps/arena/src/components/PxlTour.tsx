@@ -124,6 +124,14 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "LEARN · COACHING",
+    title: "A coach of your own",
+    text: "Any member can get a coach, coach others, or both. Coaches volunteer here and the head of training approves them; a coach picks your problems, sets goals and notices when you stall.",
+    path: "/coach",
+    targets: ["coach"],
+    member: true,
+  },
+  {
     section: "YOU · PROFILE",
     title: "Your progress",
     text: "Your profile's PROGRESS tab. Your solo rate over the last 20 solves at each rating: 80% solo over 10+ problems means you're ready for the next 100, and I'll link you a gitgud there. Next to it, your topics from weakest to strongest, with practice links.",

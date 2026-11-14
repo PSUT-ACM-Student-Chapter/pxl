@@ -766,3 +766,173 @@ export const trackItems = pgTable(
   (t) => [index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt)],
 );
 
+
+// ---------------------------------------------------------------------------
+// Coaching (see SPEC.md): members coach each other in a tree. Each member has
+// at most one active coach and may coach others at the same time; there are
+// no loops (checked in coaching.ts). Approval, the pool, stars and offers are
+// live state and go with the member; pairs and everything hanging off them
+// are the archive and survive a deleted account (set null, never cascade).
+// ---------------------------------------------------------------------------
+
+/** A member who volunteered to coach. Approval lasts across semesters until they leave or are removed. */
+export const coaches = pgTable("coaches", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  // How many trainees at once (1–5 picked by the coach, up to 10 by a manager).
+  capacity: integer("capacity").notNull().default(2),
+  bio: text("bio"),
+  // Null while waiting for a manager.
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "set null" }),
+  // Set when they stop coaching or are removed; volunteering again needs approving again.
+  leftAt: timestamp("left_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Members looking for a coach, until they're paired or leave. */
+export const coachPool = pgTable("coach_pool", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  note: text("note"),
+  joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** A member in the pool starred a coach they'd like. */
+export const coachStars = pgTable(
+  "coach_stars",
+  {
+    traineeId: uuid("trainee_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    coachId: uuid("coach_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.traineeId, t.coachId] }), index("coach_stars_coach_idx").on(t.coachId)],
+);
+
+export const coachOfferStatusEnum = pgEnum("coach_offer_status", ["pending", "accepted", "declined", "withdrawn"]);
+
+export const coachOffers = pgTable(
+  "coach_offers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachId: uuid("coach_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    traineeId: uuid("trainee_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: coachOfferStatusEnum("status").notNull().default("pending"),
+    message: text("message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("coach_offers_one_pending_idx").on(t.coachId, t.traineeId).where(sql`${t.status} = 'pending'`),
+    index("coach_offers_trainee_idx").on(t.traineeId, t.status),
+  ],
+);
+
+/** A coach and a trainee. Active while ended_at is null; carries over between semesters. */
+export const coachings = pgTable(
+  "coachings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // Null only once that member's account was deleted.
+    coachId: uuid("coach_id").references(() => users.id, { onDelete: "set null" }),
+    traineeId: uuid("trainee_id").references(() => users.id, { onDelete: "set null" }),
+    // The semester it started in (for the archive and the new-semester question).
+    startedSemesterId: uuid("started_semester_id")
+      .notNull()
+      .default(sql`current_semester_id()`)
+      .references(() => semesters.id, { onDelete: "restrict" }),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    endedBy: uuid("ended_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    uniqueIndex("coachings_one_coach_idx").on(t.traineeId).where(sql`${t.endedAt} is null`),
+    index("coachings_coach_idx").on(t.coachId),
+  ],
+);
+
+export const coachingSideEnum = pgEnum("coaching_side", ["coach", "trainee"]);
+export const coachingAnswerEnum = pgEnum("coaching_answer", ["keep", "end"]);
+
+/** Each side's answer to "keep coaching together this semester?" for a pair from an earlier semester. */
+export const coachingRenewals = pgTable(
+  "coaching_renewals",
+  {
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    semesterId: uuid("semester_id")
+      .notNull()
+      .references(() => semesters.id, { onDelete: "restrict" }),
+    side: coachingSideEnum("side").notNull(),
+    answer: coachingAnswerEnum("answer").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.coachingId, t.semesterId, t.side] })],
+);
+
+/** A problem the coach assigned. Done once the trainee has a solve for it; removing it is a soft delete. */
+export const coachAssignments = pgTable(
+  "coach_assignments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    name: text("name").notNull(),
+    rating: integer("rating"),
+    tags: text("tags").array().notNull().default([]),
+    note: text("note"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+  },
+  (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
+);
+
+export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "custom"]);
+
+export const coachGoals = pgTable(
+  "coach_goals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    kind: coachGoalKindEnum("kind").notNull(),
+    title: text("title").notNull(),
+    // The rating to reach or the number of solves (null for custom goals).
+    target: integer("target"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // Ticked by hand (custom goals).
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (t) => [index("coach_goals_coaching_idx").on(t.coachingId)],
+);
+
+/** The coach's private notes on a pair (managers can read them; the trainee never does). */
+export const coachNotes = pgTable(
+  "coach_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_notes_coaching_idx").on(t.coachingId, t.createdAt)],
+);

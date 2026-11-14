@@ -13,7 +13,7 @@ import { addStudents, saveItem, type TrainingState } from "./actions";
  * clears forms after an `action` submit) and clears it after a success,
  * unless `keep` (edit forms keep the saved values).
  */
-function useKeptForm(action: (form: FormData) => void, state: TrainingState, keep = false) {
+export function useKeptForm(action: (form: FormData) => void, state: { ok?: string } | undefined, keep = false) {
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (state?.ok && !keep) ref.current?.reset();
