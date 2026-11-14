@@ -75,10 +75,10 @@ T1 schema + migration + wouldCycle
 - [ ] Human review before the workspace
 
 ### Phase 3: The pair's workspace
-- [ ] T7: The trainee page with access rules and the problem set
-- [ ] T8: Goals
-- [ ] T9: Private notes and a past coach's read-only archive
-- [ ] T10: The tracker: overview, topics and suggestions
+- [x] T7: The trainee page with access rules and the problem set
+- [x] T8: Goals
+- [x] T9: Private notes and a past coach's read-only archive
+- [x] T10: The tracker: overview, topics and suggestions
 
 ### Checkpoint C (after T7–T10)
 - [ ] Assigned problem (including a gym one) ticks off after a sync

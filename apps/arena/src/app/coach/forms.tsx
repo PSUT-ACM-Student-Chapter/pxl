@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -94,6 +94,104 @@ export function PairForm() {
         <SubmitButton pending={pending}>PAIR</SubmitButton>
       </div>
       <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach adds a problem to a trainee's set (/coach/[handle]). */
+export function AssignForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <input type="hidden" name="pair" value={pair} />
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-0 flex-1">
+          <span className="label">Problem (link or ID)</span>
+          <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Name (gym problems only)</span>
+          <input name="name" maxLength={200} className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-0 flex-1">
+          <span className="label">Note (optional)</span>
+          <input name="note" maxLength={300} placeholder="What to look out for" className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <SubmitButton pending={pending}>ASSIGN</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach sets a goal for a trainee: a rating, a number of solves, or anything else (ticked by hand). */
+export function GoalForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <input type="hidden" name="pair" value={pair} />
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block">
+          <span className="label">Kind</span>
+          <select name="kind" defaultValue="rating" className="field mt-1 w-auto">
+            <option value="rating">Reach a rating</option>
+            <option value="solves">Solve N problems</option>
+            <option value="custom">Something else</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="label">Target (rating or solves)</span>
+          <input name="target" type="number" min={1} max={4000} className="field mt-1 w-auto" />
+        </label>
+        <label className="block min-w-0 flex-1">
+          <span className="label">Goal (needed for something else)</span>
+          <input name="title" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <SubmitButton pending={pending}>SET GOAL</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach writes a private note on a trainee (the trainee never sees notes). */
+export function NoteForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(addNoteAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <input type="hidden" name="pair" value={pair} />
+      <label className="block">
+        <span className="label">Note (only you and the head of training see it)</span>
+        <textarea name="body" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
+      </label>
+      <SubmitButton pending={pending}>SAVE NOTE</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** One click to add a suggested problem to the set. */
+export function AssignSuggestion({ pair, problem }: { pair: string; problem: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
+  return (
+    <form action={action} className="flex items-center gap-2">
+      <input type="hidden" name="pair" value={pair} />
+      <input type="hidden" name="problem" value={problem} />
+      <button className="chip" disabled={pending || Boolean(state?.ok)}>{state?.ok ? "✓ ASSIGNED" : "ASSIGN"}</button>
+      {state?.error && <span className="text-xs text-signal">{state.error}</span>}
     </form>
   );
 }

@@ -1,0 +1,377 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { DifficultyChart } from "@/components/DifficultyChart";
+import { dateTimeFmt, fullDateFmt } from "@/components/format";
+import { Handle } from "@/components/Handle";
+import { Heatmap } from "@/components/Heatmap";
+import { Meter } from "@/components/Meter";
+import { monthLabel } from "@/components/MonthNav";
+import { Pxl } from "@/components/Pxl";
+import { RatingChart } from "@/components/RatingChart";
+import { Tabs } from "@/components/Tabs";
+import { Window } from "@/components/Window";
+import { requireUser } from "@/lib/auth";
+import { problemUrl } from "@/lib/cf";
+import { serverNow } from "@/lib/clock";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData } from "@/lib/coaching";
+import { ConfirmSubmit } from "../../training/forms";
+import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
+import { AssignForm, AssignSuggestion, GoalForm, NoteForm } from "../forms";
+
+export const metadata: Metadata = { title: "Coaching · PXL Arena" };
+
+const badge = "inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle";
+const STATE_BADGE: Record<AssignmentState, { label: string; className: string }> = {
+  done: { label: "✓ DONE", className: "bg-phosphor" },
+  open: { label: "TO DO", className: "bg-surface" },
+  overdue: { label: "OVERDUE", className: "bg-signal text-white" },
+};
+
+const TABS = ["overview", "set", "goals", "topics", "notes", "history"] as const;
+type Tab = (typeof TABS)[number];
+
+type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
+type Goal = Awaited<ReturnType<typeof goals>>[number];
+type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
+
+const FLAG_BADGE: Record<TopicFlag, string> = { critical: "bg-signal text-white", practice: "bg-amber", "not pushed": "bg-surface" };
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/** A small bar chart: one column per entry, labelled underneath. */
+function Bars({ items, label }: { items: { label: string; value: number; title: string }[]; label: string }) {
+  const max = Math.max(1, ...items.map((i) => i.value));
+  return (
+    <div role="img" aria-label={label} className="flex h-28 items-end gap-1">
+      {items.map((i) => (
+        <div key={i.label} title={i.title} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
+          <span className="font-term text-sm">{i.value || ""}</span>
+          <div className="w-full border-2 border-line bg-phosphor" style={{ height: `${(i.value / max) * 70}%` }} />
+          <span className="truncate font-pixel text-[7px]">{i.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
+
+/** A pair's problem set; `edit` gives the current coach REMOVE buttons. */
+function SetList({ set, now, edit }: { set: Assignment[]; now: Date; edit: boolean }) {
+  if (!set.length) return empty("nothing assigned yet.");
+  return (
+    <ul className="divide-y-2 divide-ink/10">
+      {set.map((a) => {
+        const state = STATE_BADGE[assignmentState(a, now)];
+        return (
+          <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
+            <span className={`${badge} ${state.className}`}>{state.label}</span>
+            <div className="min-w-0 flex-1">
+              <a href={problemUrl(a.problemKey)} target="_blank" rel="noreferrer" className="hover:underline">
+                {a.problemKey.replace("-", "")} · {a.name}
+              </a>
+              <span className="text-ink/70">
+                {a.rating && ` · ${a.rating}`}
+                {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
+              </span>
+              {a.note && <p className="text-ink/80">{a.note}</p>}
+            </div>
+            {edit && (
+              <form action={unassignAction}>
+                <input type="hidden" name="assignment" value={a.id} />
+                <ConfirmSubmit message={`Take ${a.problemKey.replace("-", "")} out of the set?`}>REMOVE</ConfirmSubmit>
+              </form>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** A pair's goals with their progress; `edit` gives the current coach TICK and DELETE. */
+function GoalList({ list, ratingNow, now, edit }: { list: Goal[]; ratingNow: number | null; now: Date; edit: boolean }) {
+  if (!list.length) return empty("no goals yet.");
+  return (
+    <ul className="space-y-3">
+      {list.map((g) => {
+        const p = goalProgress(g, { ratingThen: g.ratingThen, ratingNow, solvesSince: g.solvesSince });
+        const late = !p.done && g.dueAt && g.dueAt <= now;
+        return (
+          <li key={g.id} className="flex flex-wrap items-end gap-2 text-sm">
+            <div className="min-w-0 flex-1">
+              <Meter label={`${p.done ? "✓ " : ""}${g.title}`} value={Math.round(p.fraction * 100)} max={100} color={late ? "bg-signal" : "bg-phosphor"}>
+                {g.kind === "rating" ? `${p.from} → ${p.now} / ${p.target}` : g.kind === "solves" ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}` : p.done ? "done" : "to do"}
+                {g.dueAt && ` · due ${dateTimeFmt.format(g.dueAt)}`}
+              </Meter>
+            </div>
+            {edit && g.kind === "custom" && (
+              <form action={tickGoalAction}>
+                <input type="hidden" name="goal" value={g.id} />
+                <input type="hidden" name="done" value={g.doneAt ? "0" : "1"} />
+                <button className="chip" aria-pressed={Boolean(g.doneAt)}>{g.doneAt ? "UNTICK" : "✓ TICK"}</button>
+              </form>
+            )}
+            {edit && (
+              <form action={deleteGoalAction}>
+                <input type="hidden" name="goal" value={g.id} />
+                <ConfirmSubmit message={`Delete the goal "${g.title}"?`}>DELETE</ConfirmSubmit>
+              </form>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** A pair's private notes, newest first; `edit` gives the current coach DELETE. */
+function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
+  if (!list.length) return empty("no notes yet.");
+  return (
+    <ul className="divide-y-2 divide-ink/10">
+      {list.map((n) => (
+        <li key={n.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
+          <div className="min-w-0 flex-1">
+            <p className="text-ink/70">{dateTimeFmt.format(n.createdAt)}</p>
+            <p className="whitespace-pre-wrap">{n.body}</p>
+          </div>
+          {edit && (
+            <form action={deleteNoteAction}>
+              <input type="hidden" name="note" value={n.id} />
+              <ConfirmSubmit message="Delete this note?">DELETE</ConfirmSubmit>
+            </form>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * One member's coaching, in tabs: the current pair's problem set, goals and
+ * private notes, the trainee's numbers and topics, and the pairs before it. The member, their current coach and
+ * managers see it (the member never sees notes); a past coach sees only the
+ * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
+ * ?tab=overview|set|goals|topics|notes|history.
+ */
+export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
+  const me = await requireUser();
+  const trainee = await memberForPage(decodeURIComponent((await params).handle));
+  const access = trainee && (await coachingAccess(me, trainee.id));
+  if (!trainee || !access) notFound();
+  const pair = access.current;
+  const edit = access.role === "coach";
+  const tabs: Tab[] = access.role === "past" ? ["history"] : TABS.filter((t) => t !== "notes" || access.role !== "self");
+  const asked = (await searchParams).tab as Tab;
+  const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
+  const past = access.pairs.filter((p) => p.endedAt);
+  const [set, goalList, notes, history, tracker, now] = await Promise.all([
+    pair && tab === "set" ? problemSet(pair.id, trainee.id) : [],
+    pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
+    pair && tab === "notes" ? notesFor(access, pair.id) : null,
+    tab === "history"
+      ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), notes: await notesFor(access, p.id) })))
+      : [],
+    tab === "overview" || tab === "topics" || (tab === "set" && edit) ? trackerData(trainee.id) : null,
+    serverNow().then((t) => new Date(t)),
+  ]);
+  const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
+  const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
+  const tops = tracker && tab !== "overview" ? topics(rated, trainee.rating) : null;
+  const ideas = pair && edit && tops ? await suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id) : [];
+  const sum = assignmentSummary(set, now);
+  const href = (t: Tab) => `/coach/${encodeURIComponent(trainee.handle)}?tab=${t}`;
+  const LABELS: Record<Tab, { icon: string; label: string }> = {
+    overview: { icon: "📈", label: "OVERVIEW" },
+    set: { icon: "📋", label: "PROBLEM SET" },
+    goals: { icon: "🎯", label: "GOALS" },
+    topics: { icon: "🧩", label: "TOPICS" },
+    notes: { icon: "🔒", label: "NOTES" },
+    history: { icon: "🕘", label: "HISTORY" },
+  };
+  const noCoach = empty(`no coach right now${access.role === "self" ? ": join the pool on the coaching page." : "."}`);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex items-end gap-4">
+          <Pxl mood="happy" size={56} />
+          <div>
+            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
+              COACHING <Handle handle={trainee.handle} rating={trainee.rating} />
+            </h1>
+            <p className="font-term text-xl text-acm-dark">
+              &gt; {access.role === "self" ? "your problem set from your coach." : access.role === "coach" ? "your trainee: pick their problems and watch them tick off." : access.role === "past" ? "you coached them before: your time together, read-only." : "their coaching, as the head of training sees it."}
+            </p>
+          </div>
+        </div>
+        <Link href="/coach" className="btn btn-ghost">◀ COACHING</Link>
+      </div>
+
+      {tabs.length > 1 && <Tabs label="Coaching" tabs={tabs.map((t) => ({ href: href(t), ...LABELS[t], current: t === tab }))} />}
+
+      {act && tracker && (
+        <>
+          <Window title="AT_A_GLANCE.EXE">
+            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+              {[
+                ["Rating", trainee.rating ?? "unrated"],
+                ["Solves", tracker.list.length],
+                ["Since the last solve", act.daysSinceLast === null ? "never solved" : act.daysSinceLast === 0 ? "today" : `${act.daysSinceLast} day${act.daysSinceLast === 1 ? "" : "s"}`],
+                ["Needed help (90 days)", act.helpShare === null ? "no solves" : pct(act.helpShare)],
+              ].map(([k, v]) => (
+                <div key={k} className="border-2 border-line bg-surface p-2">
+                  <dt className="label">{k}</dt>
+                  <dd className="font-term text-2xl">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </Window>
+          <Window title="RATING.LOG">
+            {tracker.history.length ? (
+              <RatingChart history={tracker.history.map((h) => ({ at: h.at.toISOString(), newRating: h.newRating, oldRating: h.oldRating, contestName: h.contestName, contestId: h.contestId, rank: h.rank }))} />
+            ) : (
+              empty("no rated contests yet.")
+            )}
+          </Window>
+          <Window title="SOLVES_PER_WEEK (12 WEEKS)">
+            <Bars label="Solves per week" items={act.weeks.map((w) => ({ label: w.week.slice(5), value: w.count, title: `week of ${w.week}: ${w.count}` }))} />
+          </Window>
+          <Window title="AVERAGE_PROBLEM_RATING (6 MONTHS)">
+            <ul className="divide-y-2 divide-ink/10 text-sm">
+              {act.months.map((m) => (
+                <li key={m.month} className="flex justify-between gap-2 py-1">
+                  <span>{monthLabel(m.month)}</span>
+                  <span className="font-term text-lg">{m.avg ?? "–"} · {m.count} solve{m.count === 1 ? "" : "s"}</span>
+                </li>
+              ))}
+            </ul>
+          </Window>
+          <Window title="ACTIVITY.MAP">
+            <Heatmap perDay={act.perDay} />
+          </Window>
+          <Window title="DIFFICULTY.DAT">
+            <DifficultyChart buckets={act.buckets} unrated={act.unrated} />
+          </Window>
+        </>
+      )}
+
+      {tab === "topics" && tops && (
+        <Window title="TOPICS.EXE">
+          <div className="space-y-4">
+            <p className="text-xs text-ink/75">
+              Critical and practice come from the solo rate on recent solves (PROGRESS). Not pushed: the hardest solve is 300+ below their rating.
+            </p>
+            {tops.list.length === 0 ? (
+              empty("no rated solves yet.")
+            ) : (
+              <ul className="divide-y-2 divide-ink/10">
+                {tops.list.map((t) => (
+                  <li key={t.tag} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                    <span className="min-w-0 flex-1 truncate">{t.tag}</span>
+                    <span className="font-term text-lg" style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {t.total} solved · hardest {t.hardest}
+                      {t.solo !== null && ` · ${t.solo}/${t.windowed} solo`}
+                    </span>
+                    {t.flags.map((f) => (
+                      <span key={f} className={`${badge} ${FLAG_BADGE[f]}`}>{f.toUpperCase()}</span>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {tops.neverSolved.length > 0 && <p className="text-sm">Never solved: {tops.neverSolved.join(", ")}.</p>}
+          </div>
+        </Window>
+      )}
+
+      {tab === "set" && (
+        <Window title={pair ? `PROBLEM_SET (${sum.done}/${sum.total} DONE${sum.overdue ? ` · ${sum.overdue} OVERDUE` : ""})` : "PROBLEM_SET.EXE"}>
+          {pair ? (
+            <div className="space-y-4">
+              {edit && <AssignForm pair={pair.id} />}
+              {ideas.length > 0 && (
+                <div className="space-y-1">
+                  <h2 className="label">Suggestions for their weakest topics</h2>
+                  <ul className="divide-y-2 divide-ink/10">
+                    {ideas.map(({ tag, problem }) => (
+                      <li key={tag} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                        <span className="text-ink/70">{tag}:</span>
+                        {problem ? (
+                          <>
+                            <a href={problemUrl(problem.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+                              {problem.key.replace("-", "")} · {problem.name} · {problem.rating}
+                            </a>
+                            <AssignSuggestion pair={pair.id} problem={problem.key} />
+                          </>
+                        ) : (
+                          <span className="flex-1 text-ink/70">nothing unsolved in their range</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <SetList set={set} now={now} edit={edit} />
+            </div>
+          ) : (
+            noCoach
+          )}
+        </Window>
+      )}
+
+      {tab === "goals" && (
+        <Window title={pair ? `GOALS (${goalList.length})` : "GOALS.EXE"}>
+          {pair ? (
+            <div className="space-y-4">
+              {edit && <GoalForm pair={pair.id} />}
+              <GoalList list={goalList} ratingNow={trainee.rating} now={now} edit={edit} />
+            </div>
+          ) : (
+            noCoach
+          )}
+        </Window>
+      )}
+
+      {tab === "notes" && (
+        <Window title="PRIVATE_NOTES.EXE">
+          {pair && notes ? (
+            <div className="space-y-4">
+              {edit && <NoteForm pair={pair.id} />}
+              <NoteList list={notes} edit={edit} />
+            </div>
+          ) : (
+            noCoach
+          )}
+        </Window>
+      )}
+
+      {tab === "history" &&
+        (history.length === 0 ? (
+          <Window title="HISTORY.EXE">{empty("no past coaches yet.")}</Window>
+        ) : (
+          history.map((h) => (
+            <Window key={h.pair.id} title={`${h.pair.coachHandle ?? "DELETED MEMBER"} · ${fullDateFmt.format(h.pair.startedAt)} – ${fullDateFmt.format(h.pair.endedAt!)}`}>
+              <div className="space-y-4">
+                <p className="text-sm">
+                  Coached by {h.pair.coachHandle ? <Handle handle={h.pair.coachHandle} rating={h.pair.coachRating} /> : "a deleted member"}.
+                </p>
+                <h2 className="label">Problem set</h2>
+                <SetList set={h.set} now={now} edit={false} />
+                <h2 className="label">Goals</h2>
+                <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
+                {h.notes && (
+                  <>
+                    <h2 className="label">Notes</h2>
+                    <NoteList list={h.notes} edit={false} />
+                  </>
+                )}
+              </div>
+            </Window>
+          ))
+        ))}
+    </div>
+  );
+}

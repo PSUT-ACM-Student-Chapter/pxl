@@ -149,13 +149,13 @@ the coach assigns by ID or link (problemset, contest, gym) with a note and Amman
 problems tick off from `solves`. Add `parseProblem` and assignment state/summary to `coach-stats.ts` with tests.
 
 **Acceptance criteria:**
-- [ ] A stranger gets 404; only the current coach can assign or remove
-- [ ] Duplicates and unknown problemset IDs are refused; gym problems are accepted with a name
-- [ ] A problem solved before or after assigning shows as done
+- [x] A stranger gets 404; only the current coach can assign or remove
+- [x] Duplicates and unknown problemset IDs are refused; gym problems are accepted with a name
+- [x] A problem solved before or after assigning shows as done
 
 **Verification:**
-- [ ] `npm test` (parseProblem, assignment state)
-- [ ] Manual: assign a problemset and a gym problem, solve one on the dev account, sync, see it done
+- [x] `npm test` (parseProblem, assignment state)
+- [x] Manual: assign a problemset and a gym problem, solve one on the dev account, sync, see it done
 
 **Dependencies:** T6
 **Files:** `src/lib/coaching.ts`, `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`
@@ -167,12 +167,12 @@ problems tick off from `solves`. Add `parseProblem` and assignment state/summary
 ones, deletes any. Progress from `goalProgress` (pure, tested).
 
 **Acceptance criteria:**
-- [ ] Rating goal measures from the rating when it was set; solves goal counts solves since then
-- [ ] Only the current coach can add, tick or delete
+- [x] Rating goal measures from the rating when it was set; solves goal counts solves since then
+- [x] Only the current coach can add, tick or delete
 
 **Verification:**
-- [ ] `npm test` (goalProgress)
-- [ ] Manual: add each kind, tick a custom one
+- [x] `npm test` (goalProgress)
+- [x] Manual: add each kind, tick a custom one
 
 **Dependencies:** T7
 **Files:** `src/lib/coaching.ts`, `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`, `src/app/coach/actions.ts`
@@ -184,13 +184,13 @@ ones, deletes any. Progress from `goalProgress` (pure, tested).
 A past coach sees only the pairs they coached (set, goals, their notes), read-only.
 
 **Acceptance criteria:**
-- [ ] The trainee never sees notes (no tab, no data loaded)
-- [ ] A past coach sees their old pair, not the current pair's set, goals or notes
-- [ ] A deleted user's pairs still render ("deleted member")
+- [x] The trainee never sees notes (no tab, no data loaded)
+- [x] A past coach sees their old pair, not the current pair's set, goals or notes
+- [x] A deleted user's pairs still render ("deleted member")
 
 **Verification:**
-- [ ] Characterization tests for access (self, coach, past coach, manager, stranger) and deleted user
-- [ ] Manual as each role
+- [x] Characterization tests for access (self, coach, past coach, manager, stranger) and deleted user
+- [x] Manual as each role
 
 **Dependencies:** T7
 **Files:** `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`, `src/app/coach/actions.ts`, `src/lib/characterization/coaching.test.ts`
@@ -203,22 +203,22 @@ heatmap, difficulty spread) and Topics tab (flags) using `activity` and `topics`
 tab gets suggestions from `gimme` for the 3 worst topics. Reuse `RatingChart`, `Heatmap`, `DifficultyChart`, `Meter`.
 
 **Acceptance criteria:**
-- [ ] Topic flags match the spec (critical, practice, not pushed ≥300 below rating, never solved gitgud topics)
-- [ ] Weeks and months use Amman time
-- [ ] Suggestions are unsolved, in the trainee's rating to +200, and not already assigned
+- [x] Topic flags match the spec (critical, practice, not pushed ≥300 below rating, never solved gitgud topics)
+- [x] Weeks and months use Amman time
+- [x] Suggestions are unsolved, in the trainee's rating to +200, and not already assigned
 
 **Verification:**
-- [ ] `npm test` (topics, activity)
-- [ ] Manual: a dev trainee with synced solves shows sensible numbers
+- [x] `npm test` (topics, activity)
+- [x] Manual: a dev trainee with synced solves shows sensible numbers
 
 **Dependencies:** T7
 **Files:** `src/lib/coaching.ts`, `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`
 **Scope:** M
 
 ### Checkpoint C
-- [ ] A problem (including a gym one) ticks off after a sync
-- [ ] The trainee can't see notes; the past coach sees only their pairs; a stranger gets 404
-- [ ] Human review (and PR 2)
+- [x] A problem (including a gym one) ticks off after a sync
+- [x] The trainee can't see notes; the past coach sees only their pairs; a stranger gets 404
+- [x] Human review (and PR 2)
 
 ---
 

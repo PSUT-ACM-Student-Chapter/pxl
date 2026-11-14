@@ -24,6 +24,8 @@ export type GimmeFilters = {
   /** BY LETTER picks, like gitgud's (e.g. Div. 2 C or Div. 3 E): one of them at random, instead of `div`. */
   positions?: Position[];
   skip?: string;
+  /** Problem keys to leave out (a coach's suggestions skip what's already assigned). */
+  avoid?: string[];
 };
 
 /**
@@ -49,6 +51,7 @@ async function gimmeWhere(userId: string, f: GimmeFilters, where: SQL | undefine
         lte(problems.rating, f.to),
         notInArray(problems.key, solved),
         f.skip ? sql`${problems.key} <> ${f.skip}` : undefined,
+        f.avoid?.length ? notInArray(problems.key, f.avoid) : undefined,
         f.tags.length ? sql`${problems.tags} @> ${textArray(f.tags)}` : undefined,
         f.ban.length ? sql`not (${problems.tags} && ${textArray(f.ban)})` : undefined,
         where,

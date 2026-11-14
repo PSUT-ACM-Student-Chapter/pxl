@@ -1,10 +1,11 @@
 import "server-only";
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coaches, coachings, coachOffers, coachPool, coachStars, db, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { weakTopics, wouldCycle } from "./coach-stats";
+import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
 import { visibleMember } from "./filters";
+import { gimme } from "./practice";
 import { isCurrentHead } from "./semesters";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
@@ -428,4 +429,208 @@ export async function coachingTree() {
     .leftJoin(trainee, eq(trainee.id, coachings.traineeId))
     .where(isNull(coachings.endedAt))
     .orderBy(asc(coach.cfHandleLower), asc(trainee.cfHandleLower));
+}
+
+// ---------------------------------------------------------------------------
+// The pair's workspace (/coach/[handle])
+// ---------------------------------------------------------------------------
+
+type Pair = typeof coachings.$inferSelect;
+
+/** A member by Codeforces handle (any case), hidden or not: their coach keeps the page if they hide later. */
+export async function memberForPage(handle: string) {
+  const [row] = await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
+  return row ? { ...row, handle: row.handle! } : null;
+}
+
+/**
+ * Who `viewer` is to `traineeId`'s coaching, and the pairs they may see
+ * (newest first). The trainee, their current coach and managers see every
+ * pair; a past coach sees only the pairs they coached (and not the current
+ * one). Null for anyone else: the page 404s.
+ */
+export async function coachingAccess(viewer: Who, traineeId: string) {
+  const pairs = await db
+    .select({ ...getTableColumns(coachings), coachHandle: users.cfHandle, coachRating: users.cfRating })
+    .from(coachings)
+    .leftJoin(users, eq(users.id, coachings.coachId))
+    .where(eq(coachings.traineeId, traineeId))
+    .orderBy(desc(coachings.startedAt));
+  const current = pairs.find((p) => !p.endedAt) ?? null;
+  const role = viewer.id === traineeId ? "self" : current?.coachId === viewer.id ? "coach" : (await isManager(viewer)) ? "manager" : pairs.some((p) => p.coachId === viewer.id) ? "past" : null;
+  if (!role) return null;
+  return role === "past" ? { role, current: null, pairs: pairs.filter((p) => p.coachId === viewer.id) } : { role, current, pairs };
+}
+
+/** The pair, if `user` is its coach and it's still active (every coach-only write goes through this). */
+async function pairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
+  const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
+  return pair && !pair.endedAt && pair.coachId === user.id ? pair : null;
+}
+
+/**
+ * The coach assigns a problem by ID or link. Problemset and contest problems
+ * must be ones we know (name, rating and tags come from `problems`); gym
+ * problems aren't in the problemset, so the coach names them.
+ */
+export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
+  const p = parseProblem(input.problem);
+  if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
+  const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
+  if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
+  if (p.gym && !input.name) return { error: "Gym problems need a name." };
+  const [dup] = await db
+    .select({ id: coachAssignments.id })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt)));
+  if (dup) return { error: "That problem is already in their set." };
+  await db.insert(coachAssignments).values({
+    coachingId: pairId,
+    problemKey: p.key,
+    name: known?.name ?? input.name,
+    rating: known?.rating ?? null,
+    tags: known?.tags ?? [],
+    note: input.note || null,
+    dueAt: input.dueAt,
+  });
+  return { ok: `Assigned ${p.contestId}${p.index}.` };
+}
+
+/** The current coach takes a problem out of the set (kept in the table, marked removed). */
+export async function unassign(coach: Who, assignmentId: string): Promise<Result> {
+  const [a] = await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can remove problems." };
+  await db.update(coachAssignments).set({ removedAt: new Date() }).where(eq(coachAssignments.id, assignmentId));
+  return { ok: "Removed." };
+}
+
+/** A pair's problem set, newest first, each with when the trainee solved it (any time, even before it was assigned). */
+export async function problemSet(pairId: string, traineeId: string | null) {
+  return db
+    .select({
+      id: coachAssignments.id,
+      problemKey: coachAssignments.problemKey,
+      name: coachAssignments.name,
+      rating: coachAssignments.rating,
+      tags: coachAssignments.tags,
+      note: coachAssignments.note,
+      dueAt: coachAssignments.dueAt,
+      assignedAt: coachAssignments.assignedAt,
+      solvedAt: solves.solvedAt,
+    })
+    .from(coachAssignments)
+    .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), traineeId ? eq(solves.userId, traineeId) : sql`false`))
+    .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)))
+    .orderBy(desc(coachAssignments.assignedAt));
+}
+
+/**
+ * The current coach sets a goal: a rating to reach (≤4000), a number of solves
+ * from now on, or a custom one they tick by hand. Rating and solves goals get
+ * a title if the coach leaves it blank.
+ */
+export async function addGoal(coach: Who, pairId: string, input: { kind: "rating" | "solves" | "custom"; title: string; target: number | null; dueAt: Date | null }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set goals." };
+  const { kind, target } = input;
+  if (kind === "custom" ? !input.title : !target) return { error: kind === "custom" ? "Say what the goal is." : "Pick a target." };
+  if (kind === "rating" && target! > 4000) return { error: "Pick a rating up to 4000." };
+  const title = input.title || (kind === "rating" ? `Reach ${target}` : `Solve ${target} problems`);
+  await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target: kind === "custom" ? null : target, dueAt: input.dueAt });
+  return { ok: "Goal set." };
+}
+
+/** The goal, if `coach` is its pair's current coach. */
+async function goalOfCoach(coach: Who, goalId: string) {
+  const [g] = await db.select().from(coachGoals).where(eq(coachGoals.id, goalId));
+  return g && (await pairOfCoach(coach, g.coachingId)) ? g : null;
+}
+
+/** The current coach ticks (or unticks) a custom goal; rating and solves goals tick themselves. */
+export async function tickGoal(coach: Who, goalId: string, done: boolean): Promise<Result> {
+  const g = await goalOfCoach(coach, goalId);
+  if (!g || g.kind !== "custom") return { error: "Only their current coach can tick custom goals." };
+  await db.update(coachGoals).set({ doneAt: done ? new Date() : null }).where(eq(coachGoals.id, goalId));
+  return { ok: done ? "Done!" : "Not done yet." };
+}
+
+export async function deleteGoal(coach: Who, goalId: string): Promise<Result> {
+  if (!(await goalOfCoach(coach, goalId))) return { error: "Only their current coach can delete goals." };
+  await db.delete(coachGoals).where(eq(coachGoals.id, goalId));
+  return { ok: "Deleted." };
+}
+
+/**
+ * A pair's goals, oldest first, with what goalProgress needs: the trainee's
+ * rating when each was set (their last rating change before it) and their
+ * solves since.
+ */
+export async function goals(pairId: string, traineeId: string | null) {
+  const who = traineeId ?? sql`null`;
+  return db
+    .select({
+      id: coachGoals.id,
+      kind: coachGoals.kind,
+      title: coachGoals.title,
+      target: coachGoals.target,
+      dueAt: coachGoals.dueAt,
+      createdAt: coachGoals.createdAt,
+      doneAt: coachGoals.doneAt,
+      ratingThen: sql<number | null>`(select ${ratingChanges.newRating} from ${ratingChanges} where ${ratingChanges.userId} = ${who} and ${ratingChanges.at} <= ${coachGoals.createdAt} order by ${ratingChanges.at} desc limit 1)`,
+      solvesSince: sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`,
+    })
+    .from(coachGoals)
+    .where(eq(coachGoals.coachingId, pairId))
+    .orderBy(asc(coachGoals.createdAt));
+}
+
+/** The current coach writes a private note on the pair (the trainee never sees it). */
+export async function addNote(coach: Who, pairId: string, body: string): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can write notes." };
+  await db.insert(coachNotes).values({ coachingId: pairId, authorId: coach.id, body });
+  return { ok: "Saved." };
+}
+
+export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
+  const [n] = await db.select({ coachingId: coachNotes.coachingId }).from(coachNotes).where(eq(coachNotes.id, noteId));
+  if (!n || !(await pairOfCoach(coach, n.coachingId))) return { error: "Only their current coach can delete notes." };
+  await db.delete(coachNotes).where(eq(coachNotes.id, noteId));
+  return { ok: "Deleted." };
+}
+
+/**
+ * A pair's notes, newest first, for someone coachingAccess let in: null for
+ * the trainee (never loaded for them) and for a pair outside `access.pairs`
+ * (a past coach only reads the pairs they coached).
+ */
+export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coachingAccess>>>, pairId: string) {
+  if (access.role === "self" || !access.pairs.some((p) => p.id === pairId)) return null;
+  return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
+}
+
+/** Everything the tracker's numbers come from: every solve (for coach-stats' activity and topics) and the rating history. */
+export async function trackerData(traineeId: string) {
+  const [list, history] = await Promise.all([
+    db.select({ solvedAt: solves.solvedAt, rating: solves.problemRating, tags: solves.tags, help: solves.help }).from(solves).where(eq(solves.userId, traineeId)),
+    db.select().from(ratingChanges).where(eq(ratingChanges.userId, traineeId)).orderBy(asc(ratingChanges.at)),
+  ]);
+  return { list, history };
+}
+
+/**
+ * One problem per topic for the coach to assign: unsolved, from the trainee's
+ * rating (rounded, at least 800) to +200, not in the pair's set, and not
+ * suggested twice. Null where nothing fits.
+ */
+export async function suggestions(traineeId: string, rating: number | null, tags: string[], pairId: string) {
+  const from = Math.max(800, Math.round((rating ?? 0) / 100) * 100);
+  const assigned = await db.select({ key: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)));
+  const avoid = assigned.map((a) => a.key);
+  const out = [];
+  for (const tag of tags) {
+    const problem = await gimme(traineeId, { from, to: from + 200, tags: [tag], ban: [], avoid });
+    if (problem) avoid.push(problem.key);
+    out.push({ tag, problem });
+  }
+  return out;
 }
