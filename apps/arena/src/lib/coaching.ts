@@ -172,6 +172,13 @@ export async function leavePool(userId: string) {
   });
 }
 
+/** The COACH badge on a profile: an approved coach's number of trainees, or null for anyone else. */
+export async function coachBadge(userId: string) {
+  if (!isActiveCoach(await coachRow(userId))) return null;
+  const [row] = await db.select({ n: count() }).from(coachings).where(and(eq(coachings.coachId, userId), isNull(coachings.endedAt)));
+  return row.n;
+}
+
 /** Each coach's number of active trainees. */
 async function loads(tx: Tx | typeof db = db) {
   const rows = await tx.select({ coachId: coachings.coachId, n: count() }).from(coachings).where(isNull(coachings.endedAt)).groupBy(coachings.coachId);

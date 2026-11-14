@@ -86,7 +86,7 @@ T1 schema + migration + wouldCycle
 
 ### Phase 4: Across semesters, profiles, Discord
 - [x] T11: New-semester KEEP/END question
-- [ ] T12: COACH badge on profiles
+- [x] T12: COACH badge on profiles
 - [ ] T13: Discord DMs
 - [ ] T14: Tour, README and the full walkthrough; delete `tasks/` (SPEC.md stays as the record)
 

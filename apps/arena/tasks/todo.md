@@ -248,10 +248,10 @@ pool); KEEP from both clears it. Nothing ends on its own.
 **Description:** `/u/[handle]` shows a COACH badge with the number of trainees for approved coaches.
 
 **Acceptance criteria:**
-- [ ] Shows for approved, not-left coaches only, with the right count
+- [x] Shows for approved, not-left coaches only, with the right count
 
 **Verification:**
-- [ ] Manual: approved coach, waiting volunteer, left coach
+- [x] Manual: approved coach, waiting volunteer, left coach
 
 **Dependencies:** T6
 **Files:** `src/lib/coaching.ts`, `src/app/u/[handle]/page.tsx`

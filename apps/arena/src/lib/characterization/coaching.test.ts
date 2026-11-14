@@ -525,3 +525,30 @@ describe("a new semester", () => {
     });
   });
 });
+
+describe("the profile badge", () => {
+  let pro: User, waiting: User, gone: User, kid: User, admin: User;
+  before(async () => {
+    [pro, waiting, gone, kid, admin] = await Promise.all([member("bpro"), member("bwait"), member("bgone"), member("bkid"), member("badm", { isAdmin: true })]);
+    for (const u of [pro, waiting, gone]) await coaching.volunteer(u, { capacity: 2, bio: "" });
+    for (const u of [pro, gone]) await coaching.approveCoach(admin, u.id);
+    await coaching.stopCoaching(gone.id);
+  });
+
+  test("approved coaches get the badge with their trainee count; waiting and left ones don't", async () => {
+    assert.equal(await coaching.coachBadge(pro.id), 0);
+    await coaching.pairDirectly(admin, pro.cfHandle!, kid.cfHandle!);
+    assert.equal(await coaching.coachBadge(pro.id), 1);
+    assert.equal(await coaching.coachBadge(waiting.id), null);
+    assert.equal(await coaching.coachBadge(gone.id), null);
+    assert.equal(await coaching.coachBadge(kid.id), null);
+  });
+
+  after(async () => {
+    const ids = [pro, waiting, gone, kid, admin].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+  });
+});
