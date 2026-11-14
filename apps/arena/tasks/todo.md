@@ -149,13 +149,13 @@ the coach assigns by ID or link (problemset, contest, gym) with a note and Amman
 problems tick off from `solves`. Add `parseProblem` and assignment state/summary to `coach-stats.ts` with tests.
 
 **Acceptance criteria:**
-- [ ] A stranger gets 404; only the current coach can assign or remove
-- [ ] Duplicates and unknown problemset IDs are refused; gym problems are accepted with a name
-- [ ] A problem solved before or after assigning shows as done
+- [x] A stranger gets 404; only the current coach can assign or remove
+- [x] Duplicates and unknown problemset IDs are refused; gym problems are accepted with a name
+- [x] A problem solved before or after assigning shows as done
 
 **Verification:**
-- [ ] `npm test` (parseProblem, assignment state)
-- [ ] Manual: assign a problemset and a gym problem, solve one on the dev account, sync, see it done
+- [x] `npm test` (parseProblem, assignment state)
+- [x] Manual: assign a problemset and a gym problem, solve one on the dev account, sync, see it done
 
 **Dependencies:** T6
 **Files:** `src/lib/coaching.ts`, `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`

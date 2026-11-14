@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coaches, coachings, coachOffers, coachPool, coachStars, db, users } from "@/db";
+import { coachAssignments, coaches, coachings, coachOffers, coachPool, coachStars, db, problems, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -279,5 +279,85 @@ describe("matching", () => {
       await db.delete(coachings).where(eq(coachings.coachId, id));
       await db.delete(coaches).where(eq(coaches.userId, id));
     }
+  });
+});
+
+describe("the pair's workspace", () => {
+  // coach coaches kid; old coached kid before; boss is an admin; nosy is a stranger.
+  let coach: User, kid: User, old: User, boss: User, nosy: User;
+  let pair: string, oldPair: string;
+  const known = { key: "99998-Z", contestId: 99998, index: "Z", name: "Test Problem", rating: 1400, tags: ["dp"] };
+  const solve = (u: User, key: string, solvedAt: Date) =>
+    db.insert(solves).values({ userId: u.id, problemKey: key, contestId: Number(key.split("-")[0]), problemIndex: key.split("-")[1], problemName: "x", submissionId: 1, solvedAt, points: 1 });
+
+  before(async () => {
+    [coach, kid, old, boss, nosy] = await Promise.all([member("wc"), member("wk"), member("wo"), member("wb", { isAdmin: true }), member("wn")]);
+    await db.insert(problems).values(known).onConflictDoNothing();
+    for (const u of [coach, old]) {
+      await coaching.volunteer(u, { capacity: 2, bio: "" });
+      await coaching.approveCoach(boss, u.id);
+    }
+    await coaching.pairDirectly(boss, old.cfHandle!, kid.cfHandle!);
+    oldPair = (await coaching.myCoach(kid.id))!.id;
+    await coaching.endPair(old, oldPair);
+    await coaching.pairDirectly(boss, coach.cfHandle!, kid.cfHandle!);
+    pair = (await coaching.myCoach(kid.id))!.id;
+  });
+
+  test("access: self, coach and managers see the current pair; a past coach only theirs; a stranger nothing", async () => {
+    const as = (u: User) => coaching.coachingAccess(u, kid.id);
+    assert.equal((await as(kid))?.role, "self");
+    assert.equal((await as(coach))?.role, "coach");
+    assert.equal((await as(boss))?.role, "manager");
+    assert.equal(await as(nosy), null);
+    const past = await as(old);
+    assert.equal(past?.role, "past");
+    assert.equal(past?.current, null);
+    assert.deepEqual(past?.pairs.map((p) => p.id), [oldPair]);
+    assert.equal((await as(coach))?.current?.id, pair);
+    assert.deepEqual((await as(kid))?.pairs.map((p) => p.id), [pair, oldPair], "newest first");
+  });
+
+  test("only the current coach assigns, problemset IDs must exist, gym problems need a name, no duplicates", async () => {
+    const add = (u: User, problem: string, name = "") => coaching.assign(u, pair, { problem, name, note: "", dueAt: null });
+    assert.ok("error" in (await add(kid, "99998Z")), "not the trainee");
+    assert.ok("error" in (await add(old, "99998Z")), "not a past coach");
+    assert.ok("error" in (await add(boss, "99998Z")), "not a manager");
+    assert.ok("error" in (await add(coach, "not a problem")));
+    assert.ok("error" in (await add(coach, "99997Y")), "unknown problemset problem");
+    assert.ok("ok" in (await add(coach, "https://codeforces.com/problemset/problem/99998/Z")));
+    assert.ok("error" in (await add(coach, "99998-Z")), "duplicate");
+    assert.ok("error" in (await add(coach, "https://codeforces.com/gym/104114/problem/K")), "gym needs a name");
+    assert.ok("ok" in (await add(coach, "https://codeforces.com/gym/104114/problem/K", "Kingdom")));
+    const set = await coaching.problemSet(pair, kid.id);
+    assert.deepEqual(set.map((a) => [a.problemKey, a.name, a.rating]), [["104114-K", "Kingdom", null], ["99998-Z", "Test Problem", 1400]]);
+  });
+
+  test("a solve before or after assigning ticks it off; removing hides it and allows assigning again", async () => {
+    await solve(kid, "99998-Z", new Date("2020-01-01"));
+    await solve(kid, "104114-K", new Date());
+    const set = await coaching.problemSet(pair, kid.id);
+    assert.ok(set.every((a) => a.solvedAt), "both done");
+    const gym = set.find((a) => a.problemKey === "104114-K")!;
+    assert.ok("error" in (await coaching.unassign(kid, gym.id)), "the trainee can't remove");
+    assert.ok("ok" in (await coaching.unassign(coach, gym.id)));
+    assert.deepEqual((await coaching.problemSet(pair, kid.id)).map((a) => a.problemKey), ["99998-Z"]);
+    const [row] = await db.select().from(coachAssignments).where(eq(coachAssignments.id, gym.id));
+    assert.ok(row.removedAt, "soft delete");
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "104114K", name: "Kingdom", note: "", dueAt: null })));
+  });
+
+  test("an ended pair's set is read-only", async () => {
+    assert.ok("error" in (await coaching.assign(old, oldPair, { problem: "99998Z", name: "", note: "", dueAt: null })));
+  });
+
+  after(async () => {
+    const ids = [coach, kid, old, boss, nosy].map((u) => u.id);
+    await db.delete(solves).where(inArray(solves.userId, ids));
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+    await db.delete(problems).where(eq(problems.key, known.key));
   });
 });

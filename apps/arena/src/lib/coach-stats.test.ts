@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { treeRoots, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, assignmentSummary, parseProblem, treeRoots, weakTopics, wouldCycle } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -47,4 +47,42 @@ test("treeRoots: coaches nobody coaches, with their trainees below", () => {
   assert.deepEqual(trainees.get("a"), ["b"]);
   assert.deepEqual(trainees.get("b"), ["c"]);
   assert.equal(trainees.get("c"), undefined);
+});
+
+test("parseProblem: IDs and problemset, contest and gym links", () => {
+  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false });
+  assert.equal(parseProblem(" 1950 c2 ")?.key, "1950-C2");
+  assert.equal(parseProblem("1950-B")?.key, "1950-B");
+  assert.equal(parseProblem("1950/B")?.key, "1950-B");
+  assert.equal(parseProblem("https://codeforces.com/problemset/problem/1950/D")?.key, "1950-D");
+  assert.equal(parseProblem("codeforces.com/contest/1950/problem/E?locale=en")?.key, "1950-E");
+  assert.equal(parseProblem("https://m1.codeforces.com/contest/1950/problem/F1")?.key, "1950-F1");
+  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true });
+  assert.equal(parseProblem("https://codeforces.com/contest/1950"), null);
+  assert.equal(parseProblem("https://example.com/problemset/problem/1950/A"), null);
+  assert.equal(parseProblem("hello"), null);
+  assert.equal(parseProblem(""), null);
+});
+
+test("assignmentState: done once solved (even before it was assigned), else overdue past the due time", () => {
+  const now = new Date("2026-11-14T12:00:00Z");
+  const past = new Date("2026-11-10T00:00:00Z");
+  const later = new Date("2026-11-20T00:00:00Z");
+  assert.equal(assignmentState({ dueAt: null, solvedAt: new Date("2025-01-01") }, now), "done");
+  assert.equal(assignmentState({ dueAt: past, solvedAt: new Date("2026-11-12") }, now), "done");
+  assert.equal(assignmentState({ dueAt: past, solvedAt: null }, now), "overdue");
+  assert.equal(assignmentState({ dueAt: later, solvedAt: null }, now), "open");
+  assert.equal(assignmentState({ dueAt: null, solvedAt: null }, now), "open");
+});
+
+test("assignmentSummary: counts each state", () => {
+  const now = new Date("2026-11-14T12:00:00Z");
+  const list = [
+    { dueAt: null, solvedAt: now },
+    { dueAt: new Date("2026-11-01"), solvedAt: null },
+    { dueAt: null, solvedAt: null },
+    { dueAt: null, solvedAt: null },
+  ];
+  assert.deepEqual(assignmentSummary(list, now), { total: 4, done: 1, open: 2, overdue: 1 });
+  assert.deepEqual(assignmentSummary([], now), { total: 0, done: 0, open: 0, overdue: 0 });
 });

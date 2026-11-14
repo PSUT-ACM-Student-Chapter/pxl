@@ -30,3 +30,32 @@ export function treeRoots(pairs: { coachId: string; traineeId: string }[]) {
   const coached = new Set(pairs.map((p) => p.traineeId));
   return { roots: [...trainees.keys()].filter((id) => !coached.has(id)), trainees };
 }
+
+/**
+ * A Codeforces problem from what a coach typed: an ID ("1950A", "1950 C2",
+ * "1950-B") or a problemset, contest or gym link. Null when it isn't one.
+ */
+export function parseProblem(input: string) {
+  const s = input.trim();
+  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s);
+  const id = link ?? /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
+  if (!id) return null;
+  const contestId = Number(id[1]);
+  const index = id[2].toUpperCase();
+  return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000 };
+}
+
+export type AssignmentState = "done" | "open" | "overdue";
+
+/** Done once the trainee solved it (whenever that was), overdue once its due time passed. */
+export function assignmentState(a: { dueAt: Date | null; solvedAt: Date | null }, now: Date): AssignmentState {
+  if (a.solvedAt) return "done";
+  return a.dueAt && a.dueAt <= now ? "overdue" : "open";
+}
+
+/** How a problem set is going: done, open and overdue counts. */
+export function assignmentSummary(list: { dueAt: Date | null; solvedAt: Date | null }[], now: Date) {
+  const n = { total: list.length, done: 0, open: 0, overdue: 0 };
+  for (const a of list) n[assignmentState(a, now)]++;
+  return n;
+}

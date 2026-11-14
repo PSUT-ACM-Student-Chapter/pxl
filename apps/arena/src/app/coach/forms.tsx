@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -93,6 +93,39 @@ export function PairForm() {
         </label>
         <SubmitButton pending={pending}>PAIR</SubmitButton>
       </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach adds a problem to a trainee's set (/coach/[handle]). */
+export function AssignForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
+      <input type="hidden" name="pair" value={pair} />
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-0 flex-1">
+          <span className="label">Problem (link or ID)</span>
+          <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Name (gym problems only)</span>
+          <input name="name" maxLength={200} className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-0 flex-1">
+          <span className="label">Note (optional)</span>
+          <input name="note" maxLength={300} placeholder="What to look out for" className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <SubmitButton pending={pending}>ASSIGN</SubmitButton>
       <FormResult state={state} />
     </form>
   );

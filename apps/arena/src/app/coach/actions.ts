@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, approveCoach, declineOffer, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, approveCoach, assign, declineOffer, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { ammanDateTime } from "@/lib/track-input";
 
 // Coaching's actions. Each checks who's asking again (server actions are
 // public endpoints, so a hidden button is not enough). Manager actions are
@@ -17,6 +18,7 @@ const uuid = z.string().uuid();
 const refresh = () => {
   revalidatePath("/coach");
   revalidatePath("/coach/manage");
+  revalidatePath("/coach/[handle]", "page");
 };
 
 export async function volunteerAction(_prev: CoachState, form: FormData): Promise<CoachState> {
@@ -111,6 +113,37 @@ export async function endPairAction(form: FormData) {
   if (!id.success) return;
   const r = await endPair(me, id.data);
   if ("ok" in r && r.managed) await logAdmin(me, "coaching.end", id.data);
+  refresh();
+}
+
+// ---------------------------------------------------------------------------
+// The pair's workspace (only the current coach writes; coaching.ts checks)
+// ---------------------------------------------------------------------------
+
+export async function assignAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({
+      pair: uuid,
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(200),
+      name: z.string().trim().max(200),
+      note: z.string().trim().max(300, "Keep the note under 300 characters."),
+      due: z.string().trim(),
+    })
+    .safeParse({ pair: form.get("pair"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
+  if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
+  const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt });
+  refresh();
+  return r;
+}
+
+export async function unassignAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("assignment"));
+  if (!id.success) return;
+  await unassign(me, id.data);
   refresh();
 }
 
