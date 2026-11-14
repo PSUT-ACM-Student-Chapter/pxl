@@ -113,7 +113,7 @@ npm run db:generate                                                  # after edi
 npm run lint
 npm run typecheck
 npm test                                                             # src/lib/*.test.ts
-DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --conditions=react-server --test --test-force-exit src/lib/characterization/*.test.ts
+DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --conditions=react-server --test --test-concurrency=1 --test-force-exit src/lib/characterization/*.test.ts
 ```
 
 ## Project structure

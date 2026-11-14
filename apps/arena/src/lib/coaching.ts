@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { coaches, coachings, coachOffers, coachPool, coachStars, db, solves, users } from "@/db";
 import type { User } from "./auth";
 import { weakTopics, wouldCycle } from "./coach-stats";
@@ -58,9 +58,20 @@ export async function volunteer(user: User, input: { capacity: number; bio: stri
   return { ok: "Thanks! The head of training will approve you soon." };
 }
 
-/** Stop coaching (yourself, or a manager removing you). Pairs and offers are wound down here once matching exists. */
-export async function stopCoaching(userId: string) {
-  await db.update(coaches).set({ leftAt: new Date() }).where(and(eq(coaches.userId, userId), isNull(coaches.leftAt)));
+/**
+ * Stop coaching (yourself, or `by` a manager removing you). Ends only the
+ * pairs where you're the coach (trainees go back to the pool), withdraws your
+ * open offers and clears the stars on you. Your own coach is unaffected.
+ */
+export async function stopCoaching(userId: string, by = userId) {
+  await db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const now = new Date();
+    await tx.update(coaches).set({ leftAt: now }).where(and(eq(coaches.userId, userId), isNull(coaches.leftAt)));
+    await endPairs(tx, eq(coachings.coachId, userId), by);
+    await tx.update(coachOffers).set({ status: "withdrawn", decidedAt: now }).where(and(eq(coachOffers.coachId, userId), eq(coachOffers.status, "pending")));
+    await tx.delete(coachStars).where(eq(coachStars.coachId, userId));
+  });
 }
 
 /** A manager approves a volunteer who's waiting. */
@@ -242,4 +253,121 @@ export async function poolFor(coachId: string) {
       };
     })
     .sort((a, b) => Number(b.starredMe) - Number(a.starredMe));
+}
+
+// ---------------------------------------------------------------------------
+// Matching: offers and pairs
+// ---------------------------------------------------------------------------
+
+/** End the active pairs matching `where`, by `by`; their trainees go back to the pool. */
+async function endPairs(tx: Tx, where: SQL, by: string | null) {
+  const ended = await tx
+    .update(coachings)
+    .set({ endedAt: new Date(), endedBy: by })
+    .where(and(where, isNull(coachings.endedAt)))
+    .returning({ traineeId: coachings.traineeId });
+  const back = ended.flatMap((p) => (p.traineeId ? [{ userId: p.traineeId }] : []));
+  if (back.length) await tx.insert(coachPool).values(back).onConflictDoNothing();
+}
+
+/** Start a pair: the trainee leaves the pool, their stars go and their other open offers are declined. */
+async function startPair(tx: Tx, coachId: string, traineeId: string) {
+  await tx.insert(coachings).values({ coachId, traineeId });
+  await tx.delete(coachPool).where(eq(coachPool.userId, traineeId));
+  await tx.delete(coachStars).where(eq(coachStars.traineeId, traineeId));
+  await tx
+    .update(coachOffers)
+    .set({ status: "declined", decidedAt: new Date() })
+    .where(and(eq(coachOffers.traineeId, traineeId), eq(coachOffers.status, "pending")));
+}
+
+/**
+ * Why `coachId` can't take `traineeId` on right now (null if they can). Run
+ * under lockCoaching: the coach must be approved and public with a free slot
+ * (unless `anyCap`), the trainee free, and no loop.
+ */
+async function cantPair(tx: Tx, coachId: string, traineeId: string, anyCap = false) {
+  const c = await activeCoach(tx, coachId);
+  if (!c) return "That coach isn't coaching any more.";
+  const coachOf = await coachOfMap(tx);
+  if (coachOf.has(traineeId)) return "They already have a coach.";
+  if (wouldCycle(coachOf, coachId, traineeId)) return "That would make a loop: the trainee is above the coach in the coaching tree.";
+  if (!anyCap && ((await loads(tx)).get(coachId) ?? 0) >= c.capacity) return "That coach has no free slot.";
+  return null;
+}
+
+/** An approved coach offers to coach a member in the pool (one pending offer per pair). */
+export async function sendOffer(coach: Who, traineeId: string, message: string): Promise<Result> {
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const [inPool] = await tx.select({ id: users.id }).from(coachPool).innerJoin(users, eq(users.id, coachPool.userId)).where(and(eq(coachPool.userId, traineeId), visibleMember));
+    if (!inPool) return { error: "They're not looking for a coach any more." };
+    const why = await cantPair(tx, coach.id, traineeId);
+    if (why) return { error: why };
+    const [sent] = await tx.insert(coachOffers).values({ coachId: coach.id, traineeId, message: message || null }).onConflictDoNothing().returning({ id: coachOffers.id });
+    return sent ? { ok: "Offer sent." } : { error: "You already sent them an offer." };
+  });
+}
+
+/** A coach takes back an offer that's still open. */
+export async function withdrawOffer(coachId: string, offerId: string) {
+  await db
+    .update(coachOffers)
+    .set({ status: "withdrawn", decidedAt: new Date() })
+    .where(and(eq(coachOffers.id, offerId), eq(coachOffers.coachId, coachId), eq(coachOffers.status, "pending")));
+}
+
+export async function declineOffer(traineeId: string, offerId: string) {
+  await db
+    .update(coachOffers)
+    .set({ status: "declined", decidedAt: new Date() })
+    .where(and(eq(coachOffers.id, offerId), eq(coachOffers.traineeId, traineeId), eq(coachOffers.status, "pending")));
+}
+
+/**
+ * Accept an offer and start the pair. Under the coaching lock it re-checks
+ * that the coach is still approved with a free slot, that you have no coach,
+ * and that it makes no loop, so two accepts at once can't break any of them.
+ */
+export async function acceptOffer(traineeId: string, offerId: string): Promise<Result> {
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const [offer] = await tx
+      .select()
+      .from(coachOffers)
+      .where(and(eq(coachOffers.id, offerId), eq(coachOffers.traineeId, traineeId), eq(coachOffers.status, "pending")));
+    if (!offer) return { error: "That offer is no longer open." };
+    const why = await cantPair(tx, offer.coachId, traineeId);
+    if (why) return { error: why };
+    await tx.update(coachOffers).set({ status: "accepted", decidedAt: new Date() }).where(eq(coachOffers.id, offerId));
+    await startPair(tx, offer.coachId, traineeId);
+    return { ok: "You have a coach!" };
+  });
+}
+
+/** Open offers to a member, newest first, from coaches still public. */
+export async function offersFor(traineeId: string) {
+  return db
+    .select({ id: coachOffers.id, coachId: coachOffers.coachId, message: coachOffers.message, createdAt: coachOffers.createdAt, handle: users.cfHandle, rating: users.cfRating, bio: coaches.bio })
+    .from(coachOffers)
+    .innerJoin(users, eq(users.id, coachOffers.coachId))
+    .innerJoin(coaches, eq(coaches.userId, coachOffers.coachId))
+    .where(and(eq(coachOffers.traineeId, traineeId), eq(coachOffers.status, "pending"), visibleMember))
+    .orderBy(desc(coachOffers.createdAt));
+}
+
+/** A coach's open offers (trainee id → offer id). */
+export async function sentOffers(coachId: string) {
+  const rows = await db.select({ id: coachOffers.id, traineeId: coachOffers.traineeId }).from(coachOffers).where(and(eq(coachOffers.coachId, coachId), eq(coachOffers.status, "pending")));
+  return new Map(rows.map((r) => [r.traineeId, r.id]));
+}
+
+/** A coach's active trainees. */
+export async function myTrainees(coachId: string) {
+  return db
+    .select({ id: coachings.id, traineeId: coachings.traineeId, handle: users.cfHandle, rating: users.cfRating, startedAt: coachings.startedAt })
+    .from(coachings)
+    .leftJoin(users, eq(users.id, coachings.traineeId))
+    .where(and(eq(coachings.coachId, coachId), isNull(coachings.endedAt)))
+    .orderBy(asc(coachings.startedAt));
 }

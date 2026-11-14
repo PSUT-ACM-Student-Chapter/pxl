@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { approveCoach, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, setCapacity, star, stopCoaching, unstar, volunteer } from "@/lib/coaching";
+import { acceptOffer, approveCoach, declineOffer, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, setCapacity, star, stopCoaching, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 
 // Coaching's actions. Each checks who's asking again (server actions are
 // public endpoints, so a hidden button is not enough). Manager actions are
@@ -68,6 +68,42 @@ export async function starAction(form: FormData) {
   refresh();
 }
 
+export async function sendOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({ trainee: uuid, message: z.string().trim().max(300, "Keep it under 300 characters.") })
+    .safeParse({ trainee: form.get("trainee"), message: form.get("message") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await sendOffer(me, parsed.data.trainee, parsed.data.message);
+  refresh();
+  return r;
+}
+
+export async function withdrawOfferAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("offer"));
+  if (!id.success) return;
+  await withdrawOffer(me.id, id.data);
+  refresh();
+}
+
+export async function acceptOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("offer"));
+  if (!id.success) return { error: "That offer is no longer open." };
+  const r = await acceptOffer(me.id, id.data);
+  refresh();
+  return r;
+}
+
+export async function declineOfferAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("offer"));
+  if (!id.success) return;
+  await declineOffer(me.id, id.data);
+  refresh();
+}
+
 // ---------------------------------------------------------------------------
 // Managers (the head of training, admins)
 // ---------------------------------------------------------------------------
@@ -91,7 +127,7 @@ export async function removeCoachAction(form: FormData) {
   const me = await requireManager();
   const id = uuid.safeParse(form.get("user"));
   if (!me || !id.success) return;
-  await stopCoaching(id.data);
+  await stopCoaching(id.data, me.id);
   await logAdmin(me, "coaching.remove", id.data);
   refresh();
 }

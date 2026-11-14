@@ -5,10 +5,10 @@ import { Pxl } from "@/components/Pxl";
 import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
-import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, openCoaches, poolEntry, poolFor } from "@/lib/coaching";
+import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, sentOffers } from "@/lib/coaching";
 import { ConfirmSubmit } from "../training/forms";
-import { leavePoolAction, starAction, stopCoachingAction } from "./actions";
-import { PoolForm, VolunteerForm } from "./forms";
+import { declineOfferAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
+import { AcceptOffer, OfferForm, PoolForm, VolunteerForm } from "./forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -25,10 +25,15 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const volunteered = Boolean(row && !row.leftAt);
   const asked = (await searchParams).tab;
   const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : volunteered ? "coach" : "trainee";
-  const [coachesOpen, poolSeen] = await Promise.all([
+  const coaching = tab === "coach" && isActiveCoach(row);
+  const [coachesOpen, offers, poolSeen, sent, trainees] = await Promise.all([
     tab === "trainee" && pool ? openCoaches(me.id) : [],
-    tab === "coach" && isActiveCoach(row) ? poolFor(me.id) : [],
+    tab === "trainee" && pool ? offersFor(me.id) : [],
+    coaching ? poolFor(me.id) : [],
+    coaching ? sentOffers(me.id) : new Map<string, string>(),
+    coaching ? myTrainees(me.id) : [],
   ]);
+  const freeSlots = row ? row.capacity - trainees.length : 0;
 
   return (
     <div className="space-y-6">
@@ -78,6 +83,29 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
               )}
             </div>
           </Window>
+
+          {offers.length > 0 && (
+            <Window title={`OFFERS (${offers.length})`}>
+              <ul className="divide-y-2 divide-ink/10">
+                {offers.map((o) => (
+                  <li key={o.id} className="flex flex-wrap items-start gap-3 py-2 text-sm">
+                    <div className="min-w-0 flex-1">
+                      <p>
+                        {o.handle && <Handle handle={o.handle} rating={o.rating} />} <span className="text-ink/70">{o.rating ?? "unrated"} wants to coach you</span>
+                      </p>
+                      {o.message && <p className="text-ink/80">&ldquo;{o.message}&rdquo;</p>}
+                      {o.bio && <p className="text-ink/70">{o.bio}</p>}
+                    </div>
+                    <AcceptOffer offer={o.id} />
+                    <form action={declineOfferAction}>
+                      <input type="hidden" name="offer" value={o.id} />
+                      <button className="chip">DECLINE</button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            </Window>
+          )}
 
           {pool && !coach && (
             <Window title={`COACHES (${coachesOpen.length})`}>
@@ -130,7 +158,23 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
         </Window>
       )}
 
-      {tab === "coach" && isActiveCoach(row) && (
+      {coaching && (
+        <Window title={`YOUR_TRAINEES (${trainees.length}/${row!.capacity})`}>
+          {trainees.length === 0 ? (
+            <p className="font-term text-xl text-ink/70">&gt; no trainees yet. send an offer to someone in the pool.</p>
+          ) : (
+            <ul className="divide-y-2 divide-ink/10">
+              {trainees.map((t) => (
+                <li key={t.id} className="py-2 text-sm">
+                  {t.handle ? <Handle handle={t.handle} rating={t.rating} /> : "deleted member"} <span className="text-ink/70">{t.rating ?? "unrated"}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Window>
+      )}
+
+      {coaching && (
         <Window title={`THE_POOL (${poolSeen.length})`}>
           {poolSeen.length === 0 ? (
             <p className="font-term text-xl text-ink/70">&gt; nobody is looking for a coach right now.</p>
@@ -147,6 +191,15 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                     </span>
                   </p>
                   {m.note && <p className="text-ink/80">{m.note}</p>}
+                  {sent.has(m.id) ? (
+                    <form action={withdrawOfferAction} className="flex items-center gap-2">
+                      <input type="hidden" name="offer" value={sent.get(m.id)} />
+                      <span className="text-ink/70">offer sent</span>
+                      <button className="chip">WITHDRAW</button>
+                    </form>
+                  ) : (
+                    freeSlots > 0 && <OfferForm trainee={m.id} handle={m.handle} />
+                  )}
                 </li>
               ))}
             </ul>

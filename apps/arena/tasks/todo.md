@@ -101,13 +101,13 @@ cycle; then starts the pair, empties the pool entry and stars, and declines othe
 the coach's pairs and withdraws their offers. Add `src/lib/characterization/coaching.test.ts`.
 
 **Acceptance criteria:**
-- [ ] Two concurrent accepts never give a member two coaches or a coach more than their cap
-- [ ] An accept that would make a loop is refused
-- [ ] A coach leaving ends only their coaching pairs and sends those trainees back to the pool
+- [x] Two concurrent accepts never give a member two coaches or a coach more than their cap
+- [x] An accept that would make a loop is refused
+- [x] A coach leaving ends only their coaching pairs and sends those trainees back to the pool
 
 **Verification:**
-- [ ] `$LOCAL npx tsx --conditions=react-server --test --test-force-exit src/lib/characterization/*.test.ts`
-- [ ] Manual: offer → accept; the trainee tab shows "your coach"
+- [x] `$LOCAL npx tsx --conditions=react-server --test --test-concurrency=1 --test-force-exit src/lib/characterization/*.test.ts`
+- [x] Manual: offer → accept; the trainee tab shows "your coach"
 
 **Dependencies:** T4
 **Files:** `src/lib/coaching.ts`, `src/app/coach/page.tsx`, `src/app/coach/actions.ts`, `src/app/coach/forms.tsx`, `src/lib/characterization/coaching.test.ts`
