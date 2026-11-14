@@ -1,20 +1,24 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { DifficultyChart } from "@/components/DifficultyChart";
 import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
+import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
+import { monthLabel } from "@/components/MonthNav";
 import { Pxl } from "@/components/Pxl";
+import { RatingChart } from "@/components/RatingChart";
 import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { assignmentState, assignmentSummary, type AssignmentState, goalProgress } from "@/lib/coach-stats";
-import { coachingAccess, goals, memberForPage, notesFor, problemSet } from "@/lib/coaching";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData } from "@/lib/coaching";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, GoalForm, NoteForm } from "../forms";
+import { AssignForm, AssignSuggestion, GoalForm, NoteForm } from "../forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -25,12 +29,31 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["set", "goals", "notes", "history"] as const;
+const TABS = ["overview", "set", "goals", "topics", "notes", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
 type Goal = Awaited<ReturnType<typeof goals>>[number];
 type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
+
+const FLAG_BADGE: Record<TopicFlag, string> = { critical: "bg-signal text-white", practice: "bg-amber", "not pushed": "bg-surface" };
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/** A small bar chart: one column per entry, labelled underneath. */
+function Bars({ items, label }: { items: { label: string; value: number; title: string }[]; label: string }) {
+  const max = Math.max(1, ...items.map((i) => i.value));
+  return (
+    <div role="img" aria-label={label} className="flex h-28 items-end gap-1">
+      {items.map((i) => (
+        <div key={i.label} title={i.title} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
+          <span className="font-term text-sm">{i.value || ""}</span>
+          <div className="w-full border-2 border-line bg-phosphor" style={{ height: `${(i.value / max) * 70}%` }} />
+          <span className="truncate font-pixel text-[7px]">{i.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
@@ -128,10 +151,10 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
 
 /**
  * One member's coaching, in tabs: the current pair's problem set, goals and
- * private notes, and the pairs before it. The member, their current coach and
+ * private notes, the trainee's numbers and topics, and the pairs before it. The member, their current coach and
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
- * ?tab=set|goals|notes|history.
+ * ?tab=overview|set|goals|topics|notes|history.
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -140,24 +163,31 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   if (!trainee || !access) notFound();
   const pair = access.current;
   const edit = access.role === "coach";
-  const tabs: Tab[] = access.role === "past" ? ["history"] : access.role === "self" ? ["set", "goals", "history"] : [...TABS];
+  const tabs: Tab[] = access.role === "past" ? ["history"] : TABS.filter((t) => t !== "notes" || access.role !== "self");
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, now] = await Promise.all([
     pair && tab === "set" ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
     tab === "history"
       ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), notes: await notesFor(access, p.id) })))
       : [],
+    tab === "overview" || tab === "topics" || (tab === "set" && edit) ? trackerData(trainee.id) : null,
     serverNow().then((t) => new Date(t)),
   ]);
+  const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
+  const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
+  const tops = tracker && tab !== "overview" ? topics(rated, trainee.rating) : null;
+  const ideas = pair && edit && tops ? await suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id) : [];
   const sum = assignmentSummary(set, now);
   const href = (t: Tab) => `/coach/${encodeURIComponent(trainee.handle)}?tab=${t}`;
   const LABELS: Record<Tab, { icon: string; label: string }> = {
+    overview: { icon: "📈", label: "OVERVIEW" },
     set: { icon: "📋", label: "PROBLEM SET" },
     goals: { icon: "🎯", label: "GOALS" },
+    topics: { icon: "🧩", label: "TOPICS" },
     notes: { icon: "🔒", label: "NOTES" },
     history: { icon: "🕘", label: "HISTORY" },
   };
@@ -182,11 +212,108 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
       {tabs.length > 1 && <Tabs label="Coaching" tabs={tabs.map((t) => ({ href: href(t), ...LABELS[t], current: t === tab }))} />}
 
+      {act && tracker && (
+        <>
+          <Window title="AT_A_GLANCE.EXE">
+            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+              {[
+                ["Rating", trainee.rating ?? "unrated"],
+                ["Solves", tracker.list.length],
+                ["Since the last solve", act.daysSinceLast === null ? "never solved" : act.daysSinceLast === 0 ? "today" : `${act.daysSinceLast} day${act.daysSinceLast === 1 ? "" : "s"}`],
+                ["Needed help (90 days)", act.helpShare === null ? "no solves" : pct(act.helpShare)],
+              ].map(([k, v]) => (
+                <div key={k} className="border-2 border-line bg-surface p-2">
+                  <dt className="label">{k}</dt>
+                  <dd className="font-term text-2xl">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </Window>
+          <Window title="RATING.LOG">
+            {tracker.history.length ? (
+              <RatingChart history={tracker.history.map((h) => ({ at: h.at.toISOString(), newRating: h.newRating, oldRating: h.oldRating, contestName: h.contestName, contestId: h.contestId, rank: h.rank }))} />
+            ) : (
+              empty("no rated contests yet.")
+            )}
+          </Window>
+          <Window title="SOLVES_PER_WEEK (12 WEEKS)">
+            <Bars label="Solves per week" items={act.weeks.map((w) => ({ label: w.week.slice(5), value: w.count, title: `week of ${w.week}: ${w.count}` }))} />
+          </Window>
+          <Window title="AVERAGE_PROBLEM_RATING (6 MONTHS)">
+            <ul className="divide-y-2 divide-ink/10 text-sm">
+              {act.months.map((m) => (
+                <li key={m.month} className="flex justify-between gap-2 py-1">
+                  <span>{monthLabel(m.month)}</span>
+                  <span className="font-term text-lg">{m.avg ?? "–"} · {m.count} solve{m.count === 1 ? "" : "s"}</span>
+                </li>
+              ))}
+            </ul>
+          </Window>
+          <Window title="ACTIVITY.MAP">
+            <Heatmap perDay={act.perDay} />
+          </Window>
+          <Window title="DIFFICULTY.DAT">
+            <DifficultyChart buckets={act.buckets} unrated={act.unrated} />
+          </Window>
+        </>
+      )}
+
+      {tab === "topics" && tops && (
+        <Window title="TOPICS.EXE">
+          <div className="space-y-4">
+            <p className="text-xs text-ink/75">
+              Critical and practice come from the solo rate on recent solves (PROGRESS). Not pushed: the hardest solve is 300+ below their rating.
+            </p>
+            {tops.list.length === 0 ? (
+              empty("no rated solves yet.")
+            ) : (
+              <ul className="divide-y-2 divide-ink/10">
+                {tops.list.map((t) => (
+                  <li key={t.tag} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                    <span className="min-w-0 flex-1 truncate">{t.tag}</span>
+                    <span className="font-term text-lg" style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {t.total} solved · hardest {t.hardest}
+                      {t.solo !== null && ` · ${t.solo}/${t.windowed} solo`}
+                    </span>
+                    {t.flags.map((f) => (
+                      <span key={f} className={`${badge} ${FLAG_BADGE[f]}`}>{f.toUpperCase()}</span>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {tops.neverSolved.length > 0 && <p className="text-sm">Never solved: {tops.neverSolved.join(", ")}.</p>}
+          </div>
+        </Window>
+      )}
+
       {tab === "set" && (
         <Window title={pair ? `PROBLEM_SET (${sum.done}/${sum.total} DONE${sum.overdue ? ` · ${sum.overdue} OVERDUE` : ""})` : "PROBLEM_SET.EXE"}>
           {pair ? (
             <div className="space-y-4">
               {edit && <AssignForm pair={pair.id} />}
+              {ideas.length > 0 && (
+                <div className="space-y-1">
+                  <h2 className="label">Suggestions for their weakest topics</h2>
+                  <ul className="divide-y-2 divide-ink/10">
+                    {ideas.map(({ tag, problem }) => (
+                      <li key={tag} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                        <span className="text-ink/70">{tag}:</span>
+                        {problem ? (
+                          <>
+                            <a href={problemUrl(problem.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+                              {problem.key.replace("-", "")} · {problem.name} · {problem.rating}
+                            </a>
+                            <AssignSuggestion pair={pair.id} problem={problem.key} />
+                          </>
+                        ) : (
+                          <span className="flex-1 text-ink/70">nothing unsolved in their range</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <SetList set={set} now={now} edit={edit} />
             </div>
           ) : (

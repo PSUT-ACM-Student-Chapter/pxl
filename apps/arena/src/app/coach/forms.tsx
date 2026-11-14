@@ -182,3 +182,16 @@ export function NoteForm({ pair }: { pair: string }) {
     </form>
   );
 }
+
+/** One click to add a suggested problem to the set. */
+export function AssignSuggestion({ pair, problem }: { pair: string; problem: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
+  return (
+    <form action={action} className="flex items-center gap-2">
+      <input type="hidden" name="pair" value={pair} />
+      <input type="hidden" name="problem" value={problem} />
+      <button className="chip" disabled={pending || Boolean(state?.ok)}>{state?.ok ? "✓ ASSIGNED" : "ASSIGN"}</button>
+      {state?.error && <span className="text-xs text-signal">{state.error}</span>}
+    </form>
+  );
+}

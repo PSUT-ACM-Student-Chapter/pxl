@@ -1,5 +1,7 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
-import { progress, type ProgressSolve } from "./progress-rules";
+import { GIT_GUD_TAGS } from "./gitgud";
+import { progress, type ProgressSolve, type TagStatus } from "./progress-rules";
+import { addDaysKey, dayKey, weekStart } from "./scoring";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -76,4 +78,95 @@ export function goalProgress(
   const done = now >= target;
   const fraction = done ? 1 : target > from ? Math.max(0, (now - from) / (target - from)) : 0;
   return { done, from, now, target, fraction };
+}
+
+const DAY = 86400_000;
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / DAY);
+
+/**
+ * A trainee's activity in Amman time: solves in each of the last 12 weeks
+ * (from Sunday), solves and average problem rating in each of the last 6
+ * months, days since the last solve, the share of the last 90 days' solves
+ * that needed help, and the per-day and per-rating counts for the heatmap and
+ * difficulty charts.
+ */
+export function activity(list: { solvedAt: Date; rating: number | null; help: boolean | null }[], now: Date) {
+  const thisWeek = dayKey(weekStart(now));
+  const weeks = Array.from({ length: 12 }, (_, i) => ({ week: addDaysKey(thisWeek, (i - 11) * 7), count: 0 }));
+  const [y, m] = dayKey(now).split("-").map(Number);
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(Date.UTC(y, m - 6 + i, 1));
+    return { month: d.toISOString().slice(0, 7), count: 0, sum: 0, rated: 0 };
+  });
+  const perDay = new Map<string, number>();
+  const buckets = new Map<number, number>();
+  let unrated = 0;
+  let last: Date | null = null;
+  let recent = 0;
+  let helped = 0;
+  for (const s of list) {
+    const day = dayKey(s.solvedAt);
+    perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    if (s.rating) buckets.set(s.rating, (buckets.get(s.rating) ?? 0) + 1);
+    else unrated++;
+    if (!last || s.solvedAt > last) last = s.solvedAt;
+    const w = weeks.find((x) => x.week === dayKey(weekStart(s.solvedAt)));
+    if (w) w.count++;
+    const mo = months.find((x) => x.month === day.slice(0, 7));
+    if (mo) {
+      mo.count++;
+      if (s.rating) {
+        mo.sum += s.rating;
+        mo.rated++;
+      }
+    }
+    if (now.getTime() - s.solvedAt.getTime() <= 90 * DAY) {
+      recent++;
+      if (s.help === true) helped++;
+    }
+  }
+  return {
+    weeks,
+    months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
+    daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
+    helpShare: recent ? helped / recent : null,
+    perDay,
+    buckets,
+    unrated,
+  };
+}
+
+export type TopicFlag = "critical" | "practice" | "not pushed";
+const FLAG_ORDER: TopicFlag[] = ["critical", "practice", "not pushed"];
+
+/**
+ * A trainee's topics, worst first: PROGRESS's status (critical or practice
+ * from the solo rate), "not pushed" when the hardest solve in it is 300+ below
+ * their rating, and the gitgud topics they've never solved.
+ */
+export function topics(list: ProgressSolve[], rating: number | null) {
+  const status = new Map(progress(list).weakness.map((w) => [w.tag, w]));
+  const all = new Map<string, { total: number; hardest: number }>();
+  for (const s of list)
+    for (const t of s.tags) {
+      if (t.startsWith("*")) continue;
+      const x = all.get(t) ?? { total: 0, hardest: 0 };
+      all.set(t, { total: x.total + 1, hardest: Math.max(x.hardest, s.rating) });
+    }
+  const rank = (flags: TopicFlag[]) => (flags.length ? FLAG_ORDER.indexOf(flags[0]) : FLAG_ORDER.length);
+  const rows = [...all.entries()].map(([tag, x]) => {
+    const st: TagStatus = status.get(tag)?.status ?? "more-data";
+    const flags: TopicFlag[] = [];
+    if (st === "critical" || st === "practice") flags.push(st);
+    if (rating !== null && x.hardest <= rating - 300) flags.push("not pushed");
+    return { tag, total: x.total, solo: status.get(tag)?.solo ?? null, windowed: status.get(tag)?.total ?? 0, hardest: x.hardest, status: st, flags };
+  });
+  rows.sort((a, b) => rank(a.flags) - rank(b.flags) || b.total - a.total);
+  const neverSolved: string[] = GIT_GUD_TAGS.filter((t) => !all.has(t));
+  return { list: rows, neverSolved };
+}
+
+/** Up to 3 topics to suggest problems in: flagged ones first, then gitgud topics never solved. */
+export function worstTopics(t: ReturnType<typeof topics>) {
+  return [...t.list.filter((x) => x.flags.length).map((x) => x.tag), ...t.neverSolved].slice(0, 3);
 }

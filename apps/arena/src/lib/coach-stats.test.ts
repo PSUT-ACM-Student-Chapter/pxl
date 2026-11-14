@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assignmentState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle } from "./coach-stats";
+import { activity, assignmentState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -105,4 +105,65 @@ test("goalProgress: rating from the rating when it was set, solves since then, c
 
   assert.equal(goalProgress({ kind: "custom", target: null, doneAt: null }, none).done, false);
   assert.deepEqual(goalProgress({ kind: "custom", target: null, doneAt: new Date() }, none), { done: true, from: 0, now: 1, target: 1, fraction: 1 });
+});
+
+test("activity: Amman weeks and months, days since the last solve, help share over 90 days", () => {
+  // Saturday 14 Nov 2026, 12:00 Amman (UTC+3); the week started Sunday 8 Nov.
+  const now = new Date("2026-11-14T09:00:00Z");
+  const s = (at: string, rating: number | null, help: boolean | null = null) => ({ solvedAt: new Date(at), rating, help });
+  const list = [
+    s("2026-11-07T21:30:00Z", 1200, true), // Sunday 8 Nov 00:30 in Amman: this week, not last
+    s("2026-11-10T10:00:00Z", 1400),
+    s("2026-11-01T10:00:00Z", 1000, false),
+    s("2026-10-15T10:00:00Z", null),
+    s("2026-01-10T10:00:00Z", 2000, true), // over 90 days ago, and before the 6 months
+  ];
+  const a = activity(list, now);
+  assert.equal(a.weeks.length, 12);
+  assert.deepEqual(a.weeks.at(-1), { week: "2026-11-08", count: 2 });
+  assert.deepEqual(a.weeks.at(-2), { week: "2026-11-01", count: 1 });
+  assert.equal(a.months.length, 6);
+  assert.deepEqual(a.months.map((m) => m.month), ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]);
+  assert.deepEqual(a.months.at(-1), { month: "2026-11", count: 3, avg: 1200 });
+  assert.deepEqual(a.months.at(-2), { month: "2026-10", count: 1, avg: null }, "unrated solves count but have no rating");
+  assert.equal(a.daysSinceLast, 4);
+  assert.equal(a.helpShare, 1 / 4);
+  assert.equal(a.perDay.get("2026-11-08"), 1);
+  assert.equal(a.buckets.get(1400), 1);
+  assert.equal(a.unrated, 1);
+
+  const none = activity([], now);
+  assert.equal(none.daysSinceLast, null);
+  assert.equal(none.helpShare, null);
+});
+
+test("topics: critical, practice, not pushed and never-solved gitgud topics", () => {
+  const at = new Date("2026-11-01");
+  const solves = (tag: string, n: number, rating: number, help = false) => Array.from({ length: n }, () => ({ rating, tags: [tag], help, solvedAt: at }));
+  const list = [
+    ...solves("dp", 1, 1500),
+    ...solves("dp", 4, 1500, true), // 1/5 solo: critical
+    ...solves("graphs", 3, 1600),
+    ...solves("graphs", 1, 1600, true), // 3/4 solo: practice
+    ...solves("math", 5, 1100), // strong, but hardest 1100 ≤ 1500 − 300: not pushed
+    ...solves("greedy", 5, 1400), // strong and pushed
+    ...solves("*special", 3, 1500),
+  ];
+  const t = topics(list, 1500);
+  const by = new Map(t.list.map((x) => [x.tag, x]));
+  assert.deepEqual(by.get("dp")?.flags, ["critical"]);
+  assert.deepEqual(by.get("graphs")?.flags, ["practice"]);
+  assert.deepEqual(by.get("math")?.flags, ["not pushed"]);
+  assert.equal(by.get("math")?.hardest, 1100);
+  assert.deepEqual(by.get("greedy")?.flags, []);
+  assert.equal(by.has("*special"), false);
+  assert.deepEqual(t.list.map((x) => x.tag).slice(0, 3), ["dp", "graphs", "math"], "worst first");
+  assert.ok(t.neverSolved.includes("trees"));
+  assert.ok(!t.neverSolved.includes("dp"));
+  assert.deepEqual(worstTopics(t), ["dp", "graphs", "math"]);
+  // Unrated trainees: nothing is "not pushed"; never-solved topics fill in.
+  const u = topics(solves("math", 5, 1100), null);
+  assert.deepEqual(u.list[0].flags, []);
+  assert.equal(worstTopics(u).length, 3);
+  assert.ok(worstTopics(u).every((x) => u.neverSolved.includes(x)));
 });

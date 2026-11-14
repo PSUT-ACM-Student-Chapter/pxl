@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
@@ -389,6 +389,22 @@ describe("the pair's workspace", () => {
     assert.ok("error" in (await coaching.tickGoal(coach, rating.id, true)), "only custom goals are ticked");
   });
 
+  test("suggestions: unsolved, from the trainee's rating to +200, not already assigned", async () => {
+    const t = "zz-coach-test";
+    await db.insert(contests).values({ id: 99990, name: "Coach Test Round", startsAt: new Date("2026-01-01"), durationSec: 7200 }).onConflictDoNothing();
+    const p = (index: string, rating: number) => ({ key: `99990-${index}`, contestId: 99990, index, name: `P${index}`, rating, tags: [t] });
+    await db.insert(problems).values([p("A", 1300), p("B", 1400), p("C", 1500), p("D", 1600), p("E", 1700)]).onConflictDoNothing();
+    await solve(kid, "99990-C", new Date("2026-02-01"));
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "99990D", name: "", note: "", dueAt: null })));
+    for (let i = 0; i < 5; i++) {
+      const [s] = await coaching.suggestions(kid.id, 1420, [t], pair);
+      assert.equal(s.tag, t);
+      assert.equal(s.problem?.key, "99990-B", "1300 and 1700 are out of range, C is solved, D is assigned");
+    }
+    assert.equal((await coaching.suggestions(kid.id, 1900, [t], pair))[0].problem, null);
+    assert.equal((await coaching.suggestions(kid.id, null, [t], pair))[0].problem, null, "unrated: 800 to 1000");
+  });
+
   test("notes: only the current coach writes or deletes; the trainee never reads them", async () => {
     for (const u of [kid, old, boss, nosy]) assert.ok("error" in (await coaching.addNote(u, pair, "kid rushes greedy")));
     assert.ok("error" in (await coaching.addNote(old, oldPair, "too late")), "not on an ended pair");
@@ -434,6 +450,7 @@ describe("the pair's workspace", () => {
     await db.delete(coachPool).where(inArray(coachPool.userId, ids));
     await db.delete(coaches).where(inArray(coaches.userId, ids));
     await db.delete(users).where(inArray(users.id, ids));
-    await db.delete(problems).where(eq(problems.key, known.key));
+    await db.delete(problems).where(inArray(problems.contestId, [known.contestId, 99990]));
+    await db.delete(contests).where(eq(contests.id, 99990));
   });
 });

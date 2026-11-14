@@ -5,6 +5,7 @@ import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffe
 import type { User } from "./auth";
 import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
 import { visibleMember } from "./filters";
+import { gimme } from "./practice";
 import { isCurrentHead } from "./semesters";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
@@ -605,4 +606,31 @@ export async function deleteNote(coach: Who, noteId: string): Promise<Result> {
 export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coachingAccess>>>, pairId: string) {
   if (access.role === "self" || !access.pairs.some((p) => p.id === pairId)) return null;
   return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
+}
+
+/** Everything the tracker's numbers come from: every solve (for coach-stats' activity and topics) and the rating history. */
+export async function trackerData(traineeId: string) {
+  const [list, history] = await Promise.all([
+    db.select({ solvedAt: solves.solvedAt, rating: solves.problemRating, tags: solves.tags, help: solves.help }).from(solves).where(eq(solves.userId, traineeId)),
+    db.select().from(ratingChanges).where(eq(ratingChanges.userId, traineeId)).orderBy(asc(ratingChanges.at)),
+  ]);
+  return { list, history };
+}
+
+/**
+ * One problem per topic for the coach to assign: unsolved, from the trainee's
+ * rating (rounded, at least 800) to +200, not in the pair's set, and not
+ * suggested twice. Null where nothing fits.
+ */
+export async function suggestions(traineeId: string, rating: number | null, tags: string[], pairId: string) {
+  const from = Math.max(800, Math.round((rating ?? 0) / 100) * 100);
+  const assigned = await db.select({ key: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)));
+  const avoid = assigned.map((a) => a.key);
+  const out = [];
+  for (const tag of tags) {
+    const problem = await gimme(traineeId, { from, to: from + 200, tags: [tag], ban: [], avoid });
+    if (problem) avoid.push(problem.key);
+    out.push({ tag, problem });
+  }
+  return out;
 }

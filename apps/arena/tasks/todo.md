@@ -203,13 +203,13 @@ heatmap, difficulty spread) and Topics tab (flags) using `activity` and `topics`
 tab gets suggestions from `gimme` for the 3 worst topics. Reuse `RatingChart`, `Heatmap`, `DifficultyChart`, `Meter`.
 
 **Acceptance criteria:**
-- [ ] Topic flags match the spec (critical, practice, not pushed ≥300 below rating, never solved gitgud topics)
-- [ ] Weeks and months use Amman time
-- [ ] Suggestions are unsolved, in the trainee's rating to +200, and not already assigned
+- [x] Topic flags match the spec (critical, practice, not pushed ≥300 below rating, never solved gitgud topics)
+- [x] Weeks and months use Amman time
+- [x] Suggestions are unsolved, in the trainee's rating to +200, and not already assigned
 
 **Verification:**
-- [ ] `npm test` (topics, activity)
-- [ ] Manual: a dev trainee with synced solves shows sensible numbers
+- [x] `npm test` (topics, activity)
+- [x] Manual: a dev trainee with synced solves shows sensible numbers
 
 **Dependencies:** T7
 **Files:** `src/lib/coaching.ts`, `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`
