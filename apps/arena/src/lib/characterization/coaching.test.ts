@@ -9,11 +9,37 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 
 const tag = `coach${Date.now()}`;
+
+// A fake Discord for the whole file (coaching DMs members who linked it): Discord
+// calls are kept in `calls` and never leave the machine; `failFor` makes DMs to
+// that Discord id fail.
+process.env.DISCORD_BOT_TOKEN = "fake";
+const realFetch = globalThis.fetch;
+let calls: { path: string; body: { recipient_id?: string; content?: string } }[] = [];
+let failFor: string | null = null;
+globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+  const u = String(url);
+  if (!u.includes("/api/v10")) return realFetch(url, init);
+  const path = u.replace(/^.*\/api\/v10/, "");
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  calls.push({ path, body });
+  if (path === "/users/@me/channels") {
+    if (body.recipient_id === failFor) return new Response(JSON.stringify({ message: "Cannot send messages to this user" }), { status: 403 });
+    return Response.json({ id: `dm-${body.recipient_id}` });
+  }
+  return Response.json({ id: "msg" });
+}) as typeof fetch;
+/** Who got a DM since the last call (Discord ids, in order); fails if anything was posted to a channel. */
+const dmsSent = () => {
+  const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.path.match(/^\/channels\/dm-([^/]+)\/messages$/)?.[1] ?? `NOT A DM: ${c.path}`);
+  calls = [];
+  return sent;
+};
 
 async function member(name: string, extra: Partial<typeof users.$inferInsert> = {}): Promise<User> {
   const cfHandle = extra.cfHandle === undefined ? `${tag}_${name}` : extra.cfHandle;
@@ -452,5 +478,195 @@ describe("the pair's workspace", () => {
     await db.delete(users).where(inArray(users.id, ids));
     await db.delete(problems).where(inArray(problems.contestId, [known.contestId, 99990]));
     await db.delete(contests).where(eq(contests.id, 99990));
+  });
+});
+
+describe("a new semester", () => {
+  // boss coaches kid and kit; then a new semester starts.
+  let boss: User, kid: User, kit: User, nosy: User, admin: User;
+  let oldSemester: string, newSemester: string;
+  const pairOf = async (t: User) => (await coaching.myCoach(t.id))!.id;
+  const asked = async (u: User) => (await coaching.renewalQuestions(u.id)).map((q) => q.id);
+  before(async () => {
+    [boss, kid, kit, nosy, admin] = await Promise.all([member("sboss"), member("skid"), member("skit"), member("snosy"), member("sadm", { isAdmin: true })]);
+    await coaching.volunteer(boss, { capacity: 3, bio: "" });
+    await coaching.approveCoach(admin, boss.id);
+    for (const t of [kid, kit]) await coaching.pairDirectly(admin, boss.cfHandle!, t.cfHandle!);
+    [{ id: oldSemester }] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true));
+    newSemester = await db.transaction(async (tx) => {
+      await tx.update(semesters).set({ isCurrent: false }).where(eq(semesters.id, oldSemester));
+      const [s] = await tx.insert(semesters).values({ slug: tag, name: tag, startsAt: new Date(), isCurrent: true }).returning();
+      return s.id;
+    });
+  });
+
+  test("both sides of an older pair are asked; a pair from this semester isn't", async () => {
+    const [kidPair, kitPair] = [await pairOf(kid), await pairOf(kit)];
+    assert.deepEqual((await asked(boss)).sort(), [kidPair, kitPair].sort());
+    assert.deepEqual(await asked(kid), [kidPair]);
+    const fresh = await member("sfresh");
+    await coaching.pairDirectly(admin, boss.cfHandle!, fresh.cfHandle!);
+    assert.deepEqual(await asked(fresh), []);
+    assert.ok(!(await asked(boss)).includes(await pairOf(fresh)));
+    await coaching.endPair(admin, await pairOf(fresh));
+    await db.delete(coachings).where(eq(coachings.traineeId, fresh.id));
+    await db.delete(coachPool).where(eq(coachPool.userId, fresh.id));
+    await db.delete(users).where(eq(users.id, fresh.id));
+  });
+
+  test("nobody else can answer", async () => {
+    assert.ok("error" in (await coaching.answerRenewal(nosy, await pairOf(kid), "end")));
+    assert.ok(await coaching.myCoach(kid.id));
+  });
+
+  test("KEEP hides the question for that side; once both keep, it's gone and the pair goes on", async () => {
+    const pair = await pairOf(kid);
+    assert.ok("ok" in (await coaching.answerRenewal(boss, pair, "keep")));
+    assert.ok(!(await asked(boss)).includes(pair));
+    assert.deepEqual(await asked(kid), [pair], "the trainee is still asked");
+    assert.ok("ok" in (await coaching.answerRenewal(kid, pair, "keep")));
+    assert.deepEqual(await asked(kid), []);
+    assert.equal(await pairOf(kid), pair);
+  });
+
+  test("an unanswered pair stays active; END from either side ends it", async () => {
+    const pair = await pairOf(kit);
+    assert.ok(await coaching.myCoach(kit.id), "nothing ends on its own");
+    assert.ok("ok" in (await coaching.answerRenewal(kit, pair, "end")));
+    assert.equal(await coaching.myCoach(kit.id), null);
+    assert.ok(await coaching.poolEntry(kit.id), "back in the pool");
+    assert.ok(!(await asked(boss)).includes(pair));
+    assert.ok("error" in (await coaching.answerRenewal(boss, pair, "keep")), "an ended pair can't be answered");
+  });
+
+  after(async () => {
+    const ids = [boss, kid, kit, nosy, admin].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+    await db.transaction(async (tx) => {
+      await tx.delete(semesters).where(eq(semesters.id, newSemester));
+      await tx.update(semesters).set({ isCurrent: true }).where(eq(semesters.id, oldSemester));
+    });
+  });
+});
+
+describe("the profile badge", () => {
+  let pro: User, waiting: User, gone: User, kid: User, admin: User;
+  before(async () => {
+    [pro, waiting, gone, kid, admin] = await Promise.all([member("bpro"), member("bwait"), member("bgone"), member("bkid"), member("badm", { isAdmin: true })]);
+    for (const u of [pro, waiting, gone]) await coaching.volunteer(u, { capacity: 2, bio: "" });
+    for (const u of [pro, gone]) await coaching.approveCoach(admin, u.id);
+    await coaching.stopCoaching(gone.id);
+  });
+
+  test("approved coaches get the badge with their trainee count; waiting and left ones don't", async () => {
+    assert.equal(await coaching.coachBadge(pro.id), 0);
+    await coaching.pairDirectly(admin, pro.cfHandle!, kid.cfHandle!);
+    assert.equal(await coaching.coachBadge(pro.id), 1);
+    assert.equal(await coaching.coachBadge(waiting.id), null);
+    assert.equal(await coaching.coachBadge(gone.id), null);
+    assert.equal(await coaching.coachBadge(kid.id), null);
+  });
+
+  after(async () => {
+    const ids = [pro, waiting, gone, kid, admin].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+  });
+});
+
+describe("Discord DMs", () => {
+  // coach coaches nobody yet; kid and lone (unlinked) are in the pool.
+  let coach: User, kid: User, lone: User, admin: User;
+  let oldSemester: string, newSemester: string;
+  const pairOf = async (t: User) => (await coaching.myCoach(t.id))!.id;
+  before(async () => {
+    [coach, kid, lone, admin] = await Promise.all([
+      member("dcoach", { discordId: `${tag}-coach` }),
+      member("dkid", { discordId: `${tag}-kid` }),
+      member("dlone"),
+      member("dadm", { isAdmin: true, discordId: `${tag}-adm` }),
+    ]);
+    await coaching.volunteer(coach, { capacity: 3, bio: "" });
+    await coaching.approveCoach(admin, coach.id);
+    for (const u of [kid, lone]) await coaching.joinPool(u, "");
+    dmsSent();
+  });
+
+  test("a star DMs the coach once; an offer DMs the trainee; accepting DMs the coach", async () => {
+    await coaching.star(kid.id, coach.id);
+    await coaching.star(kid.id, coach.id);
+    assert.deepEqual(dmsSent(), [coach.discordId], "starring again sends nothing");
+    await coaching.sendOffer(coach, kid.id, "");
+    assert.deepEqual(dmsSent(), [kid.discordId]);
+    const [offer] = await coaching.offersFor(kid.id);
+    assert.ok("ok" in (await coaching.acceptOffer(kid.id, offer.id)));
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+  });
+
+  test("unlinked members get nothing", async () => {
+    await coaching.star(lone.id, coach.id);
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+    await coaching.sendOffer(coach, lone.id, "");
+    assert.deepEqual(dmsSent(), []);
+    const [offer] = await coaching.offersFor(lone.id);
+    await coaching.acceptOffer(lone.id, offer.id);
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+  });
+
+  test("the other side ending DMs the one left; a manager ending DMs nobody", async () => {
+    assert.ok("ok" in (await coaching.endPair(coach, await pairOf(kid))));
+    assert.deepEqual(dmsSent(), [kid.discordId]);
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    assert.ok("ok" in (await coaching.endPair(kid, await pairOf(kid))));
+    assert.deepEqual(dmsSent(), [coach.discordId]);
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    assert.ok("ok" in (await coaching.endPair(admin, await pairOf(kid))));
+    assert.deepEqual(dmsSent(), []);
+  });
+
+  test("a failed DM doesn't fail the action", async () => {
+    failFor = coach.discordId;
+    assert.ok("ok" in (await coaching.star(kid.id, coach.id)));
+    failFor = null;
+    assert.deepEqual(dmsSent(), []);
+  });
+
+  test("the new-semester question: both sides once per semester; ending it there DMs the other side", async () => {
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    await coaching.renewalDms();
+    assert.deepEqual(dmsSent(), [], "nothing for pairs from this semester");
+    [{ id: oldSemester }] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true));
+    newSemester = await db.transaction(async (tx) => {
+      await tx.update(semesters).set({ isCurrent: false }).where(eq(semesters.id, oldSemester));
+      const [s] = await tx.insert(semesters).values({ slug: `${tag}-dm`, name: `${tag}-dm`, startsAt: new Date(), isCurrent: true }).returning();
+      return s.id;
+    });
+    await coaching.renewalDms();
+    assert.deepEqual(dmsSent().sort(), [coach.discordId, coach.discordId, kid.discordId].sort(), "the coach for each pair, kid once, lone (unlinked) never");
+    await coaching.renewalDms();
+    assert.deepEqual(dmsSent(), [], "once per semester");
+    await coaching.answerRenewal(coach, await pairOf(kid), "end");
+    assert.deepEqual(dmsSent(), [kid.discordId]);
+  });
+
+  after(async () => {
+    const ids = [coach, kid, lone, admin].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coachStars).where(inArray(coachStars.traineeId, ids));
+    await db.delete(coachOffers).where(inArray(coachOffers.traineeId, ids));
+    await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+    if (newSemester)
+      await db.transaction(async (tx) => {
+        await tx.delete(semesters).where(eq(semesters.id, newSemester));
+        await tx.update(semesters).set({ isCurrent: true }).where(eq(semesters.id, oldSemester));
+      });
+    globalThis.fetch = realFetch;
   });
 });

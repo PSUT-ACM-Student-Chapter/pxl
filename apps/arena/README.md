@@ -43,7 +43,7 @@ own README (linked in the [repo map](#repo-map)).
 | `/me` | Link and verify your Codeforces handle, your batch (required: until it's set every page asks for it, and saving takes you to your batch's scoreboard), hide yourself, API key, log out everywhere |
 | `/admin` | Admin panel: members (search, type, batch, ban, delete…), allowlist with custom member types and end dates, club badges, site announcement, Daily Gud/duel/Mini Div tools, sync and season, CSV export, activity log |
 | `/privacy` | What the Arena stores and what it never does |
-| `/coach` | Coaching (see [`SPEC.md`](SPEC.md)): any member can get a coach and coach others, so coaches form a tree. Volunteer with a cap and a bio; the head of training (or an admin) approves coaches, sets caps up to 10 and removes them in `/coach/manage`. Matching and the pair's workspace come in later phases |
+| `/coach` | Coaching (see [`SPEC.md`](SPEC.md)): any member can get a coach and coach others, so coaches form a tree. Members join the pool and star coaches they'd like; approved coaches (cap and bio, set by them) send offers, and accepting starts the pair (never a loop, never past the cap). The trainee's page `/coach/<handle>` is the pair's workspace: the coach assigns problems (ticked off by the sync), sets goals and keeps private notes, next to a tracker (rating, activity, weak topics, suggestions); past coaches keep read-only access to their own pairs. In a new semester both sides answer KEEP or END. Approved coaches get a COACH badge on their profile. The head of training (or an admin) approves and removes coaches, sets caps up to 10, pairs members directly, ends pairs and sees the whole tree in `/coach/manage` (all logged) |
 | `/help` | **help ?** in the top bar (and the footer): suggest an add-on or report a bug (the page you came from is filled in), and see the status and the committee's reply on yours. 5 a day per member. Admins answer in `/admin` → FEEDBACK |
 
 ### Points
@@ -455,6 +455,9 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.
 - **Linking:** `/link` sends a private one-time link (15 minutes, HMAC-signed with `APP_SECRET`); opening it while signed in stores the Discord user ID in
   `users.discord_id` (`/link/discord`). Members disconnect in `/me`. `/pings` (or the button posted from `/admin`) toggles their @Arena role.
+- **Coaching DMs:** members who linked Discord get a DM when they get a coaching offer, someone stars them, their offer is accepted,
+  the other side ends their pair, or the new-semester KEEP/END question is waiting (sent once per pair per semester by the cron, `renewalDms()`).
+  Coaching never posts in a channel, and a failed DM never fails the action.
 - **`DISCORD_PUBLIC_KEY`** (optional) overrides the app's public key in `discord-bot.ts`; it's public by design and only verifies Discord's signatures.
 - **Ownership:** the Discord application should belong to a club account or a Discord developer team, not one person. If the token leaks: Developer Portal →
   Bot → Reset Token, then update `DISCORD_BOT_TOKEN` in Vercel and redeploy.

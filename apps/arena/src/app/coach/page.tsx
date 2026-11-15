@@ -5,9 +5,9 @@ import { Pxl } from "@/components/Pxl";
 import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
-import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, sentOffers } from "@/lib/coaching";
+import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, renewalQuestions, sentOffers } from "@/lib/coaching";
 import { ConfirmSubmit } from "../training/forms";
-import { declineOfferAction, endPairAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
+import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
 import { AcceptOffer, OfferForm, PoolForm, VolunteerForm } from "./forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -21,7 +21,7 @@ type Tab = (typeof TABS)[number];
  */
 export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const me = await requireMember();
-  const [row, manager, coach, pool] = await Promise.all([coachRow(me.id), isManager(me), myCoach(me.id), poolEntry(me.id)]);
+  const [row, manager, coach, pool, questions] = await Promise.all([coachRow(me.id), isManager(me), myCoach(me.id), poolEntry(me.id), renewalQuestions(me.id)]);
   const volunteered = Boolean(row && !row.leftAt);
   const asked = (await searchParams).tab;
   const tab: Tab = TABS.includes(asked as Tab) ? (asked as Tab) : volunteered ? "coach" : "trainee";
@@ -47,6 +47,31 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
         </div>
         {manager && <Link href="/coach/manage" className="btn btn-ghost">COACHING PANEL ▶</Link>}
       </div>
+
+      {questions.length > 0 && (
+        <Window title="NEW_SEMESTER.EXE">
+          <ul className="divide-y-2 divide-ink/10">
+            {questions.map((q) => (
+              <li key={q.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">
+                  Keep coaching together this semester? {q.side === "coach" ? "Your trainee" : "Your coach"}:{" "}
+                  {q.handle ? <Handle handle={q.handle} rating={q.rating} /> : "deleted member"}
+                </span>
+                <form action={answerRenewalAction}>
+                  <input type="hidden" name="pair" value={q.id} />
+                  <input type="hidden" name="answer" value="keep" />
+                  <button className="chip">KEEP</button>
+                </form>
+                <form action={answerRenewalAction}>
+                  <input type="hidden" name="pair" value={q.id} />
+                  <input type="hidden" name="answer" value="end" />
+                  <ConfirmSubmit message={q.side === "coach" ? `Stop coaching ${q.handle ?? "them"}? They go back to the pool.` : "Stop being coached? You go back to the pool."}>END</ConfirmSubmit>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </Window>
+      )}
 
       <Tabs
         label="Coaching"

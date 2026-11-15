@@ -1,12 +1,13 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
+import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
-import { isCurrentHead } from "./semesters";
+import { currentSemester, isCurrentHead } from "./semesters";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
 // each other in a tree. This module holds every rule and permission check;
@@ -66,14 +67,17 @@ export async function volunteer(user: User, input: { capacity: number; bio: stri
  * open offers and clears the stars on you. Your own coach is unaffected.
  */
 export async function stopCoaching(userId: string, by = userId) {
-  await db.transaction(async (tx) => {
+  const ended = await db.transaction(async (tx) => {
     await lockCoaching(tx);
     const now = new Date();
     await tx.update(coaches).set({ leftAt: now }).where(and(eq(coaches.userId, userId), isNull(coaches.leftAt)));
-    await endPairs(tx, eq(coachings.coachId, userId), by);
+    const ended = await endPairs(tx, eq(coachings.coachId, userId), by);
     await tx.update(coachOffers).set({ status: "withdrawn", decidedAt: now }).where(and(eq(coachOffers.coachId, userId), eq(coachOffers.status, "pending")));
     await tx.delete(coachStars).where(eq(coachStars.coachId, userId));
+    return ended;
   });
+  // A manager removing a coach isn't "the other side" ending the pair, so only a coach leaving tells their trainees.
+  if (by === userId) for (const p of ended) await dm(p.traineeId, userId, endedText);
 }
 
 /** A manager approves a volunteer who's waiting. */
@@ -116,6 +120,18 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Every write that links two members takes this one lock, so caps and the no-loop rule can't race. */
 const lockCoaching = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('coaching'))`);
+
+/**
+ * DM `to` about something `from` did, if `to` linked Discord (SPEC.md, Discord).
+ * Called after the change is saved; a failed DM never fails it.
+ */
+async function dm(to: string | null, from: string | null, text: (who: string) => string) {
+  if (!to || !discordConfigured()) return;
+  const rows = await db.select({ id: users.id, discordId: users.discordId, handle: users.cfHandle }).from(users).where(inArray(users.id, from ? [to, from] : [to]));
+  const target = rows.find((r) => r.id === to)?.discordId;
+  const who = rows.find((r) => r.id === from)?.handle;
+  if (target) await sendDm(target, text(who ? `**${md(who)}**` : "Someone"));
+}
 
 /** Each coached member's active coach (the tree's edges). */
 async function coachOfMap(tx: Tx | typeof db = db) {
@@ -172,6 +188,13 @@ export async function leavePool(userId: string) {
   });
 }
 
+/** The COACH badge on a profile: an approved coach's number of trainees, or null for anyone else. */
+export async function coachBadge(userId: string) {
+  if (!isActiveCoach(await coachRow(userId))) return null;
+  const [row] = await db.select({ n: count() }).from(coachings).where(and(eq(coachings.coachId, userId), isNull(coachings.endedAt)));
+  return row.n;
+}
+
 /** Each coach's number of active trainees. */
 async function loads(tx: Tx | typeof db = db) {
   const rows = await tx.select({ coachId: coachings.coachId, n: count() }).from(coachings).where(isNull(coachings.endedAt)).groupBy(coachings.coachId);
@@ -202,15 +225,18 @@ export async function openCoaches(userId: string) {
 
 /** Star a coach you'd like (you must be in the pool; never someone below you in the tree). */
 export async function star(userId: string, coachId: string): Promise<Result> {
-  return db.transaction(async (tx) => {
+  let added = false;
+  const r = await db.transaction(async (tx): Promise<Result> => {
     await lockCoaching(tx);
     const [pool] = await tx.select().from(coachPool).where(eq(coachPool.userId, userId));
     if (!pool) return { error: "Join the pool first." };
     if (!(await activeCoach(tx, coachId))) return { error: "That coach isn't taking trainees." };
     if (wouldCycle(await coachOfMap(tx), coachId, userId)) return { error: "They can't coach you: you're above them in the coaching tree." };
-    await tx.insert(coachStars).values({ traineeId: userId, coachId }).onConflictDoNothing();
+    added = (await tx.insert(coachStars).values({ traineeId: userId, coachId }).onConflictDoNothing().returning({ coachId: coachStars.coachId })).length > 0;
     return { ok: "Starred." };
   });
+  if (added) await dm(coachId, userId, (who) => `${who} starred you as a coach they'd like on PXL Arena. They're in your pool: ${SITE}/coach?tab=coach`);
+  return r;
 }
 
 export async function unstar(userId: string, coachId: string) {
@@ -267,10 +293,13 @@ async function endPairs(tx: Tx, where: SQL, by: string | null) {
     .update(coachings)
     .set({ endedAt: new Date(), endedBy: by })
     .where(and(where, isNull(coachings.endedAt)))
-    .returning({ traineeId: coachings.traineeId });
+    .returning({ coachId: coachings.coachId, traineeId: coachings.traineeId });
   const back = ended.flatMap((p) => (p.traineeId ? [{ userId: p.traineeId }] : []));
   if (back.length) await tx.insert(coachPool).values(back).onConflictDoNothing();
+  return ended;
 }
+
+const endedText = (who: string) => `${who} ended your coaching on PXL Arena. ${SITE}/coach`;
 
 /** Start a pair: the trainee leaves the pool, their stars go and their other open offers are declined. */
 async function startPair(tx: Tx, coachId: string, traineeId: string) {
@@ -300,7 +329,7 @@ async function cantPair(tx: Tx, coachId: string, traineeId: string, anyCap = fal
 
 /** An approved coach offers to coach a member in the pool (one pending offer per pair). */
 export async function sendOffer(coach: Who, traineeId: string, message: string): Promise<Result> {
-  return db.transaction(async (tx) => {
+  const r = await db.transaction(async (tx): Promise<Result> => {
     await lockCoaching(tx);
     const [inPool] = await tx.select({ id: users.id }).from(coachPool).innerJoin(users, eq(users.id, coachPool.userId)).where(and(eq(coachPool.userId, traineeId), visibleMember));
     if (!inPool) return { error: "They're not looking for a coach any more." };
@@ -309,6 +338,8 @@ export async function sendOffer(coach: Who, traineeId: string, message: string):
     const [sent] = await tx.insert(coachOffers).values({ coachId: coach.id, traineeId, message: message || null }).onConflictDoNothing().returning({ id: coachOffers.id });
     return sent ? { ok: "Offer sent." } : { error: "You already sent them an offer." };
   });
+  if ("ok" in r) await dm(traineeId, coach.id, (who) => `${who} offered to coach you on PXL Arena. Accept or decline: ${SITE}/coach`);
+  return r;
 }
 
 /** A coach takes back an offer that's still open. */
@@ -332,7 +363,8 @@ export async function declineOffer(traineeId: string, offerId: string) {
  * and that it makes no loop, so two accepts at once can't break any of them.
  */
 export async function acceptOffer(traineeId: string, offerId: string): Promise<Result> {
-  return db.transaction(async (tx) => {
+  let coachId: string | null = null;
+  const r = await db.transaction(async (tx): Promise<Result> => {
     await lockCoaching(tx);
     const [offer] = await tx
       .select()
@@ -343,8 +375,11 @@ export async function acceptOffer(traineeId: string, offerId: string): Promise<R
     if (why) return { error: why };
     await tx.update(coachOffers).set({ status: "accepted", decidedAt: new Date() }).where(eq(coachOffers.id, offerId));
     await startPair(tx, offer.coachId, traineeId);
+    coachId = offer.coachId;
     return { ok: "You have a coach!" };
   });
+  await dm(coachId, traineeId, (who) => `${who} accepted your coaching offer on PXL Arena. ${SITE}/coach?tab=coach`);
+  return r;
 }
 
 /** Open offers to a member, newest first, from coaches still public. */
@@ -407,6 +442,7 @@ export async function endPair(user: Who, pairId: string): Promise<{ error: strin
     await lockCoaching(tx);
     await endPairs(tx, eq(coachings.id, pairId), user.id);
   });
+  if (inPair) await dm(pair.coachId === user.id ? pair.traineeId : pair.coachId, user.id, endedText);
   return { ok: "Ended.", managed: !inPair };
 }
 
@@ -416,6 +452,72 @@ export async function endPairsOf(userId: string, by: string) {
     await lockCoaching(tx);
     await endPairs(tx, or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId))!, by);
   });
+}
+
+/**
+ * Active pairs the member is in that started in an earlier semester and that
+ * they haven't answered "keep coaching together this semester?" for yet.
+ */
+export async function renewalQuestions(userId: string) {
+  const semester = await currentSemester();
+  const other = alias(users, "other");
+  return db
+    .select({ id: coachings.id, side: sql<"coach" | "trainee">`case when ${coachings.coachId} = ${userId} then 'coach' else 'trainee' end`, handle: other.cfHandle, rating: other.cfRating })
+    .from(coachings)
+    .leftJoin(other, sql`${other.id} = case when ${coachings.coachId} = ${userId} then ${coachings.traineeId} else ${coachings.coachId} end`)
+    .where(
+      and(
+        or(eq(coachings.coachId, userId), eq(coachings.traineeId, userId)),
+        isNull(coachings.endedAt),
+        sql`${coachings.startedSemesterId} <> ${semester.id}`,
+        sql`not exists (select 1 from ${coachingRenewals} r where r.coaching_id = ${coachings.id} and r.semester_id = ${semester.id}
+          and r.side = (case when ${coachings.coachId} = ${userId} then 'coach' else 'trainee' end)::coaching_side)`,
+      ),
+    )
+    .orderBy(asc(coachings.startedAt));
+}
+
+/** Answer the new-semester question for a pair. END ends it (the trainee goes back to the pool); KEEP just records it. */
+export async function answerRenewal(user: Who, pairId: string, answer: "keep" | "end"): Promise<Result> {
+  const semester = await currentSemester();
+  let other: string | null = null;
+  const r = await db.transaction(async (tx): Promise<Result> => {
+    await lockCoaching(tx);
+    const [pair] = await tx.select().from(coachings).where(and(eq(coachings.id, pairId), isNull(coachings.endedAt)));
+    if (!pair) return { error: "That pair already ended." };
+    const side = pair.coachId === user.id ? "coach" : pair.traineeId === user.id ? "trainee" : null;
+    if (!side) return { error: "That isn't your pair." };
+    if (pair.startedSemesterId === semester.id) return { error: "That pair started this semester." };
+    await tx.insert(coachingRenewals).values({ coachingId: pairId, semesterId: semester.id, side, answer }).onConflictDoNothing();
+    if (answer === "end") {
+      await endPairs(tx, eq(coachings.id, pairId), user.id);
+      other = side === "coach" ? pair.traineeId : pair.coachId;
+    }
+    return { ok: answer === "end" ? "Ended." : "Kept." };
+  });
+  await dm(other, user.id, endedText);
+  return r;
+}
+
+/**
+ * From the cron: once per semester, DM both sides of each pair from an
+ * earlier semester that the KEEP/END question is waiting on /coach.
+ */
+export async function renewalDms() {
+  if (!discordConfigured()) return;
+  const semester = await currentSemester();
+  const pairs = await db
+    .select({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .from(coachings)
+    .where(and(isNull(coachings.endedAt), sql`${coachings.startedSemesterId} <> ${semester.id}`));
+  const text = (who: string) => `New semester: keep coaching together with ${who}? Answer KEEP or END on ${SITE}/coach`;
+  for (const p of pairs) {
+    // Claimed before sending (an insert that conflicts claims nothing), so a DM is never repeated.
+    const claimed = await db.insert(kv).values({ key: `coaching:renewal-dm:${p.id}:${semester.id}`, value: new Date().toISOString() }).onConflictDoNothing().returning({ key: kv.key });
+    if (!claimed.length) continue;
+    await dm(p.coachId, p.traineeId, text);
+    await dm(p.traineeId, p.coachId, text);
+  }
 }
 
 /** Every active pair with both handles (null once deleted), for the tree on the panel. */

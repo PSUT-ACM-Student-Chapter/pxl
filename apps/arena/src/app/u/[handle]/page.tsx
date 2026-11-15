@@ -14,6 +14,7 @@ import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { coachBadge } from "@/lib/coaching";
 import { discordName } from "@/lib/discord";
 import { currentSemester } from "@/lib/semesters";
 import { trainingRoles } from "@/lib/tracks";
@@ -74,7 +75,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const discord = viewer && member.discordId ? await discordName(member.discordId) : null;
   // Head of training / trainer / student this semester, so members know who to ask.
   const semester = await currentSemester();
-  const roles = await trainingRoles(member.id, semester.id);
+  const [roles, trainees] = await Promise.all([trainingRoles(member.id, semester.id), coachBadge(member.id)]);
   // Shop: what they wear, what they own (for the collection), and your wallet on your own profile.
   const [shop, owned] = await Promise.all([isMe ? wallet(member.id) : null, ownedItems(member.id)]);
   const paint = equippedItem(member.equipped, "name");
@@ -181,10 +182,15 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               {member.batch ? ` · batch ${member.batch}` : ""}
               {member.kind !== "student" && <KindLabel slug={member.kind} />}
             </p>
-            {(roles.head || roles.trains.length > 0 || roles.studies.length > 0) && (
+            {(roles.head || roles.trains.length > 0 || roles.studies.length > 0 || trainees !== null) && (
               <p className="flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
                 {roles.head && (
                   <Link href="/training" className="border-2 border-line bg-grape px-1.5 py-0.5 font-pixel text-[8px] text-white hover:brightness-110">HEAD OF TRAINING</Link>
+                )}
+                {trainees !== null && (
+                  <Link href="/coach" className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
+                    COACH · {trainees} TRAINEE{trainees === 1 ? "" : "S"}
+                  </Link>
                 )}
                 {roles.trains.map((t) => (
                   <Link key={`t-${t.slug}`} href={`/training/${t.slug}`} className="border-2 border-line bg-phosphor px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
