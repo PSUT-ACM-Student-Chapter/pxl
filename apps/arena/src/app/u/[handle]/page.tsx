@@ -238,7 +238,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
             </div>
             {badgeData.showcase.length > 0 && (
               <div className="pt-2">
-                <Showcase d={badgeData} />
+                <Showcase d={badgeData} own={isMe} />
               </div>
             )}
             {isMe && badgeData.showcase.length === 0 && earned > 0 && (
@@ -316,7 +316,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
           )}
 
           <Window title={`BADGE_CABINET · ${earned} EARNED`} tour="profile-badges">
-            <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} />
+            <Badges d={badgeData} pin={isMe ? toggleShowcase : undefined} own={isMe} />
           </Window>
 
           <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">

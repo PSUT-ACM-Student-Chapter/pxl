@@ -45,8 +45,13 @@ function PinButton({ badge, pinned, action }: { badge: string; pinned: boolean; 
   );
 }
 
-function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData) => Promise<void> }) {
+/** What a secret badge says on someone else's profile: earning it never tells others how. */
+const SECRET_TEXT = "A secret badge. Find it yourself!";
+
+function FamilyCard({ f, d, pin, own }: { f: Family; d: BadgeData; pin?: (f: FormData) => Promise<void>; own: boolean }) {
   const top = highestTier(f, d.earned);
+  // Secret badges explain themselves only on their owner's own profile.
+  const secret = Boolean(f.hidden) && !own;
   const value = d.values[f.id] ?? 0;
   const next = f.tiers[top + 1];
   if (f.hidden && top < 0) {
@@ -87,10 +92,10 @@ function FamilyCard({ f, d, pin }: { f: Family; d: BadgeData; pin?: (f: FormData
       )}
       <span className="text-xs text-ink/70">
         <span className="sr-only">{top >= 0 ? `Earned ${label}. ` : "Locked. "}</span>
-        {next ? next.desc : f.tiers[f.tiers.length - 1].desc}
+        {secret ? SECRET_TEXT : next ? next.desc : f.tiers[f.tiers.length - 1].desc}
       </span>
-      {d.details[f.id] && top >= 0 && <span className="text-xs font-semibold text-grape">{d.details[f.id]}</span>}
-      {next && (
+      {!secret && d.details[f.id] && top >= 0 && <span className="text-xs font-semibold text-grape">{d.details[f.id]}</span>}
+      {next && !secret && (
         <span className="mt-auto w-full">
           <span className="block h-2 border border-line bg-surface" role="progressbar" aria-valuemin={0} aria-valuemax={next.target} aria-valuenow={Math.min(value, next.target)} aria-label={`${f.name} progress`}>
             <span className="block h-full bg-acm" style={{ width: `${pct}%` }} />
@@ -120,7 +125,8 @@ export function nextUp(d: BadgeData) {
   return best;
 }
 
-export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promise<void> }) {
+/** `own`: the viewer's own profile, the only place secret badges say how they're earned. */
+export function Badges({ d, pin, own = false }: { d: BadgeData; pin?: (f: FormData) => Promise<void>; own?: boolean }) {
   const clubEarned = d.clubs.filter((c) => d.earned.has(`club:${c.slug}`));
   const up = nextUp(d);
   return (
@@ -172,7 +178,7 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
                   );
                 })}
               {fams.map((f) => (
-                <FamilyCard key={f.id} f={f} d={d} pin={pin} />
+                <FamilyCard key={f.id} f={f} d={d} pin={pin} own={own} />
               ))}
             </ul>
           </details>
@@ -183,7 +189,7 @@ export function Badges({ d, pin }: { d: BadgeData; pin?: (f: FormData) => Promis
 }
 
 /** The 3 pinned badges, big, for the profile header. */
-export function Showcase({ d }: { d: BadgeData }) {
+export function Showcase({ d, own = false }: { d: BadgeData; own?: boolean }) {
   if (!d.showcase.length) return null;
   return (
     <ul className="flex flex-wrap gap-2" aria-label="Pinned badges">
@@ -203,7 +209,7 @@ export function Showcase({ d }: { d: BadgeData }) {
         if (!f) return null;
         const tier = Number(t);
         return (
-          <li key={id} className="flex items-center gap-2 border-2 border-line bg-surface px-2 py-1" title={f.tiers[tier]?.desc}>
+          <li key={id} className="flex items-center gap-2 border-2 border-line bg-surface px-2 py-1" title={f.hidden && !own ? SECRET_TEXT : f.tiers[tier]?.desc}>
             <span className={`grid h-7 w-7 place-items-center border-2 border-line font-pixel text-[10px] ${tierColor(tier, f.tiers.length)}`} aria-hidden>{f.icon}</span>
             <span className="font-pixel text-[8px]">
               {f.name} {tierName(f, tier)}
