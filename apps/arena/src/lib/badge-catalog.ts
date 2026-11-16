@@ -14,7 +14,7 @@ export type Family = {
   icon: string;
   category: Category;
   tiers: Tier[];
-  /** Shown as ??? until earned. */
+  /** Shown as ??? until earned, and how to get it is only ever shown on its owner's own profile. */
   hidden?: boolean;
   /** Can't be earned any more (the feature was retired): only shown to members who have it. */
   retired?: boolean;
@@ -177,6 +177,8 @@ export const FAMILIES: Family[] = [
   { id: "off-by-one", name: "OFF BY ONE", icon: "±", category: "secret", hidden: true, tiers: [{ target: 1, desc: "In a duel, fail on test 1, then get accepted" }] },
   { id: "palindrome", name: "PALINDROME", icon: "⟷", category: "secret", hidden: true, tiers: [{ target: 1, desc: "Solve a problem whose contest number reads the same backwards" }] },
   { id: "full-house", name: "FULL HOUSE", icon: "♣", category: "secret", hidden: true, tiers: [{ target: 1, desc: "Solve problems A to F of the same contest" }] },
+  { id: "leet", name: "1337", icon: "L", category: "secret", hidden: true, tiers: [{ target: 1, desc: "Solve a problem from contest 1337" }] },
+  { id: "witching-hour", name: "WITCHING HOUR", icon: "☾", category: "secret", hidden: true, tiers: [{ target: 1, desc: "Solve a problem between 3 and 4 a.m. (Amman time)" }] },
 ];
 
 export const FAMILY_BY_ID = new Map(FAMILIES.map((f) => [f.id, f]));

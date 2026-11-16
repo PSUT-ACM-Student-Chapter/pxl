@@ -117,7 +117,8 @@ club, secret). Each family is measured by one number with tier targets (e.g. UPS
 measures members after every sync (everyone on the daily run), after duels, Mini Divs and imports, and when a
 profile is opened, and stores each tier reached in `user_badges`. A member's first evaluation is stored quietly;
 later unlocks are announced in the home feed. Profiles show progress bars, rarity ("12% of PSUT") and up to 3
-pinned badges. Weekly top 3 are saved at the Sunday reset in `weekly_results` for the crown badges.
+pinned badges. Secret badges show as "?" until earned, and how one is earned shows only on its owner's own
+profile: on anyone else's it just says it's a secret. Weekly top 3 are saved at the Sunday reset in `weekly_results` for the crown badges.
 Club badges (Marathon finalist, PCPC team…) are created and awarded by admins in `/admin`.
 
 ### Shop (`/shop`, from your own profile)

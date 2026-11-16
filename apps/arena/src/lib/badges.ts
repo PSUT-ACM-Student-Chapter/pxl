@@ -15,6 +15,9 @@ import { visibleMember } from "./filters";
 // Runs after syncs (changed members; everyone daily), after duels and imports,
 // and when a profile is opened.
 
+/** The hour of the day in Amman ("00"–"23"), for WITCHING HOUR. */
+const ammanHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Amman", hour: "2-digit", hourCycle: "h23" });
+
 // Codeforces boosts a new account's first 6 rated rounds; ignore them for delta-based badges.
 const BOOSTED_ROUNDS = 6;
 
@@ -237,6 +240,8 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   const letters = new Map<number, Set<string>>();
   for (const s of mine) letters.set(s.contestId, (letters.get(s.contestId) ?? new Set()).add(s.problemIndex[0]));
   v["full-house"] = [...letters.values()].some((set) => "ABCDEF".split("").every((l) => set.has(l))) ? 1 : 0;
+  v["leet"] = mine.some((s) => s.contestId === 1337) ? 1 : 0;
+  v["witching-hour"] = mine.some((s) => ammanHour.format(s.solvedAt) === "03") ? 1 : 0;
 
   // Events: which holidays each solve since launch fell on (worked out once per Amman day).
   const eventDays = mine.filter((s) => s.solvedAt >= EVENTS_FROM).map((s) => dayKey(s.solvedAt));
