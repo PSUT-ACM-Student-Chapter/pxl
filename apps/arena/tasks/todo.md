@@ -177,7 +177,7 @@ walkthrough from the spec's testing table, then the PR.
     Stretch says how many it needed at what bar, Bare minimum lists the unsolved problems.
 
 ### Checkpoint: phase 3
-- [ ] Tests pass; tour and README; wait for "merge".
+- [x] Tests pass; tour and README; wait for "merge".
 
 ## PR 7 · Phase 4 · `coaching-manage-table`
 
