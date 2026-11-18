@@ -197,6 +197,13 @@
       "when": 1795011755818,
       "tag": "0027_coach_blocks",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795023174615,
+      "tag": "0028_coach_submissions",
+      "breakpoints": true
     }
   ]
 }

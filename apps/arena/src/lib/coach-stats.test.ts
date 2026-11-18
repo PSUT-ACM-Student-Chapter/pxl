@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -245,4 +245,30 @@ test("byBlock: the active block first, then upcoming ones, then past ones newest
   );
   assert.deepEqual(byBlock(items, [], "2026-03-05").map((g) => g.block), [null], "no blocks: one list, as before");
   assert.deepEqual(byBlock([], blocks.slice(0, 1), "2026-03-05").map((g) => g.block?.id ?? "none"), ["jan"], "no empty no-block group");
+});
+
+test("submissionRow: judged submissions only; relative time only when it was a contest participation", () => {
+  const sub = (o: object) => ({
+    id: 9, contestId: 1950, creationTimeSeconds: 1_700_000_000, relativeTimeSeconds: 600, passedTestCount: 4, verdict: "WRONG_ANSWER",
+    problem: { contestId: 1950, index: "B", name: "B", type: "PROGRAMMING", tags: [] },
+    author: { participantType: "CONTESTANT", members: [{ handle: "x" }] },
+    ...o,
+  });
+  assert.deepEqual(submissionRow("u", sub({})), {
+    submissionId: 9, userId: "u", contestId: 1950, problemKey: "1950-B", verdict: "WRONG_ANSWER", passedTests: 4,
+    participantType: "CONTESTANT", relativeSec: 600, at: new Date(1_700_000_000_000),
+  });
+  assert.equal(submissionRow("u", sub({ author: { participantType: "VIRTUAL", members: [] } }))?.relativeSec, 600);
+  assert.equal(submissionRow("u", sub({ relativeTimeSeconds: 2147483647, author: { participantType: "PRACTICE", members: [] } }))?.relativeSec, null);
+  assert.equal(submissionRow("u", sub({ verdict: "TESTING" })), null, "not judged yet");
+  assert.equal(submissionRow("u", sub({ verdict: undefined })), null, "in queue");
+  assert.equal(submissionRow("u", sub({ problem: { index: "A", name: "A", type: "PROGRAMMING", tags: [] } })), null, "no contest");
+});
+
+test("failingTest: the first test it failed, only for verdicts a test rejected", () => {
+  assert.equal(failingTest("WRONG_ANSWER", 4), 5);
+  assert.equal(failingTest("TIME_LIMIT_EXCEEDED", 0), 1);
+  assert.equal(failingTest("OK", 40), null);
+  assert.equal(failingTest("COMPILATION_ERROR", 0), null);
+  assert.equal(failingTest("SKIPPED", 12), null);
 });

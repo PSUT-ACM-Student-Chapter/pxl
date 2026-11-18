@@ -9,11 +9,11 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import { dayKey } from "../scoring";
-import { refreshMember } from "../sync";
+import { backfillCoachSubmissions, importMember, refreshMember } from "../sync";
 
 const tag = `coach${Date.now()}`;
 
@@ -24,8 +24,19 @@ process.env.DISCORD_BOT_TOKEN = "fake";
 const realFetch = globalThis.fetch;
 let calls: { path: string; body: { recipient_id?: string; content?: string } }[] = [];
 let failFor: string | null = null;
+// A fake Codeforces too: every member has `cfSubs` as their submissions;
+// `cfCalls` lists the methods called.
+let cfSubs: object[] = [];
+let cfCalls: string[] = [];
+const fakeCf = (method: string, handle: string) => {
+  cfCalls.push(method);
+  if (method === "user.info") return [{ handle, rating: 1500, lastOnlineTimeSeconds: Math.floor(Date.now() / 1000) }];
+  return method === "user.status" ? cfSubs : [];
+};
 globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
   const u = String(url);
+  const api = u.match(/codeforces\.com\/api\/([\w.]+)\?.*handles?=([^&]+)/);
+  if (api) return Response.json({ status: "OK", result: fakeCf(api[1], decodeURIComponent(api[2])) });
   if (!u.includes("/api/v10")) return realFetch(url, init);
   const path = u.replace(/^.*\/api\/v10/, "");
   const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -550,6 +561,54 @@ describe("the pair's workspace", () => {
     await db.delete(users).where(inArray(users.id, ids));
     await db.delete(problems).where(inArray(problems.contestId, [known.contestId, 99990]));
     await db.delete(contests).where(eq(contests.id, 99990));
+  });
+});
+
+describe("coached submissions", () => {
+  let coach: User, kid: User, loner: User, boss: User;
+  let pair: string;
+  const base = Date.now() * 10;
+  const sub = (n: number, verdict: string) => ({
+    id: base + n, contestId: 99989, creationTimeSeconds: 1_700_000_000 + n, relativeTimeSeconds: 60 * n, passedTestCount: 2, verdict,
+    problem: { contestId: 99989, index: "A", name: "x", type: "PROGRAMMING", tags: [] },
+    author: { participantType: "CONTESTANT", members: [] },
+  });
+  const stored = async (u: User) => (await db.select().from(coachSubmissions).where(eq(coachSubmissions.userId, u.id))).map((r) => r.submissionId - base).sort();
+
+  before(async () => {
+    [coach, kid, loner, boss] = await Promise.all([member("sc"), member("sk"), member("sl"), member("sb", { isAdmin: true })]);
+    await coaching.volunteer(coach, { capacity: 2, bio: "" });
+    await coaching.approveCoach(boss, coach.id);
+    await coaching.pairDirectly(boss, coach.cfHandle!, kid.cfHandle!);
+    pair = (await coaching.myCoach(kid.id))!.id;
+  });
+
+  test("the sync stores a coached member's judged submissions, and nobody else's", async () => {
+    cfSubs = [sub(1, "OK"), sub(2, "WRONG_ANSWER"), sub(3, "TESTING")];
+    for (const u of [kid, loner]) await importMember(u.id);
+    assert.deepEqual(await stored(kid), [1, 2], "the one still being judged comes with a later sync");
+    assert.deepEqual(await stored(loner), []);
+  });
+
+  test("backfill: the whole history once per pair, with one user.status call; kept after the pair ends", async () => {
+    cfSubs = [sub(1, "OK"), sub(4, "TIME_LIMIT_EXCEEDED"), sub(5, "OK")];
+    cfCalls = [];
+    assert.equal(await backfillCoachSubmissions({ traineeId: kid.id }), 1);
+    assert.deepEqual(cfCalls, ["user.status"]);
+    assert.deepEqual(await stored(kid), [1, 2, 4, 5], "insert or skip");
+    assert.equal(await backfillCoachSubmissions({ traineeId: kid.id }), 0);
+    assert.equal(await backfillCoachSubmissions({ traineeId: loner.id }), 0, "no coach, no backfill");
+    assert.deepEqual(cfCalls, ["user.status"]);
+    await coaching.endPair(coach, pair);
+    assert.deepEqual(await stored(kid), [1, 2, 4, 5]);
+  });
+
+  after(async () => {
+    const ids = [coach, kid, loner, boss].map((u) => u.id);
+    await db.delete(kv).where(eq(kv.key, `coaching:subs-backfill:${pair}`));
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
   });
 });
 

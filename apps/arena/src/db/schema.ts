@@ -902,6 +902,30 @@ export const coachBlocks = pgTable(
   (t) => [index("coach_blocks_coaching_idx").on(t.coachingId, t.startsOn)],
 );
 
+/**
+ * Every judged submission of a member while they have a coach (backfilled
+ * once per pair), for training rules and dashboards. Codeforces data, like
+ * `solves`: kept after the pair ends.
+ */
+export const coachSubmissions = pgTable(
+  "coach_submissions",
+  {
+    submissionId: bigint("submission_id", { mode: "number" }).primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    contestId: integer("contest_id").notNull(),
+    problemKey: text("problem_key").notNull(),
+    verdict: text("verdict").notNull(),
+    passedTests: integer("passed_tests").notNull(),
+    participantType: text("participant_type").notNull(),
+    // Seconds into the contest; null for practice.
+    relativeSec: integer("relative_sec"),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("coach_submissions_user_at_idx").on(t.userId, t.at), index("coach_submissions_user_contest_idx").on(t.userId, t.contestId)],
+);
+
 /** A problem the coach assigned. Done once the trainee has a solve for it; removing it is a soft delete. */
 export const coachAssignments = pgTable(
   "coach_assignments",

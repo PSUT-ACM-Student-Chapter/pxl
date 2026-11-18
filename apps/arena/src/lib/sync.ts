@@ -1,8 +1,9 @@
 import "server-only";
-import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { contests, db, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachings, coachSubmissions, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
+import { submissionRow } from "./coach-stats";
 import { decrypt } from "./crypto";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
@@ -42,6 +43,8 @@ export function memberAuth(member: { cfApiKeyEnc: string | null }): cf.ApiKey | 
  */
 async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = false) {
   await recordTries(member.id, subs);
+  const [coached] = await db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, member.id), isNull(coachings.endedAt)));
+  if (coached) await recordCoachSubmissions(member.id, subs);
   const accepted = subs
     .filter((s) => s.verdict === "OK" && s.problem.contestId)
     .sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
@@ -115,6 +118,58 @@ async function recordTries(userId: string, subs: cf.CfSubmission[]) {
           set: { wrong: sql`excluded.wrong`, lastSubmissionId: sql`excluded.last_submission_id` },
         });
   }
+}
+
+/**
+ * Store judged submissions in `coach_submissions` (for coaching rules and
+ * dashboards). A verdict seen again replaces the stored one (system tests and
+ * hacks change it after the round).
+ */
+async function recordCoachSubmissions(userId: string, subs: cf.CfSubmission[]) {
+  const rows = subs.flatMap((s) => submissionRow(userId, s) ?? []);
+  for (let i = 0; i < rows.length; i += 500) {
+    await db
+      .insert(coachSubmissions)
+      .values(rows.slice(i, i + 500))
+      .onConflictDoUpdate({ target: coachSubmissions.submissionId, set: { verdict: sql`excluded.verdict`, passedTests: sql`excluded.passed_tests` } });
+  }
+}
+
+/**
+ * When a pair starts, store the trainee's whole history once
+ * (`coaching:subs-backfill:<pairId>`) with one user.status call; from then on
+ * the sync adds new submissions. With `traineeId` it's that member's refresh
+ * (which holds their refresh lock); otherwise it's the cron: up to `limit`
+ * pairs, oldest first, each under the trainee's refresh lock, none started
+ * after `until`. Returns how many pairs were filled.
+ */
+export async function backfillCoachSubmissions({ traineeId, limit = 2, until = Infinity }: { traineeId?: string; limit?: number; until?: number } = {}) {
+  const due = await db
+    .select({ pairId: coachings.id, member: users })
+    .from(coachings)
+    .innerJoin(users, eq(users.id, coachings.traineeId))
+    .leftJoin(kv, eq(kv.key, sql`'coaching:subs-backfill:' || ${coachings.id}`))
+    .where(and(isNull(coachings.endedAt), isNull(kv.key), isNotNull(users.cfHandle), traineeId ? eq(users.id, traineeId) : undefined))
+    .orderBy(asc(coachings.startedAt))
+    .limit(limit);
+  let filled = 0;
+  for (const { pairId, member } of due) {
+    if (Date.now() > until) break;
+    const lock = `refresh:${member.id}`;
+    if (!traineeId && !(await tryLock(lock, 60_000))) continue;
+    try {
+      const all = await cf.userStatus(member.cfHandle!, 1, undefined, memberAuth(member));
+      await recordCoachSubmissions(member.id, all);
+      await setKv(`coaching:subs-backfill:${pairId}`, new Date().toISOString());
+      filled++;
+    } catch (e) {
+      // Tried again next time; one bad handle doesn't stop the others.
+      console.error(`[sync] backfill for ${member.cfHandle} failed`, e);
+    } finally {
+      if (!traineeId) await unlock(lock);
+    }
+  }
+  return filled;
 }
 
 const LIVE_COUNTED = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);

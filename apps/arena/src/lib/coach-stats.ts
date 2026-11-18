@@ -1,7 +1,8 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
 import { GIT_GUD_TAGS } from "./gitgud";
 import { progress, type ProgressSolve, type TagStatus } from "./progress-rules";
-import { addDaysKey, ammanMidnight, dayKey, weekStart } from "./scoring";
+import type { CfSubmission } from "./cf";
+import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, weekStart } from "./scoring";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -259,4 +260,29 @@ export function topics(list: ProgressSolve[], rating: number | null) {
 /** Up to 3 topics to suggest problems in: flagged ones first, then gitgud topics never solved. */
 export function worstTopics(t: ReturnType<typeof topics>) {
   return [...t.list.filter((x) => x.flags.length).map((x) => x.tag), ...t.neverSolved].slice(0, 3);
+}
+
+/**
+ * A `coach_submissions` row from a Codeforces submission, or null while it's
+ * still being judged (or has no contest). Practice has no time into a contest
+ * (Codeforces sends 2^31 - 1), so it's stored as null.
+ */
+export function submissionRow(userId: string, s: CfSubmission) {
+  if (!s.problem.contestId || !s.verdict || s.verdict === "TESTING") return null;
+  return {
+    submissionId: s.id,
+    userId,
+    contestId: s.problem.contestId,
+    problemKey: `${s.problem.contestId}-${s.problem.index}`,
+    verdict: s.verdict,
+    passedTests: s.passedTestCount,
+    participantType: s.author.participantType,
+    relativeSec: s.author.participantType === "PRACTICE" ? null : s.relativeTimeSeconds,
+    at: new Date(s.creationTimeSeconds * 1000),
+  };
+}
+
+/** The test a rejected submission failed on (passed + 1); null for OK, compile errors and skipped. */
+export function failingTest(verdict: string, passedTests: number) {
+  return verdict === "OK" || isFreeVerdict(verdict) ? null : passedTests + 1;
 }
