@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, declineOffer, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -17,6 +17,8 @@ export type CoachState = { error?: string; ok?: string } | undefined;
 const uuid = z.string().uuid();
 // What members write for others to read: trimmed, without invisible direction controls (user-text.ts).
 const text = z.string().overwrite(cleanText);
+// A block picked in a form: one of the pair's blocks, or "" for none (coaching.ts checks it's theirs).
+const block = z.union([z.literal("").transform(() => null), uuid]);
 
 const refresh = () => {
   revalidatePath("/coach");
@@ -141,12 +143,13 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
       name: text.max(200),
       note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
+      block,
     })
-    .safeParse({ pair: form.get("pair"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
+    .safeParse({ pair: form.get("pair"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "", block: form.get("block") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt });
+  const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt, blockId: parsed.data.block });
   refresh();
   return r;
 }
@@ -168,12 +171,13 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
       title: text.max(200, "Keep it under 200 characters."),
       target: z.union([z.literal(""), z.coerce.number().int().min(1, "Pick a target above 0.").max(4000, "Pick a target up to 4000.")]),
       due: z.string().trim(),
+      block,
     })
-    .safeParse({ pair: form.get("pair"), kind: form.get("kind"), title: form.get("title") ?? "", target: form.get("target") ?? "", due: form.get("due") ?? "" });
+    .safeParse({ pair: form.get("pair"), kind: form.get("kind"), title: form.get("title") ?? "", target: form.get("target") ?? "", due: form.get("due") ?? "", block: form.get("block") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const r = await addGoal(me, parsed.data.pair, { ...parsed.data, target: parsed.data.target || null, dueAt });
+  const r = await addGoal(me, parsed.data.pair, { ...parsed.data, target: parsed.data.target || null, dueAt, blockId: parsed.data.block });
   refresh();
   return r;
 }
@@ -210,6 +214,37 @@ export async function deleteNoteAction(form: FormData) {
   const id = uuid.safeParse(form.get("note"));
   if (!id.success) return;
   await deleteNote(me, id.data);
+  refresh();
+}
+
+/** Add a training block, or (with `block`) rename and re-date one. */
+export async function saveBlockAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a start and an end date.");
+  const parsed = z
+    .object({ pair: uuid, block: block.optional(), name: text.min(1, "Name the block.").max(80, "Keep the name under 80 characters."), starts: day, ends: day })
+    .safeParse({ pair: form.get("pair"), block: form.get("block") ?? undefined, name: form.get("name") ?? "", starts: form.get("starts") ?? "", ends: form.get("ends") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const { pair, name, starts, ends } = parsed.data;
+  const r = await saveBlock(me, pair, { blockId: parsed.data.block ?? undefined, name, startsOn: starts, endsOn: ends });
+  refresh();
+  return r;
+}
+
+export async function deleteBlockAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("block"));
+  if (!id.success) return;
+  await deleteBlock(me, id.data);
+  refresh();
+}
+
+/** Move a problem (`assignment`) or a goal (`goal`) into a block, or out of any. */
+export async function moveToBlockAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ what: z.enum(["assignment", "goal"]), id: uuid, block }).safeParse({ what: form.get("what"), id: form.get("id"), block: form.get("block") ?? "" });
+  if (!parsed.success) return;
+  await moveToBlock(me, parsed.data.what, parsed.data.id, parsed.data.block);
   refresh();
 }
 

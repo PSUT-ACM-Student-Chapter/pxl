@@ -485,6 +485,11 @@ describe("the pair's workspace", () => {
     assert.ok("ok" in (await coaching.addGoal(coach, pair, { kind: "custom", title: "Graphs goal", target: null, dueAt: null, blockId: graphs.id })));
     const [{ id: otherPair }] = await db.select({ id: coachings.id }).from(coachings).where(eq(coachings.traineeId, kid.id)).orderBy(coachings.startedAt).limit(1);
     assert.ok("error" in (await coaching.saveBlock(coach, otherPair, { name: "Old", startsOn: "2031-01-01", endsOn: "2031-01-14" })), "not on an ended pair");
+    const goal = (await coaching.goals(pair, kid.id)).find((g) => g.title === "Graphs goal")!;
+    assert.ok("error" in (await coaching.moveToBlock(kid, "goal", goal.id, dp.id)), "the trainee can't move");
+    assert.ok("error" in (await coaching.moveToBlock(coach, "goal", goal.id, crypto.randomUUID())), "not into a block of no pair");
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "goal", goal.id, null)));
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "goal", goal.id, graphs.id)));
     assert.ok("error" in (await coaching.deleteBlock(kid, graphs.id)), "the trainee can't delete");
     assert.ok("ok" in (await coaching.deleteBlock(coach, graphs.id)));
     assert.deepEqual((await coaching.blocks(pair)).map((b) => b.name), ["DP"]);

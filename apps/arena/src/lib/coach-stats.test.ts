@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -227,4 +227,22 @@ test("blockReport: an active block compares its days so far; no rating yet means
 test("parseProblemList: IDs or links by line, comma or space; says which didn't parse; no repeats", () => {
   const r = parseProblemList("1950A, 1950 B\nhttps://codeforces.com/contest/1950/problem/C 1950A nonsense\n\n2000/E");
   assert.deepEqual(r.map((x) => x.problem?.key ?? `bad:${x.input}`), ["1950-A", "1950-B", "1950-C", "bad:nonsense", "2000-E"]);
+});
+
+test("byBlock: the active block first, then upcoming ones, then past ones newest first, then no block", () => {
+  const blocks = [
+    { id: "jan", startsOn: "2026-01-01", endsOn: "2026-01-14" },
+    { id: "feb", startsOn: "2026-02-01", endsOn: "2026-02-14" },
+    { id: "mar", startsOn: "2026-03-01", endsOn: "2026-03-14" },
+    { id: "apr", startsOn: "2026-04-01", endsOn: "2026-04-14" },
+    { id: "may", startsOn: "2026-05-01", endsOn: "2026-05-14" },
+  ];
+  const items = [{ n: 1, blockId: "jan" }, { n: 2, blockId: null }, { n: 3, blockId: "mar" }, { n: 4, blockId: "feb" }, { n: 5, blockId: "jan" }];
+  const groups = byBlock(items, blocks, "2026-03-05");
+  assert.deepEqual(
+    groups.map((g) => [g.block?.id ?? "none", g.state, g.items.map((i) => i.n)]),
+    [["mar", "active", [3]], ["apr", "upcoming", []], ["may", "upcoming", []], ["feb", "past", [4]], ["jan", "past", [1, 5]], ["none", null, [2]]],
+  );
+  assert.deepEqual(byBlock(items, [], "2026-03-05").map((g) => g.block), [null], "no blocks: one list, as before");
+  assert.deepEqual(byBlock([], blocks.slice(0, 1), "2026-03-05").map((g) => g.block?.id ?? "none"), ["jan"], "no empty no-block group");
 });

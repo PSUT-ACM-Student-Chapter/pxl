@@ -91,6 +91,20 @@ export function blockProblem(b: Block & { id?: string }, others: (Block & { id: 
   return clash ? `It overlaps "${clash.name}".` : null;
 }
 
+/**
+ * A problem set or goal list split by block, in the order a trainee works
+ * through them: the active block, upcoming ones, past ones (newest first),
+ * then what's in no block (left out when empty; the only group without blocks).
+ */
+export function byBlock<B extends Block & { id: string }, T extends { blockId: string | null }>(items: T[], blocks: B[], today: string) {
+  const rank = { active: 0, upcoming: 1, past: 2 } as const;
+  const groups = blocks
+    .map((block) => ({ block, state: blockState(block, today) as BlockState | null, items: items.filter((i) => i.blockId === block.id) }))
+    .sort((a, b) => rank[a.state!] - rank[b.state!] || (a.state === "past" ? b.block.startsOn.localeCompare(a.block.startsOn) : a.block.startsOn.localeCompare(b.block.startsOn)));
+  const loose = items.filter((i) => !blocks.some((b) => b.id === i.blockId));
+  return [...groups, ...(loose.length || !blocks.length ? [{ block: null, state: null, items: loose }] : [])];
+}
+
 type Period = { solves: number; avg: number | null; ratingChange: number | null };
 
 /**

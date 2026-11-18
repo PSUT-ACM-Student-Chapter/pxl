@@ -64,12 +64,12 @@ walkthrough from the spec's testing table, then the PR.
     `drizzle-kit migrate` on fresh PGlite.
   - Files: `src/db/schema.ts`, `drizzle/0027_coach_blocks.sql` (+ journal), `src/lib/coaching.ts`,
     `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
-- [ ] **T8: Blocks on the tracker**
+- [x] **T8: Blocks on the tracker**
   - Acceptance: BLOCKS list with PAST/ACTIVE/UPCOMING badges and forms; block picker on assign and goal forms; set and
     goals grouped by block, active first; empty state.
   - Verify: manual with 3 blocks; phone width; dark mode.
   - Files: `src/app/coach/forms.tsx`, `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`.
-- [ ] **T9: Block report**
+- [x] **T9: Block report** (shipped in the T8 commit: the report lives in the same block card)
   - Acceptance: done/total, solves and average rating during the block, rating change, each vs the same-length period
     before; final once PAST.
   - Verify: unit tests for `blockReport` (no rating history; a contest on the boundary).
