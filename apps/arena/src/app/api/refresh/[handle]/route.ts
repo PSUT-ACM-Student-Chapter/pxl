@@ -4,7 +4,7 @@ import { currentUser } from "@/lib/auth";
 import { refreshAge } from "@/lib/coaching";
 import { sameOrigin } from "@/lib/origin";
 import { tryLock, unlock } from "@/lib/kv";
-import { refreshMember } from "@/lib/sync";
+import { backfillCoachSubmissions, refreshMember } from "@/lib/sync";
 
 // Called by a profile page whose data is older than 5 minutes: fetch that
 // member's newest Codeforces data. refreshMember refuses to run more than once
@@ -28,7 +28,10 @@ export async function POST(request: Request, ctx: RouteContext<"/api/refresh/[ha
   // Someone else's refresh of this member is running: the caller re-renders once it's likely done.
   if (!(await tryLock(`refresh:${m.id}`, 60_000))) return Response.json({ updated: false, busy: true });
   try {
-    return Response.json({ updated: await refreshMember(m.id, soon ? await refreshAge(me, m.id) : undefined) });
+    const updated = await refreshMember(m.id, soon ? await refreshAge(me, m.id) : undefined);
+    // A new coaching pair's trainee: their whole history, once (one more Codeforces call).
+    const filled = await backfillCoachSubmissions({ traineeId: m.id });
+    return Response.json({ updated: updated || filled > 0 });
   } catch (e) {
     console.error("[refresh] failed", e);
     return Response.json({ updated: false, error: "codeforces" }, { status: 502 });

@@ -5,7 +5,7 @@ import { contestsState, sweepFinishedRounds } from "@/lib/live";
 import { pollStaleMinidivs } from "@/lib/minidiv";
 import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
-import { syncAll } from "@/lib/sync";
+import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
 
 export const maxDuration = 120;
 
@@ -16,8 +16,11 @@ export async function GET(request: Request) {
   const auth = request.headers.get("authorization") ?? "";
   if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
 
+  const started = Date.now();
   const daily = new URL(request.url).searchParams.get("daily") === "1";
   const report = await syncAll({ daily, budgetMs: 40_000 });
+  // New coaching pairs nobody opened yet: their trainee's history (two per run, one call each).
+  await backfillCoachSubmissions({ until: started + 60_000 }).catch((e) => console.error("[cron] coaching backfill failed", e));
   await pollAbandoned().catch((e) => console.error("[cron] duel poll failed", e));
   // Mini Divs nobody is watching still need to start and finish.
   await pollStaleMinidivs().catch((e) => console.error("[cron] minidiv poll failed", e));
