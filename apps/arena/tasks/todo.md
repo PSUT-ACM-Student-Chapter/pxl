@@ -93,16 +93,18 @@ walkthrough from the spec's testing table, then the PR.
     `src/lib/characterization/coaching.test.ts`.
 
 ### Checkpoint: phase 1
-- [ ] Tests pass; migration applies; tour and README updated; walkthrough in the PR; wait for "merge".
+- [x] Tests pass; migration applies; tour and README updated; walkthrough in the PR; wait for "merge".
 
 ## PR 5 · Phase 2 · `coaching-submissions` (migration 0028)
 
-- [ ] **T12: Table and row mapping**
+- [x] **T12: Table and row mapping**
   - Acceptance: `coach_submissions`; pure `submissionRow` (failing test = passed + 1 for rejected verdicts,
     `relative_sec` null outside contest participation).
   - Verify: unit tests; migration on fresh PGlite.
   - Files: `src/db/schema.ts`, `drizzle/0028_coach_submissions.sql`, `src/lib/coach-stats.ts`,
     `src/lib/coach-stats.test.ts`.
+  - Done: the failing test is its own helper (`failingTest`), since the table stores `passed_tests` as Codeforces
+    sends it; `relative_sec` is null only for PRACTICE (virtual keeps its time, for "minutes into the contest").
 - [ ] **T13: Store new submissions for coached members**
   - Acceptance: `syncNewSubmissions` and `importMember` store judged submissions only when the member has an active
     coach; insert-or-skip; `recordTries` still first.
