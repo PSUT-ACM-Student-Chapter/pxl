@@ -475,7 +475,8 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
 - **Coaching DMs:** members who linked Discord get a DM when they get a coaching offer, their offer is accepted,
   the other side ends their pair, or the new-semester KEEP/END question is waiting (sent once per pair per semester by the cron, `renewalDms()`).
   Trainees also hear when their coach adds problems (at most once a day per pair), and both sides when a training block
-  ends (once per block, by the cron, `blockDms()`).
+  ends (once per block, by the cron, `blockDms()`). A training rule turning FAIL for a contest DMs the trainee what
+  was missing (once per pair, rule and contest, by the cron, `ruleDms()`).
   Only an approved coach, a manager or the cron can cause a coaching DM, so no member can make the bot message people
   (starring a coach sends nothing; they see stars on `/coach`). Coaching never posts in a channel, and a failed DM
   never fails the action.

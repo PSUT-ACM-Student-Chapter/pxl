@@ -850,6 +850,39 @@ describe("Discord DMs", () => {
     assert.deepEqual(dmsSent(), [kid.discordId]);
   });
 
+  test("a rule FAIL DMs the trainee once per rule and contest, naming the contest and what was missing", async () => {
+    const t = await member("drule", { discordId: `${tag}-rule` });
+    await coaching.pairDirectly(admin, coach.cfHandle!, t.cfHandle!);
+    const pair = await pairOf(t);
+    await coaching.ruleDms();
+    assert.deepEqual(dmsSent(), [], "no rule is on");
+    const ago = (days: number) => new Date(Date.now() - days * 86400_000);
+    await db.delete(contests).where(eq(contests.id, 99970)); // left by a failed run
+    await db.delete(problems).where(eq(problems.contestId, 99970));
+    await db.insert(contests).values({ id: 99970, name: "Rule *Round*", startsAt: ago(20), durationSec: 7200 });
+    await db.insert(problems).values([{ key: "99970-A", contestId: 99970, index: "A", name: "x", rating: 800, tags: [] }]);
+    await db.insert(coachSubmissions).values({ submissionId: Date.now() * 10 + 7, userId: t.id, contestId: 99970, problemKey: "99970-A", verdict: "WRONG_ANSWER", passedTests: 1, participantType: "CONTESTANT", relativeSec: 600, at: ago(20) });
+    await coaching.saveRule(coach, pair, "minimum", { on: true, count: 1, offset: 0, days: 7 });
+    await coaching.ruleDms();
+    assert.deepEqual(dmsSent(), [], "switched on after the contest: it doesn't count");
+    await db.update(coachRules).set({ onSince: ago(30) }).where(eq(coachRules.coachingId, pair));
+    await coaching.ruleDms();
+    const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.body.content ?? "");
+    assert.deepEqual(dmsSent(), [t.discordId], "the trainee only");
+    assert.match(sent[0], /Rule \\\*Round\\\*/, "the contest, as named");
+    assert.match(sent[0], /99970A \(800\)/, "what was missing (an unrated trainee's bar is 800)");
+    await coaching.ruleDms();
+    assert.deepEqual(dmsSent(), [], "once per rule and contest");
+    await coaching.endPair(coach, pair);
+    dmsSent();
+    await db.delete(coachSubmissions).where(eq(coachSubmissions.userId, t.id));
+    await db.delete(problems).where(eq(problems.contestId, 99970));
+    await db.delete(contests).where(eq(contests.id, 99970));
+    await db.delete(kv).where(eq(kv.key, `coaching:rule-dm:${pair}:minimum:99970`));
+    await db.delete(coachings).where(eq(coachings.id, pair));
+    await db.delete(users).where(eq(users.id, t.id));
+  });
+
   test("new problems DM the trainee once a day; a block that ended DMs both sides once", async () => {
     await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
     dmsSent();

@@ -166,12 +166,14 @@ walkthrough from the spec's testing table, then the PR.
     reach the bar once all are rated or the window closed (NOT JUDGED; a problem nobody solved can stay unrated for
     good, e.g. 2261J). A spec change: say so in the PR.
 
-- [ ] **T18a: Rule FAIL DM**
+- [x] **T18a: Rule FAIL DM**
   - Acceptance: the cron DMs the trainee once per pair, rule and contest when a result turns FAIL, naming the contest
     and what was missing; claimed in `kv`; README's DM list updated.
   - Verify: characterization with a stubbed FAIL: one DM, none on the next run.
   - Files: `src/lib/coaching.ts`, `src/app/api/cron/sync/route.ts`, `README.md`,
     `src/lib/characterization/coaching.test.ts`.
+  - Done: `ruleDms()` runs `ruleResults` for each active pair with a rule on and DMs each FAIL once (never OPEN or
+    NOT JUDGED); Stretch says how many it needed at what bar, Bare minimum lists the unsolved problems.
 
 ### Checkpoint: phase 3
 - [ ] Tests pass; tour and README; wait for "merge".

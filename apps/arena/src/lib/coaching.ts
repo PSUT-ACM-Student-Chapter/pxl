@@ -548,6 +548,35 @@ export async function blockDms() {
   }
 }
 
+/**
+ * The cron DMs the trainee when a training rule's result for a contest turns
+ * FAIL (SPEC-coaching-v2.md, phase 3): once per pair, rule and contest,
+ * naming the contest and what was missing. Never NOT JUDGED or OPEN.
+ */
+export async function ruleDms() {
+  if (!discordConfigured()) return;
+  const pairs = await db
+    .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .from(coachings)
+    .innerJoin(coachRules, eq(coachRules.coachingId, coachings.id))
+    .where(and(isNull(coachings.endedAt), isNotNull(coachRules.onSince), isNotNull(coachings.traineeId)));
+  const now = new Date();
+  for (const p of pairs) {
+    for (const r of await ruleResults(p.id, p.traineeId!, now)) {
+      for (const c of r.contests) {
+        if (c.result !== "fail" || !(await claimOnce(`coaching:rule-dm:${p.id}:${r.rule}:${c.contestId}`))) continue;
+        const name = r.rule === "stretch" ? "Stretch" : "Bare minimum";
+        const solved = c.problems.filter((x) => x.inTime).length;
+        const missing =
+          r.rule === "stretch"
+            ? `${r.count} problem${r.count === 1 ? "" : "s"} rated ${c.bar}+ within ${r.days} days (you solved ${solved})`
+            : `not solved within ${r.days} days: ${c.problems.filter((x) => x.rating !== null && !x.inTime).map((x) => `${x.key.replace("-", "")} (${x.rating})`).join(", ")}`;
+        await dm(p.traineeId, p.coachId, (who) => `Training rule missed (${name}, set by ${who}) in ${md(c.name)}: ${missing}. Nothing is locked; talk it over with your coach: ${SITE}/coach`);
+      }
+    }
+  }
+}
+
 /** Every active pair with both handles (null once deleted), for the tree on the panel. */
 export async function coachingTree() {
   const coach = alias(users, "coach");
