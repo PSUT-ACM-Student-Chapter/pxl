@@ -75,7 +75,7 @@ walkthrough from the spec's testing table, then the PR.
   - Verify: unit tests for `blockReport` (no rating history; a contest on the boundary).
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
-- [ ] **T10: Paste a list**
+- [x] **T10: Paste a list**
   - Acceptance: up to 30 IDs/links; one result line per item (added / already in set / unknown / bad input).
   - Verify: unit tests for `parseProblemList`; manual with 5 items, one bad.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,

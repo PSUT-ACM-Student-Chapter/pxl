@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -150,6 +150,18 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
   const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt, blockId: parsed.data.block });
+  refresh();
+  return r;
+}
+
+/** Assign a pasted list of problems (up to 30). */
+export async function assignListAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({ pair: uuid, list: z.string().trim().min(1, "Paste problem links or IDs.").max(5000, "That's too long: paste up to 30 problems."), block })
+    .safeParse({ pair: form.get("pair"), list: form.get("list") ?? "", block: form.get("block") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await assignMany(me, parsed.data.pair, parsed.data.list, parsed.data.block);
   refresh();
   return r;
 }

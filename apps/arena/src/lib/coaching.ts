@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull,
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { blockProblem, blockState, parseProblem, weakTopics, wouldCycle } from "./coach-stats";
+import { blockProblem, blockState, parseProblem, parseProblemList, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
@@ -667,6 +667,32 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     blockId: input.blockId ?? null,
   });
   return { ok: `Assigned ${p.contestId}${p.index}.` };
+}
+
+/**
+ * The coach pastes a list of IDs or links (up to 30): each is assigned as by
+ * `assign`, and the answer says what was added and what was skipped and why.
+ * Nothing added is an error.
+ */
+export async function assignMany(coach: Who, pairId: string, text: string, blockId: string | null): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
+  const list = parseProblemList(text);
+  if (!list.length) return { error: "Paste problem links or IDs." };
+  if (list.length > 30) return { error: "Paste up to 30 at a time." };
+  const added: string[] = [];
+  const skipped: string[] = [];
+  for (const { input, problem } of list) {
+    if (!problem) {
+      skipped.push(`${input} (not a problem link or ID)`);
+      continue;
+    }
+    const r = await assign(coach, pairId, { problem: input, name: "", note: "", dueAt: null, blockId });
+    const id = `${problem.contestId}${problem.index}`;
+    if ("ok" in r) added.push(id);
+    else skipped.push(`${id} (${r.error[0].toLowerCase()}${r.error.slice(1).replace(/\.$/, "")})`);
+  }
+  const why = skipped.length ? ` Skipped: ${skipped.join("; ")}.` : "";
+  return added.length ? { ok: `Added ${added.join(", ")}.${why}` } : { error: `Nothing added.${why}` };
 }
 
 /** The current coach takes a problem out of the set (kept in the table, marked removed). */

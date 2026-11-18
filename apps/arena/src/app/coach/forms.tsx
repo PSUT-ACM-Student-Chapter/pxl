@@ -6,7 +6,7 @@ import { FormResult } from "@/components/Flash";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -176,6 +176,26 @@ export function AssignForm({ pair, choice }: { pair: string; choice: BlockChoice
         <BlockPicker {...choice} />
       </div>
       <SubmitButton pending={pending}>ASSIGN</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach pastes a list of problems (IDs or links, up to 30) into the set at once. */
+export function AssignListForm({ pair, choice }: { pair: string; choice: BlockChoice }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="pair" value={pair} />
+      <label className="block">
+        <span className="label">Problems (one per line, or separated by commas or spaces)</span>
+        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E"} className="field mt-1" />
+      </label>
+      <div className="flex flex-wrap items-end gap-2">
+        <BlockPicker {...choice} />
+        <SubmitButton pending={pending}>ASSIGN ALL</SubmitButton>
+      </div>
       <FormResult state={state} />
     </form>
   );

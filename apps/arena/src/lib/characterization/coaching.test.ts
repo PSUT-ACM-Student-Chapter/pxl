@@ -503,6 +503,20 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.key, "99996-Y"));
   });
 
+  test("paste a list: adds what it can, says what it skipped and why, up to 30 at a time", async () => {
+    await db.insert(problems).values([{ ...known, key: "99995-A", contestId: 99995, index: "A" }, { ...known, key: "99995-B", contestId: 99995, index: "B" }]).onConflictDoNothing();
+    assert.ok("error" in (await coaching.assignMany(kid, pair, "99995A", null)), "only the current coach");
+    const r = await coaching.assignMany(coach, pair, "99995A, 99995B\nnonsense 99995A 99994Q", null);
+    assert.ok("ok" in r);
+    assert.match(r.ok, /Added 99995A, 99995B\./);
+    assert.match(r.ok, /nonsense \(not a problem link or ID\)/);
+    assert.match(r.ok, /99994Q \(there's no problem 99994Q in the problemset\)/);
+    assert.match((await coaching.assignMany(coach, pair, "99995A", null) as { error: string }).error, /99995A \(that problem is already in their set\)/, "nothing added is an error");
+    assert.match((await coaching.assignMany(coach, pair, Array.from({ length: 31 }, (_, i) => `${1000 + i}A`).join(" "), null) as { error: string }).error, /30/);
+    await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["99995-A", "99995-B"]));
+    await db.delete(problems).where(eq(problems.contestId, 99995));
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);

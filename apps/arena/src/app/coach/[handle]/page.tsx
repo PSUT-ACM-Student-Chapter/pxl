@@ -22,7 +22,7 @@ import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, sug
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignSuggestion, CheckNow, GoalForm, NoteForm } from "../forms";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, NoteForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -325,6 +325,14 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             <div className="space-y-4">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
               {edit && <AssignForm pair={pair.id} choice={choice} />}
+              {edit && (
+                <details>
+                  <summary className="cursor-pointer text-sm">Paste a list of problems</summary>
+                  <div className="mt-2">
+                    <AssignListForm pair={pair.id} choice={choice} />
+                  </div>
+                </details>
+              )}
               {ideas.length > 0 && (
                 <div className="space-y-1">
                   <h2 className="label">Suggestions for their weakest topics</h2>
