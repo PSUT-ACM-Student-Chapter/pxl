@@ -597,10 +597,11 @@ describe("Discord DMs", () => {
     dmsSent();
   });
 
-  test("a star DMs the coach once; an offer DMs the trainee; accepting DMs the coach", async () => {
+  test("a star DMs nobody (any member can star); an offer DMs the trainee; accepting DMs the coach", async () => {
     await coaching.star(kid.id, coach.id);
+    await coaching.unstar(kid.id, coach.id);
     await coaching.star(kid.id, coach.id);
-    assert.deepEqual(dmsSent(), [coach.discordId], "starring again sends nothing");
+    assert.deepEqual(dmsSent(), [], "only approved coaches, managers or the cron make the bot DM anyone");
     await coaching.sendOffer(coach, kid.id, "");
     assert.deepEqual(dmsSent(), [kid.discordId]);
     const [offer] = await coaching.offersFor(kid.id);
@@ -609,8 +610,6 @@ describe("Discord DMs", () => {
   });
 
   test("unlinked members get nothing", async () => {
-    await coaching.star(lone.id, coach.id);
-    assert.deepEqual(dmsSent(), [coach.discordId]);
     await coaching.sendOffer(coach, lone.id, "");
     assert.deepEqual(dmsSent(), []);
     const [offer] = await coaching.offersFor(lone.id);
@@ -630,8 +629,9 @@ describe("Discord DMs", () => {
   });
 
   test("a failed DM doesn't fail the action", async () => {
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
     failFor = coach.discordId;
-    assert.ok("ok" in (await coaching.star(kid.id, coach.id)));
+    assert.ok("ok" in (await coaching.endPair(kid, await pairOf(kid))));
     failFor = null;
     assert.deepEqual(dmsSent(), []);
   });

@@ -456,9 +456,11 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   `COMMANDS`, press **Register slash commands** in `/admin` → DISCORD.
 - **Linking:** `/link` sends a private one-time link (15 minutes, HMAC-signed with `APP_SECRET`); opening it while signed in stores the Discord user ID in
   `users.discord_id` (`/link/discord`). Members disconnect in `/me`. `/pings` (or the button posted from `/admin`) toggles their @Arena role.
-- **Coaching DMs:** members who linked Discord get a DM when they get a coaching offer, someone stars them, their offer is accepted,
+- **Coaching DMs:** members who linked Discord get a DM when they get a coaching offer, their offer is accepted,
   the other side ends their pair, or the new-semester KEEP/END question is waiting (sent once per pair per semester by the cron, `renewalDms()`).
-  Coaching never posts in a channel, and a failed DM never fails the action.
+  Only an approved coach, a manager or the cron can cause a coaching DM, so no member can make the bot message people
+  (starring a coach sends nothing; they see stars on `/coach`). Coaching never posts in a channel, and a failed DM
+  never fails the action.
 - **`DISCORD_PUBLIC_KEY`** (optional) overrides the app's public key in `discord-bot.ts`; it's public by design and only verifies Discord's signatures.
 - **Ownership:** the Discord application should belong to a club account or a Discord developer team, not one person. If the token leaks: Developer Portal →
   Bot → Reset Token, then update `DISCORD_BOT_TOKEN` in Vercel and redeploy.
