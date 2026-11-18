@@ -1,0 +1,220 @@
+# Coaching v2 checklist
+
+Plan: `plan.md`. Spec: `../SPEC-coaching-v2.md`. Every task: `npm run lint`, `npm run typecheck`, `npm test`; DB
+tasks also the characterization tests on local PGlite. Every phase ends with the tour/README update and the manual
+walkthrough from the spec's testing table, then the PR.
+
+## PR 1 · Phase 0a · `coaching-text-direction`
+
+- [ ] **T1: Reproduce the Android flip and find the cause**
+  - Acceptance: flip reproduced (DevTools Android emulation and a real phone) with Arabic, English and mixed text;
+    stored code points of the typed title inspected locally; cause written down for the PR with screenshots.
+  - Verify: before screenshots + the code points.
+  - Files: none (notes for the PR).
+- [ ] **T2: `cleanText` on save** (only if T1 shows stored direction controls)
+  - Acceptance: strips unbalanced U+202A–U+202E / U+2066–U+2069; keeps Arabic, English, mixed, emoji; every coaching
+    text field in `actions.ts` goes through it.
+  - Verify: unit tests in `user-text.test.ts`; characterization: a goal saved with U+202E is stored clean.
+  - Files: `src/lib/user-text.ts`, `src/lib/user-text.test.ts`, `src/app/coach/actions.ts`,
+    `src/lib/characterization/coaching.test.ts`.
+- [ ] **T3: `UserText` (dir="auto") wherever coaching shows user text**
+  - Acceptance: goal titles (`Meter` label gets `dir="auto"`), assignment notes, coach notes, bios, pool notes, offer
+    messages, gym names; `ConfirmSubmit` messages quoting them. Layout around them unchanged.
+  - Verify: unit test that `UserText` renders `dir="auto"`; after screenshots on the same phone and emulation.
+  - Files: `src/components/UserText.tsx`, `src/components/Meter.tsx`, `src/app/coach/page.tsx`,
+    `src/app/coach/[handle]/page.tsx`, `src/app/coach/manage/page.tsx`.
+
+## PR 2 · Phase 0b · `coaching-fresh-ticks`
+
+- [ ] **T4: CHECK NOW limit on `/api/refresh/[handle]`**
+  - Acceptance: `?soon=1` uses a 60 s max age, only for the trainee, their current coach or a manager
+    (`coachingAccess`); everyone else keeps 5 min. Same `refresh:<id>` lock.
+  - Verify: characterization: second call within 60 s returns `updated: false`; a stranger's `soon=1` is treated as 5 min.
+  - Files: `src/app/api/refresh/[handle]/route.ts`, `src/lib/characterization/coaching.test.ts`.
+- [ ] **T5: Tracker refreshes on open; CHECK NOW button; "last synced"**
+  - Acceptance: tracker mounts `ProfileRefresher` when the trainee's data is >5 min old; the problem set has CHECK NOW
+    (trainee and current coach) and "synced N min ago"; README notes the cron's real cadence (4–8 h).
+  - Verify: manual: solve on CF, open tracker, DONE within ~15 s; CHECK NOW twice in a minute syncs once.
+  - Files: `src/components/ProfileRefresher.tsx`, `src/app/coach/[handle]/page.tsx`, `src/lib/coaching.ts`
+    (`memberForPage` returns `cfSyncedAt`), `README.md`.
+
+## PR 3 · Phase 0c · `coaching-dm-guard`
+
+- [ ] **T6: Only approved coaches, managers or the cron trigger DMs**
+  - Acceptance: starring sends no DM; `dm()`'s comment states the rule; README's coaching-DM list drops stars.
+  - Verify: characterization (fake Discord): star → no request; offer → one DM.
+  - Files: `src/lib/coaching.ts`, `README.md`, `src/lib/characterization/coaching.test.ts`.
+
+### Checkpoint: phase 0 (after each of PR 1–3)
+- [ ] lint, typecheck, unit and characterization tests pass; manual check in the PR; wait for "merge".
+
+## PR 4 · Phase 1 · `coaching-blocks` (migration 0027)
+
+- [ ] **T7: Blocks table and rules**
+  - Acceptance: `coach_blocks`, `block_id` on assignments and goals; create/rename/re-date by the current coach;
+    14–28 days, no overlap; delete only UPCOMING (items fall back to no block). Pure `blockState`, `blockProblem`
+    (length/overlap check) in `coach-stats.ts`.
+  - Verify: unit tests; characterization: only the current coach writes, overlap refused, delete frees items;
+    `drizzle-kit migrate` on fresh PGlite.
+  - Files: `src/db/schema.ts`, `drizzle/0027_coach_blocks.sql` (+ journal), `src/lib/coaching.ts`,
+    `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
+- [ ] **T8: Blocks on the tracker**
+  - Acceptance: BLOCKS list with PAST/ACTIVE/UPCOMING badges and forms; block picker on assign and goal forms; set and
+    goals grouped by block, active first; empty state.
+  - Verify: manual with 3 blocks; phone width; dark mode.
+  - Files: `src/app/coach/forms.tsx`, `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`.
+- [ ] **T9: Block report**
+  - Acceptance: done/total, solves and average rating during the block, rating change, each vs the same-length period
+    before; final once PAST.
+  - Verify: unit tests for `blockReport` (no rating history; a contest on the boundary).
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
+    `src/app/coach/[handle]/page.tsx`.
+- [ ] **T10: Paste a list**
+  - Acceptance: up to 30 IDs/links; one result line per item (added / already in set / unknown / bad input).
+  - Verify: unit tests for `parseProblemList`; manual with 5 items, one bad.
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
+    `src/app/coach/actions.ts`.
+- [ ] **T11: Assign from unsolved tries**
+  - Acceptance: tried-not-solved non-gym problems, newest first (20), each with one-click ASSIGN, hidden once assigned.
+  - Verify: characterization of the query; manual.
+  - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.
+
+- [ ] **T11a: DMs for new problems and block reports**
+  - Acceptance: assigning (any way) DMs the trainee at most once per pair per Amman day; the cron DMs both sides once
+    per block after it ends; both claimed in `kv` before sending; the README's DM list updated.
+  - Verify: characterization against the fake Discord server: two assigns in a day → one DM; block DM once.
+  - Files: `src/lib/coaching.ts`, `src/app/api/cron/sync/route.ts`, `README.md`,
+    `src/lib/characterization/coaching.test.ts`.
+
+### Checkpoint: phase 1
+- [ ] Tests pass; migration applies; tour and README updated; walkthrough in the PR; wait for "merge".
+
+## PR 5 · Phase 2 · `coaching-submissions` (migration 0028)
+
+- [ ] **T12: Table and row mapping**
+  - Acceptance: `coach_submissions`; pure `submissionRow` (failing test = passed + 1 for rejected verdicts,
+    `relative_sec` null outside contest participation).
+  - Verify: unit tests; migration on fresh PGlite.
+  - Files: `src/db/schema.ts`, `drizzle/0028_coach_submissions.sql`, `src/lib/coach-stats.ts`,
+    `src/lib/coach-stats.test.ts`.
+- [ ] **T13: Store new submissions for coached members**
+  - Acceptance: `syncNewSubmissions` and `importMember` store judged submissions only when the member has an active
+    coach; insert-or-skip; `recordTries` still first.
+  - Verify: characterization: coached → rows; not coached → none.
+  - Files: `src/lib/sync.ts`, `src/lib/coaching.ts`, `src/lib/characterization/coaching.test.ts`.
+- [ ] **T14: Backfill once per pair**
+  - Acceptance: `kv` marker `coaching:subs-backfill:<pairId>`; done by the tracker refresh for that trainee, or the cron
+    (≤2 per run, after `syncAll`, under its own kv lock and the time budget); one `user.status` call each.
+  - Verify: characterization (CF stubbed): runs once, idempotent, rows kept after the pair ends.
+  - Files: `src/lib/coaching.ts` (or `sync.ts`), `src/app/api/cron/sync/route.ts`,
+    `src/app/api/refresh/[handle]/route.ts`, `src/lib/characterization/coaching.test.ts`.
+- [ ] **T15: Size check**
+  - Acceptance: README says how to check DB size and the 1 GB free-plan cap; PR records the current size from the Neon
+    console.
+  - Verify: README section reads right.
+  - Files: `README.md`.
+
+### Checkpoint: phase 2
+- [ ] Tests pass; manual backfill against a test handle; wait for "merge".
+
+## PR 6 · Phase 3 · `coaching-rules` (migration 0029)
+
+- [ ] **T16: Rule settings**
+  - Acceptance: `coach_rules`; the current coach switches Stretch / Bare minimum on/off and sets count, offset, days
+    (validated ranges); `on_since` set on switch-on.
+  - Verify: characterization: only the current coach; switching on again resets `on_since`.
+  - Files: `src/db/schema.ts`, `drizzle/0029_coach_rules.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+    `src/app/coach/forms.tsx`.
+- [ ] **T17: Pure rule evaluation**
+  - Acceptance: `contestsTaken` (contestant / out of competition, started after `on_since`), `peakBefore` (800 if
+    unrated), `ruleResult` pass/fail/open; unrated problems ignored.
+  - Verify: unit tests for every case in the spec's testing table.
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
+- [ ] **T18: RULES tab**
+  - Acceptance: per contest and rule: PASS/FAIL/OPEN badge, deadline, the deciding problems; empty states (rules off,
+    no contests yet).
+  - Verify: manual with a test handle's recent contest; phone width.
+  - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.
+
+- [ ] **T18a: Rule FAIL DM**
+  - Acceptance: the cron DMs the trainee once per pair, rule and contest when a result turns FAIL, naming the contest
+    and what was missing; claimed in `kv`; README's DM list updated.
+  - Verify: characterization with a stubbed FAIL: one DM, none on the next run.
+  - Files: `src/lib/coaching.ts`, `src/app/api/cron/sync/route.ts`, `README.md`,
+    `src/lib/characterization/coaching.test.ts`.
+
+### Checkpoint: phase 3
+- [ ] Tests pass; tour and README; wait for "merge".
+
+## PR 7 · Phase 4 · `coaching-manage-table`
+
+- [ ] **T19: TRAINEES tab with red flags**
+  - Acceptance: one row per active pair with the five numbers; `?sort=` on every column; flags per the spec; batched
+    queries; table scrolls inside its window on a phone; managers only.
+  - Verify: unit tests for `flags` and sort; characterization: non-manager 404; manual sort.
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
+    `src/app/coach/manage/page.tsx`.
+
+## PR 8 · Phase 5 · `coaching-roadmap`
+
+- [ ] **T20: NEXT tab**
+  - Acceptance: default tab for trainee and coach; active block, overdue, next assignment, open rule windows, next
+    block; empty states.
+  - Verify: unit tests for `roadmap` ordering and empty cases; manual with/without block, rule, overdue.
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`,
+    `src/components/PxlTour.tsx`.
+
+## PR 9 · Phase 6 · `coaching-hints` (migration 0030)
+
+- [ ] **T21: Coach writes hints**
+  - Acceptance: `coach_hints`, `coach_assignments.started_at`; up to 3 per assignment with `after_min` 1–1440;
+    editable until started.
+  - Verify: characterization: only the current coach; edit refused after start.
+  - Files: `src/db/schema.ts`, `drizzle/0030_coach_hints.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+    `src/app/coach/forms.tsx`.
+- [ ] **T22: START, unlock and open**
+  - Acceptance: trainee starts; pure `hintState` gives unlock times; locked hint text never loaded for the page; OPEN
+    records `opened_at`; coach sees started/opened.
+  - Verify: unit tests for `hintState`; characterization: loader returns no text for a locked hint.
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
+    `src/app/coach/[handle]/page.tsx`.
+- [ ] **T23: Opened hint marks the solve helped**
+  - Acceptance: `recordSolves` sets `help = true` on a new solve if a hint on it was opened before; `markHelp` refuses
+    false for those; opened after the solve changes nothing.
+  - Verify: characterization for all three cases.
+  - Files: `src/lib/sync.ts`, `src/lib/progress.ts`, `src/lib/characterization/coaching.test.ts`.
+
+## PR 10 · Phase 7 · `coaching-notebook` (migration 0031)
+
+- [ ] **T24: Trainee notebook**
+  - Acceptance: `trainee_notes`; problem notes, general notes, one cheat sheet; owner writes; current coach and
+    managers read; NOTEBOOK tab.
+  - Verify: characterization: owner/coach/manager read, past coach and stranger can't, only the owner writes.
+  - Files: `src/db/schema.ts`, `drizzle/0031_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+    `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
+- [ ] **T25: Coach feedback and submission links**
+  - Acceptance: `coach_feedback` on a done assignment or the pair; trainee reads it; private notes still never shown;
+    done assignments link to `solves.submissionId` (contest or gym URL); new feedback DMs the trainee at most once per
+    pair per Amman day.
+  - Verify: characterization: trainee loader returns feedback and no notes; unit test for the submission URL.
+  - Files: `src/lib/coaching.ts`, `src/lib/cf.ts` (URL helper if missing), `src/app/coach/actions.ts`,
+    `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
+
+## PR 11 · Phase 8 · `coaching-dashboards` (migration 0032)
+
+- [ ] **T26: Time frames on the overview**
+  - Acceptance: `?frame=7d|30d|90d|pair|block|custom` (+ `from`/`to`); every overview number shows the previous period
+    and +/−.
+  - Verify: unit tests for `frameWindow` (each frame, custom bounds, no active block).
+  - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`.
+- [ ] **T27: Saved charts**
+  - Acceptance: `coach_charts`; the coach adds count × by × frame from fixed menus, reorders, deletes; DASHBOARD tab
+    renders each with the page's `Bars`; trainee and managers read; empty state.
+  - Verify: unit tests for `chartRows` per count and by; characterization: only the current coach writes; manual 3
+    charts.
+  - Files: `src/db/schema.ts`, `drizzle/0032_coach_charts.sql`, `src/lib/coach-stats.ts`, `src/lib/coaching.ts`,
+    `src/app/coach/[handle]/page.tsx`.
+
+### Checkpoint: done
+- [ ] Every spec success criterion met; README and tour cover every new tab; this folder is deleted in the last PR
+  (as v1 did), leaving the spec as the record.
