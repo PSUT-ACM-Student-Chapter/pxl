@@ -564,6 +564,16 @@ export async function coachingAccess(viewer: Who, traineeId: string) {
   return role === "past" ? { role, current: null, pairs: pairs.filter((p) => p.coachId === viewer.id) } : { role, current, pairs };
 }
 
+/**
+ * How old `traineeId`'s Codeforces data must be before `viewer` can refresh
+ * it: a minute for the trainee and their current coach (CHECK NOW on the
+ * tracker), the profile's 5 minutes for anyone else.
+ */
+export async function refreshAge(viewer: Who | null, traineeId: string) {
+  const role = viewer && (await coachingAccess(viewer, traineeId))?.role;
+  return role === "self" || role === "coach" ? 60_000 : 5 * 60_000;
+}
+
 /** The pair, if `user` is its coach and it's still active (every coach-only write goes through this). */
 async function pairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
   const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));

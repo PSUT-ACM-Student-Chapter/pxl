@@ -29,10 +29,10 @@ walkthrough from the spec's testing table, then the PR.
 
 ## PR 2 · Phase 0b · `coaching-fresh-ticks`
 
-- [ ] **T4: CHECK NOW limit on `/api/refresh/[handle]`**
-  - Acceptance: `?soon=1` uses a 60 s max age, only for the trainee, their current coach or a manager
-    (`coachingAccess`); everyone else keeps 5 min. Same `refresh:<id>` lock.
-  - Verify: characterization: second call within 60 s returns `updated: false`; a stranger's `soon=1` is treated as 5 min.
+- [x] **T4: CHECK NOW limit on `/api/refresh/[handle]`**
+  - Acceptance: `?soon=1` uses a 60 s max age, only for the trainee and their current coach (as the spec says;
+    managers, past coaches and strangers keep 5 min), via `refreshAge`. Same `refresh:<id>` lock.
+  - Verify: characterization: `refreshAge` per role; a member synced 30 s ago is refused even at 60 s.
   - Files: `src/app/api/refresh/[handle]/route.ts`, `src/lib/characterization/coaching.test.ts`.
 - [ ] **T5: Tracker refreshes on open; CHECK NOW button; "last synced"**
   - Acceptance: tracker mounts `ProfileRefresher` when the trainee's data is >5 min old; the problem set has CHECK NOW

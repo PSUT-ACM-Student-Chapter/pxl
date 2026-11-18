@@ -12,6 +12,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import { refreshMember } from "../sync";
 
 const tag = `coach${Date.now()}`;
 
@@ -466,6 +467,14 @@ describe("the pair's workspace", () => {
     const kept = (await coaching.notesFor(boss_, oldPair))!;
     assert.deepEqual(kept.map((n) => [n.body, n.authorId]), [["from the old days", null]]);
     assert.equal((await coaching.problemSet(oldPair, kid.id)).length, 1);
+  });
+
+  test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
+    for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
+    for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);
+    // Synced 30 s ago: even CHECK NOW is refused, before any Codeforces call.
+    await db.update(users).set({ cfSyncedAt: new Date(Date.now() - 30_000) }).where(eq(users.id, kid.id));
+    assert.equal(await refreshMember(kid.id, 60_000), false);
   });
 
   after(async () => {
