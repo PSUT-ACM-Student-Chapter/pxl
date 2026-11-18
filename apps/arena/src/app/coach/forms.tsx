@@ -157,7 +157,7 @@ export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch"
       <input type="hidden" name="rule" value={rule.rule} />
       <label className="flex items-center gap-2 text-sm">
         <input name="on" type="checkbox" defaultChecked={rule.on} />
-        On (counts contests from when it&apos;s switched on)
+        On (counts contests from when it&apos;s switched on or its numbers change)
       </label>
       <div className="flex flex-wrap items-end gap-2">
         {rule.rule === "stretch" ? (

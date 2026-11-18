@@ -902,16 +902,19 @@ export async function rules(pairId: string) {
 }
 
 /**
- * The current coach switches a rule on or off and sets its numbers (ranges are
- * checked in actions.ts). Switching on starts counting contests from now;
- * changing the numbers of a rule that's on keeps its start.
+ * The current coach switches a rule on or off and sets its numbers. Switching
+ * on, or changing the numbers, starts counting contests from now, so a contest
+ * is only ever judged by the numbers it was taken under (never a late FAIL).
+ * The ranges (count 1–10, offset ±500, days ≥ 1) are only checked in
+ * actions.ts, and the evaluation relies on them: a new caller checks them too.
  */
 export async function saveRule(coach: Who, pairId: string, rule: RuleName, input: RuleNumbers & { on: boolean }): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set rules." };
   const { on, ...numbers } = input;
+  const same = sql`${coachRules.count} = ${numbers.count} and ${coachRules.offset} = ${numbers.offset} and ${coachRules.days} = ${numbers.days}`;
   await db
     .insert(coachRules)
     .values({ coachingId: pairId, rule, ...numbers, onSince: on ? sql`now()` : null })
-    .onConflictDoUpdate({ target: [coachRules.coachingId, coachRules.rule], set: { ...numbers, onSince: on ? sql`coalesce(${coachRules.onSince}, now())` : null } });
+    .onConflictDoUpdate({ target: [coachRules.coachingId, coachRules.rule], set: { ...numbers, onSince: on ? sql`coalesce(case when ${same} then ${coachRules.onSince} end, now())` : null } });
   return { ok: on ? "Saved: on." : "Saved: off." };
 }
