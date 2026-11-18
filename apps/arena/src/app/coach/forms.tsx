@@ -58,7 +58,7 @@ export function OfferForm({ trainee, handle }: { trainee: string; handle: string
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="trainee" value={trainee} />
       <div className="flex flex-wrap gap-2">
-        <input name="message" dir="auto" maxLength={300} aria-label={`Message to ${handle}`} placeholder="Why you'd be a good fit (optional)" className="field min-w-0 flex-1 py-1" />
+        <input name="message" dir="auto" maxLength={300} aria-label={`Message to ${handle}`} placeholder="Why you'd be a good fit (optional)" className="field min-w-48 flex-1 py-1" />
         <SubmitButton pending={pending} className="chip" pendingText="SENDING…">OFFER TO COACH</SubmitButton>
       </div>
       <FormResult state={state} />
@@ -155,7 +155,7 @@ export function AssignForm({ pair, choice }: { pair: string; choice: BlockChoice
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
       <div className="flex flex-wrap items-end gap-2">
-        <label className="block min-w-0 flex-1">
+        <label className="block min-w-48 flex-1">
           <span className="label">Problem (link or ID)</span>
           <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
         </label>
@@ -165,7 +165,7 @@ export function AssignForm({ pair, choice }: { pair: string; choice: BlockChoice
         </label>
       </div>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="block min-w-0 flex-1">
+        <label className="block min-w-48 flex-1">
           <span className="label">Note (optional)</span>
           <input name="note" dir="auto" maxLength={300} placeholder="What to look out for" className="field mt-1" />
         </label>
@@ -221,7 +221,7 @@ export function GoalForm({ pair, choice }: { pair: string; choice: BlockChoice }
           <span className="label">Target (rating or solves)</span>
           <input name="target" type="number" min={1} max={4000} className="field mt-1 w-auto" />
         </label>
-        <label className="block min-w-0 flex-1">
+        <label className="block min-w-48 flex-1">
           <span className="label">Goal (needed for something else)</span>
           <input name="title" dir="auto" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
         </label>
