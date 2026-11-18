@@ -126,7 +126,7 @@ const STEPS: Step[] = [
   {
     section: "LEARN · COACHING",
     title: "A coach of your own",
-    text: "Any member can get a coach, coach others, or both. Coaches volunteer here and the head of training approves them; a coach picks your problems, sets goals and notices when you stall.",
+    text: "Any member can get a coach, coach others, or both. Coaches volunteer here and the head of training approves them; a coach picks your problems, plans blocks, sets goals and training rules, and notices when you stall.",
     path: "/coach",
     targets: ["coach"],
     member: true,

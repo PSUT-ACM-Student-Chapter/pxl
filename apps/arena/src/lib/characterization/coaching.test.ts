@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import { dayKey } from "../scoring";
@@ -515,6 +515,71 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.key, "99996-Y"));
   });
 
+  test("rules: off until the current coach switches them on; switching on or changing the numbers counts from then", async () => {
+    const save = (u: User, on: boolean, p = pair, n: Partial<{ count: number; offset: number; days: number }> = {}) =>
+      coaching.saveRule(u, p, "stretch", { on, count: 1, offset: 100, days: 7, ...n });
+    const stretch = async () => (await coaching.rules(pair)).find((r) => r.rule === "stretch")!;
+    // A start no save would set, so a reset always shows.
+    const marked = new Date("2030-01-01T00:00:00Z");
+    const mark = () => db.update(coachRules).set({ onSince: marked }).where(eq(coachRules.coachingId, pair));
+    assert.deepEqual((await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]), [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]], "off, with the defaults");
+    assert.ok("error" in (await save(kid, true)), "the trainee can't");
+    assert.ok("error" in (await save(boss, true)), "a manager can't");
+    assert.ok("error" in (await save(old, true, oldPair)), "not on an ended pair");
+    assert.ok("ok" in (await save(coach, true)));
+    assert.ok((await stretch()).onSince, "on from now");
+    await mark();
+    assert.ok("ok" in (await save(coach, true)));
+    assert.deepEqual(await stretch(), { rule: "stretch", count: 1, offset: 100, days: 7, onSince: marked }, "saved unchanged: keeps its start");
+    assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
+    const changed = await stretch();
+    assert.deepEqual([changed.count, changed.offset, changed.days], [2, 200, 10]);
+    assert.ok(changed.onSince! < marked, "new numbers: old contests aren't judged by them");
+    assert.ok("ok" in (await save(coach, false, pair, { count: 2, offset: 200, days: 10 })));
+    assert.equal((await stretch()).onSince, null);
+    assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
+    assert.ok((await stretch()).onSince, "switched on again: counts only from now");
+    assert.equal((await coaching.rules(pair)).find((r) => r.rule === "minimum")!.onSince, null, "the other rule is untouched");
+    await db.delete(coachRules).where(eq(coachRules.coachingId, pair));
+  });
+
+  test("rule results: live contests since the rule was on, judged against the peak before each; off rules show none", async () => {
+    const DAY = 86400_000;
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+    const sub = (n: number, contestId: number, index: string, participantType: string, verdict = "WRONG_ANSWER") =>
+      ({ submissionId: Date.now() * 10 + n, userId: kid.id, contestId, problemKey: `${contestId}-${index}`, verdict, passedTests: 1, participantType, relativeSec: 600, at: ago(1) });
+    const start = ago(3);
+    await db.delete(contests).where(inArray(contests.id, [99980, 99981, 99982])); // left by a failed run
+    await db.insert(contests).values([
+      { id: 99980, name: "Rules Round", startsAt: start, durationSec: 7200 },
+      { id: 99981, name: "Before The Rule", startsAt: ago(20), durationSec: 7200 },
+      { id: 99982, name: "Virtual Only", startsAt: ago(5), durationSec: 7200 },
+    ]);
+    await db.insert(problems).values([
+      { key: "99980-A", contestId: 99980, index: "A", name: "Easy", rating: 1200, tags: [] },
+      { key: "99980-B", contestId: 99980, index: "B", name: "Hard", rating: 1600, tags: [] },
+    ]).onConflictDoNothing();
+    await db.insert(coachSubmissions).values([sub(1, 99980, "A", "CONTESTANT"), sub(2, 99981, "A", "CONTESTANT"), sub(3, 99982, "A", "VIRTUAL")]);
+    await solve(kid, "99980-A", ago(1));
+    await db.insert(ratingChanges).values({ userId: kid.id, contestId: 99979, contestName: "Old", rank: 1, oldRating: 1300, newRating: 1400, at: ago(30) });
+    for (const rule of ["stretch", "minimum"] as const) await coaching.saveRule(coach, pair, rule, { on: true, count: 1, offset: rule === "stretch" ? 100 : 0, days: 7 });
+    await db.update(coachRules).set({ onSince: ago(10) }).where(eq(coachRules.coachingId, pair));
+
+    const [stretch, minimum] = await coaching.ruleResults(pair, kid.id, new Date());
+    assert.deepEqual(stretch.contests.map((c) => [c.name, c.result, c.bar, c.problems.map((p) => p.key)]), [["Rules Round", "open", 1500, ["99980-B"]]], "virtual and older contests don't count");
+    assert.deepEqual(minimum.contests.map((c) => [c.name, c.result, c.problems.map((p) => [p.key, p.inTime])]), [["Rules Round", "pass", [["99980-A", true]]]]);
+    assert.equal(+stretch.contests[0].deadline, +start + 7200_000 + 7 * DAY);
+    await coaching.saveRule(coach, pair, "stretch", { on: false, count: 1, offset: 100, days: 7 });
+    assert.deepEqual((await coaching.ruleResults(pair, kid.id, new Date()))[0].contests, [], "switched off: hidden");
+
+    await db.delete(coachRules).where(eq(coachRules.coachingId, pair));
+    await db.delete(coachSubmissions).where(and(eq(coachSubmissions.userId, kid.id), inArray(coachSubmissions.contestId, [99980, 99981, 99982])));
+    await db.delete(solves).where(and(eq(solves.userId, kid.id), eq(solves.problemKey, "99980-A")));
+    await db.delete(ratingChanges).where(and(eq(ratingChanges.userId, kid.id), eq(ratingChanges.contestId, 99979)));
+    await db.delete(problems).where(inArray(problems.contestId, [99980]));
+    await db.delete(contests).where(inArray(contests.id, [99980, 99981, 99982]));
+  });
+
   test("paste a list: adds what it can, says what it skipped and why, up to 30 at a time", async () => {
     await db.insert(problems).values([{ ...known, key: "99995-A", contestId: 99995, index: "A" }, { ...known, key: "99995-B", contestId: 99995, index: "B" }]).onConflictDoNothing();
     assert.ok("error" in (await coaching.assignMany(kid, pair, "99995A", null)), "only the current coach");
@@ -783,6 +848,46 @@ describe("Discord DMs", () => {
     assert.deepEqual(dmsSent(), [], "once per semester");
     await coaching.answerRenewal(coach, await pairOf(kid), "end");
     assert.deepEqual(dmsSent(), [kid.discordId]);
+  });
+
+  test("a rule FAIL DMs the trainee once per rule and contest, naming the contest and what was missing", async () => {
+    const t = await member("drule", { discordId: `${tag}-rule` });
+    await coaching.pairDirectly(admin, coach.cfHandle!, t.cfHandle!);
+    const pair = await pairOf(t);
+    await coaching.ruleDms();
+    assert.deepEqual(dmsSent(), [], "no rule is on");
+    const ago = (days: number) => new Date(Date.now() - days * 86400_000);
+    await db.delete(contests).where(eq(contests.id, 99970)); // left by a failed run
+    await db.delete(problems).where(eq(problems.contestId, 99970));
+    await db.insert(contests).values({ id: 99970, name: "Rule *Round*", startsAt: ago(20), durationSec: 7200 });
+    await db.insert(problems).values([{ key: "99970-A", contestId: 99970, index: "A", name: "x", rating: 800, tags: [] }]);
+    await db.insert(coachSubmissions).values({ submissionId: Date.now() * 10 + 7, userId: t.id, contestId: 99970, problemKey: "99970-A", verdict: "WRONG_ANSWER", passedTests: 1, participantType: "CONTESTANT", relativeSec: 600, at: ago(20) });
+    await coaching.saveRule(coach, pair, "minimum", { on: true, count: 1, offset: 0, days: 7 });
+    await coaching.ruleDms();
+    assert.deepEqual(dmsSent(), [], "switched on after the contest: it doesn't count");
+    await db.update(coachRules).set({ onSince: ago(30) }).where(eq(coachRules.coachingId, pair));
+    // The window closed 13 days ago (20 days, 2 hours, then 7 days).
+    for (const syncedAt of [null, ago(15)]) {
+      await db.update(users).set({ cfSyncedAt: syncedAt }).where(eq(users.id, t.id));
+      await coaching.ruleDms();
+      assert.deepEqual(dmsSent(), [], "their data is from before the deadline: a solve in time may not be in yet");
+    }
+    await db.update(users).set({ cfSyncedAt: new Date() }).where(eq(users.id, t.id));
+    await coaching.ruleDms();
+    const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.body.content ?? "");
+    assert.deepEqual(dmsSent(), [t.discordId], "the trainee only");
+    assert.match(sent[0], /Rule \\\*Round\\\*/, "the contest, as named");
+    assert.match(sent[0], /99970A \(800\)/, "what was missing (an unrated trainee's bar is 800)");
+    await coaching.ruleDms();
+    assert.deepEqual(dmsSent(), [], "once per rule and contest");
+    await coaching.endPair(coach, pair);
+    dmsSent();
+    await db.delete(coachSubmissions).where(eq(coachSubmissions.userId, t.id));
+    await db.delete(problems).where(eq(problems.contestId, 99970));
+    await db.delete(contests).where(eq(contests.id, 99970));
+    await db.delete(kv).where(eq(kv.key, `coaching:rule-dm:${pair}:minimum:99970`));
+    await db.delete(coachings).where(eq(coachings.id, pair));
+    await db.delete(users).where(eq(users.id, t.id));
   });
 
   test("new problems DM the trainee once a day; a block that ended DMs both sides once", async () => {

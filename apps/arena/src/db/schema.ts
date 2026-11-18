@@ -926,6 +926,26 @@ export const coachSubmissions = pgTable(
   (t) => [index("coach_submissions_user_at_idx").on(t.userId, t.at), index("coach_submissions_user_contest_idx").on(t.userId, t.contestId)],
 );
 
+/**
+ * A training rule the coach switched on for a pair (`stretch` or `minimum`,
+ * see coach-stats.ts). No row means off, with the defaults; results are
+ * computed when read. Only contests after `on_since` count (null = off).
+ */
+export const coachRules = pgTable(
+  "coach_rules",
+  {
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    rule: text("rule").notNull(),
+    count: integer("count").notNull(),
+    offset: integer("offset").notNull(),
+    days: integer("days").notNull(),
+    onSince: timestamp("on_since", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.coachingId, t.rule] })],
+);
+
 /** A problem the coach assigned. Done once the trainee has a solve for it; removing it is a soft delete. */
 export const coachAssignments = pgTable(
   "coach_assignments",

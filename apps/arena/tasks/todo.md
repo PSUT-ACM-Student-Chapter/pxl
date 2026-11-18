@@ -131,36 +131,53 @@ walkthrough from the spec's testing table, then the PR.
   - Done: both queries tried on local PGlite. Still needed: the production size from the Neon console, for the PR.
 
 ### Checkpoint: phase 2
-- [ ] Tests pass; manual backfill against a test handle; wait for "merge".
+- [x] Tests pass; manual backfill against a test handle; wait for "merge".
 
 ## PR 6 · Phase 3 · `coaching-rules` (migration 0029)
 
-- [ ] **T16: Rule settings**
+- [x] **T16: Rule settings**
   - Acceptance: `coach_rules`; the current coach switches Stretch / Bare minimum on/off and sets count, offset, days
     (validated ranges); `on_since` set on switch-on.
   - Verify: characterization: only the current coach; switching on again resets `on_since`.
   - Files: `src/db/schema.ts`, `drizzle/0029_coach_rules.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`.
-- [ ] **T17: Pure rule evaluation**
+  - Done: ranges are count 1–10, offset −500…+500 (steps of 100 in the form), days 1–30. A RULES tab already shows
+    both rules in a sentence and the coach's forms, so T18 only adds the results under them. Changing the numbers of
+    a rule that's on resets `on_since` too, so a contest is only judged by the numbers it was taken under.
+- [x] **T17: Pure rule evaluation**
   - Acceptance: `contestsTaken` (contestant / out of competition, started after `on_since`), `peakBefore` (800 if
     unrated), `ruleResult` pass/fail/open; unrated problems ignored.
   - Verify: unit tests for every case in the spec's testing table.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
-- [ ] **T18: RULES tab**
+  - Done: `contestsTaken` also builds each contest's problems (rating, tried live, first solve), so T18's loader only
+    runs queries. A contest starting the moment the rule is switched on counts; a rating change at the contest's
+    start is from a later contest. The peak never drops below 800 (a low first rating). Stretch passes as soon as
+    it's met; Bare minimum only once every problem tried has a rating, so a result never flips from PASS.
+- [x] **T18: RULES tab**
   - Acceptance: per contest and rule: PASS/FAIL/OPEN badge, deadline, the deciding problems; empty states (rules off,
     no contests yet).
   - Verify: manual with a test handle's recent contest; phone width.
   - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.
+  - Done: `ruleResults` loads one query per data kind (live submissions since the earliest rule start, their contests,
+    problems, solves, rating history) and judges each rule that's on; pure `decidingProblems` and `ruleDeadline` in
+    `coach-stats.ts`. Local run with tourist's real submissions (backfilled from Codeforces): 9 contests since May,
+    Bare minimum PASS on each, with each problem's rating and ✓. Stretch at peak − 300 first FAILed every one (no
+    problem rated above 3709); decided 2026-11-18: Stretch doesn't judge a contest where fewer than `count` problems
+    reach the bar once all are rated or the window closed (NOT JUDGED; a problem nobody solved can stay unrated for
+    good, e.g. 2261J). A spec change: say so in the PR.
 
-- [ ] **T18a: Rule FAIL DM**
+- [x] **T18a: Rule FAIL DM**
   - Acceptance: the cron DMs the trainee once per pair, rule and contest when a result turns FAIL, naming the contest
     and what was missing; claimed in `kv`; README's DM list updated.
   - Verify: characterization with a stubbed FAIL: one DM, none on the next run.
   - Files: `src/lib/coaching.ts`, `src/app/api/cron/sync/route.ts`, `README.md`,
     `src/lib/characterization/coaching.test.ts`.
+  - Done: `ruleDms()` runs `ruleResults` for each active pair with a rule on and DMs each FAIL once (never OPEN or
+    NOT JUDGED), and only once the trainee was synced after the deadline (a solve in time may not be stored yet);
+    Stretch says how many it needed at what bar, Bare minimum lists the unsolved problems.
 
 ### Checkpoint: phase 3
-- [ ] Tests pass; tour and README; wait for "merge".
+- [x] Tests pass; tour and README; wait for "merge".
 
 ## PR 7 · Phase 4 · `coaching-manage-table`
 

@@ -1,4 +1,4 @@
-import { blockDms, renewalDms } from "@/lib/coaching";
+import { blockDms, renewalDms, ruleDms } from "@/lib/coaching";
 import { discordTick, postRatedRound, warmDiscordNames } from "@/lib/discord";
 import { pollAbandoned } from "@/lib/duels";
 import { contestsState, sweepFinishedRounds } from "@/lib/live";
@@ -35,6 +35,7 @@ export async function GET(request: Request) {
   // DM coaching pairs from last semester that the KEEP/END question is waiting (once per semester).
   await renewalDms().catch((e) => console.error("[cron] coaching DMs failed", e));
   await blockDms().catch((e) => console.error("[cron] block DMs failed", e));
+  await ruleDms().catch((e) => console.error("[cron] rule DMs failed", e));
   // Discord usernames for FIND A PLAYER (a few per run).
   await warmDiscordNames().catch((e) => console.error("[cron] discord names failed", e));
   return Response.json(report);

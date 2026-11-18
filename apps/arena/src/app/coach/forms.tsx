@@ -6,7 +6,7 @@ import { FormResult } from "@/components/Flash";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveRuleAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -141,6 +141,42 @@ export function BlockForm({ pair, block }: { pair: string; block?: { id: string;
           <input name="ends" type="date" required defaultValue={block?.endsOn} className="field mt-1 w-auto" />
         </label>
         <SubmitButton pending={pending}>{block ? "SAVE" : "ADD BLOCK"}</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach switches a training rule on or off and sets its numbers (Bare minimum has no count). */
+export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch" | "minimum"; count: number; offset: number; days: number; on: boolean } }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(saveRuleAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, true);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="pair" value={pair} />
+      <input type="hidden" name="rule" value={rule.rule} />
+      <label className="flex items-center gap-2 text-sm">
+        <input name="on" type="checkbox" defaultChecked={rule.on} />
+        On (counts contests from when it&apos;s switched on or its numbers change)
+      </label>
+      <div className="flex flex-wrap items-end gap-2">
+        {rule.rule === "stretch" ? (
+          <label className="block">
+            <span className="label">Problems</span>
+            <input name="count" type="number" required min={1} max={10} defaultValue={rule.count} className="field mt-1 w-auto" />
+          </label>
+        ) : (
+          <input type="hidden" name="count" value={rule.count} />
+        )}
+        <label className="block">
+          <span className="label">{rule.rule === "stretch" ? "Rated at least peak +" : "Rated at most peak +"}</span>
+          <input name="offset" type="number" required min={-500} max={500} step={100} defaultValue={rule.offset} className="field mt-1 w-auto" />
+        </label>
+        <label className="block">
+          <span className="label">Within (days)</span>
+          <input name="days" type="number" required min={1} max={30} defaultValue={rule.days} className="field mt-1 w-auto" />
+        </label>
+        <SubmitButton pending={pending}>SAVE</SubmitButton>
       </div>
       <FormResult state={state} />
     </form>

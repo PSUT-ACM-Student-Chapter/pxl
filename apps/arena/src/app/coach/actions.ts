@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, sendOffer, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { RULE_NAMES } from "@/lib/coach-stats";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -306,6 +307,26 @@ export async function pairDirectlyAction(_prev: CoachState, form: FormData): Pro
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await pairDirectly(me, parsed.data.coach, parsed.data.trainee);
   if ("ok" in r) await logAdmin(me, "coaching.pair", parsed.data.trainee, `coach ${parsed.data.coach}`);
+  refresh();
+  return r;
+}
+
+/** Switch a training rule on or off and set its numbers. */
+export async function saveRuleAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({
+      pair: uuid,
+      rule: z.enum(RULE_NAMES),
+      on: z.boolean(),
+      count: z.coerce.number().int().min(1, "At least 1 problem.").max(10, "At most 10 problems."),
+      offset: z.coerce.number().int().min(-500, "At most 500 below the peak.").max(500, "At most 500 above the peak."),
+      days: z.coerce.number().int().min(1, "At least 1 day.").max(30, "At most 30 days."),
+    })
+    .safeParse({ pair: form.get("pair"), rule: form.get("rule"), on: form.get("on") === "on", count: form.get("count"), offset: form.get("offset"), days: form.get("days") });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const { pair, rule, ...input } = parsed.data;
+  const r = await saveRule(me, pair, rule, input);
   refresh();
   return r;
 }

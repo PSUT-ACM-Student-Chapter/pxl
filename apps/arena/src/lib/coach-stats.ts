@@ -286,3 +286,112 @@ export function submissionRow(userId: string, s: CfSubmission) {
 export function failingTest(verdict: string, passedTests: number) {
   return verdict === "OK" || isFreeVerdict(verdict) ? null : passedTests + 1;
 }
+
+// ---------------------------------------------------------------------------
+// Training rules (SPEC-coaching-v2.md, phase 3)
+// ---------------------------------------------------------------------------
+
+export const RULE_NAMES = ["stretch", "minimum"] as const;
+export type RuleName = (typeof RULE_NAMES)[number];
+/** A rule's numbers. Stretch: solve `count` problems rated ≥ peak + `offset` within `days`. Minimum: every tried one ≤ peak + `offset`. */
+export type RuleNumbers = { count: number; offset: number; days: number };
+/** What a rule starts with before the coach changes it. */
+export const RULE_DEFAULTS: Record<RuleName, RuleNumbers> = {
+  stretch: { count: 1, offset: 100, days: 7 },
+  minimum: { count: 1, offset: 0, days: 7 },
+};
+export type RuleSettings = RuleNumbers & { rule: RuleName };
+// "none": not judged (Stretch on a contest with too few problems that hard).
+export type RuleResult = "pass" | "fail" | "open" | "none";
+
+/** A contest the trainee took part in live, with each of its problems: rating, tried during it, first solved when. */
+export type ContestTaken = {
+  contestId: number;
+  startsAt: Date;
+  endsAt: Date;
+  problems: { key: string; rating: number | null; tried: boolean; solvedAt: Date | null }[];
+};
+
+/** Taking part in a round live (rules, /live): virtual and practice submissions don't count. */
+export const LIVE = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
+
+/**
+ * The contests a rule judges: those the trainee submitted to live (as a
+ * contestant or out of competition, rated or not) that started at or after
+ * `since`, the moment the rule was switched on. Oldest first.
+ */
+export function contestsTaken(
+  data: {
+    subs: { contestId: number; problemKey: string; participantType: string }[];
+    contests: { id: number; startsAt: Date; durationSec: number }[];
+    problems: { key: string; contestId: number; rating: number | null }[];
+    solves: { problemKey: string; solvedAt: Date }[];
+  },
+  since: Date,
+): ContestTaken[] {
+  const live = data.subs.filter((s) => LIVE.has(s.participantType));
+  const tried = new Set(live.map((s) => s.problemKey));
+  const ids = new Set(live.map((s) => s.contestId));
+  const solvedAt = new Map(data.solves.map((s) => [s.problemKey, s.solvedAt]));
+  return data.contests
+    .filter((c) => ids.has(c.id) && c.startsAt >= since)
+    .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+    .map((c) => ({
+      contestId: c.id,
+      startsAt: c.startsAt,
+      endsAt: new Date(c.startsAt.getTime() + c.durationSec * 1000),
+      problems: data.problems
+        .filter((p) => p.contestId === c.id)
+        .sort((a, b) => a.key.localeCompare(b.key))
+        .map((p) => ({ key: p.key, rating: p.rating, tried: tried.has(p.key), solvedAt: solvedAt.get(p.key) ?? null })),
+    }));
+}
+
+/**
+ * The trainee's highest rating from contests before `startsAt`, never below 800
+ * (unrated, or a low first rating: the bar never drops after a first contest).
+ */
+export function peakBefore(history: { at: Date; newRating: number }[], startsAt: Date) {
+  return Math.max(800, ...history.filter((h) => h.at < startsAt).map((h) => h.newRating));
+}
+
+/**
+ * A rule's result for one contest: OPEN until `days` after it ended, then PASS
+ * or FAIL. Problems without a rating don't count either way; solving during the
+ * contest counts. Stretch passes as soon as it's met; Bare minimum only once
+ * every problem tried has a rating (ratings come a day or so after the round,
+ * and one could still bring a problem in). Stretch doesn't judge a contest
+ * where fewer than `count` problems reach the bar once they're all rated (or
+ * the window closed: a problem nobody solved may never get a rating): it
+ * couldn't be met (a strong member in a Div. 3, say).
+ */
+export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, now: Date): RuleResult {
+  const deadline = ruleDeadline(rule, c);
+  const bar = peak + rule.offset;
+  const rated = c.problems.flatMap((p) => (p.rating === null ? [] : [{ ...p, rating: p.rating }]));
+  const inTime = (p: { solvedAt: Date | null }) => p.solvedAt !== null && p.solvedAt <= deadline;
+  const ok =
+    rule.rule === "stretch"
+      ? rated.filter((p) => p.rating >= bar && inTime(p)).length >= rule.count
+      : rated.filter((p) => p.tried && p.rating <= bar).every(inTime);
+  const allRated = rated.length === c.problems.length || now >= deadline;
+  if (rule.rule === "stretch" && allRated && rated.filter((p) => p.rating >= bar).length < rule.count) return "none";
+  const settled = rule.rule === "stretch" || c.problems.every((p) => !p.tried || p.rating !== null);
+  if (ok && settled) return "pass";
+  return now < deadline ? "open" : ok ? "pass" : "fail";
+}
+
+/** When a rule's window for a contest closes: `days` after the contest ended. */
+export function ruleDeadline(rule: RuleNumbers, c: ContestTaken) {
+  return new Date(c.endsAt.getTime() + rule.days * DAY);
+}
+
+/**
+ * The problems that decide a rule for one contest: Stretch's are rated at or
+ * above the bar (tried or not); Bare minimum's were tried during the contest
+ * and rated at or below it, plus tried ones not rated yet.
+ */
+export function decidingProblems(rule: RuleSettings, c: ContestTaken, peak: number) {
+  const bar = peak + rule.offset;
+  return c.problems.filter((p) => (rule.rule === "stretch" ? p.rating !== null && p.rating >= bar : p.tried && (p.rating === null || p.rating <= bar)));
+}

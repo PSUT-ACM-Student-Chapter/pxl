@@ -1,9 +1,9 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { blockProblem, blockState, parseProblem, parseProblemList, weakTopics, wouldCycle } from "./coach-stats";
+import { blockProblem, blockState, contestsTaken, decidingProblems, LIVE, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
@@ -548,6 +548,38 @@ export async function blockDms() {
   }
 }
 
+/**
+ * The cron DMs the trainee when a training rule's result for a contest turns
+ * FAIL (SPEC-coaching-v2.md, phase 3): once per pair, rule and contest,
+ * naming the contest and what was missing. Never NOT JUDGED or OPEN, and only
+ * once the trainee's data was fetched after the deadline: the sync reaches a
+ * member every few hours, so a solve made in time may not be stored yet.
+ */
+export async function ruleDms() {
+  if (!discordConfigured()) return;
+  const pairs = await db
+    .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId, syncedAt: users.cfSyncedAt })
+    .from(coachings)
+    .innerJoin(coachRules, eq(coachRules.coachingId, coachings.id))
+    .innerJoin(users, eq(users.id, coachings.traineeId))
+    .where(and(isNull(coachings.endedAt), isNotNull(coachRules.onSince), isNotNull(coachings.traineeId)));
+  const now = new Date();
+  for (const p of pairs) {
+    for (const r of await ruleResults(p.id, p.traineeId!, now)) {
+      for (const c of r.contests) {
+        if (c.result !== "fail" || !p.syncedAt || p.syncedAt <= c.deadline || !(await claimOnce(`coaching:rule-dm:${p.id}:${r.rule}:${c.contestId}`))) continue;
+        const name = r.rule === "stretch" ? "Stretch" : "Bare minimum";
+        const solved = c.problems.filter((x) => x.inTime).length;
+        const missing =
+          r.rule === "stretch"
+            ? `${r.count} problem${r.count === 1 ? "" : "s"} rated ${c.bar}+ within ${r.days} days (you solved ${solved})`
+            : `not solved within ${r.days} days: ${c.problems.filter((x) => x.rating !== null && !x.inTime).map((x) => `${x.key.replace("-", "")} (${x.rating})`).join(", ")}`;
+        await dm(p.traineeId, p.coachId, (who) => `Training rule missed (${name}, set by ${who}) in ${md(c.name)}: ${missing}. Nothing is locked; talk it over with your coach: ${SITE}/coach`);
+      }
+    }
+  }
+}
+
 /** Every active pair with both handles (null once deleted), for the tree on the panel. */
 export async function coachingTree() {
   const coach = alias(users, "coach");
@@ -886,4 +918,81 @@ export async function suggestions(traineeId: string, rating: number | null, tags
     out.push({ tag, problem });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Training rules (SPEC-coaching-v2.md, phase 3)
+// ---------------------------------------------------------------------------
+
+/** Both rules of a pair, with the defaults for one never saved (`onSince` null = off). */
+export async function rules(pairId: string) {
+  const rows = await db.select().from(coachRules).where(eq(coachRules.coachingId, pairId));
+  return RULE_NAMES.map((rule) => {
+    const row = rows.find((r) => r.rule === rule);
+    return { rule, ...(row ? { count: row.count, offset: row.offset, days: row.days } : RULE_DEFAULTS[rule]), onSince: row?.onSince ?? null };
+  });
+}
+
+/**
+ * The current coach switches a rule on or off and sets its numbers. Switching
+ * on, or changing the numbers, starts counting contests from now, so a contest
+ * is only ever judged by the numbers it was taken under (never a late FAIL).
+ * The ranges (count 1–10, offset ±500, days ≥ 1) are only checked in
+ * actions.ts, and the evaluation relies on them: a new caller checks them too.
+ */
+export async function saveRule(coach: Who, pairId: string, rule: RuleName, input: RuleNumbers & { on: boolean }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set rules." };
+  const { on, ...numbers } = input;
+  const same = sql`${coachRules.count} = ${numbers.count} and ${coachRules.offset} = ${numbers.offset} and ${coachRules.days} = ${numbers.days}`;
+  await db
+    .insert(coachRules)
+    .values({ coachingId: pairId, rule, ...numbers, onSince: on ? sql`now()` : null })
+    .onConflictDoUpdate({ target: [coachRules.coachingId, coachRules.rule], set: { ...numbers, onSince: on ? sql`coalesce(case when ${same} then ${coachRules.onSince} end, now())` : null } });
+  return { ok: on ? "Saved: on." : "Saved: off." };
+}
+
+/**
+ * Both rules of a pair with each one's results: for a rule that's on, every
+ * live contest since it was switched on (newest first), with its result, bar,
+ * deadline and deciding problems. Computed here from the stored data; nothing
+ * is saved.
+ */
+export async function ruleResults(pairId: string, traineeId: string, now: Date) {
+  const list = await rules(pairId);
+  const since = list.flatMap((r) => (r.onSince ? [r.onSince] : [])).sort((a, b) => +a - +b)[0];
+  if (!since) return list.map((r) => ({ ...r, contests: [] }));
+  // Live submissions are made after the contest started, so none older than the earliest rule start matter.
+  const subs = await db
+    .select({ contestId: coachSubmissions.contestId, problemKey: coachSubmissions.problemKey, participantType: coachSubmissions.participantType })
+    .from(coachSubmissions)
+    .where(and(eq(coachSubmissions.userId, traineeId), inArray(coachSubmissions.participantType, [...LIVE]), sql`${coachSubmissions.at} >= ${since.toISOString()}::timestamptz`));
+  const ids = [...new Set(subs.map((s) => s.contestId))];
+  const [contestRows, problemRows, solveRows, history] = ids.length
+    ? await Promise.all([
+        db.select().from(contests).where(inArray(contests.id, ids)),
+        db.select({ key: problems.key, contestId: problems.contestId, rating: problems.rating }).from(problems).where(inArray(problems.contestId, ids)),
+        db.select({ problemKey: solves.problemKey, solvedAt: solves.solvedAt }).from(solves).where(and(eq(solves.userId, traineeId), inArray(solves.contestId, ids))),
+        db.select({ at: ratingChanges.at, newRating: ratingChanges.newRating }).from(ratingChanges).where(eq(ratingChanges.userId, traineeId)),
+      ])
+    : [[], [], [], []];
+  const names = new Map(contestRows.map((c) => [c.id, c.name]));
+  return list.map((r) => {
+    if (!r.onSince) return { ...r, contests: [] };
+    const taken = contestsTaken({ subs, contests: contestRows, problems: problemRows, solves: solveRows }, r.onSince).reverse();
+    return {
+      ...r,
+      contests: taken.map((c) => {
+        const peak = peakBefore(history, c.startsAt);
+        const deadline = ruleDeadline(r, c);
+        return {
+          contestId: c.contestId,
+          name: names.get(c.contestId) ?? `Contest ${c.contestId}`,
+          deadline,
+          bar: peak + r.offset,
+          result: ruleResult(r, c, peak, now),
+          problems: decidingProblems(r, c, peak).map((p) => ({ ...p, inTime: p.solvedAt !== null && p.solvedAt <= deadline })),
+        };
+      }),
+    };
+  });
 }

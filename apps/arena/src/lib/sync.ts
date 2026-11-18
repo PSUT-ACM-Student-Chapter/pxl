@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { coachings, coachSubmissions, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
-import { submissionRow } from "./coach-stats";
+import { LIVE, submissionRow } from "./coach-stats";
 import { decrypt } from "./crypto";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
@@ -172,8 +172,6 @@ export async function backfillCoachSubmissions({ traineeId, limit = 2, until = I
   return filled;
 }
 
-const LIVE_COUNTED = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
-
 /**
  * Store official-round submissions (as a contestant) for /live. Used by the live
  * poller, the post-round sweep and the regular sync, so a submission missed by
@@ -182,7 +180,7 @@ const LIVE_COUNTED = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
 export async function recordLiveEvents(userId: string, subs: cf.CfSubmission[], contestIds?: Set<number>) {
   const since = Date.now() - LIVE_KEEP_DAYS * 86400_000;
   for (const s of subs) {
-    if (!s.contestId || s.contestId >= 100000 || !LIVE_COUNTED.has(s.author.participantType)) continue;
+    if (!s.contestId || s.contestId >= 100000 || !LIVE.has(s.author.participantType)) continue;
     if (contestIds ? !contestIds.has(s.contestId) : s.creationTimeSeconds * 1000 < since) continue;
     const verdict = s.verdict ?? "TESTING";
     await db
