@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
 import { Tabs } from "@/components/Tabs";
+import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
 import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, renewalQuestions, sentOffers } from "@/lib/coaching";
@@ -125,8 +126,8 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                       <p>
                         {o.handle && <Handle handle={o.handle} rating={o.rating} />} <span className="text-ink/70">{o.rating ?? "unrated"} wants to coach you</span>
                       </p>
-                      {o.message && <p className="text-ink/80">&ldquo;{o.message}&rdquo;</p>}
-                      {o.bio && <p className="text-ink/70">{o.bio}</p>}
+                      {o.message && <UserText className="text-ink/80" text={`“${o.message}”`} />}
+                      {o.bio && <UserText className="text-ink/70" text={o.bio} />}
                     </div>
                     <AcceptOffer offer={o.id} />
                     <form action={declineOfferAction}>
@@ -154,7 +155,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                             {c.rating ?? "unrated"} · {c.capacity - c.trainees} free slot{c.capacity - c.trainees === 1 ? "" : "s"}
                           </span>
                         </p>
-                        {c.bio && <p className="text-ink/80">{c.bio}</p>}
+                        {c.bio && <UserText className="text-ink/80" text={c.bio} />}
                       </div>
                       <form action={starAction}>
                         <input type="hidden" name="coach" value={c.id} />
@@ -229,7 +230,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                       {m.weak.length > 0 && ` · weak: ${m.weak.join(", ")}`}
                     </span>
                   </p>
-                  {m.note && <p className="text-ink/80">{m.note}</p>}
+                  {m.note && <UserText className="text-ink/80" text={m.note} />}
                   {sent.has(m.id) ? (
                     <form action={withdrawOfferAction} className="flex items-center gap-2">
                       <input type="hidden" name="offer" value={sent.get(m.id)} />

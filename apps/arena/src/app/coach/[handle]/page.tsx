@@ -10,11 +10,13 @@ import { monthLabel } from "@/components/MonthNav";
 import { Pxl } from "@/components/Pxl";
 import { RatingChart } from "@/components/RatingChart";
 import { Tabs } from "@/components/Tabs";
+import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, assignmentSummary, type AssignmentState, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { cleanText, quoteText } from "@/lib/user-text";
 import { coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData } from "@/lib/coaching";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
@@ -69,13 +71,13 @@ function SetList({ set, now, edit }: { set: Assignment[]; now: Date; edit: boole
             <span className={`${badge} ${state.className}`}>{state.label}</span>
             <div className="min-w-0 flex-1">
               <a href={problemUrl(a.problemKey)} target="_blank" rel="noreferrer" className="hover:underline">
-                {a.problemKey.replace("-", "")} · {a.name}
+                {a.problemKey.replace("-", "")} · <UserText as="span" text={a.name} />
               </a>
               <span className="text-ink/70">
                 {a.rating && ` · ${a.rating}`}
                 {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
               </span>
-              {a.note && <p className="text-ink/80">{a.note}</p>}
+              {a.note && <UserText className="text-ink/80" text={a.note} />}
             </div>
             {edit && (
               <form action={unassignAction}>
@@ -101,7 +103,7 @@ function GoalList({ list, ratingNow, now, edit }: { list: Goal[]; ratingNow: num
         return (
           <li key={g.id} className="flex flex-wrap items-end gap-2 text-sm">
             <div className="min-w-0 flex-1">
-              <Meter label={`${p.done ? "✓ " : ""}${g.title}`} value={Math.round(p.fraction * 100)} max={100} color={late ? "bg-signal" : "bg-phosphor"}>
+              <Meter label={`${p.done ? "✓ " : ""}${cleanText(g.title)}`} value={Math.round(p.fraction * 100)} max={100} color={late ? "bg-signal" : "bg-phosphor"}>
                 {g.kind === "rating" ? `${p.from} → ${p.now} / ${p.target}` : g.kind === "solves" ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}` : p.done ? "done" : "to do"}
                 {g.dueAt && ` · due ${dateTimeFmt.format(g.dueAt)}`}
               </Meter>
@@ -116,7 +118,7 @@ function GoalList({ list, ratingNow, now, edit }: { list: Goal[]; ratingNow: num
             {edit && (
               <form action={deleteGoalAction}>
                 <input type="hidden" name="goal" value={g.id} />
-                <ConfirmSubmit message={`Delete the goal "${g.title}"?`}>DELETE</ConfirmSubmit>
+                <ConfirmSubmit message={`Delete the goal ${quoteText(g.title)}?`}>DELETE</ConfirmSubmit>
               </form>
             )}
           </li>
@@ -135,7 +137,7 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
         <li key={n.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
           <div className="min-w-0 flex-1">
             <p className="text-ink/70">{dateTimeFmt.format(n.createdAt)}</p>
-            <p className="whitespace-pre-wrap">{n.body}</p>
+            <UserText className="whitespace-pre-wrap" text={n.body} />
           </div>
           {edit && (
             <form action={deleteNoteAction}>

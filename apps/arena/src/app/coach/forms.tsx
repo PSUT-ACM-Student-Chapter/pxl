@@ -24,7 +24,7 @@ export function VolunteerForm({ capacity, bio, max, saved }: { capacity: number;
       </label>
       <label className="block">
         <span className="label">About you as a coach (optional)</span>
-        <textarea name="bio" defaultValue={bio} maxLength={500} rows={3} className="field mt-1" placeholder="What you're good at, how you like to work, when you're around." />
+        <textarea name="bio" dir="auto" defaultValue={bio} maxLength={500} rows={3} className="field mt-1" placeholder="What you're good at, how you like to work, when you're around." />
       </label>
       <SubmitButton pending={pending}>{saved ? "SAVE" : "VOLUNTEER TO COACH"}</SubmitButton>
       <FormResult state={state} />
@@ -40,7 +40,7 @@ export function PoolForm({ note, saved }: { note: string; saved: boolean }) {
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <label className="block">
         <span className="label">A note for coaches (optional)</span>
-        <textarea name="note" defaultValue={note} maxLength={300} rows={2} className="field mt-1" placeholder="What you want to get better at, and how much time you have." />
+        <textarea name="note" dir="auto" defaultValue={note} maxLength={300} rows={2} className="field mt-1" placeholder="What you want to get better at, and how much time you have." />
       </label>
       <SubmitButton pending={pending}>{saved ? "SAVE" : "FIND ME A COACH"}</SubmitButton>
       <FormResult state={state} />
@@ -56,7 +56,7 @@ export function OfferForm({ trainee, handle }: { trainee: string; handle: string
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="trainee" value={trainee} />
       <div className="flex flex-wrap gap-2">
-        <input name="message" maxLength={300} aria-label={`Message to ${handle}`} placeholder="Why you'd be a good fit (optional)" className="field min-w-0 flex-1 py-1" />
+        <input name="message" dir="auto" maxLength={300} aria-label={`Message to ${handle}`} placeholder="Why you'd be a good fit (optional)" className="field min-w-0 flex-1 py-1" />
         <SubmitButton pending={pending} className="chip" pendingText="SENDING…">OFFER TO COACH</SubmitButton>
       </div>
       <FormResult state={state} />
@@ -112,13 +112,13 @@ export function AssignForm({ pair }: { pair: string }) {
         </label>
         <label className="block">
           <span className="label">Name (gym problems only)</span>
-          <input name="name" maxLength={200} className="field mt-1 w-auto" />
+          <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
         </label>
       </div>
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-0 flex-1">
           <span className="label">Note (optional)</span>
-          <input name="note" maxLength={300} placeholder="What to look out for" className="field mt-1" />
+          <input name="note" dir="auto" maxLength={300} placeholder="What to look out for" className="field mt-1" />
         </label>
         <label className="block">
           <span className="label">Due (Amman, optional)</span>
@@ -153,7 +153,7 @@ export function GoalForm({ pair }: { pair: string }) {
         </label>
         <label className="block min-w-0 flex-1">
           <span className="label">Goal (needed for something else)</span>
-          <input name="title" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
+          <input name="title" dir="auto" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
         </label>
         <label className="block">
           <span className="label">Due (Amman, optional)</span>
@@ -175,7 +175,7 @@ export function NoteForm({ pair }: { pair: string }) {
       <input type="hidden" name="pair" value={pair} />
       <label className="block">
         <span className="label">Note (only you and the head of training see it)</span>
-        <textarea name="body" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
+        <textarea name="body" dir="auto" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
       </label>
       <SubmitButton pending={pending}>SAVE NOTE</SubmitButton>
       <FormResult state={state} />
