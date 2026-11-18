@@ -301,7 +301,8 @@ export const RULE_DEFAULTS: Record<RuleName, RuleNumbers> = {
   minimum: { count: 1, offset: 0, days: 7 },
 };
 export type RuleSettings = RuleNumbers & { rule: RuleName };
-export type RuleResult = "pass" | "fail" | "open";
+// "none": not judged (Stretch on a contest with too few problems that hard).
+export type RuleResult = "pass" | "fail" | "open" | "none";
 
 /** A contest the trainee took part in live, with each of its problems: rating, tried during it, first solved when. */
 export type ContestTaken = {
@@ -359,7 +360,10 @@ export function peakBefore(history: { at: Date; newRating: number }[], startsAt:
  * or FAIL. Problems without a rating don't count either way; solving during the
  * contest counts. Stretch passes as soon as it's met; Bare minimum only once
  * every problem tried has a rating (ratings come a day or so after the round,
- * and one could still bring a problem in).
+ * and one could still bring a problem in). Stretch doesn't judge a contest
+ * where fewer than `count` problems reach the bar once they're all rated (or
+ * the window closed: a problem nobody solved may never get a rating): it
+ * couldn't be met (a strong member in a Div. 3, say).
  */
 export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, now: Date): RuleResult {
   const deadline = ruleDeadline(rule, c);
@@ -370,6 +374,8 @@ export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, no
     rule.rule === "stretch"
       ? rated.filter((p) => p.rating >= bar && inTime(p)).length >= rule.count
       : rated.filter((p) => p.tried && p.rating <= bar).every(inTime);
+  const allRated = rated.length === c.problems.length || now >= deadline;
+  if (rule.rule === "stretch" && allRated && rated.filter((p) => p.rating >= bar).length < rule.count) return "none";
   const settled = rule.rule === "stretch" || c.problems.every((p) => !p.tried || p.rating !== null);
   if (ok && settled) return "pass";
   return now < deadline ? "open" : ok ? "pass" : "fail";

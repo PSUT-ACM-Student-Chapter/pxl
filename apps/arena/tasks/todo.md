@@ -161,8 +161,10 @@ walkthrough from the spec's testing table, then the PR.
   - Done: `ruleResults` loads one query per data kind (live submissions since the earliest rule start, their contests,
     problems, solves, rating history) and judges each rule that's on; pure `decidingProblems` and `ruleDeadline` in
     `coach-stats.ts`. Local run with tourist's real submissions (backfilled from Codeforces): 9 contests since May,
-    Bare minimum PASS on each, with each problem's rating and ✓. Stretch at peak − 300 FAILs every one: no problem
-    is rated above 3709, so a bar above the hardest problem can never pass (worth saying in the PR).
+    Bare minimum PASS on each, with each problem's rating and ✓. Stretch at peak − 300 first FAILed every one (no
+    problem rated above 3709); decided 2026-11-18: Stretch doesn't judge a contest where fewer than `count` problems
+    reach the bar once all are rated or the window closed (NOT JUDGED; a problem nobody solved can stay unrated for
+    good, e.g. 2261J). A spec change: say so in the PR.
 
 - [ ] **T18a: Rule FAIL DM**
   - Acceptance: the cron DMs the trainee once per pair, rule and contest when a result turns FAIL, naming the contest

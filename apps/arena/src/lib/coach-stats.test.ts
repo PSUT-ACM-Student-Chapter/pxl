@@ -345,9 +345,13 @@ test("ruleResult, stretch: enough problems at peak + offset solved in time; OPEN
   assert.equal(ruleResult(stretch, hard(null), 1400, after(6)), "open");
   assert.equal(ruleResult(stretch, hard(null), 1400, after(7)), "fail", "the window ended");
   assert.equal(ruleResult(stretch, hard(after(8)), 1400, after(9)), "fail", "solved too late");
-  assert.equal(ruleResult(stretch, hard(after(3)), 1450, after(9)), "fail", "below this peak's bar (the 1400 doesn't count either)");
+  assert.equal(ruleResult(stretch, contest([{ rating: 1500, solvedAt: after(3) }, { rating: 1600 }]), 1450, after(9)), "fail", "below this peak's bar: the 1600 was the one to solve");
+  assert.equal(ruleResult(stretch, hard(after(3)), 1450, after(9)), "none", "nothing in it reaches the bar: not judged");
+  assert.equal(ruleResult({ ...stretch, count: 2 }, hard(null), 1400, after(1)), "none", "fewer problems reach the bar than it asks for");
+  assert.equal(ruleResult(stretch, contest([{ rating: 1400 }, { rating: null }]), 1400, after(1)), "open", "an unrated problem may still reach it");
+  assert.equal(ruleResult(stretch, contest([{ rating: 1400 }, { rating: null }]), 1400, after(7)), "none", "still unrated when the window closes: ignored, so nothing reaches it");
   assert.equal(ruleResult({ ...stretch, count: 2 }, contest([{ rating: 1600, solvedAt: after(1) }, { rating: 1500, solvedAt: after(2) }]), 1400, after(2)), "pass");
-  assert.equal(ruleResult({ ...stretch, count: 2 }, contest([{ rating: 1600, solvedAt: after(1) }, { rating: null, solvedAt: after(2) }]), 1400, after(8)), "fail", "an unrated problem doesn't count");
+  assert.equal(ruleResult({ ...stretch, count: 2 }, contest([{ rating: 1600, solvedAt: after(1) }, { rating: 1700 }, { rating: null, solvedAt: after(2) }]), 1400, after(8)), "fail", "an unrated problem doesn't count");
 });
 
 test("ruleResult, minimum: every problem tried during the contest up to peak + offset solved in time", () => {

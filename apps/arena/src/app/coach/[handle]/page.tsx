@@ -43,6 +43,7 @@ const RESULT_BADGE: Record<RuleResult, { label: string; className: string }> = {
   pass: { label: "✓ PASS", className: "bg-phosphor" },
   open: { label: "OPEN", className: "bg-surface" },
   fail: { label: "FAIL", className: "bg-signal text-white" },
+  none: { label: "NOT JUDGED", className: "bg-surface text-ink/70" },
 };
 const RULE_LABELS: Record<RuleName, string> = { stretch: "STRETCH", minimum: "BARE MINIMUM" };
 const plus = (n: number) => (n < 0 ? `peak − ${-n}` : n ? `peak + ${n}` : "their peak");
@@ -437,7 +438,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                               <span className={`${badge} ${RESULT_BADGE[c.result].className}`}>{RESULT_BADGE[c.result].label}</span>
                               <span className="min-w-0 flex-1">{c.name}</span>
                               <span className="text-ink/70">
-                                bar {c.bar} · {c.result === "open" ? "until" : "closed"} {dateTimeFmt.format(c.deadline)}
+                                bar {c.bar} · {c.result === "none" ? "nothing in it is that hard" : `${c.deadline > now ? "until" : "closed"} ${dateTimeFmt.format(c.deadline)}`}
                               </span>
                             </div>
                             <p className="text-ink/80">
