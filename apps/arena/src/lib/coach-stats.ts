@@ -362,7 +362,7 @@ export function peakBefore(history: { at: Date; newRating: number }[], startsAt:
  * and one could still bring a problem in).
  */
 export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, now: Date): RuleResult {
-  const deadline = new Date(c.endsAt.getTime() + rule.days * DAY);
+  const deadline = ruleDeadline(rule, c);
   const bar = peak + rule.offset;
   const rated = c.problems.flatMap((p) => (p.rating === null ? [] : [{ ...p, rating: p.rating }]));
   const inTime = (p: { solvedAt: Date | null }) => p.solvedAt !== null && p.solvedAt <= deadline;
@@ -373,4 +373,19 @@ export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, no
   const settled = rule.rule === "stretch" || c.problems.every((p) => !p.tried || p.rating !== null);
   if (ok && settled) return "pass";
   return now < deadline ? "open" : ok ? "pass" : "fail";
+}
+
+/** When a rule's window for a contest closes: `days` after the contest ended. */
+export function ruleDeadline(rule: RuleNumbers, c: ContestTaken) {
+  return new Date(c.endsAt.getTime() + rule.days * DAY);
+}
+
+/**
+ * The problems that decide a rule for one contest: Stretch's are rated at or
+ * above the bar (tried or not); Bare minimum's were tried during the contest
+ * and rated at or below it, plus tried ones not rated yet.
+ */
+export function decidingProblems(rule: RuleSettings, c: ContestTaken, peak: number) {
+  const bar = peak + rule.offset;
+  return c.problems.filter((p) => (rule.rule === "stretch" ? p.rating !== null && p.rating >= bar : p.tried && (p.rating === null || p.rating <= bar)));
 }

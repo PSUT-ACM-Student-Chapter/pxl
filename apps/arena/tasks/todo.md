@@ -153,11 +153,16 @@ walkthrough from the spec's testing table, then the PR.
     runs queries. A contest starting the moment the rule is switched on counts; a rating change at the contest's
     start is from a later contest. The peak never drops below 800 (a low first rating). Stretch passes as soon as
     it's met; Bare minimum only once every problem tried has a rating, so a result never flips from PASS.
-- [ ] **T18: RULES tab**
+- [x] **T18: RULES tab**
   - Acceptance: per contest and rule: PASS/FAIL/OPEN badge, deadline, the deciding problems; empty states (rules off,
     no contests yet).
   - Verify: manual with a test handle's recent contest; phone width.
   - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.
+  - Done: `ruleResults` loads one query per data kind (live submissions since the earliest rule start, their contests,
+    problems, solves, rating history) and judges each rule that's on; pure `decidingProblems` and `ruleDeadline` in
+    `coach-stats.ts`. Local run with tourist's real submissions (backfilled from Codeforces): 9 contests since May,
+    Bare minimum PASS on each, with each problem's rating and ✓. Stretch at peak − 300 FAILs every one: no problem
+    is rated above 3709, so a bar above the hardest problem can never pass (worth saying in the PR).
 
 - [ ] **T18a: Rule FAIL DM**
   - Acceptance: the cron DMs the trainee once per pair, rule and contest when a result turns FAIL, naming the contest

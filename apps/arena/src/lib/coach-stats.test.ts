@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, type ContestTaken } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -360,4 +360,19 @@ test("ruleResult, minimum: every problem tried during the contest up to peak + o
   assert.equal(ruleResult(minimum, contest([{ rating: null, tried: true }]), 1400, after(8)), "pass", "an unrated problem doesn't count");
   assert.equal(ruleResult(minimum, contest([{ rating: null, tried: true }, { rating: 1200, tried: true, solvedAt: after(0) }]), 1400, after(0.5)), "open", "not rated yet: its rating may still bring it in");
   assert.equal(ruleResult({ ...minimum, offset: -300 }, easy(null), 1400, after(8)), "pass", "1200 is above 1400 − 300");
+});
+
+test("decidingProblems and ruleDeadline: what the RULES tab lists for a contest", () => {
+  const c = contest([
+    { rating: 1200, tried: true, solvedAt: after(1) },
+    { rating: 1500, tried: true },
+    { rating: 1700 },
+    { rating: null, tried: true },
+    { rating: null },
+  ]);
+  const keys = (rule: "stretch" | "minimum", offset: number) => decidingProblems({ rule, count: 1, offset, days: 7 }, c, 1400).map((p) => p.key);
+  assert.deepEqual(keys("stretch", 100), ["3-B", "3-C"], "rated at or above the bar, tried or not");
+  assert.deepEqual(keys("minimum", 0), ["3-A", "3-D"], "tried, at or below the bar, and tried ones still unrated");
+  assert.deepEqual(keys("minimum", 100), ["3-A", "3-B", "3-D"]);
+  assert.deepEqual(ruleDeadline({ count: 1, offset: 0, days: 7 }, c), after(7));
 });

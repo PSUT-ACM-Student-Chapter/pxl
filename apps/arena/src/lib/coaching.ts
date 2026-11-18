@@ -1,9 +1,9 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { blockProblem, blockState, parseProblem, parseProblemList, RULE_DEFAULTS, RULE_NAMES, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { blockProblem, blockState, contestsTaken, decidingProblems, LIVE, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
@@ -917,4 +917,50 @@ export async function saveRule(coach: Who, pairId: string, rule: RuleName, input
     .values({ coachingId: pairId, rule, ...numbers, onSince: on ? sql`now()` : null })
     .onConflictDoUpdate({ target: [coachRules.coachingId, coachRules.rule], set: { ...numbers, onSince: on ? sql`coalesce(case when ${same} then ${coachRules.onSince} end, now())` : null } });
   return { ok: on ? "Saved: on." : "Saved: off." };
+}
+
+/**
+ * Both rules of a pair with each one's results: for a rule that's on, every
+ * live contest since it was switched on (newest first), with its result, bar,
+ * deadline and deciding problems. Computed here from the stored data; nothing
+ * is saved.
+ */
+export async function ruleResults(pairId: string, traineeId: string, now: Date) {
+  const list = await rules(pairId);
+  const since = list.flatMap((r) => (r.onSince ? [r.onSince] : [])).sort((a, b) => +a - +b)[0];
+  if (!since) return list.map((r) => ({ ...r, contests: [] }));
+  // Live submissions are made after the contest started, so none older than the earliest rule start matter.
+  const subs = await db
+    .select({ contestId: coachSubmissions.contestId, problemKey: coachSubmissions.problemKey, participantType: coachSubmissions.participantType })
+    .from(coachSubmissions)
+    .where(and(eq(coachSubmissions.userId, traineeId), inArray(coachSubmissions.participantType, [...LIVE]), sql`${coachSubmissions.at} >= ${since.toISOString()}::timestamptz`));
+  const ids = [...new Set(subs.map((s) => s.contestId))];
+  const [contestRows, problemRows, solveRows, history] = ids.length
+    ? await Promise.all([
+        db.select().from(contests).where(inArray(contests.id, ids)),
+        db.select({ key: problems.key, contestId: problems.contestId, rating: problems.rating }).from(problems).where(inArray(problems.contestId, ids)),
+        db.select({ problemKey: solves.problemKey, solvedAt: solves.solvedAt }).from(solves).where(and(eq(solves.userId, traineeId), inArray(solves.contestId, ids))),
+        db.select({ at: ratingChanges.at, newRating: ratingChanges.newRating }).from(ratingChanges).where(eq(ratingChanges.userId, traineeId)),
+      ])
+    : [[], [], [], []];
+  const names = new Map(contestRows.map((c) => [c.id, c.name]));
+  return list.map((r) => {
+    if (!r.onSince) return { ...r, contests: [] };
+    const taken = contestsTaken({ subs, contests: contestRows, problems: problemRows, solves: solveRows }, r.onSince).reverse();
+    return {
+      ...r,
+      contests: taken.map((c) => {
+        const peak = peakBefore(history, c.startsAt);
+        const deadline = ruleDeadline(r, c);
+        return {
+          contestId: c.contestId,
+          name: names.get(c.contestId) ?? `Contest ${c.contestId}`,
+          deadline,
+          bar: peak + r.offset,
+          result: ruleResult(r, c, peak, now),
+          problems: decidingProblems(r, c, peak).map((p) => ({ ...p, inTime: p.solvedAt !== null && p.solvedAt <= deadline })),
+        };
+      }),
+    };
+  });
 }

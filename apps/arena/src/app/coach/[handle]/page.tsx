@@ -16,9 +16,9 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type RuleName, type RuleNumbers, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, rules, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, ruleResults, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
@@ -39,6 +39,11 @@ type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
 
+const RESULT_BADGE: Record<RuleResult, { label: string; className: string }> = {
+  pass: { label: "✓ PASS", className: "bg-phosphor" },
+  open: { label: "OPEN", className: "bg-surface" },
+  fail: { label: "FAIL", className: "bg-signal text-white" },
+};
 const RULE_LABELS: Record<RuleName, string> = { stretch: "STRETCH", minimum: "BARE MINIMUM" };
 const plus = (n: number) => (n < 0 ? `peak − ${-n}` : n ? `peak + ${n}` : "their peak");
 
@@ -186,7 +191,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, ruleList, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, now] = await Promise.all([
     pair && tab === "set" ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
@@ -195,9 +200,9 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       : [],
     tab === "overview" || tab === "topics" || tab === "set" ? trackerData(trainee.id) : null,
     pair && (tab === "set" || tab === "goals") ? blocks(pair.id) : [],
-    pair && tab === "rules" ? rules(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
+  const ruleList = pair && tab === "rules" ? await ruleResults(pair.id, trainee.id, now) : [];
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
   const tops = tracker && (tab === "topics" || edit) && tab !== "overview" ? topics(rated, trainee.rating) : null;
@@ -413,7 +418,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           {pair ? (
             <div className="space-y-4">
               <p className="text-xs text-ink/75">
-                Checked after every contest they take part in (rated or not), against their peak rating before it (800 if unrated). Problems without a rating yet don&apos;t count.
+                Checked after every contest they take part in (rated or not), against their peak rating before it (at least 800). Problems without a rating yet don&apos;t count. Switching a rule on or changing its numbers counts contests from then on.
               </p>
               {ruleList.map((r) => (
                 <div key={r.rule} className="space-y-2 border-t-2 border-ink/10 pt-3">
@@ -421,6 +426,39 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     {RULE_LABELS[r.rule]} · {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
                   </h2>
                   <p className="text-sm">{ruleText(r)}</p>
+                  {r.onSince &&
+                    (r.contests.length === 0 ? (
+                      empty("no contests since it was switched on.")
+                    ) : (
+                      <ul className="divide-y-2 divide-ink/10">
+                        {r.contests.map((c) => (
+                          <li key={c.contestId} className="space-y-1 py-1.5 text-sm">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`${badge} ${RESULT_BADGE[c.result].className}`}>{RESULT_BADGE[c.result].label}</span>
+                              <span className="min-w-0 flex-1">{c.name}</span>
+                              <span className="text-ink/70">
+                                bar {c.bar} · {c.result === "open" ? "until" : "closed"} {dateTimeFmt.format(c.deadline)}
+                              </span>
+                            </div>
+                            <p className="text-ink/80">
+                              {c.problems.length === 0
+                                ? r.rule === "stretch"
+                                  ? "No problem in it is rated that high."
+                                  : "Nothing they tried during it is at or below the bar."
+                                : c.problems.map((p, i) => (
+                                    <span key={p.key}>
+                                      {i > 0 && " · "}
+                                      <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className="hover:underline">
+                                        {p.key.replace("-", "")}
+                                      </a>{" "}
+                                      {p.rating ?? "not rated yet"} {p.inTime ? "✓" : p.solvedAt ? "✓ late" : "✗"}
+                                    </span>
+                                  ))}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    ))}
                   {edit && <RuleForm pair={pair.id} rule={{ ...r, on: Boolean(r.onSince) }} />}
                 </div>
               ))}
