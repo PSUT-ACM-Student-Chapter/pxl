@@ -11,13 +11,16 @@ walkthrough from the spec's testing table, then the PR.
     stored code points of the typed title inspected locally; cause written down for the PR with screenshots.
   - Verify: before screenshots + the code points.
   - Files: none (notes for the PR).
-- [ ] **T2: `cleanText` on save** (only if T1 shows stored direction controls)
+  - Status: reproduced in Android emulation (CDP, Pixel UA, 412 px): an Arabic title in an LTR row puts its period
+    and English words on the wrong side, and a stored U+202E reverses the whole text. Still open: a real phone, and
+    the code points of the goal that was reported.
+- [x] **T2: `cleanText` on save** (done regardless: a stored U+202E reverses the whole text)
   - Acceptance: strips unbalanced U+202A–U+202E / U+2066–U+2069; keeps Arabic, English, mixed, emoji; every coaching
     text field in `actions.ts` goes through it.
   - Verify: unit tests in `user-text.test.ts`; characterization: a goal saved with U+202E is stored clean.
   - Files: `src/lib/user-text.ts`, `src/lib/user-text.test.ts`, `src/app/coach/actions.ts`,
     `src/lib/characterization/coaching.test.ts`.
-- [ ] **T3: `UserText` (dir="auto") wherever coaching shows user text**
+- [x] **T3: `UserText` (dir="auto") wherever coaching shows user text**
   - Acceptance: goal titles (`Meter` label gets `dir="auto"`), assignment notes, coach notes, bios, pool notes, offer
     messages, gym names; `ConfirmSubmit` messages quoting them. Layout around them unchanged.
   - Verify: unit test that `UserText` renders `dir="auto"`; after screenshots on the same phone and emulation.
