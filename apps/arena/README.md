@@ -215,14 +215,19 @@ No auth framework, no UI component library, no state library: everything is plai
   | Trigger | What runs |
   | --- | --- |
   | Page view, data older than 15 min | Background light sync (after the response, via `after()`) |
-  | GitHub Actions, every 30 min (`.github/workflows/arena-sync.yml`) | `GET /api/cron/sync` (light) |
+  | GitHub Actions, asked for every 30 min (`.github/workflows/arena-sync.yml`) | `GET /api/cron/sync` (light) |
   | Vercel Cron, daily 01:00 UTC (`vercel.json`) | `GET /api/cron/sync?daily=1` (+ problemset refresh, everyone's badges) |
-  | Opening a profile older than 5 min | `POST /api/refresh/<handle>` refreshes that one member |
+  | Opening a profile, or a coaching tracker (`/coach/<handle>`), older than 5 min | `POST /api/refresh/<handle>` refreshes that one member |
+  | CHECK NOW on a tracker's problem set (the trainee and their coach) | The same, with `?soon=1`: at most once a minute |
   | Viewing a duel / Mini Div / `/live` | Polls the players' latest submissions (rate-limited per round) |
 
   A light sync makes **one** `user.info` call for everyone, then fetches new submissions only for members who were
   online on Codeforces since the last sync (or not synced for 6 h), within a 40 s budget. Calls are spaced 2.1 s
   apart (Codeforces' limit). After a sync, quests and Daily Gud solves are completed and badges re-measured.
+
+  **GitHub doesn't keep the 30-minute schedule.** Scheduled workflows run when GitHub has capacity: between
+  2026-11-10 and 2026-11-18 it ran every 4–8 hours. So a solve only shows up quickly where a page asks for it (a
+  profile, a coaching tracker, CHECK NOW, or a page view starting a light sync); don't rely on the cron for speed.
 - **Locks.** Concurrent work (sync, live polling, profile refresh) is serialised with short-lived locks stored in
   the `kv` table (`tryLock` / `unlock` in `src/lib/sync.ts`), because Vercel may run several instances at once.
 

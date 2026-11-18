@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { db, duels, memberKinds, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { CopyButton } from "@/components/CopyButton";
+import { agoShort } from "@/components/format";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
@@ -30,11 +31,6 @@ import { ownedItems, wallet } from "@/lib/shop";
 import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
 import { setHelp, toggleShowcase } from "./actions";
-
-function agoShort(d: Date) {
-  const m = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
-  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
-}
 
 function isStale(d: Date) {
   return Date.now() - d.getTime() > 5 * 60_000;
@@ -269,7 +265,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         <Stat
           label="Solved"
           value={p.totalSolved}
-          sub={`${p.privateSolved ? `incl. ${p.privateSolved} private · ` : member.cfApiKeyEnc ? "" : "public only · "}synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt) : "never"}`}
+          sub={`${p.privateSolved ? `incl. ${p.privateSolved} private · ` : member.cfApiKeyEnc ? "" : "public only · "}synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt, new Date()) : "never"}`}
         />
         <Stat label="GP this week" value={`${p.gp.week} GP`} sub={`${p.gp.month} this month · ${p.gp.all} all-time`} />
         <Stat label="Streak" value={`${p.streak} day${p.streak === 1 ? "" : "s"}`} sub={`best ${p.bestStreak}`} />

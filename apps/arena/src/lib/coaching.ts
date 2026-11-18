@@ -541,7 +541,7 @@ type Pair = typeof coachings.$inferSelect;
 
 /** A member by Codeforces handle (any case), hidden or not: their coach keeps the page if they hide later. */
 export async function memberForPage(handle: string) {
-  const [row] = await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
+  const [row] = await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating, hidden: users.hidden, syncedAt: users.cfSyncedAt }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
   return row ? { ...row, handle: row.handle! } : null;
 }
 

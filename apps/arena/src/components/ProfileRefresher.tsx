@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+export const BUSY_WAIT_MS = 6000;
+
 /** If the profile's data is stale, pull fresh Codeforces data in the background, then re-render. */
 export function ProfileRefresher({ handle, stale }: { handle: string; stale: boolean }) {
   const router = useRouter();
@@ -14,9 +16,12 @@ export function ProfileRefresher({ handle, stale }: { handle: string; stale: boo
     fetch(`/api/refresh/${encodeURIComponent(handle)}`, { method: "POST" })
       .then(async (res) => {
         if (cancelled) return;
-        const body = (await res.json().catch(() => ({}))) as { updated?: boolean };
+        const body = (await res.json().catch(() => ({}))) as { updated?: boolean; busy?: boolean };
+        // Another refresh of this member is running (another tab or viewer): pick up its result a little later.
+        if (body.busy) await new Promise((r) => setTimeout(r, BUSY_WAIT_MS));
+        if (cancelled) return;
         setState(res.ok ? "done" : "failed");
-        if (body.updated) router.refresh();
+        if (body.updated || body.busy) router.refresh();
       })
       .catch(() => !cancelled && setState("failed"));
     return () => {

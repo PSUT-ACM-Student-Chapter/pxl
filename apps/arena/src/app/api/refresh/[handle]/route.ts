@@ -25,7 +25,8 @@ export async function POST(request: Request, ctx: RouteContext<"/api/refresh/[ha
   const me = m?.hidden || soon ? await currentUser() : null;
   // Hidden members look exactly like non-members to everyone but themselves.
   if (!m || (m.hidden && me?.id !== m.id)) return Response.json({ updated: false }, { status: 404 });
-  if (!(await tryLock(`refresh:${m.id}`, 60_000))) return Response.json({ updated: false });
+  // Someone else's refresh of this member is running: the caller re-renders once it's likely done.
+  if (!(await tryLock(`refresh:${m.id}`, 60_000))) return Response.json({ updated: false, busy: true });
   try {
     return Response.json({ updated: await refreshMember(m.id, soon ? await refreshAge(me, m.id) : undefined) });
   } catch (e) {
