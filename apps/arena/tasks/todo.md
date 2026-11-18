@@ -151,7 +151,8 @@ walkthrough from the spec's testing table, then the PR.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
   - Done: `contestsTaken` also builds each contest's problems (rating, tried live, first solve), so T18's loader only
     runs queries. A contest starting the moment the rule is switched on counts; a rating change at the contest's
-    start is from a later contest. PASS shows as soon as it's met, before the deadline.
+    start is from a later contest. The peak never drops below 800 (a low first rating). Stretch passes as soon as
+    it's met; Bare minimum only once every problem tried has a rating, so a result never flips from PASS.
 - [ ] **T18: RULES tab**
   - Acceptance: per contest and rule: PASS/FAIL/OPEN badge, deadline, the deciding problems; empty states (rules off,
     no contests yet).

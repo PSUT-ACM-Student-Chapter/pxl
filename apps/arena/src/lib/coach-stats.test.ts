@@ -324,6 +324,7 @@ test("peakBefore: the highest rating before the contest started; 800 if unrated 
   assert.equal(peakBefore(history, new Date("2026-03-01T00:00:00Z")), 1400, "a change at the start itself is from later");
   assert.equal(peakBefore(history, new Date("2025-12-01T00:00:00Z")), 800);
   assert.equal(peakBefore([], new Date("2026-02-15T00:00:00Z")), 800);
+  assert.equal(peakBefore([{ at: new Date("2026-01-01T00:00:00Z"), newRating: 500 }], new Date("2026-02-15T00:00:00Z")), 800, "a low first rating never lowers the bar");
 });
 
 const DAY = 86400_000;
@@ -357,5 +358,6 @@ test("ruleResult, minimum: every problem tried during the contest up to peak + o
   assert.equal(ruleResult(minimum, easy(null), 1400, after(7)), "fail");
   assert.equal(ruleResult(minimum, easy(after(7.5)), 1400, after(8)), "fail", "solved too late");
   assert.equal(ruleResult(minimum, contest([{ rating: null, tried: true }]), 1400, after(8)), "pass", "an unrated problem doesn't count");
+  assert.equal(ruleResult(minimum, contest([{ rating: null, tried: true }, { rating: 1200, tried: true, solvedAt: after(0) }]), 1400, after(0.5)), "open", "not rated yet: its rating may still bring it in");
   assert.equal(ruleResult({ ...minimum, offset: -300 }, easy(null), 1400, after(8)), "pass", "1200 is above 1400 − 300");
 });

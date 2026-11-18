@@ -311,8 +311,8 @@ export type ContestTaken = {
   problems: { key: string; rating: number | null; tried: boolean; solvedAt: Date | null }[];
 };
 
-// Taking part live: virtual and practice submissions don't make a contest count.
-const LIVE = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
+/** Taking part in a round live (rules, /live): virtual and practice submissions don't count. */
+export const LIVE = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
 
 /**
  * The contests a rule judges: those the trainee submitted to live (as a
@@ -346,16 +346,20 @@ export function contestsTaken(
     }));
 }
 
-/** The trainee's highest rating from contests before `startsAt`; 800 if they were unrated then. */
+/**
+ * The trainee's highest rating from contests before `startsAt`, never below 800
+ * (unrated, or a low first rating: the bar never drops after a first contest).
+ */
 export function peakBefore(history: { at: Date; newRating: number }[], startsAt: Date) {
-  const before = history.filter((h) => h.at < startsAt).map((h) => h.newRating);
-  return before.length ? Math.max(...before) : 800;
+  return Math.max(800, ...history.filter((h) => h.at < startsAt).map((h) => h.newRating));
 }
 
 /**
  * A rule's result for one contest: OPEN until `days` after it ended, then PASS
- * or FAIL (PASS as soon as it's met). Problems without a rating don't count
- * either way; solving during the contest counts.
+ * or FAIL. Problems without a rating don't count either way; solving during the
+ * contest counts. Stretch passes as soon as it's met; Bare minimum only once
+ * every problem tried has a rating (ratings come a day or so after the round,
+ * and one could still bring a problem in).
  */
 export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, now: Date): RuleResult {
   const deadline = new Date(c.endsAt.getTime() + rule.days * DAY);
@@ -366,5 +370,7 @@ export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, no
     rule.rule === "stretch"
       ? rated.filter((p) => p.rating >= bar && inTime(p)).length >= rule.count
       : rated.filter((p) => p.tried && p.rating <= bar).every(inTime);
-  return ok ? "pass" : now < deadline ? "open" : "fail";
+  const settled = rule.rule === "stretch" || c.problems.every((p) => !p.tried || p.rating !== null);
+  if (ok && settled) return "pass";
+  return now < deadline ? "open" : ok ? "pass" : "fail";
 }
