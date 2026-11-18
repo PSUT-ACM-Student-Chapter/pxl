@@ -173,7 +173,8 @@ walkthrough from the spec's testing table, then the PR.
   - Files: `src/lib/coaching.ts`, `src/app/api/cron/sync/route.ts`, `README.md`,
     `src/lib/characterization/coaching.test.ts`.
   - Done: `ruleDms()` runs `ruleResults` for each active pair with a rule on and DMs each FAIL once (never OPEN or
-    NOT JUDGED); Stretch says how many it needed at what bar, Bare minimum lists the unsolved problems.
+    NOT JUDGED), and only once the trainee was synced after the deadline (a solve in time may not be stored yet);
+    Stretch says how many it needed at what bar, Bare minimum lists the unsolved problems.
 
 ### Checkpoint: phase 3
 - [ ] Tests pass; tour and README; wait for "merge".

@@ -551,20 +551,23 @@ export async function blockDms() {
 /**
  * The cron DMs the trainee when a training rule's result for a contest turns
  * FAIL (SPEC-coaching-v2.md, phase 3): once per pair, rule and contest,
- * naming the contest and what was missing. Never NOT JUDGED or OPEN.
+ * naming the contest and what was missing. Never NOT JUDGED or OPEN, and only
+ * once the trainee's data was fetched after the deadline: the sync reaches a
+ * member every few hours, so a solve made in time may not be stored yet.
  */
 export async function ruleDms() {
   if (!discordConfigured()) return;
   const pairs = await db
-    .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId, syncedAt: users.cfSyncedAt })
     .from(coachings)
     .innerJoin(coachRules, eq(coachRules.coachingId, coachings.id))
+    .innerJoin(users, eq(users.id, coachings.traineeId))
     .where(and(isNull(coachings.endedAt), isNotNull(coachRules.onSince), isNotNull(coachings.traineeId)));
   const now = new Date();
   for (const p of pairs) {
     for (const r of await ruleResults(p.id, p.traineeId!, now)) {
       for (const c of r.contests) {
-        if (c.result !== "fail" || !(await claimOnce(`coaching:rule-dm:${p.id}:${r.rule}:${c.contestId}`))) continue;
+        if (c.result !== "fail" || !p.syncedAt || p.syncedAt <= c.deadline || !(await claimOnce(`coaching:rule-dm:${p.id}:${r.rule}:${c.contestId}`))) continue;
         const name = r.rule === "stretch" ? "Stretch" : "Bare minimum";
         const solved = c.problems.filter((x) => x.inTime).length;
         const missing =

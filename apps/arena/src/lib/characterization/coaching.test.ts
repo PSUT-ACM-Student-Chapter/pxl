@@ -866,6 +866,13 @@ describe("Discord DMs", () => {
     await coaching.ruleDms();
     assert.deepEqual(dmsSent(), [], "switched on after the contest: it doesn't count");
     await db.update(coachRules).set({ onSince: ago(30) }).where(eq(coachRules.coachingId, pair));
+    // The window closed 13 days ago (20 days, 2 hours, then 7 days).
+    for (const syncedAt of [null, ago(15)]) {
+      await db.update(users).set({ cfSyncedAt: syncedAt }).where(eq(users.id, t.id));
+      await coaching.ruleDms();
+      assert.deepEqual(dmsSent(), [], "their data is from before the deadline: a solve in time may not be in yet");
+    }
+    await db.update(users).set({ cfSyncedAt: new Date() }).where(eq(users.id, t.id));
     await coaching.ruleDms();
     const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.body.content ?? "");
     assert.deepEqual(dmsSent(), [t.discordId], "the trainee only");
