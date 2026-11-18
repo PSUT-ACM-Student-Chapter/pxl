@@ -2,7 +2,7 @@
 
 Plan: `plan.md`. Spec: `../SPEC-coaching-v2.md`. Every task: `npm run lint`, `npm run typecheck`, `npm test`; DB
 tasks also the characterization tests on local PGlite. Every phase ends with the tour/README update and the manual
-walkthrough from the spec's testing table, then the PR.
+walkthrough from the spec's testing table, then a ponytail review (fix its "must fix" findings), then the PR.
 
 ## PR 1 · Phase 0a · `coaching-text-direction`
 
