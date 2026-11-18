@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import { refreshMember } from "../sync";
@@ -515,6 +515,20 @@ describe("the pair's workspace", () => {
     assert.match((await coaching.assignMany(coach, pair, Array.from({ length: 31 }, (_, i) => `${1000 + i}A`).join(" "), null) as { error: string }).error, /30/);
     await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["99995-A", "99995-B"]));
     await db.delete(problems).where(eq(problems.contestId, 99995));
+  });
+
+  test("unsolved tries: problems they tried and never solved, not gym, not already in the set, newest first", async () => {
+    const keys = ["99993-A", "99993-B", "99993-C", "99993-D"];
+    await db.insert(problems).values(keys.map((key) => ({ ...known, key, contestId: 99993, index: key.slice(-1) }))).onConflictDoNothing();
+    const tried = (key: string, daysAgo: number) => ({ userId: kid.id, problemKey: key, wrong: 2, firstAt: new Date(Date.now() - daysAgo * 86400_000), lastSubmissionId: 1 });
+    await db.insert(problemTries).values([tried("99993-A", 3), tried("99993-B", 2), tried("99993-C", 1), tried("99993-D", 5), tried("199999-A", 1)]);
+    await solve(kid, "99993-B", new Date());
+    await coaching.assign(coach, pair, { problem: "99993C", name: "", note: "", dueAt: null });
+    assert.deepEqual((await coaching.unsolvedTries(kid.id, pair)).map((p) => p.key), ["99993-A", "99993-D"]);
+    await db.delete(problemTries).where(eq(problemTries.userId, kid.id));
+    await db.delete(coachAssignments).where(eq(coachAssignments.problemKey, "99993-C"));
+    await db.delete(solves).where(and(eq(solves.userId, kid.id), eq(solves.problemKey, "99993-B")));
+    await db.delete(problems).where(eq(problems.contestId, 99993));
   });
 
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {

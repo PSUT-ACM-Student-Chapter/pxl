@@ -80,7 +80,7 @@ walkthrough from the spec's testing table, then the PR.
   - Verify: unit tests for `parseProblemList`; manual with 5 items, one bad.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
     `src/app/coach/actions.ts`.
-- [ ] **T11: Assign from unsolved tries**
+- [x] **T11: Assign from unsolved tries**
   - Acceptance: tried-not-solved non-gym problems, newest first (20), each with one-click ASSIGN, hidden once assigned.
   - Verify: characterization of the query; manual.
   - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.

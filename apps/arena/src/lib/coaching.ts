@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { blockProblem, blockState, parseProblem, parseProblemList, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
@@ -722,6 +722,28 @@ export async function problemSet(pairId: string, traineeId: string | null) {
     .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), traineeId ? eq(solves.userId, traineeId) : sql`false`))
     .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)))
     .orderBy(desc(coachAssignments.assignedAt));
+}
+
+/**
+ * Problems the trainee tried and never solved (from PROGRESS's wrong-try
+ * counts), newest first: problemset ones (not gym) that aren't already in the
+ * pair's set, for one-click assigning.
+ */
+export async function unsolvedTries(traineeId: string, pairId: string) {
+  return db
+    .select({ key: problems.key, name: problems.name, rating: problems.rating, wrong: problemTries.wrong, firstAt: problemTries.firstAt })
+    .from(problemTries)
+    .innerJoin(problems, eq(problems.key, problemTries.problemKey))
+    .where(
+      and(
+        eq(problemTries.userId, traineeId),
+        sql`${problems.contestId} < 100000`,
+        sql`not exists (select 1 from ${solves} s where s.user_id = ${traineeId} and s.problem_key = ${problemTries.problemKey})`,
+        sql`not exists (select 1 from ${coachAssignments} a where a.coaching_id = ${pairId} and a.problem_key = ${problemTries.problemKey} and a.removed_at is null)`,
+      ),
+    )
+    .orderBy(desc(problemTries.firstAt))
+    .limit(20);
 }
 
 /**

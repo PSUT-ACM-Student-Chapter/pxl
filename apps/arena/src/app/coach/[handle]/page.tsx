@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
-import { agoShort, dateTimeFmt, fullDateFmt } from "@/components/format";
+import { agoShort, dateTimeFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
@@ -18,7 +18,7 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
@@ -189,7 +189,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
   const tops = tracker && (tab === "topics" || edit) && tab !== "overview" ? topics(rated, trainee.rating) : null;
-  const ideas = pair && edit && tops ? await suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id) : [];
+  const [ideas, tries] = pair && edit && tops ? await Promise.all([suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id), unsolvedTries(trainee.id, pair.id)]) : [[], []];
   const sum = assignmentSummary(set, now);
   // Blocks: each one's state today, the open ones new problems and goals can go into (the active one first picked).
   const today = dayKey(now);
@@ -354,6 +354,25 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     ))}
                   </ul>
                 </div>
+              )}
+              {tries.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-sm">Their unsolved tries ({tries.length})</summary>
+                  <ul className="mt-1 divide-y-2 divide-ink/10">
+                    {tries.map((t) => (
+                      <li key={t.key} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                        <a href={problemUrl(t.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+                          {t.key.replace("-", "")} · {t.name}
+                          {t.rating && ` · ${t.rating}`}
+                        </a>
+                        <span className="text-ink/70">
+                          {t.wrong} wrong · {dayMonthFmt.format(t.firstAt)}
+                        </span>
+                        <AssignSuggestion pair={pair.id} problem={t.key} block={choice.picked} />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               )}
               {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} none={none || undefined} />)}
             </div>
