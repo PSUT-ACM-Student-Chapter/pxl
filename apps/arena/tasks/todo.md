@@ -105,22 +105,27 @@ walkthrough from the spec's testing table, then the PR.
     `src/lib/coach-stats.test.ts`.
   - Done: the failing test is its own helper (`failingTest`), since the table stores `passed_tests` as Codeforces
     sends it; `relative_sec` is null only for PRACTICE (virtual keeps its time, for "minutes into the contest").
-- [ ] **T13: Store new submissions for coached members**
+- [x] **T13: Store new submissions for coached members**
   - Acceptance: `syncNewSubmissions` and `importMember` store judged submissions only when the member has an active
     coach; insert-or-skip; `recordTries` still first.
   - Verify: characterization: coached → rows; not coached → none.
   - Files: `src/lib/sync.ts`, `src/lib/coaching.ts`, `src/lib/characterization/coaching.test.ts`.
-- [ ] **T14: Backfill once per pair**
+- [x] **T14: Backfill once per pair**
   - Acceptance: `kv` marker `coaching:subs-backfill:<pairId>`; done by the tracker refresh for that trainee, or the cron
     (≤2 per run, after `syncAll`, under its own kv lock and the time budget); one `user.status` call each.
   - Verify: characterization (CF stubbed): runs once, idempotent, rows kept after the pair ends.
   - Files: `src/lib/coaching.ts` (or `sync.ts`), `src/app/api/cron/sync/route.ts`,
     `src/app/api/refresh/[handle]/route.ts`, `src/lib/characterization/coaching.test.ts`.
-- [ ] **T15: Size check**
+  - Done (with T13, in `sync.ts`): the cron takes each trainee's `refresh:<id>` lock rather than one global lock, so
+    the cron and a tracker refresh never fetch the same trainee at once; a failing handle is logged and retried next
+    run. A verdict seen again replaces the stored one (system tests and hacks change it). Real data: DarkVoidd's 1999
+    submissions map to 1999 rows (1429 practice with no time, 335 contestant, 235 virtual).
+- [x] **T15: Size check**
   - Acceptance: README says how to check DB size and the 1 GB free-plan cap; PR records the current size from the Neon
     console.
   - Verify: README section reads right.
   - Files: `README.md`.
+  - Done: both queries tried on local PGlite. Still needed: the production size from the Neon console, for the PR.
 
 ### Checkpoint: phase 2
 - [ ] Tests pass; manual backfill against a test handle; wait for "merge".

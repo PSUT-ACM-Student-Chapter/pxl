@@ -228,6 +228,11 @@ No auth framework, no UI component library, no state library: everything is plai
   **GitHub doesn't keep the 30-minute schedule.** Scheduled workflows run when GitHub has capacity: between
   2026-11-10 and 2026-11-18 it ran every 4–8 hours. So a solve only shows up quickly where a page asks for it (a
   profile, a coaching tracker, CHECK NOW, or a page view starting a light sync); don't rely on the cron for speed.
+
+  **Coached members' submissions.** While a member has a coach, the sync also stores each judged submission (verdict,
+  failing test, participant type, time into the contest) in `coach_submissions`, for training rules and dashboards.
+  When a pair starts, the trainee's whole history is stored once (one `user.status` call, `coaching:subs-backfill:`
+  in `kv`): on the next refresh of that trainee, or by the cron (two pairs per run). Rows stay after the pair ends.
 - **Locks.** Concurrent work (sync, live polling, profile refresh) is serialised with short-lived locks stored in
   the `kv` table (`tryLock` / `unlock` in `src/lib/sync.ts`), because Vercel may run several instances at once.
 
@@ -317,6 +322,12 @@ Rules:
   columns/tables (nullable or with defaults); don't rename or drop something the live code uses in the same change —
   stop using it in one deploy, drop it in a later one.
 - **Never edit or delete a migration that has been merged** — production has already run it. Write a new one.
+- **Size.** Neon's free plan allows 1 GB per project; past it, writes that grow the database fail. Check it in the Neon
+  console (Vercel → Storage → Neon → the project's **Storage** figure) or with
+  `select pg_size_pretty(pg_database_size(current_database()));`, and the biggest tables with
+  `select relname, pg_size_pretty(pg_total_relation_size(relid)) from pg_statio_user_tables order by pg_total_relation_size(relid) desc limit 10;`.
+  The largest growing table is `coach_submissions` (~200 bytes a row; about 25 MB for 40 coached members, ~160 MB at
+  worst).
 - Backups: a full `pg_dump` runs monthly (see [Scheduled jobs](#scheduled-jobs)); Neon also offers point-in-time
   restore for its history window. Take a manual backup (Actions → "Database backup" → Run workflow) before a risky
   migration.
