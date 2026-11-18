@@ -1005,7 +1005,8 @@ export async function ruleResults(pairId: string, traineeId: string, now: Date) 
  * One row per active pair with a trainee, for the panel's TRAINEES tab: one
  * query per kind of data for every pair at once, plus the rule results of the
  * pairs that have a rule on (counted as FAILs whose window closed in the last
- * 30 days, as the RULES tab shows them).
+ * 30 days, as the RULES tab shows them, and only once the trainee was synced
+ * after the deadline, as ruleDms waits: a solve in time may not be stored yet).
  */
 export async function traineeTable(now: Date) {
   const pairs = (await coachingTree()).flatMap((p) => (p.traineeId ? [{ ...p, traineeId: p.traineeId }] : []));
@@ -1025,14 +1026,19 @@ export async function traineeTable(now: Date) {
       .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, coachings.traineeId)))
       .where(and(inArray(coachAssignments.coachingId, pairIds), isNull(coachAssignments.removedAt))),
     db.select().from(coachBlocks).where(inArray(coachBlocks.coachingId, pairIds)),
-    db.selectDistinct({ id: coachRules.coachingId }).from(coachRules).where(and(inArray(coachRules.coachingId, pairIds), isNotNull(coachRules.onSince))),
+    db
+      .selectDistinct({ id: coachRules.coachingId, traineeId: coachings.traineeId, syncedAt: users.cfSyncedAt })
+      .from(coachRules)
+      .innerJoin(coachings, eq(coachings.id, coachRules.coachingId))
+      .innerJoin(users, eq(users.id, coachings.traineeId))
+      .where(and(inArray(coachRules.coachingId, pairIds), isNotNull(coachRules.onSince))),
   ]);
   const monthAgo = now.getTime() - 30 * 86400_000;
   const fails = new Map(
     await Promise.all(
-      ruled.map(async ({ id }) => {
-        const results = await ruleResults(id, pairs.find((p) => p.id === id)!.traineeId, now);
-        return [id, results.flatMap((r) => r.contests).filter((c) => c.result === "fail" && c.deadline.getTime() >= monthAgo).length] as const;
+      ruled.map(async ({ id, traineeId, syncedAt }) => {
+        const results = await ruleResults(id, traineeId!, now);
+        return [id, results.flatMap((r) => r.contests).filter((c) => c.result === "fail" && c.deadline.getTime() >= monthAgo && syncedAt && syncedAt > c.deadline).length] as const;
       }),
     ),
   );

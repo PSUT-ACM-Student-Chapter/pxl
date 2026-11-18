@@ -603,6 +603,9 @@ describe("the pair's workspace", () => {
     ]);
     await solve(kid, "99983-B", ago(20));
 
+    await db.update(users).set({ cfSyncedAt: ago(5) }).where(eq(users.id, kid.id));
+    assert.equal((await row()).fails, 0, "not synced since the deadline: a solve in time may not be stored yet");
+    await db.update(users).set({ cfSyncedAt: new Date() }).where(eq(users.id, kid.id));
     const r = await row();
     assert.deepEqual([r.trainee, r.coach], [kid.cfHandle, coach.cfHandle]);
     assert.equal(r.overdue, before.overdue + 1, "the unsolved one past its due time");
@@ -613,6 +616,7 @@ describe("the pair's workspace", () => {
     const later = await row();
     assert.deepEqual([later.daysSince, later.solves14, later.overdue, later.block], [Math.min(2, before.daysSince ?? 2), before.solves14 + 1, before.overdue, { done: 2, total: 2 }]);
 
+    await db.update(users).set({ cfSyncedAt: null }).where(eq(users.id, kid.id));
     await db.delete(coachAssignments).where(eq(coachAssignments.blockId, blk.id));
     await db.delete(coachBlocks).where(eq(coachBlocks.id, blk.id));
     await db.delete(coachRules).where(eq(coachRules.coachingId, pair));

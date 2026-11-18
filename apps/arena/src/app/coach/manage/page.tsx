@@ -92,7 +92,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
         label="Coaching panel"
         tabs={[
           { href: "/coach/manage", icon: "🌳", label: "TREE", current: tab === "tree" },
-          { href: "/coach/manage?tab=trainees", icon: "🚩", label: "TRAINEES", current: tab === "trainees", count: tree.length },
+          { href: "/coach/manage?tab=trainees", icon: "🚩", label: "TRAINEES", current: tab === "trainees", count: tree.filter((p) => p.traineeId).length },
         ]}
       />
 
