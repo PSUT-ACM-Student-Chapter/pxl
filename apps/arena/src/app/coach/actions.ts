@@ -6,6 +6,7 @@ import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
 import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, declineOffer, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, sendOffer, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { ammanDateTime } from "@/lib/track-input";
+import { cleanText } from "@/lib/user-text";
 
 // Coaching's actions. Each checks who's asking again (server actions are
 // public endpoints, so a hidden button is not enough). Manager actions are
@@ -14,6 +15,8 @@ import { ammanDateTime } from "@/lib/track-input";
 export type CoachState = { error?: string; ok?: string } | undefined;
 
 const uuid = z.string().uuid();
+// What members write for others to read: trimmed, without invisible direction controls (user-text.ts).
+const text = z.string().overwrite(cleanText);
 
 const refresh = () => {
   revalidatePath("/coach");
@@ -26,7 +29,7 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
   const parsed = z
     .object({
       capacity: z.coerce.number().int().min(1, "Pick at least 1.").max(MAX_MANAGER_CAPACITY),
-      bio: z.string().trim().max(500, "Keep it under 500 characters."),
+      bio: text.max(500, "Keep it under 500 characters."),
     })
     .safeParse({ capacity: form.get("capacity"), bio: form.get("bio") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
@@ -47,7 +50,7 @@ export async function stopCoachingAction() {
 
 export async function joinPoolAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
-  const note = z.string().trim().max(300, "Keep it under 300 characters.").safeParse(form.get("note") ?? "");
+  const note = text.max(300, "Keep it under 300 characters.").safeParse(form.get("note") ?? "");
   if (!note.success) return { error: note.error.issues[0]?.message ?? "Check the form." };
   const r = await joinPool(me, note.data);
   refresh();
@@ -73,7 +76,7 @@ export async function starAction(form: FormData) {
 export async function sendOfferAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
-    .object({ trainee: uuid, message: z.string().trim().max(300, "Keep it under 300 characters.") })
+    .object({ trainee: uuid, message: text.max(300, "Keep it under 300 characters.") })
     .safeParse({ trainee: form.get("trainee"), message: form.get("message") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await sendOffer(me, parsed.data.trainee, parsed.data.message);
@@ -135,8 +138,8 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
     .object({
       pair: uuid,
       problem: z.string().trim().min(1, "Paste a problem link or ID.").max(200),
-      name: z.string().trim().max(200),
-      note: z.string().trim().max(300, "Keep the note under 300 characters."),
+      name: text.max(200),
+      note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
     })
     .safeParse({ pair: form.get("pair"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
@@ -162,7 +165,7 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
     .object({
       pair: uuid,
       kind: z.enum(["rating", "solves", "custom"]),
-      title: z.string().trim().max(200, "Keep it under 200 characters."),
+      title: text.max(200, "Keep it under 200 characters."),
       target: z.union([z.literal(""), z.coerce.number().int().min(1, "Pick a target above 0.").max(4000, "Pick a target up to 4000.")]),
       due: z.string().trim(),
     })
@@ -194,7 +197,7 @@ export async function deleteGoalAction(form: FormData) {
 export async function addNoteAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
-    .object({ pair: uuid, body: z.string().trim().min(1, "Write something first.").max(2000, "Keep it under 2000 characters.") })
+    .object({ pair: uuid, body: text.min(1, "Write something first.").max(2000, "Keep it under 2000 characters.") })
     .safeParse({ pair: form.get("pair"), body: form.get("body") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await addNote(me, parsed.data.pair, parsed.data.body);

@@ -1,7 +1,7 @@
 # Spec: Arena coaching (a coaching tree)
 
-Status: **draft for review** (2026-11-13). Nothing is built yet. Open questions answered on 2026-11-13 and folded in
-below.
+Status: **built** (PRs #22, #24, #25, #26, merged by 2026-11-18). Open questions were answered on 2026-11-13 and
+folded in below. What comes next is in `SPEC-coaching-v2.md`.
 
 ## Objective
 

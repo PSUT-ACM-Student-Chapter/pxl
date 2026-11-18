@@ -4,7 +4,7 @@ export function Meter({ label, value, max, color = "bg-phosphor", children }: { 
   return (
     <div>
       <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="font-semibold">{label}</span>
+        <span dir="auto" className="font-semibold">{label}</span>
         <span className="text-ink/75">{children}</span>
       </div>
       <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} className="mt-1 h-3 border-2 border-line bg-surface">

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Handle } from "@/components/Handle";
+import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { dayMonthFmt } from "@/components/format";
 import { requireUser } from "@/lib/auth";
@@ -79,7 +80,7 @@ export default async function ManageCoachingPage() {
                       {c.name} · {c.rating ?? "unrated"} · wants {c.capacity} · since {dayMonthFmt.format(c.createdAt)}
                     </span>
                   </p>
-                  {c.bio && <p className="text-ink/80">{c.bio}</p>}
+                  {c.bio && <UserText className="text-ink/80" text={c.bio} />}
                 </div>
                 <form action={approveCoachAction}>
                   <input type="hidden" name="user" value={c.id} />
