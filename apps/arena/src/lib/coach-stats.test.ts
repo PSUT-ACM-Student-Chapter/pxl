@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -166,4 +166,83 @@ test("topics: critical, practice, not pushed and never-solved gitgud topics", ()
   assert.deepEqual(u.list[0].flags, []);
   assert.equal(worstTopics(u).length, 3);
   assert.ok(worstTopics(u).every((x) => u.neverSolved.includes(x)));
+});
+
+test("blockState: upcoming before its first day, active through its last day, past after", () => {
+  const b = { startsOn: "2026-11-01", endsOn: "2026-11-14" };
+  assert.equal(blockState(b, "2026-10-31"), "upcoming");
+  assert.equal(blockState(b, "2026-11-01"), "active");
+  assert.equal(blockState(b, "2026-11-14"), "active");
+  assert.equal(blockState(b, "2026-11-15"), "past");
+});
+
+test("blockProblem: 14 to 28 days, real dates, no overlap with the pair's other blocks", () => {
+  const others = [{ id: "a", name: "Graphs", startsOn: "2026-11-01", endsOn: "2026-11-14" }];
+  assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-28" }, others), null, "14 days, right after");
+  assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-12-12" }, others), null, "28 days");
+  assert.match(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-27" }, others)!, /14 to 28 days/);
+  assert.match(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-12-13" }, others)!, /14 to 28 days/);
+  assert.match(blockProblem({ startsOn: "2026-11-14", endsOn: "2026-11-27" }, others)!, /overlaps "Graphs"/);
+  assert.match(blockProblem({ startsOn: "2026-02-30", endsOn: "2026-03-20" }, others)!, /start and an end/);
+  assert.match(blockProblem({ startsOn: "", endsOn: "2026-03-20" }, others)!, /start and an end/);
+  assert.equal(blockProblem({ id: "a", startsOn: "2026-11-02", endsOn: "2026-11-16" }, others), null, "re-dating a block doesn't overlap itself");
+});
+
+test("blockReport: the block's set, its solves and rating move, against the same length just before", () => {
+  const b = { startsOn: "2026-11-01", endsOn: "2026-11-14" };
+  const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(2, "0")}:00:00+03:00`);
+  const r = blockReport(b, at("2026-11-20"), {
+    set: [{ solvedAt: at("2026-11-03") }, { solvedAt: at("2026-10-01") }, { solvedAt: null }],
+    solves: [
+      { solvedAt: at("2026-11-02"), rating: 1400 },
+      { solvedAt: at("2026-11-14", 23), rating: 1600 },
+      { solvedAt: at("2026-11-15", 1), rating: 2000 }, // after the block
+      { solvedAt: at("2026-10-20"), rating: 1200 },
+      { solvedAt: at("2026-10-25"), rating: null },
+      { solvedAt: at("2026-10-10"), rating: 900 }, // before the period before
+    ],
+    history: [
+      { at: at("2026-10-15"), newRating: 1300 },
+      { at: at("2026-10-28"), newRating: 1350 },
+      { at: at("2026-11-10"), newRating: 1420 },
+    ],
+  });
+  assert.deepEqual(r, {
+    done: 2,
+    total: 3,
+    final: true,
+    during: { solves: 2, avg: 1500, ratingChange: 70 },
+    before: { solves: 2, avg: 1200, ratingChange: 50 },
+  });
+});
+
+test("blockReport: an active block compares its days so far; no rating yet means no rating change", () => {
+  const b = { startsOn: "2026-11-01", endsOn: "2026-11-14" };
+  const r = blockReport(b, new Date("2026-11-04T22:00:00Z"), { set: [], solves: [{ solvedAt: new Date("2026-10-30T10:00:00Z"), rating: 1000 }], history: [] });
+  assert.equal(r.final, false);
+  assert.deepEqual(r.during, { solves: 0, avg: null, ratingChange: null });
+  assert.deepEqual(r.before, { solves: 1, avg: 1000, ratingChange: null }, "the 4 days before");
+});
+
+test("parseProblemList: IDs or links by line, comma or space; says which didn't parse; no repeats", () => {
+  const r = parseProblemList("1950A, 1950 B\nhttps://codeforces.com/contest/1950/problem/C 1950A nonsense\n\n2000/E");
+  assert.deepEqual(r.map((x) => x.problem?.key ?? `bad:${x.input}`), ["1950-A", "1950-B", "1950-C", "bad:nonsense", "2000-E"]);
+});
+
+test("byBlock: the active block first, then upcoming ones, then past ones newest first, then no block", () => {
+  const blocks = [
+    { id: "jan", startsOn: "2026-01-01", endsOn: "2026-01-14" },
+    { id: "feb", startsOn: "2026-02-01", endsOn: "2026-02-14" },
+    { id: "mar", startsOn: "2026-03-01", endsOn: "2026-03-14" },
+    { id: "apr", startsOn: "2026-04-01", endsOn: "2026-04-14" },
+    { id: "may", startsOn: "2026-05-01", endsOn: "2026-05-14" },
+  ];
+  const items = [{ n: 1, blockId: "jan" }, { n: 2, blockId: null }, { n: 3, blockId: "mar" }, { n: 4, blockId: "feb" }, { n: 5, blockId: "jan" }];
+  const groups = byBlock(items, blocks, "2026-03-05");
+  assert.deepEqual(
+    groups.map((g) => [g.block?.id ?? "none", g.state, g.items.map((i) => i.n)]),
+    [["mar", "active", [3]], ["apr", "upcoming", []], ["may", "upcoming", []], ["feb", "past", [4]], ["jan", "past", [1, 5]], ["none", null, [2]]],
+  );
+  assert.deepEqual(byBlock(items, [], "2026-03-05").map((g) => g.block), [null], "no blocks: one list, as before");
+  assert.deepEqual(byBlock([], blocks.slice(0, 1), "2026-03-05").map((g) => g.block?.id ?? "none"), ["jan"], "no empty no-block group");
 });

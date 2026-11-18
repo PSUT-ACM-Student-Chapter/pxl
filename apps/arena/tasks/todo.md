@@ -56,7 +56,7 @@ walkthrough from the spec's testing table, then the PR.
 
 ## PR 4 · Phase 1 · `coaching-blocks` (migration 0027)
 
-- [ ] **T7: Blocks table and rules**
+- [x] **T7: Blocks table and rules**
   - Acceptance: `coach_blocks`, `block_id` on assignments and goals; create/rename/re-date by the current coach;
     14–28 days, no overlap; delete only UPCOMING (items fall back to no block). Pure `blockState`, `blockProblem`
     (length/overlap check) in `coach-stats.ts`.
@@ -64,28 +64,28 @@ walkthrough from the spec's testing table, then the PR.
     `drizzle-kit migrate` on fresh PGlite.
   - Files: `src/db/schema.ts`, `drizzle/0027_coach_blocks.sql` (+ journal), `src/lib/coaching.ts`,
     `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
-- [ ] **T8: Blocks on the tracker**
+- [x] **T8: Blocks on the tracker**
   - Acceptance: BLOCKS list with PAST/ACTIVE/UPCOMING badges and forms; block picker on assign and goal forms; set and
     goals grouped by block, active first; empty state.
   - Verify: manual with 3 blocks; phone width; dark mode.
   - Files: `src/app/coach/forms.tsx`, `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`.
-- [ ] **T9: Block report**
+- [x] **T9: Block report** (shipped in the T8 commit: the report lives in the same block card)
   - Acceptance: done/total, solves and average rating during the block, rating change, each vs the same-length period
     before; final once PAST.
   - Verify: unit tests for `blockReport` (no rating history; a contest on the boundary).
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
-- [ ] **T10: Paste a list**
+- [x] **T10: Paste a list**
   - Acceptance: up to 30 IDs/links; one result line per item (added / already in set / unknown / bad input).
   - Verify: unit tests for `parseProblemList`; manual with 5 items, one bad.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
     `src/app/coach/actions.ts`.
-- [ ] **T11: Assign from unsolved tries**
+- [x] **T11: Assign from unsolved tries**
   - Acceptance: tried-not-solved non-gym problems, newest first (20), each with one-click ASSIGN, hidden once assigned.
   - Verify: characterization of the query; manual.
   - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.
 
-- [ ] **T11a: DMs for new problems and block reports**
+- [x] **T11a: DMs for new problems and block reports**
   - Acceptance: assigning (any way) DMs the trainee at most once per pair per Amman day; the cron DMs both sides once
     per block after it ends; both claimed in `kv` before sending; the README's DM list updated.
   - Verify: characterization against the fake Discord server: two assigns in a day → one DM; block DM once.

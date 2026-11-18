@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
-import { agoShort, dateTimeFmt, fullDateFmt } from "@/components/format";
+import { agoShort, dateTimeFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
@@ -16,12 +16,14 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
+import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignSuggestion, CheckNow, GoalForm, NoteForm } from "../forms";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, NoteForm } from "../forms";
+import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -37,6 +39,7 @@ type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
 type Goal = Awaited<ReturnType<typeof goals>>[number];
+type Block = Awaited<ReturnType<typeof blocks>>[number];
 type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
 
 const FLAG_BADGE: Record<TopicFlag, string> = { critical: "bg-signal text-white", practice: "bg-amber", "not pushed": "bg-surface" };
@@ -60,9 +63,9 @@ function Bars({ items, label }: { items: { label: string; value: number; title: 
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
-/** A pair's problem set; `edit` gives the current coach REMOVE buttons. */
-function SetList({ set, now, edit }: { set: Assignment[]; now: Date; edit: boolean }) {
-  if (!set.length) return empty("nothing assigned yet.");
+/** A pair's problem set; `edit` gives the current coach REMOVE buttons, and MOVE between the pair's blocks (`move`). */
+function SetList({ set, now, edit, move = [], none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; none?: string }) {
+  if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
       {set.map((a) => {
@@ -80,6 +83,7 @@ function SetList({ set, now, edit }: { set: Assignment[]; now: Date; edit: boole
               </span>
               {a.note && <UserText className="text-ink/80" text={a.note} />}
             </div>
+            {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && (
               <form action={unassignAction}>
                 <input type="hidden" name="assignment" value={a.id} />
@@ -93,9 +97,9 @@ function SetList({ set, now, edit }: { set: Assignment[]; now: Date; edit: boole
   );
 }
 
-/** A pair's goals with their progress; `edit` gives the current coach TICK and DELETE. */
-function GoalList({ list, ratingNow, now, edit }: { list: Goal[]; ratingNow: number | null; now: Date; edit: boolean }) {
-  if (!list.length) return empty("no goals yet.");
+/** A pair's goals with their progress; `edit` gives the current coach TICK, DELETE and MOVE between the pair's blocks (`move`). */
+function GoalList({ list, ratingNow, now, edit, move = [], none = "no goals yet." }: { list: Goal[]; ratingNow: number | null; now: Date; edit: boolean; move?: Block[]; none?: string }) {
+  if (!list.length) return empty(none);
   return (
     <ul className="space-y-3">
       {list.map((g) => {
@@ -116,6 +120,7 @@ function GoalList({ list, ratingNow, now, edit }: { list: Goal[]; ratingNow: num
                 <button className="chip" aria-pressed={Boolean(g.doneAt)}>{g.doneAt ? "UNTICK" : "✓ TICK"}</button>
               </form>
             )}
+            {edit && <MoveTo what="goal" id={g.id} current={g.blockId} list={move} />}
             {edit && (
               <form action={deleteGoalAction}>
                 <input type="hidden" name="goal" value={g.id} />
@@ -170,21 +175,34 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, now] = await Promise.all([
     pair && tab === "set" ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
     tab === "history"
       ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), notes: await notesFor(access, p.id) })))
       : [],
-    tab === "overview" || tab === "topics" || (tab === "set" && edit) ? trackerData(trainee.id) : null,
+    tab === "overview" || tab === "topics" || tab === "set" ? trackerData(trainee.id) : null,
+    pair && (tab === "set" || tab === "goals") ? blocks(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
-  const tops = tracker && tab !== "overview" ? topics(rated, trainee.rating) : null;
-  const ideas = pair && edit && tops ? await suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id) : [];
+  const tops = tracker && (tab === "topics" || edit) && tab !== "overview" ? topics(rated, trainee.rating) : null;
+  const [ideas, tries] = pair && edit && tops ? await Promise.all([suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id), unsolvedTries(trainee.id, pair.id)]) : [[], []];
   const sum = assignmentSummary(set, now);
+  // Blocks: each one's state today, the open ones new problems and goals can go into (the active one first picked).
+  const today = dayKey(now);
+  const states = new Map(blockList.map((b) => [b.id, blockState(b, today)]));
+  const open = blockList.filter((b) => states.get(b.id) !== "past");
+  const choice = { blocks: open.map((b) => ({ id: b.id, name: b.name })), picked: open.find((b) => states.get(b.id) === "active")?.id ?? null };
+  const grouped = <T extends { blockId: string | null }>(items: T[], render: (items: T[], none: string) => React.ReactNode) =>
+    byBlock(items, blockList, today).map((g) => (
+      <div key={g.block?.id ?? "none"} className="space-y-1">
+        {blockList.length > 0 && <BlockHeading block={g.block} state={g.state} />}
+        {render(g.items, blockList.length ? "nothing here yet." : "")}
+      </div>
+    ));
   const href = (t: Tab) => `/coach/${encodeURIComponent(trainee.handle)}?tab=${t}`;
   const LABELS: Record<Tab, { icon: string; label: string }> = {
     overview: { icon: "📈", label: "OVERVIEW" },
@@ -295,12 +313,26 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </Window>
       )}
 
+      {tab === "set" && pair && (
+        <Window title={`TRAINING_BLOCKS (${blockList.length})`}>
+          <BlockPlan pairId={pair.id} list={blockList} states={states} data={{ set, solves: tracker?.list ?? [], history: tracker?.history ?? [] }} now={now} edit={edit} />
+        </Window>
+      )}
+
       {tab === "set" && (
         <Window title={pair ? `PROBLEM_SET (${sum.done}/${sum.total} DONE${sum.overdue ? ` · ${sum.overdue} OVERDUE` : ""})` : "PROBLEM_SET.EXE"}>
           {pair ? (
             <div className="space-y-4">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
-              {edit && <AssignForm pair={pair.id} />}
+              {edit && <AssignForm pair={pair.id} choice={choice} />}
+              {edit && (
+                <details>
+                  <summary className="cursor-pointer text-sm">Paste a list of problems</summary>
+                  <div className="mt-2">
+                    <AssignListForm pair={pair.id} choice={choice} />
+                  </div>
+                </details>
+              )}
               {ideas.length > 0 && (
                 <div className="space-y-1">
                   <h2 className="label">Suggestions for their weakest topics</h2>
@@ -313,7 +345,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                             <a href={problemUrl(problem.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
                               {problem.key.replace("-", "")} · {problem.name} · {problem.rating}
                             </a>
-                            <AssignSuggestion pair={pair.id} problem={problem.key} />
+                            <AssignSuggestion pair={pair.id} problem={problem.key} block={choice.picked} />
                           </>
                         ) : (
                           <span className="flex-1 text-ink/70">nothing unsolved in their range</span>
@@ -323,7 +355,26 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </div>
               )}
-              <SetList set={set} now={now} edit={edit} />
+              {tries.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-sm">Their unsolved tries ({tries.length})</summary>
+                  <ul className="mt-1 divide-y-2 divide-ink/10">
+                    {tries.map((t) => (
+                      <li key={t.key} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                        <a href={problemUrl(t.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
+                          {t.key.replace("-", "")} · {t.name}
+                          {t.rating && ` · ${t.rating}`}
+                        </a>
+                        <span className="text-ink/70">
+                          {t.wrong} wrong · {dayMonthFmt.format(t.firstAt)}
+                        </span>
+                        <AssignSuggestion pair={pair.id} problem={t.key} block={choice.picked} />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} none={none || undefined} />)}
             </div>
           ) : (
             noCoach
@@ -335,8 +386,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         <Window title={pair ? `GOALS (${goalList.length})` : "GOALS.EXE"}>
           {pair ? (
             <div className="space-y-4">
-              {edit && <GoalForm pair={pair.id} />}
-              <GoalList list={goalList} ratingNow={trainee.rating} now={now} edit={edit} />
+              {edit && <GoalForm pair={pair.id} choice={choice} />}
+              {grouped(goalList, (items, none) => <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} move={blockList} none={none || undefined} />)}
             </div>
           ) : (
             noCoach

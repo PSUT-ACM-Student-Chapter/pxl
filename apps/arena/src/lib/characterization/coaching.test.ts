@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import { dayKey } from "../scoring";
 import { refreshMember } from "../sync";
 
 const tag = `coach${Date.now()}`;
@@ -469,6 +470,68 @@ describe("the pair's workspace", () => {
     assert.equal((await coaching.problemSet(oldPair, kid.id)).length, 1);
   });
 
+  test("blocks: only the current coach plans them, never overlapping; deleting an upcoming one keeps its problems", async () => {
+    const add = (u: User, name: string, startsOn: string, endsOn: string, blockId?: string) => coaching.saveBlock(u, pair, { blockId, name, startsOn, endsOn });
+    assert.ok("error" in (await add(kid, "Mine", "2030-01-01", "2030-01-14")), "the trainee can't");
+    assert.ok("error" in (await add(boss, "Boss", "2030-01-01", "2030-01-14")), "a manager can't");
+    assert.ok("ok" in (await add(coach, "DP", "2030-01-01", "2030-01-14")));
+    assert.match((await add(coach, "Graphs", "2030-01-14", "2030-01-27") as { error: string }).error, /overlaps "DP"/);
+    assert.ok("ok" in (await add(coach, "Graphs", "2030-01-15", "2030-01-28")));
+    const [dp, graphs] = await coaching.blocks(pair);
+    assert.deepEqual([dp.name, graphs.name], ["DP", "Graphs"], "by start date");
+    assert.ok("ok" in (await add(coach, "Graphs II", "2030-01-15", "2030-02-11", graphs.id)), "re-dated, not overlapping itself");
+    await db.insert(problems).values({ ...known, key: "99996-Y", contestId: 99996, index: "Y" }).onConflictDoNothing();
+    assert.ok("error" in (await coaching.assign(coach, pair, { problem: "99996Y", name: "", note: "", dueAt: null, blockId: crypto.randomUUID() })), "a block of no pair");
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "99996Y", name: "", note: "", dueAt: null, blockId: graphs.id })));
+    assert.ok("ok" in (await coaching.addGoal(coach, pair, { kind: "custom", title: "Graphs goal", target: null, dueAt: null, blockId: graphs.id })));
+    const [{ id: otherPair }] = await db.select({ id: coachings.id }).from(coachings).where(eq(coachings.traineeId, kid.id)).orderBy(coachings.startedAt).limit(1);
+    assert.ok("error" in (await coaching.saveBlock(coach, otherPair, { name: "Old", startsOn: "2031-01-01", endsOn: "2031-01-14" })), "not on an ended pair");
+    const goal = (await coaching.goals(pair, kid.id)).find((g) => g.title === "Graphs goal")!;
+    assert.ok("error" in (await coaching.moveToBlock(kid, "goal", goal.id, dp.id)), "the trainee can't move");
+    assert.ok("error" in (await coaching.moveToBlock(coach, "goal", goal.id, crypto.randomUUID())), "not into a block of no pair");
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "goal", goal.id, null)));
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "goal", goal.id, graphs.id)));
+    assert.ok("error" in (await coaching.deleteBlock(kid, graphs.id)), "the trainee can't delete");
+    assert.ok("ok" in (await coaching.deleteBlock(coach, graphs.id)));
+    assert.deepEqual((await coaching.blocks(pair)).map((b) => b.name), ["DP"]);
+    const set = await coaching.problemSet(pair, kid.id);
+    assert.equal(set.find((x) => x.problemKey === "99996-Y")?.blockId, null, "the problem stays, in no block");
+    assert.equal((await coaching.goals(pair, kid.id)).find((g) => g.title === "Graphs goal")?.blockId, null);
+    await db.update(coachBlocks).set({ startsOn: "2020-01-01", endsOn: "2020-01-14" }).where(eq(coachBlocks.id, dp.id));
+    assert.match((await coaching.deleteBlock(coach, dp.id) as { error: string }).error, /started/, "a block that started stays (archive)");
+    await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, pair));
+    await db.delete(coachAssignments).where(eq(coachAssignments.problemKey, "99996-Y"));
+    await db.delete(problems).where(eq(problems.key, "99996-Y"));
+  });
+
+  test("paste a list: adds what it can, says what it skipped and why, up to 30 at a time", async () => {
+    await db.insert(problems).values([{ ...known, key: "99995-A", contestId: 99995, index: "A" }, { ...known, key: "99995-B", contestId: 99995, index: "B" }]).onConflictDoNothing();
+    assert.ok("error" in (await coaching.assignMany(kid, pair, "99995A", null)), "only the current coach");
+    const r = await coaching.assignMany(coach, pair, "99995A, 99995B\nnonsense 99995A 99994Q", null);
+    assert.ok("ok" in r);
+    assert.match(r.ok, /Added 99995A, 99995B\./);
+    assert.match(r.ok, /nonsense \(not a problem link or ID\)/);
+    assert.match(r.ok, /99994Q \(there's no problem 99994Q in the problemset\)/);
+    assert.match((await coaching.assignMany(coach, pair, "99995A", null) as { error: string }).error, /99995A \(that problem is already in their set\)/, "nothing added is an error");
+    assert.match((await coaching.assignMany(coach, pair, Array.from({ length: 31 }, (_, i) => `${1000 + i}A`).join(" "), null) as { error: string }).error, /30/);
+    await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["99995-A", "99995-B"]));
+    await db.delete(problems).where(eq(problems.contestId, 99995));
+  });
+
+  test("unsolved tries: problems they tried and never solved, not gym, not already in the set, newest first", async () => {
+    const keys = ["99993-A", "99993-B", "99993-C", "99993-D"];
+    await db.insert(problems).values(keys.map((key) => ({ ...known, key, contestId: 99993, index: key.slice(-1) }))).onConflictDoNothing();
+    const tried = (key: string, daysAgo: number) => ({ userId: kid.id, problemKey: key, wrong: 2, firstAt: new Date(Date.now() - daysAgo * 86400_000), lastSubmissionId: 1 });
+    await db.insert(problemTries).values([tried("99993-A", 3), tried("99993-B", 2), tried("99993-C", 1), tried("99993-D", 5), tried("199999-A", 1)]);
+    await solve(kid, "99993-B", new Date());
+    await coaching.assign(coach, pair, { problem: "99993C", name: "", note: "", dueAt: null });
+    assert.deepEqual((await coaching.unsolvedTries(kid.id, pair)).map((p) => p.key), ["99993-A", "99993-D"]);
+    await db.delete(problemTries).where(eq(problemTries.userId, kid.id));
+    await db.delete(coachAssignments).where(eq(coachAssignments.problemKey, "99993-C"));
+    await db.delete(solves).where(and(eq(solves.userId, kid.id), eq(solves.problemKey, "99993-B")));
+    await db.delete(problems).where(eq(problems.contestId, 99993));
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);
@@ -661,6 +724,29 @@ describe("Discord DMs", () => {
     assert.deepEqual(dmsSent(), [], "once per semester");
     await coaching.answerRenewal(coach, await pairOf(kid), "end");
     assert.deepEqual(dmsSent(), [kid.discordId]);
+  });
+
+  test("new problems DM the trainee once a day; a block that ended DMs both sides once", async () => {
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    dmsSent();
+    await db.insert(problems).values(["A", "B"].map((index) => ({ key: `99992-${index}`, contestId: 99992, index, name: "x", rating: 1000, tags: [] }))).onConflictDoNothing();
+    assert.ok("ok" in (await coaching.assign(coach, await pairOf(kid), { problem: "99992A", name: "", note: "", dueAt: null })));
+    assert.ok("ok" in (await coaching.assignMany(coach, await pairOf(kid), "99992B", null)));
+    assert.deepEqual(dmsSent(), [kid.discordId], "one DM for the day, however many are assigned");
+    await coaching.blockDms();
+    assert.deepEqual(dmsSent(), [], "no block has ended");
+    const day = (n: number) => dayKey(new Date(Date.now() + n * 86400_000));
+    assert.ok("ok" in (await coaching.saveBlock(coach, await pairOf(kid), { name: "Done *block*", startsOn: day(-15), endsOn: day(-1) })));
+    assert.ok("ok" in (await coaching.saveBlock(coach, await pairOf(kid), { name: "Old", startsOn: day(-40), endsOn: day(-27) })));
+    await coaching.blockDms();
+    const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.body.content ?? "");
+    assert.deepEqual(dmsSent().sort(), [coach.discordId, kid.discordId].sort(), "both sides, only for the block that just ended");
+    assert.ok(sent.every((t) => t.includes("Done \\*block\\*")), "the name is shown as typed, not as Discord markdown");
+    await coaching.blockDms();
+    assert.deepEqual(dmsSent(), [], "once per block");
+    await db.delete(coachAssignments).where(eq(coachAssignments.coachingId, await pairOf(kid)));
+    await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, await pairOf(kid)));
+    await db.delete(problems).where(eq(problems.contestId, 99992));
   });
 
   after(async () => {

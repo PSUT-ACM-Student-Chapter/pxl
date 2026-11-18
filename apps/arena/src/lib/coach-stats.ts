@@ -1,7 +1,7 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
 import { GIT_GUD_TAGS } from "./gitgud";
 import { progress, type ProgressSolve, type TagStatus } from "./progress-rules";
-import { addDaysKey, dayKey, weekStart } from "./scoring";
+import { addDaysKey, ammanMidnight, dayKey, weekStart } from "./scoring";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -45,6 +45,96 @@ export function parseProblem(input: string) {
   const contestId = Number(id[1]);
   const index = id[2].toUpperCase();
   return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000 };
+}
+
+/**
+ * Problems from a pasted list (up to the caller to cap it): one per line,
+ * comma or space, each an ID or link as parseProblem reads them ("1950 B"
+ * stays one). Unreadable pieces come back with a null problem; repeats are
+ * dropped.
+ */
+export function parseProblemList(text: string) {
+  const out: { input: string; problem: ReturnType<typeof parseProblem> }[] = [];
+  const seen = new Set<string>();
+  for (const part of text.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)) {
+    const whole = parseProblem(part);
+    for (const input of whole ? [part] : part.split(/\s+/)) {
+      const problem = whole ?? parseProblem(input);
+      if (problem && seen.has(problem.key)) continue;
+      if (problem) seen.add(problem.key);
+      out.push({ input, problem });
+    }
+  }
+  return out;
+}
+
+export type Block = { startsOn: string; endsOn: string };
+export type BlockState = "past" | "active" | "upcoming";
+
+/** Where a block is on `today` (an Amman day key): it runs from its first day through its last. */
+export function blockState(b: Block, today: string): BlockState {
+  return today < b.startsOn ? "upcoming" : today > b.endsOn ? "past" : "active";
+}
+
+const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
+
+/**
+ * Why a block can't have these dates (null if it can): real days, 14 to 28
+ * days long counting both ends, and no overlap with the pair's other blocks
+ * (`b.id` leaves out the block itself when it's re-dated).
+ */
+export function blockProblem(b: Block & { id?: string }, others: (Block & { id: string; name: string })[]) {
+  if (!isDay(b.startsOn) || !isDay(b.endsOn)) return "Pick a start and an end date.";
+  const days = daysBetween(b.startsOn, b.endsOn) + 1;
+  if (days < 14 || days > 28) return "A block is 14 to 28 days long.";
+  const clash = others.find((o) => o.id !== b.id && b.startsOn <= o.endsOn && o.startsOn <= b.endsOn);
+  return clash ? `It overlaps "${clash.name}".` : null;
+}
+
+/**
+ * A problem set or goal list split by block, in the order a trainee works
+ * through them: the active block, upcoming ones, past ones (newest first),
+ * then what's in no block (left out when empty; the only group without blocks).
+ */
+export function byBlock<B extends Block & { id: string }, T extends { blockId: string | null }>(items: T[], blocks: B[], today: string) {
+  const rank = { active: 0, upcoming: 1, past: 2 } as const;
+  const groups = blocks
+    .map((block) => ({ block, state: blockState(block, today) as BlockState | null, items: items.filter((i) => i.blockId === block.id) }))
+    .sort((a, b) => rank[a.state!] - rank[b.state!] || (a.state === "past" ? b.block.startsOn.localeCompare(a.block.startsOn) : a.block.startsOn.localeCompare(b.block.startsOn)));
+  const loose = items.filter((i) => !blocks.some((b) => b.id === i.blockId));
+  return [...groups, ...(loose.length || !blocks.length ? [{ block: null, state: null, items: loose }] : [])];
+}
+
+type Period = { solves: number; avg: number | null; ratingChange: number | null };
+
+/**
+ * A block's report: its problems done (whenever solved, as in the set), and
+ * the trainee's solves, their average rating and rating change during the
+ * block, against the same length of time just before it. An active block
+ * counts its days so far; `final` once it's over.
+ */
+export function blockReport(
+  b: Block,
+  now: Date,
+  data: { set: { solvedAt: Date | null }[]; solves: { solvedAt: Date; rating: number | null }[]; history: { at: Date; newRating: number }[] },
+) {
+  const from = ammanMidnight(b.startsOn).getTime();
+  const end = ammanMidnight(addDaysKey(b.endsOn, 1)).getTime();
+  const to = Math.min(end, now.getTime());
+  const ratingAt = (t: number) => data.history.filter((h) => h.at.getTime() < t).sort((x, y) => y.at.getTime() - x.at.getTime())[0]?.newRating ?? null;
+  const period = (f: number, t: number): Period => {
+    const list = data.solves.filter((s) => s.solvedAt.getTime() >= f && s.solvedAt.getTime() < t);
+    const rated = list.flatMap((s) => (s.rating ? [s.rating] : []));
+    const [a, z] = [ratingAt(f), ratingAt(t)];
+    return { solves: list.length, avg: rated.length ? Math.round(rated.reduce((x, y) => x + y, 0) / rated.length) : null, ratingChange: a === null || z === null ? null : z - a };
+  };
+  return {
+    done: data.set.filter((a) => a.solvedAt).length,
+    total: data.set.length,
+    final: now.getTime() >= end,
+    during: period(from, to),
+    before: period(from - (to - from), from),
+  };
 }
 
 export type AssignmentState = "done" | "open" | "overdue";
