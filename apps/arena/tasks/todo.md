@@ -144,11 +144,14 @@ walkthrough from the spec's testing table, then the PR.
   - Done: ranges are count 1–10, offset −500…+500 (steps of 100 in the form), days 1–30. A RULES tab already shows
     both rules in a sentence and the coach's forms, so T18 only adds the results under them. Changing the numbers of
     a rule that's on resets `on_since` too, so a contest is only judged by the numbers it was taken under.
-- [ ] **T17: Pure rule evaluation**
+- [x] **T17: Pure rule evaluation**
   - Acceptance: `contestsTaken` (contestant / out of competition, started after `on_since`), `peakBefore` (800 if
     unrated), `ruleResult` pass/fail/open; unrated problems ignored.
   - Verify: unit tests for every case in the spec's testing table.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`.
+  - Done: `contestsTaken` also builds each contest's problems (rating, tried live, first solve), so T18's loader only
+    runs queries. A contest starting the moment the rule is switched on counts; a rating change at the contest's
+    start is from a later contest. PASS shows as soon as it's met, before the deadline.
 - [ ] **T18: RULES tab**
   - Acceptance: per contest and rule: PASS/FAIL/OPEN badge, deadline, the deciding problems; empty states (rules off,
     no contests yet).

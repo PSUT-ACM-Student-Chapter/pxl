@@ -300,3 +300,71 @@ export const RULE_DEFAULTS: Record<RuleName, RuleNumbers> = {
   stretch: { count: 1, offset: 100, days: 7 },
   minimum: { count: 1, offset: 0, days: 7 },
 };
+export type RuleSettings = RuleNumbers & { rule: RuleName };
+export type RuleResult = "pass" | "fail" | "open";
+
+/** A contest the trainee took part in live, with each of its problems: rating, tried during it, first solved when. */
+export type ContestTaken = {
+  contestId: number;
+  startsAt: Date;
+  endsAt: Date;
+  problems: { key: string; rating: number | null; tried: boolean; solvedAt: Date | null }[];
+};
+
+// Taking part live: virtual and practice submissions don't make a contest count.
+const LIVE = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
+
+/**
+ * The contests a rule judges: those the trainee submitted to live (as a
+ * contestant or out of competition, rated or not) that started at or after
+ * `since`, the moment the rule was switched on. Oldest first.
+ */
+export function contestsTaken(
+  data: {
+    subs: { contestId: number; problemKey: string; participantType: string }[];
+    contests: { id: number; startsAt: Date; durationSec: number }[];
+    problems: { key: string; contestId: number; rating: number | null }[];
+    solves: { problemKey: string; solvedAt: Date }[];
+  },
+  since: Date,
+): ContestTaken[] {
+  const live = data.subs.filter((s) => LIVE.has(s.participantType));
+  const tried = new Set(live.map((s) => s.problemKey));
+  const ids = new Set(live.map((s) => s.contestId));
+  const solvedAt = new Map(data.solves.map((s) => [s.problemKey, s.solvedAt]));
+  return data.contests
+    .filter((c) => ids.has(c.id) && c.startsAt >= since)
+    .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+    .map((c) => ({
+      contestId: c.id,
+      startsAt: c.startsAt,
+      endsAt: new Date(c.startsAt.getTime() + c.durationSec * 1000),
+      problems: data.problems
+        .filter((p) => p.contestId === c.id)
+        .sort((a, b) => a.key.localeCompare(b.key))
+        .map((p) => ({ key: p.key, rating: p.rating, tried: tried.has(p.key), solvedAt: solvedAt.get(p.key) ?? null })),
+    }));
+}
+
+/** The trainee's highest rating from contests before `startsAt`; 800 if they were unrated then. */
+export function peakBefore(history: { at: Date; newRating: number }[], startsAt: Date) {
+  const before = history.filter((h) => h.at < startsAt).map((h) => h.newRating);
+  return before.length ? Math.max(...before) : 800;
+}
+
+/**
+ * A rule's result for one contest: OPEN until `days` after it ended, then PASS
+ * or FAIL (PASS as soon as it's met). Problems without a rating don't count
+ * either way; solving during the contest counts.
+ */
+export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, now: Date): RuleResult {
+  const deadline = new Date(c.endsAt.getTime() + rule.days * DAY);
+  const bar = peak + rule.offset;
+  const rated = c.problems.flatMap((p) => (p.rating === null ? [] : [{ ...p, rating: p.rating }]));
+  const inTime = (p: { solvedAt: Date | null }) => p.solvedAt !== null && p.solvedAt <= deadline;
+  const ok =
+    rule.rule === "stretch"
+      ? rated.filter((p) => p.rating >= bar && inTime(p)).length >= rule.count
+      : rated.filter((p) => p.tried && p.rating <= bar).every(inTime);
+  return ok ? "pass" : now < deadline ? "open" : "fail";
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, type ContestTaken } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -271,4 +271,91 @@ test("failingTest: the first test it failed, only for verdicts a test rejected",
   assert.equal(failingTest("OK", 40), null);
   assert.equal(failingTest("COMPILATION_ERROR", 0), null);
   assert.equal(failingTest("SKIPPED", 12), null);
+});
+
+test("contestsTaken: live contests only (contestant or out of competition), started since the rule was on", () => {
+  const at = (s: string) => new Date(s);
+  const contests = [
+    { id: 1, startsAt: at("2026-11-01T14:35:00Z"), durationSec: 7200 },
+    { id: 2, startsAt: at("2026-11-05T14:35:00Z"), durationSec: 7200 },
+    { id: 3, startsAt: at("2026-11-08T14:35:00Z"), durationSec: 9000 },
+    { id: 4, startsAt: at("2026-11-09T14:35:00Z"), durationSec: 7200 },
+  ];
+  const subs = [
+    { contestId: 1, problemKey: "1-A", participantType: "CONTESTANT" }, // before the rule
+    { contestId: 2, problemKey: "2-B", participantType: "VIRTUAL" },
+    { contestId: 3, problemKey: "3-A", participantType: "OUT_OF_COMPETITION" },
+    { contestId: 3, problemKey: "3-C", participantType: "PRACTICE" }, // after the contest: not tried during it
+    { contestId: 4, problemKey: "4-A", participantType: "CONTESTANT" },
+    { contestId: 5, problemKey: "5-A", participantType: "CONTESTANT" }, // contest we don't know
+  ];
+  const problems = [
+    { key: "3-A", contestId: 3, rating: 1200 },
+    { key: "3-B", contestId: 3, rating: null },
+    { key: "3-C", contestId: 3, rating: 1900 },
+    { key: "4-A", contestId: 4, rating: 800 },
+  ];
+  const solves = [
+    { problemKey: "3-A", solvedAt: at("2026-11-08T15:00:00Z") },
+    { problemKey: "3-C", solvedAt: at("2026-11-10T10:00:00Z") },
+  ];
+  const taken = contestsTaken({ subs, contests, problems, solves }, at("2026-11-03T00:00:00Z"));
+  assert.deepEqual(taken.map((c) => c.contestId), [3, 4], "virtual, practice-only and old contests don't count");
+  assert.deepEqual(taken[0], {
+    contestId: 3,
+    startsAt: at("2026-11-08T14:35:00Z"),
+    endsAt: at("2026-11-08T17:05:00Z"),
+    problems: [
+      { key: "3-A", rating: 1200, tried: true, solvedAt: at("2026-11-08T15:00:00Z") },
+      { key: "3-B", rating: null, tried: false, solvedAt: null },
+      { key: "3-C", rating: 1900, tried: false, solvedAt: at("2026-11-10T10:00:00Z") },
+    ],
+  });
+  assert.deepEqual(contestsTaken({ subs, contests, problems, solves }, at("2026-11-08T14:35:00Z")).map((c) => c.contestId), [3, 4], "a contest starting the moment it's switched on counts");
+});
+
+test("peakBefore: the highest rating before the contest started; 800 if unrated then", () => {
+  const history = [
+    { at: new Date("2026-01-01T00:00:00Z"), newRating: 1400 },
+    { at: new Date("2026-02-01T00:00:00Z"), newRating: 1300 },
+    { at: new Date("2026-03-01T00:00:00Z"), newRating: 1600 },
+  ];
+  assert.equal(peakBefore(history, new Date("2026-02-15T00:00:00Z")), 1400, "the peak, not the latest");
+  assert.equal(peakBefore(history, new Date("2026-03-01T00:00:00Z")), 1400, "a change at the start itself is from later");
+  assert.equal(peakBefore(history, new Date("2025-12-01T00:00:00Z")), 800);
+  assert.equal(peakBefore([], new Date("2026-02-15T00:00:00Z")), 800);
+});
+
+const DAY = 86400_000;
+const ended = new Date("2026-11-08T17:05:00Z");
+const after = (days: number) => new Date(ended.getTime() + days * DAY);
+const contest = (problems: Partial<ContestTaken["problems"][number]>[]): ContestTaken => ({
+  contestId: 3,
+  startsAt: new Date(ended.getTime() - 2 * 3600_000),
+  endsAt: ended,
+  problems: problems.map((p, i) => ({ key: `3-${"ABCDEF"[i]}`, rating: 1500, tried: false, solvedAt: null, ...p })),
+});
+
+test("ruleResult, stretch: enough problems at peak + offset solved in time; OPEN until the deadline", () => {
+  const stretch = { rule: "stretch" as const, count: 1, offset: 100, days: 7 };
+  const hard = (solvedAt: Date | null) => contest([{ rating: 1500, solvedAt }, { rating: 1400, solvedAt: after(0) }]);
+  assert.equal(ruleResult(stretch, hard(after(3)), 1400, after(4)), "pass");
+  assert.equal(ruleResult(stretch, hard(after(-0.05)), 1400, ended), "pass", "solved during the contest");
+  assert.equal(ruleResult(stretch, hard(null), 1400, after(6)), "open");
+  assert.equal(ruleResult(stretch, hard(null), 1400, after(7)), "fail", "the window ended");
+  assert.equal(ruleResult(stretch, hard(after(8)), 1400, after(9)), "fail", "solved too late");
+  assert.equal(ruleResult(stretch, hard(after(3)), 1450, after(9)), "fail", "below this peak's bar (the 1400 doesn't count either)");
+  assert.equal(ruleResult({ ...stretch, count: 2 }, contest([{ rating: 1600, solvedAt: after(1) }, { rating: 1500, solvedAt: after(2) }]), 1400, after(2)), "pass");
+  assert.equal(ruleResult({ ...stretch, count: 2 }, contest([{ rating: 1600, solvedAt: after(1) }, { rating: null, solvedAt: after(2) }]), 1400, after(8)), "fail", "an unrated problem doesn't count");
+});
+
+test("ruleResult, minimum: every problem tried during the contest up to peak + offset solved in time", () => {
+  const minimum = { rule: "minimum" as const, count: 1, offset: 0, days: 7 };
+  const easy = (solvedAt: Date | null) => contest([{ rating: 1200, tried: true, solvedAt }, { rating: 1300, tried: false }, { rating: 1900, tried: true }]);
+  assert.equal(ruleResult(minimum, easy(after(2)), 1400, after(3)), "pass", "not tried, or above the bar: doesn't matter");
+  assert.equal(ruleResult(minimum, easy(null), 1400, after(3)), "open");
+  assert.equal(ruleResult(minimum, easy(null), 1400, after(7)), "fail");
+  assert.equal(ruleResult(minimum, easy(after(7.5)), 1400, after(8)), "fail", "solved too late");
+  assert.equal(ruleResult(minimum, contest([{ rating: null, tried: true }]), 1400, after(8)), "pass", "an unrated problem doesn't count");
+  assert.equal(ruleResult({ ...minimum, offset: -300 }, easy(null), 1400, after(8)), "pass", "1200 is above 1400 − 300");
 });
