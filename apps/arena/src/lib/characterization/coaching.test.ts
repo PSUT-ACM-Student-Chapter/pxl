@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import { dayKey } from "../scoring";
@@ -513,6 +513,28 @@ describe("the pair's workspace", () => {
     await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, pair));
     await db.delete(coachAssignments).where(eq(coachAssignments.problemKey, "99996-Y"));
     await db.delete(problems).where(eq(problems.key, "99996-Y"));
+  });
+
+  test("rules: off until the current coach switches them on; switching on again counts from then", async () => {
+    const save = (u: User, on: boolean, p = pair, n: Partial<{ count: number; offset: number; days: number }> = {}) =>
+      coaching.saveRule(u, p, "stretch", { on, count: 1, offset: 100, days: 7, ...n });
+    const stretch = async () => (await coaching.rules(pair)).find((r) => r.rule === "stretch")!;
+    assert.deepEqual((await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]), [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]], "off, with the defaults");
+    assert.ok("error" in (await save(kid, true)), "the trainee can't");
+    assert.ok("error" in (await save(boss, true)), "a manager can't");
+    assert.ok("error" in (await save(old, true, oldPair)), "not on an ended pair");
+    assert.ok("ok" in (await save(coach, true)));
+    assert.ok((await stretch()).onSince, "on from now");
+    const on = new Date("2030-01-01T00:00:00Z");
+    await db.update(coachRules).set({ onSince: on }).where(eq(coachRules.coachingId, pair));
+    assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
+    assert.deepEqual(await stretch(), { rule: "stretch", count: 2, offset: 200, days: 10, onSince: on }, "new numbers keep the start");
+    assert.ok("ok" in (await save(coach, false, pair, { count: 2, offset: 200, days: 10 })));
+    assert.equal((await stretch()).onSince, null);
+    assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
+    assert.ok((await stretch()).onSince! < on, "switched on again: counts only from now");
+    assert.equal((await coaching.rules(pair)).find((r) => r.rule === "minimum")!.onSince, null, "the other rule is untouched");
+    await db.delete(coachRules).where(eq(coachRules.coachingId, pair));
   });
 
   test("paste a list: adds what it can, says what it skipped and why, up to 30 at a time", async () => {

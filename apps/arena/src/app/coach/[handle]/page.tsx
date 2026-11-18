@@ -16,13 +16,13 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type RuleName, type RuleNumbers, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, rules, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, NoteForm } from "../forms";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -34,10 +34,21 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["overview", "set", "goals", "topics", "notes", "history"] as const;
+const TABS = ["overview", "set", "goals", "rules", "topics", "notes", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
+
+const RULE_LABELS: Record<RuleName, string> = { stretch: "STRETCH", minimum: "BARE MINIMUM" };
+const plus = (n: number) => (n < 0 ? `peak − ${-n}` : n ? `peak + ${n}` : "their peak");
+
+/** A rule in a sentence, with its numbers. */
+function ruleText(r: RuleNumbers & { rule: RuleName }) {
+  const within = `within ${r.days} day${r.days === 1 ? "" : "s"} of the contest`;
+  return r.rule === "stretch"
+    ? `Solve at least ${r.count} problem${r.count === 1 ? "" : "s"} from each contest rated ${plus(r.offset)} or more, ${within}.`
+    : `Solve every problem from each contest they submitted to during it and rated up to ${plus(r.offset)}, ${within}.`;
+}
 type Goal = Awaited<ReturnType<typeof goals>>[number];
 type Block = Awaited<ReturnType<typeof blocks>>[number];
 type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
@@ -162,7 +173,7 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
  * private notes, the trainee's numbers and topics, and the pairs before it. The member, their current coach and
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
- * ?tab=overview|set|goals|topics|notes|history.
+ * ?tab=overview|set|goals|rules|topics|notes|history.
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -175,7 +186,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, ruleList, now] = await Promise.all([
     pair && tab === "set" ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
@@ -184,6 +195,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       : [],
     tab === "overview" || tab === "topics" || tab === "set" ? trackerData(trainee.id) : null,
     pair && (tab === "set" || tab === "goals") ? blocks(pair.id) : [],
+    pair && tab === "rules" ? rules(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
@@ -208,6 +220,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     overview: { icon: "📈", label: "OVERVIEW" },
     set: { icon: "📋", label: "PROBLEM SET" },
     goals: { icon: "🎯", label: "GOALS" },
+    rules: { icon: "📏", label: "RULES" },
     topics: { icon: "🧩", label: "TOPICS" },
     notes: { icon: "🔒", label: "NOTES" },
     history: { icon: "🕘", label: "HISTORY" },
@@ -388,6 +401,29 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             <div className="space-y-4">
               {edit && <GoalForm pair={pair.id} choice={choice} />}
               {grouped(goalList, (items, none) => <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} move={blockList} none={none || undefined} />)}
+            </div>
+          ) : (
+            noCoach
+          )}
+        </Window>
+      )}
+
+      {tab === "rules" && (
+        <Window title="TRAINING_RULES.EXE">
+          {pair ? (
+            <div className="space-y-4">
+              <p className="text-xs text-ink/75">
+                Checked after every contest they take part in (rated or not), against their peak rating before it (800 if unrated). Problems without a rating yet don&apos;t count.
+              </p>
+              {ruleList.map((r) => (
+                <div key={r.rule} className="space-y-2 border-t-2 border-ink/10 pt-3">
+                  <h2 className="label">
+                    {RULE_LABELS[r.rule]} · {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
+                  </h2>
+                  <p className="text-sm">{ruleText(r)}</p>
+                  {edit && <RuleForm pair={pair.id} rule={{ ...r, on: Boolean(r.onSince) }} />}
+                </div>
+              ))}
             </div>
           ) : (
             noCoach

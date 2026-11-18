@@ -1,9 +1,9 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { blockProblem, blockState, parseProblem, parseProblemList, weakTopics, wouldCycle } from "./coach-stats";
+import { blockProblem, blockState, parseProblem, parseProblemList, RULE_DEFAULTS, RULE_NAMES, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
@@ -886,4 +886,32 @@ export async function suggestions(traineeId: string, rating: number | null, tags
     out.push({ tag, problem });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Training rules (SPEC-coaching-v2.md, phase 3)
+// ---------------------------------------------------------------------------
+
+/** Both rules of a pair, with the defaults for one never saved (`onSince` null = off). */
+export async function rules(pairId: string) {
+  const rows = await db.select().from(coachRules).where(eq(coachRules.coachingId, pairId));
+  return RULE_NAMES.map((rule) => {
+    const row = rows.find((r) => r.rule === rule);
+    return { rule, ...(row ? { count: row.count, offset: row.offset, days: row.days } : RULE_DEFAULTS[rule]), onSince: row?.onSince ?? null };
+  });
+}
+
+/**
+ * The current coach switches a rule on or off and sets its numbers (ranges are
+ * checked in actions.ts). Switching on starts counting contests from now;
+ * changing the numbers of a rule that's on keeps its start.
+ */
+export async function saveRule(coach: Who, pairId: string, rule: RuleName, input: RuleNumbers & { on: boolean }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set rules." };
+  const { on, ...numbers } = input;
+  await db
+    .insert(coachRules)
+    .values({ coachingId: pairId, rule, ...numbers, onSince: on ? sql`now()` : null })
+    .onConflictDoUpdate({ target: [coachRules.coachingId, coachRules.rule], set: { ...numbers, onSince: on ? sql`coalesce(${coachRules.onSince}, now())` : null } });
+  return { ok: on ? "Saved: on." : "Saved: off." };
 }

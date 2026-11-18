@@ -131,16 +131,19 @@ walkthrough from the spec's testing table, then the PR.
   - Done: both queries tried on local PGlite. Still needed: the production size from the Neon console, for the PR.
 
 ### Checkpoint: phase 2
-- [ ] Tests pass; manual backfill against a test handle; wait for "merge".
+- [x] Tests pass; manual backfill against a test handle; wait for "merge".
 
 ## PR 6 · Phase 3 · `coaching-rules` (migration 0029)
 
-- [ ] **T16: Rule settings**
+- [x] **T16: Rule settings**
   - Acceptance: `coach_rules`; the current coach switches Stretch / Bare minimum on/off and sets count, offset, days
     (validated ranges); `on_since` set on switch-on.
   - Verify: characterization: only the current coach; switching on again resets `on_since`.
   - Files: `src/db/schema.ts`, `drizzle/0029_coach_rules.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`.
+  - Done: ranges are count 1–10, offset −500…+500 (steps of 100 in the form), days 1–30. A RULES tab already shows
+    both rules in a sentence and the coach's forms, so T18 only adds the results under them. Changing the numbers of
+    a rule that's on keeps `on_since`.
 - [ ] **T17: Pure rule evaluation**
   - Acceptance: `contestsTaken` (contestant / out of competition, started after `on_since`), `peakBefore` (800 if
     unrated), `ruleResult` pass/fail/open; unrated problems ignored.

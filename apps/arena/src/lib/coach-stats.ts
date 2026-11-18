@@ -286,3 +286,17 @@ export function submissionRow(userId: string, s: CfSubmission) {
 export function failingTest(verdict: string, passedTests: number) {
   return verdict === "OK" || isFreeVerdict(verdict) ? null : passedTests + 1;
 }
+
+// ---------------------------------------------------------------------------
+// Training rules (SPEC-coaching-v2.md, phase 3)
+// ---------------------------------------------------------------------------
+
+export const RULE_NAMES = ["stretch", "minimum"] as const;
+export type RuleName = (typeof RULE_NAMES)[number];
+/** A rule's numbers. Stretch: solve `count` problems rated ≥ peak + `offset` within `days`. Minimum: every tried one ≤ peak + `offset`. */
+export type RuleNumbers = { count: number; offset: number; days: number };
+/** What a rule starts with before the coach changes it. */
+export const RULE_DEFAULTS: Record<RuleName, RuleNumbers> = {
+  stretch: { count: 1, offset: 100, days: 7 },
+  minimum: { count: 1, offset: 0, days: 7 },
+};
