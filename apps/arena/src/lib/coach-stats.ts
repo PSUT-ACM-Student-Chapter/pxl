@@ -395,3 +395,36 @@ export function decidingProblems(rule: RuleSettings, c: ContestTaken, peak: numb
   const bar = peak + rule.offset;
   return c.problems.filter((p) => (rule.rule === "stretch" ? p.rating !== null && p.rating >= bar : p.tried && (p.rating === null || p.rating <= bar)));
 }
+
+// ---------------------------------------------------------------------------
+// The managers' TRAINEES table (SPEC-coaching-v2.md, phase 4)
+// ---------------------------------------------------------------------------
+
+/** One active pair's row: days since the last solve (null: never), solves in 14 days, overdue assignments, rule FAILs in 30 days, the active block's done/total. */
+export type TraineeRow = { trainee: string | null; coach: string | null; daysSince: number | null; solves14: number; overdue: number; fails: number; block: { done: number; total: number } | null };
+
+/** Which of a row's numbers are red flags. */
+export function traineeFlags(r: TraineeRow) {
+  return { last: r.daysSince === null || r.daysSince >= 7, solves: r.solves14 === 0, overdue: r.overdue > 0, fails: r.fails > 0 };
+}
+
+export const TRAINEE_SORTS = ["trainee", "coach", "last", "solves", "overdue", "fails", "block"] as const;
+
+/** Rows sorted by a `?sort=` column (worst first; handles A–Z, missing last), anything else by the most flags. Ties by trainee. */
+export function sortTrainees<R extends TraineeRow>(rows: R[], sort: string) {
+  const name = (h: string | null) => h?.toLowerCase() ?? "￿";
+  const flags = (r: R) => Object.values(traineeFlags(r)).filter(Boolean).length;
+  const key: (r: R) => number | string =
+    sort === "trainee" ? (r) => name(r.trainee)
+    : sort === "coach" ? (r) => name(r.coach)
+    : sort === "last" ? (r) => -(r.daysSince ?? Infinity)
+    : sort === "solves" ? (r) => r.solves14
+    : sort === "overdue" ? (r) => -r.overdue
+    : sort === "fails" ? (r) => -r.fails
+    : sort === "block" ? (r) => (r.block ? r.block.done / (r.block.total || 1) : Infinity)
+    : (r) => -flags(r);
+  return [...rows].sort((a, b) => {
+    const [x, y] = [key(a), key(b)];
+    return x < y ? -1 : x > y ? 1 : name(a.trainee).localeCompare(name(b.trainee));
+  });
+}

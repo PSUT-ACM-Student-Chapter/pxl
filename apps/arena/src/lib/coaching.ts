@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull,
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { blockProblem, blockState, contestsTaken, decidingProblems, LIVE, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, LIVE, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
@@ -993,6 +993,64 @@ export async function ruleResults(pairId: string, traineeId: string, now: Date) 
           problems: decidingProblems(r, c, peak).map((p) => ({ ...p, inTime: p.solvedAt !== null && p.solvedAt <= deadline })),
         };
       }),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The managers' TRAINEES table (SPEC-coaching-v2.md, phase 4)
+// ---------------------------------------------------------------------------
+
+/**
+ * One row per active pair with a trainee, for the panel's TRAINEES tab: one
+ * query per kind of data for every pair at once, plus the rule results of the
+ * pairs that have a rule on (counted as FAILs whose window closed in the last
+ * 30 days, as the RULES tab shows them).
+ */
+export async function traineeTable(now: Date) {
+  const pairs = (await coachingTree()).flatMap((p) => (p.traineeId ? [{ ...p, traineeId: p.traineeId }] : []));
+  if (!pairs.length) return [];
+  const pairIds = pairs.map((p) => p.id);
+  const traineeIds = pairs.map((p) => p.traineeId);
+  const [solveRows, assigned, blockRows, ruled] = await Promise.all([
+    db
+      .select({ userId: solves.userId, last: sql<Date | null>`max(${solves.solvedAt})`.mapWith(solves.solvedAt), recent: sql<number>`count(*) filter (where ${solves.solvedAt} >= ${new Date(now.getTime() - 14 * 86400_000).toISOString()}::timestamptz)`.mapWith(Number) })
+      .from(solves)
+      .where(inArray(solves.userId, traineeIds))
+      .groupBy(solves.userId),
+    db
+      .select({ pairId: coachAssignments.coachingId, blockId: coachAssignments.blockId, dueAt: coachAssignments.dueAt, solvedAt: solves.solvedAt })
+      .from(coachAssignments)
+      .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
+      .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, coachings.traineeId)))
+      .where(and(inArray(coachAssignments.coachingId, pairIds), isNull(coachAssignments.removedAt))),
+    db.select().from(coachBlocks).where(inArray(coachBlocks.coachingId, pairIds)),
+    db.selectDistinct({ id: coachRules.coachingId }).from(coachRules).where(and(inArray(coachRules.coachingId, pairIds), isNotNull(coachRules.onSince))),
+  ]);
+  const monthAgo = now.getTime() - 30 * 86400_000;
+  const fails = new Map(
+    await Promise.all(
+      ruled.map(async ({ id }) => {
+        const results = await ruleResults(id, pairs.find((p) => p.id === id)!.traineeId, now);
+        return [id, results.flatMap((r) => r.contests).filter((c) => c.result === "fail" && c.deadline.getTime() >= monthAgo).length] as const;
+      }),
+    ),
+  );
+  const today = dayKey(now);
+  return pairs.map((p) => {
+    const s = solveRows.find((r) => r.userId === p.traineeId);
+    const mine = assigned.filter((a) => a.pairId === p.id);
+    const active = blockRows.find((b) => b.coachingId === p.id && blockState(b, today) === "active");
+    const inBlock = active ? mine.filter((a) => a.blockId === active.id) : [];
+    return {
+      ...p,
+      trainee: p.traineeHandle,
+      coach: p.coachHandle,
+      daysSince: s?.last ? Math.floor((now.getTime() - s.last.getTime()) / 86400_000) : null,
+      solves14: s?.recent ?? 0,
+      overdue: mine.filter((a) => assignmentState(a, now) === "overdue").length,
+      fails: fails.get(p.id) ?? 0,
+      block: active ? { done: inBlock.filter((a) => a.solvedAt).length, total: inBlock.length } : null,
     };
   });
 }

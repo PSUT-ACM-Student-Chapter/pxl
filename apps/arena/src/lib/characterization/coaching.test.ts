@@ -580,6 +580,48 @@ describe("the pair's workspace", () => {
     await db.delete(contests).where(inArray(contests.id, [99980, 99981, 99982]));
   });
 
+  test("the TRAINEES table: one row per active pair with the five numbers, from batched queries", async () => {
+    const DAY = 86400_000;
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+    const row = async () => (await coaching.traineeTable(new Date())).find((r) => r.id === pair)!;
+    assert.equal((await coaching.traineeTable(new Date())).some((r) => r.id === oldPair), false, "an ended pair has no row");
+    const before = await row();
+    await db.delete(contests).where(eq(contests.id, 99983)); // left by a failed run
+    await db.insert(contests).values({ id: 99983, name: "Table Round", startsAt: ago(5), durationSec: 7200 });
+    await db.insert(problems).values([
+      { key: "99983-A", contestId: 99983, index: "A", name: "Easy", rating: 1200, tags: [] },
+      { key: "99983-B", contestId: 99983, index: "B", name: "Old", rating: 1200, tags: [] },
+    ]).onConflictDoNothing();
+    await db.insert(coachSubmissions).values({ submissionId: Date.now() * 10 + 7, userId: kid.id, contestId: 99983, problemKey: "99983-A", verdict: "WRONG_ANSWER", passedTests: 1, participantType: "CONTESTANT", relativeSec: 600, at: ago(5) });
+    await coaching.saveRule(coach, pair, "minimum", { on: true, count: 1, offset: 500, days: 1 }); // no rating history: bar 800 + 500
+    await db.update(coachRules).set({ onSince: ago(10) }).where(eq(coachRules.coachingId, pair));
+    const today = dayKey(new Date());
+    const [blk] = await db.insert(coachBlocks).values({ coachingId: pair, name: "Now", startsOn: today, endsOn: today }).returning();
+    await db.insert(coachAssignments).values([
+      { coachingId: pair, problemKey: "99983-A", name: "Easy", dueAt: ago(1), blockId: blk.id },
+      { coachingId: pair, problemKey: "99983-B", name: "Old", blockId: blk.id },
+    ]);
+    await solve(kid, "99983-B", ago(20));
+
+    const r = await row();
+    assert.deepEqual([r.trainee, r.coach], [kid.cfHandle, coach.cfHandle]);
+    assert.equal(r.overdue, before.overdue + 1, "the unsolved one past its due time");
+    assert.equal(r.fails, 1, "Bare minimum failed on Table Round: its window closed 4 days ago");
+    assert.deepEqual(r.block, { done: 1, total: 2 }, "solved before it was assigned still counts");
+    assert.equal(r.solves14, before.solves14, "a solve 20 days ago isn't recent");
+    await solve(kid, "99983-A", ago(2));
+    const later = await row();
+    assert.deepEqual([later.daysSince, later.solves14, later.overdue, later.block], [Math.min(2, before.daysSince ?? 2), before.solves14 + 1, before.overdue, { done: 2, total: 2 }]);
+
+    await db.delete(coachAssignments).where(eq(coachAssignments.blockId, blk.id));
+    await db.delete(coachBlocks).where(eq(coachBlocks.id, blk.id));
+    await db.delete(coachRules).where(eq(coachRules.coachingId, pair));
+    await db.delete(coachSubmissions).where(and(eq(coachSubmissions.userId, kid.id), eq(coachSubmissions.contestId, 99983)));
+    await db.delete(solves).where(and(eq(solves.userId, kid.id), inArray(solves.problemKey, ["99983-A", "99983-B"])));
+    await db.delete(problems).where(eq(problems.contestId, 99983));
+    await db.delete(contests).where(eq(contests.id, 99983));
+  });
+
   test("paste a list: adds what it can, says what it skipped and why, up to 30 at a time", async () => {
     await db.insert(problems).values([{ ...known, key: "99995-A", contestId: 99995, index: "A" }, { ...known, key: "99995-B", contestId: 99995, index: "B" }]).onConflictDoNothing();
     assert.ok("error" in (await coaching.assignMany(kid, pair, "99995A", null)), "only the current coach");

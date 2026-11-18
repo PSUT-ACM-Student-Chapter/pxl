@@ -181,12 +181,17 @@ walkthrough from the spec's testing table, then the PR.
 
 ## PR 7 · Phase 4 · `coaching-manage-table`
 
-- [ ] **T19: TRAINEES tab with red flags**
+- [x] **T19: TRAINEES tab with red flags**
   - Acceptance: one row per active pair with the five numbers; `?sort=` on every column; flags per the spec; batched
     queries; table scrolls inside its window on a phone; managers only.
   - Verify: unit tests for `flags` and sort; characterization: non-manager 404; manual sort.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
     `src/app/coach/manage/page.tsx`.
+  - Done: the panel has TREE (everything it had) and TRAINEES tabs. `traineeTable` runs one query per kind of data for
+    every pair (solves, assignments with their solves, blocks, which pairs have a rule on), then `ruleResults` only for
+    pairs with a rule on, so FAILs match the RULES tab exactly. Sorts go worst first (handles A–Z), the default puts
+    the most red flags first. Local run as a manager: tourist's row (2d ago, 8, 0, 0, 6/6, no flags); the trainee
+    gets a 404.
 
 ## PR 8 · Phase 5 · `coaching-roadmap`
 
