@@ -85,7 +85,7 @@ walkthrough from the spec's testing table, then the PR.
   - Verify: characterization of the query; manual.
   - Files: `src/lib/coaching.ts`, `src/app/coach/[handle]/page.tsx`.
 
-- [ ] **T11a: DMs for new problems and block reports**
+- [x] **T11a: DMs for new problems and block reports**
   - Acceptance: assigning (any way) DMs the trainee at most once per pair per Amman day; the cron DMs both sides once
     per block after it ends; both claimed in `kv` before sending; the README's DM list updated.
   - Verify: characterization against the fake Discord server: two assigns in a day → one DM; block DM once.

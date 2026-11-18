@@ -7,8 +7,9 @@ import { blockProblem, blockState, parseProblem, parseProblemList, weakTopics, w
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
-import { dayKey } from "./scoring";
+import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester, isCurrentHead } from "./semesters";
+import { cleanText } from "./user-text";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
 // each other in a tree. This module holds every rule and permission check;
@@ -121,6 +122,11 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Every write that links two members takes this one lock, so caps and the no-loop rule can't race. */
 const lockCoaching = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('coaching'))`);
+
+/** Claim a "sent once" key in kv; true only for the first caller (an insert that conflicts claims nothing). */
+async function claimOnce(key: string) {
+  return (await db.insert(kv).values({ key, value: new Date().toISOString() }).onConflictDoNothing().returning({ key: kv.key })).length > 0;
+}
 
 /**
  * DM `to` about something `from` did, if `to` linked Discord (SPEC.md, Discord).
@@ -514,11 +520,31 @@ export async function renewalDms() {
     .where(and(isNull(coachings.endedAt), sql`${coachings.startedSemesterId} <> ${semester.id}`));
   const text = (who: string) => `New semester: keep coaching together with ${who}? Answer KEEP or END on ${SITE}/coach`;
   for (const p of pairs) {
-    // Claimed before sending (an insert that conflicts claims nothing), so a DM is never repeated.
-    const claimed = await db.insert(kv).values({ key: `coaching:renewal-dm:${p.id}:${semester.id}`, value: new Date().toISOString() }).onConflictDoNothing().returning({ key: kv.key });
-    if (!claimed.length) continue;
+    // Claimed before sending, so a DM is never repeated.
+    if (!(await claimOnce(`coaching:renewal-dm:${p.id}:${semester.id}`))) continue;
     await dm(p.coachId, p.traineeId, text);
     await dm(p.traineeId, p.coachId, text);
+  }
+}
+
+/**
+ * From the cron: once per block, DM both sides of an active pair that a block
+ * ended and its report is on the tracker. Only blocks that ended in the last
+ * week, so a cron that was down doesn't send old news.
+ */
+export async function blockDms() {
+  if (!discordConfigured()) return;
+  const today = dayKey(new Date());
+  const ended = await db
+    .select({ id: coachBlocks.id, name: coachBlocks.name, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .from(coachBlocks)
+    .innerJoin(coachings, eq(coachings.id, coachBlocks.coachingId))
+    .where(and(isNull(coachings.endedAt), sql`${coachBlocks.endsOn} < ${today}`, sql`${coachBlocks.endsOn} >= ${addDaysKey(today, -7)}`));
+  for (const b of ended) {
+    if (!(await claimOnce(`coaching:block-dm:${b.id}`))) continue;
+    const text = (who: string) => `Your training block "${md(cleanText(b.name))}" with ${who} is over. Its report is on PXL Arena: ${SITE}/coach`;
+    await dm(b.coachId, b.traineeId, text);
+    await dm(b.traineeId, b.coachId, text);
   }
 }
 
@@ -644,7 +670,8 @@ export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: s
  * problems aren't in the problemset, so the coach names them.
  */
 export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null }): Promise<Result> {
-  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
+  const pair = await pairOfCoach(coach, pairId);
+  if (!pair) return { error: "Only their current coach can assign problems." };
   if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
   const p = parseProblem(input.problem);
   if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
@@ -666,6 +693,9 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     dueAt: input.dueAt,
     blockId: input.blockId ?? null,
   });
+  // At most one "new problems" DM per pair per Amman day, however many are assigned (claimed before sending).
+  if (discordConfigured() && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
+    await dm(pair.traineeId, pair.coachId, (who) => `${who} added problems to your coaching set on PXL Arena: ${SITE}/coach`);
   return { ok: `Assigned ${p.contestId}${p.index}.` };
 }
 

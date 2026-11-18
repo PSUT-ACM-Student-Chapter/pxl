@@ -12,6 +12,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { coachAssignments, coachBlocks, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import { dayKey } from "../scoring";
 import { refreshMember } from "../sync";
 
 const tag = `coach${Date.now()}`;
@@ -723,6 +724,29 @@ describe("Discord DMs", () => {
     assert.deepEqual(dmsSent(), [], "once per semester");
     await coaching.answerRenewal(coach, await pairOf(kid), "end");
     assert.deepEqual(dmsSent(), [kid.discordId]);
+  });
+
+  test("new problems DM the trainee once a day; a block that ended DMs both sides once", async () => {
+    await coaching.pairDirectly(admin, coach.cfHandle!, kid.cfHandle!);
+    dmsSent();
+    await db.insert(problems).values(["A", "B"].map((index) => ({ key: `99992-${index}`, contestId: 99992, index, name: "x", rating: 1000, tags: [] }))).onConflictDoNothing();
+    assert.ok("ok" in (await coaching.assign(coach, await pairOf(kid), { problem: "99992A", name: "", note: "", dueAt: null })));
+    assert.ok("ok" in (await coaching.assignMany(coach, await pairOf(kid), "99992B", null)));
+    assert.deepEqual(dmsSent(), [kid.discordId], "one DM for the day, however many are assigned");
+    await coaching.blockDms();
+    assert.deepEqual(dmsSent(), [], "no block has ended");
+    const day = (n: number) => dayKey(new Date(Date.now() + n * 86400_000));
+    assert.ok("ok" in (await coaching.saveBlock(coach, await pairOf(kid), { name: "Done *block*", startsOn: day(-15), endsOn: day(-1) })));
+    assert.ok("ok" in (await coaching.saveBlock(coach, await pairOf(kid), { name: "Old", startsOn: day(-40), endsOn: day(-27) })));
+    await coaching.blockDms();
+    const sent = calls.filter((c) => c.path.startsWith("/channels/")).map((c) => c.body.content ?? "");
+    assert.deepEqual(dmsSent().sort(), [coach.discordId, kid.discordId].sort(), "both sides, only for the block that just ended");
+    assert.ok(sent.every((t) => t.includes("Done \\*block\\*")), "the name is shown as typed, not as Discord markdown");
+    await coaching.blockDms();
+    assert.deepEqual(dmsSent(), [], "once per block");
+    await db.delete(coachAssignments).where(eq(coachAssignments.coachingId, await pairOf(kid)));
+    await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, await pairOf(kid)));
+    await db.delete(problems).where(eq(problems.contestId, 99992));
   });
 
   after(async () => {
