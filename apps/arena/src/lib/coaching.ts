@@ -123,7 +123,10 @@ const lockCoaching = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(has
 
 /**
  * DM `to` about something `from` did, if `to` linked Discord (SPEC.md, Discord).
- * Called after the change is saved; a failed DM never fails it.
+ * Called after the change is saved; a failed DM never fails it. Only an
+ * approved coach, a manager or the cron may cause a DM (SPEC-coaching-v2.md,
+ * phase 0c), so any member can't make the bot message people: a trainee's
+ * accept or end only follows a coach's offer or a manager's pairing.
  */
 async function dm(to: string | null, from: string | null, text: (who: string) => string) {
   if (!to || !discordConfigured()) return;
@@ -225,18 +228,16 @@ export async function openCoaches(userId: string) {
 
 /** Star a coach you'd like (you must be in the pool; never someone below you in the tree). */
 export async function star(userId: string, coachId: string): Promise<Result> {
-  let added = false;
-  const r = await db.transaction(async (tx): Promise<Result> => {
+  // No DM: any member can star (and unstar and star again); the coach sees stars on /coach.
+  return db.transaction(async (tx): Promise<Result> => {
     await lockCoaching(tx);
     const [pool] = await tx.select().from(coachPool).where(eq(coachPool.userId, userId));
     if (!pool) return { error: "Join the pool first." };
     if (!(await activeCoach(tx, coachId))) return { error: "That coach isn't taking trainees." };
     if (wouldCycle(await coachOfMap(tx), coachId, userId)) return { error: "They can't coach you: you're above them in the coaching tree." };
-    added = (await tx.insert(coachStars).values({ traineeId: userId, coachId }).onConflictDoNothing().returning({ coachId: coachStars.coachId })).length > 0;
+    await tx.insert(coachStars).values({ traineeId: userId, coachId }).onConflictDoNothing();
     return { ok: "Starred." };
   });
-  if (added) await dm(coachId, userId, (who) => `${who} starred you as a coach they'd like on PXL Arena. They're in your pool: ${SITE}/coach?tab=coach`);
-  return r;
 }
 
 export async function unstar(userId: string, coachId: string) {

@@ -68,7 +68,7 @@ The tracker (`/coach/[handle]`)
   with summary, goals and past pairs with their sets.
 
 Discord (via the PXL bot, only to members who linked Discord with `/link`)
-- DM the member when: they get an offer (trainee), someone stars them (coach), their offer is accepted (coach),
+- DM the member when: they get an offer (trainee), someone stars them (coach; dropped in v2, phase 0c: any member can star), their offer is accepted (coach),
   the new-semester KEEP/END question is waiting (both), the other side ends the pair (both).
 - Unlinked members get nothing. A failed DM never blocks or repeats the action. Coaching never posts in public
   channels.

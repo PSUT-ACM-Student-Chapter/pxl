@@ -43,7 +43,7 @@ walkthrough from the spec's testing table, then the PR.
 
 ## PR 3 · Phase 0c · `coaching-dm-guard`
 
-- [ ] **T6: Only approved coaches, managers or the cron trigger DMs**
+- [x] **T6: Only approved coaches, managers or the cron trigger DMs**
   - Acceptance: starring sends no DM; `dm()`'s comment states the rule; README's coaching-DM list drops stars.
   - Verify: characterization (fake Discord): star → no request; offer → one DM.
   - Files: `src/lib/coaching.ts`, `README.md`, `src/lib/characterization/coaching.test.ts`.
