@@ -1,7 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
+import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "../training/forms";
 import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, type CoachState, joinPoolAction, pairDirectlyAction, sendOfferAction, volunteerAction } from "./actions";
@@ -193,5 +195,36 @@ export function AssignSuggestion({ pair, problem }: { pair: string; problem: str
       <button className="chip" disabled={pending || Boolean(state?.ok)}>{state?.ok ? "✓ ASSIGNED" : "ASSIGN"}</button>
       {state?.error && <span className="text-xs text-signal">{state.error}</span>}
     </form>
+  );
+}
+
+/**
+ * CHECK NOW on the problem set: fetch the trainee's newest Codeforces
+ * submissions (at most once a minute, /api/refresh's ?soon=1), then re-render
+ * so solved problems tick. `synced` says when that last happened.
+ */
+export function CheckNow({ handle, synced }: { handle: string; synced: string }) {
+  const router = useRouter();
+  const [state, setState] = useState<"checking" | "done" | "wait" | "failed" | null>(null);
+  const check = async () => {
+    setState("checking");
+    const res = await fetch(`/api/refresh/${encodeURIComponent(handle)}?soon=1`, { method: "POST" }).catch(() => null);
+    const body = (await res?.json().catch(() => ({}))) as { updated?: boolean; busy?: boolean } | undefined;
+    if (body?.busy) await new Promise((r) => setTimeout(r, BUSY_WAIT_MS));
+    setState(!res?.ok ? "failed" : body?.updated || body?.busy ? "done" : "wait");
+    if (body?.updated || body?.busy) router.refresh();
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+      <button type="button" className="chip" onClick={check} disabled={state === "checking"}>
+        {state === "checking" ? "↻ CHECKING…" : "↻ CHECK NOW"}
+      </button>
+      <span className="text-ink/70">
+        {state === "done" && "✓ up to date with Codeforces"}
+        {state === "wait" && "checked less than a minute ago: try again soon"}
+        {state === "failed" && "Codeforces didn't answer; showing the last synced data"}
+        {(state === null || state === "checking") && `synced with Codeforces ${synced}`}
+      </span>
+    </div>
   );
 }

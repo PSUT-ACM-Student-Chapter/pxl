@@ -2,11 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
-import { dateTimeFmt, fullDateFmt } from "@/components/format";
+import { agoShort, dateTimeFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
 import { monthLabel } from "@/components/MonthNav";
+import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
 import { RatingChart } from "@/components/RatingChart";
 import { Tabs } from "@/components/Tabs";
@@ -20,7 +21,7 @@ import { cleanText, quoteText } from "@/lib/user-text";
 import { coachingAccess, goals, memberForPage, notesFor, problemSet, suggestions, trackerData } from "@/lib/coaching";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignSuggestion, GoalForm, NoteForm } from "../forms";
+import { AssignForm, AssignSuggestion, CheckNow, GoalForm, NoteForm } from "../forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -193,6 +194,9 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     notes: { icon: "🔒", label: "NOTES" },
     history: { icon: "🕘", label: "HISTORY" },
   };
+  // Fresh Codeforces data for whoever works with the trainee (a hidden trainee's data only refreshes for themselves).
+  const fresh = access.role === "self" || (access.role !== "past" && !trainee.hidden);
+  const stale = !trainee.syncedAt || now.getTime() - trainee.syncedAt.getTime() > 5 * 60_000;
   const noCoach = empty(`no coach right now${access.role === "self" ? ": join the pool on the coaching page." : "."}`);
 
   return (
@@ -211,6 +215,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </div>
         <Link href="/coach" className="btn btn-ghost">◀ COACHING</Link>
       </div>
+
+      {fresh && <ProfileRefresher handle={trainee.handle} stale={stale} />}
 
       {tabs.length > 1 && <Tabs label="Coaching" tabs={tabs.map((t) => ({ href: href(t), ...LABELS[t], current: t === tab }))} />}
 
@@ -293,6 +299,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         <Window title={pair ? `PROBLEM_SET (${sum.done}/${sum.total} DONE${sum.overdue ? ` · ${sum.overdue} OVERDUE` : ""})` : "PROBLEM_SET.EXE"}>
           {pair ? (
             <div className="space-y-4">
+              {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
               {edit && <AssignForm pair={pair.id} />}
               {ideas.length > 0 && (
                 <div className="space-y-1">

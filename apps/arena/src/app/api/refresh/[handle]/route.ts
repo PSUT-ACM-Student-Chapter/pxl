@@ -1,14 +1,17 @@
 import { and, eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { currentUser } from "@/lib/auth";
+import { refreshAge } from "@/lib/coaching";
 import { sameOrigin } from "@/lib/origin";
 import { tryLock, unlock } from "@/lib/kv";
 import { refreshMember } from "@/lib/sync";
 
 // Called by a profile page whose data is older than 5 minutes: fetch that
 // member's newest Codeforces data. refreshMember refuses to run more than once
-// per 5 minutes per member, and the lock stops a burst of parallel requests from
-// all passing that check at once, so this can't be used to hammer Codeforces.
+// per 5 minutes per member (a minute with ?soon=1, the coaching tracker's CHECK
+// NOW, for that member and their coach only), and the lock stops a burst of
+// parallel requests from all passing that check at once, so this can't be used
+// to hammer Codeforces.
 export const maxDuration = 60;
 
 export async function POST(request: Request, ctx: RouteContext<"/api/refresh/[handle]">) {
@@ -18,11 +21,14 @@ export async function POST(request: Request, ctx: RouteContext<"/api/refresh/[ha
     .select({ id: users.id, hidden: users.hidden })
     .from(users)
     .where(and(eq(users.cfHandleLower, decodeURIComponent(handle).toLowerCase()), eq(users.banned, false)));
+  const soon = new URL(request.url).searchParams.get("soon") === "1";
+  const me = m?.hidden || soon ? await currentUser() : null;
   // Hidden members look exactly like non-members to everyone but themselves.
-  if (!m || (m.hidden && (await currentUser())?.id !== m.id)) return Response.json({ updated: false }, { status: 404 });
-  if (!(await tryLock(`refresh:${m.id}`, 60_000))) return Response.json({ updated: false });
+  if (!m || (m.hidden && me?.id !== m.id)) return Response.json({ updated: false }, { status: 404 });
+  // Someone else's refresh of this member is running: the caller re-renders once it's likely done.
+  if (!(await tryLock(`refresh:${m.id}`, 60_000))) return Response.json({ updated: false, busy: true });
   try {
-    return Response.json({ updated: await refreshMember(m.id) });
+    return Response.json({ updated: await refreshMember(m.id, soon ? await refreshAge(me, m.id) : undefined) });
   } catch (e) {
     console.error("[refresh] failed", e);
     return Response.json({ updated: false, error: "codeforces" }, { status: 502 });

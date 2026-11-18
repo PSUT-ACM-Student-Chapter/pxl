@@ -542,7 +542,7 @@ type Pair = typeof coachings.$inferSelect;
 
 /** A member by Codeforces handle (any case), hidden or not: their coach keeps the page if they hide later. */
 export async function memberForPage(handle: string) {
-  const [row] = await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
+  const [row] = await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating, hidden: users.hidden, syncedAt: users.cfSyncedAt }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
   return row ? { ...row, handle: row.handle! } : null;
 }
 
@@ -563,6 +563,16 @@ export async function coachingAccess(viewer: Who, traineeId: string) {
   const role = viewer.id === traineeId ? "self" : current?.coachId === viewer.id ? "coach" : (await isManager(viewer)) ? "manager" : pairs.some((p) => p.coachId === viewer.id) ? "past" : null;
   if (!role) return null;
   return role === "past" ? { role, current: null, pairs: pairs.filter((p) => p.coachId === viewer.id) } : { role, current, pairs };
+}
+
+/**
+ * How old `traineeId`'s Codeforces data must be before `viewer` can refresh
+ * it: a minute for the trainee and their current coach (CHECK NOW on the
+ * tracker), the profile's 5 minutes for anyone else.
+ */
+export async function refreshAge(viewer: Who | null, traineeId: string) {
+  const role = viewer && (await coachingAccess(viewer, traineeId))?.role;
+  return role === "self" || role === "coach" ? 60_000 : 5 * 60_000;
 }
 
 /** The pair, if `user` is its coach and it's still active (every coach-only write goes through this). */
