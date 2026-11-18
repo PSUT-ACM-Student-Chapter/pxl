@@ -12,6 +12,9 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - A merge to `main` deploys to production through CI (`.github/workflows/arena.yml` (repo root)): migrations first, then the deploy.
   Never deploy by hand (`vercel deploy --prod`), and never push to `main` to "just fix" something.
 - After merging, watch the CI run until `deploy` succeeds, and check the live page.
+- Vercel checks who made the **merge commit**: only members of the Vercel team can deploy. If a teammate who isn't
+  on it merges, Vercel blocks the deploy ("commit author doesn't have permission") and CI times out at `Building…`.
+  Re-running doesn't help (same commit), so a team member merges, and the next merge they make deploys the change.
 
 ## Before every PR
 - `npm run lint`, `npm run typecheck` (route types + `tsc`), `npm test` (`src/lib/*.test.ts`).
