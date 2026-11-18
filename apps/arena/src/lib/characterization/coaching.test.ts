@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, problems, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import { refreshMember } from "../sync";
@@ -467,6 +467,35 @@ describe("the pair's workspace", () => {
     const kept = (await coaching.notesFor(boss_, oldPair))!;
     assert.deepEqual(kept.map((n) => [n.body, n.authorId]), [["from the old days", null]]);
     assert.equal((await coaching.problemSet(oldPair, kid.id)).length, 1);
+  });
+
+  test("blocks: only the current coach plans them, never overlapping; deleting an upcoming one keeps its problems", async () => {
+    const add = (u: User, name: string, startsOn: string, endsOn: string, blockId?: string) => coaching.saveBlock(u, pair, { blockId, name, startsOn, endsOn });
+    assert.ok("error" in (await add(kid, "Mine", "2030-01-01", "2030-01-14")), "the trainee can't");
+    assert.ok("error" in (await add(boss, "Boss", "2030-01-01", "2030-01-14")), "a manager can't");
+    assert.ok("ok" in (await add(coach, "DP", "2030-01-01", "2030-01-14")));
+    assert.match((await add(coach, "Graphs", "2030-01-14", "2030-01-27") as { error: string }).error, /overlaps "DP"/);
+    assert.ok("ok" in (await add(coach, "Graphs", "2030-01-15", "2030-01-28")));
+    const [dp, graphs] = await coaching.blocks(pair);
+    assert.deepEqual([dp.name, graphs.name], ["DP", "Graphs"], "by start date");
+    assert.ok("ok" in (await add(coach, "Graphs II", "2030-01-15", "2030-02-11", graphs.id)), "re-dated, not overlapping itself");
+    await db.insert(problems).values({ ...known, key: "99996-Y", contestId: 99996, index: "Y" }).onConflictDoNothing();
+    assert.ok("error" in (await coaching.assign(coach, pair, { problem: "99996Y", name: "", note: "", dueAt: null, blockId: crypto.randomUUID() })), "a block of no pair");
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "99996Y", name: "", note: "", dueAt: null, blockId: graphs.id })));
+    assert.ok("ok" in (await coaching.addGoal(coach, pair, { kind: "custom", title: "Graphs goal", target: null, dueAt: null, blockId: graphs.id })));
+    const [{ id: otherPair }] = await db.select({ id: coachings.id }).from(coachings).where(eq(coachings.traineeId, kid.id)).orderBy(coachings.startedAt).limit(1);
+    assert.ok("error" in (await coaching.saveBlock(coach, otherPair, { name: "Old", startsOn: "2031-01-01", endsOn: "2031-01-14" })), "not on an ended pair");
+    assert.ok("error" in (await coaching.deleteBlock(kid, graphs.id)), "the trainee can't delete");
+    assert.ok("ok" in (await coaching.deleteBlock(coach, graphs.id)));
+    assert.deepEqual((await coaching.blocks(pair)).map((b) => b.name), ["DP"]);
+    const set = await coaching.problemSet(pair, kid.id);
+    assert.equal(set.find((x) => x.problemKey === "99996-Y")?.blockId, null, "the problem stays, in no block");
+    assert.equal((await coaching.goals(pair, kid.id)).find((g) => g.title === "Graphs goal")?.blockId, null);
+    await db.update(coachBlocks).set({ startsOn: "2020-01-01", endsOn: "2020-01-14" }).where(eq(coachBlocks.id, dp.id));
+    assert.match((await coaching.deleteBlock(coach, dp.id) as { error: string }).error, /started/, "a block that started stays (archive)");
+    await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, pair));
+    await db.delete(coachAssignments).where(eq(coachAssignments.problemKey, "99996-Y"));
+    await db.delete(problems).where(eq(problems.key, "99996-Y"));
   });
 
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {

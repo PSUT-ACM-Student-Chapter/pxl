@@ -1,12 +1,13 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachGoals, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, db, kv, problems, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { parseProblem, weakTopics, wouldCycle } from "./coach-stats";
+import { blockProblem, blockState, parseProblem, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
+import { dayKey } from "./scoring";
 import { currentSemester, isCurrentHead } from "./semesters";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
@@ -581,13 +582,70 @@ async function pairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
   return pair && !pair.endedAt && pair.coachId === user.id ? pair : null;
 }
 
+// ---------------------------------------------------------------------------
+// Training blocks (SPEC-coaching-v2.md, phase 1)
+// ---------------------------------------------------------------------------
+
+/** A pair's training blocks, by start date. */
+export async function blocks(pairId: string) {
+  return db.select().from(coachBlocks).where(eq(coachBlocks.coachingId, pairId)).orderBy(asc(coachBlocks.startsOn));
+}
+
+/**
+ * The current coach adds a block, or with `blockId` renames and re-dates one:
+ * 14–28 days, never overlapping another of the pair's blocks (checked under
+ * the coaching lock, so two saves can't both pass).
+ */
+export async function saveBlock(coach: Who, pairId: string, input: { blockId?: string; name: string; startsOn: string; endsOn: string }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can plan blocks." };
+  if (!input.name) return { error: "Name the block." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const others = await tx.select().from(coachBlocks).where(eq(coachBlocks.coachingId, pairId));
+    if (input.blockId && !others.some((o) => o.id === input.blockId)) return { error: "That block isn't in their plan." };
+    const why = blockProblem({ id: input.blockId, startsOn: input.startsOn, endsOn: input.endsOn }, others);
+    if (why) return { error: why };
+    const values = { name: input.name, startsOn: input.startsOn, endsOn: input.endsOn };
+    if (input.blockId) await tx.update(coachBlocks).set(values).where(eq(coachBlocks.id, input.blockId));
+    else await tx.insert(coachBlocks).values({ coachingId: pairId, ...values });
+    return { ok: input.blockId ? "Saved." : "Block added." };
+  });
+}
+
+/** The current coach deletes a block that hasn't started; its problems and goals stay, in no block. */
+export async function deleteBlock(coach: Who, blockId: string): Promise<Result> {
+  const [b] = await db.select().from(coachBlocks).where(eq(coachBlocks.id, blockId));
+  if (!b || !(await pairOfCoach(coach, b.coachingId))) return { error: "Only their current coach can delete blocks." };
+  if (blockState(b, dayKey(new Date())) !== "upcoming") return { error: "That block has started: it stays in their history." };
+  await db.delete(coachBlocks).where(eq(coachBlocks.id, blockId));
+  return { ok: "Deleted." };
+}
+
+/** Whether `blockId` (if given) is one of the pair's blocks. */
+async function inPair(pairId: string, blockId: string | null | undefined) {
+  if (!blockId) return true;
+  const [b] = await db.select({ id: coachBlocks.id }).from(coachBlocks).where(and(eq(coachBlocks.id, blockId), eq(coachBlocks.coachingId, pairId)));
+  return Boolean(b);
+}
+
+/** The current coach moves a problem or goal into one of the pair's blocks, or out of any (`blockId` null). */
+export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: string, blockId: string | null): Promise<Result> {
+  const table = what === "assignment" ? coachAssignments : coachGoals;
+  const [row] = await db.select({ coachingId: table.coachingId }).from(table).where(eq(table.id, id));
+  if (!row || !(await pairOfCoach(coach, row.coachingId))) return { error: "Only their current coach can move it." };
+  if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in their plan." };
+  await db.update(table).set({ blockId }).where(eq(table.id, id));
+  return { ok: "Moved." };
+}
+
 /**
  * The coach assigns a problem by ID or link. Problemset and contest problems
  * must be ones we know (name, rating and tags come from `problems`); gym
  * problems aren't in the problemset, so the coach names them.
  */
-export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null }): Promise<Result> {
+export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null }): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
+  if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
   const p = parseProblem(input.problem);
   if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
   const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
@@ -606,6 +664,7 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     tags: known?.tags ?? [],
     note: input.note || null,
     dueAt: input.dueAt,
+    blockId: input.blockId ?? null,
   });
   return { ok: `Assigned ${p.contestId}${p.index}.` };
 }
@@ -630,6 +689,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       note: coachAssignments.note,
       dueAt: coachAssignments.dueAt,
       assignedAt: coachAssignments.assignedAt,
+      blockId: coachAssignments.blockId,
       solvedAt: solves.solvedAt,
     })
     .from(coachAssignments)
@@ -643,13 +703,14 @@ export async function problemSet(pairId: string, traineeId: string | null) {
  * from now on, or a custom one they tick by hand. Rating and solves goals get
  * a title if the coach leaves it blank.
  */
-export async function addGoal(coach: Who, pairId: string, input: { kind: "rating" | "solves" | "custom"; title: string; target: number | null; dueAt: Date | null }): Promise<Result> {
+export async function addGoal(coach: Who, pairId: string, input: { kind: "rating" | "solves" | "custom"; title: string; target: number | null; dueAt: Date | null; blockId?: string | null }): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set goals." };
+  if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
   const { kind, target } = input;
   if (kind === "custom" ? !input.title : !target) return { error: kind === "custom" ? "Say what the goal is." : "Pick a target." };
   if (kind === "rating" && target! > 4000) return { error: "Pick a rating up to 4000." };
   const title = input.title || (kind === "rating" ? `Reach ${target}` : `Solve ${target} problems`);
-  await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target: kind === "custom" ? null : target, dueAt: input.dueAt });
+  await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target: kind === "custom" ? null : target, dueAt: input.dueAt, blockId: input.blockId ?? null });
   return { ok: "Goal set." };
 }
 
@@ -689,6 +750,7 @@ export async function goals(pairId: string, traineeId: string | null) {
       dueAt: coachGoals.dueAt,
       createdAt: coachGoals.createdAt,
       doneAt: coachGoals.doneAt,
+      blockId: coachGoals.blockId,
       ratingThen: sql<number | null>`(select ${ratingChanges.newRating} from ${ratingChanges} where ${ratingChanges.userId} = ${who} and ${ratingChanges.at} <= ${coachGoals.createdAt} order by ${ratingChanges.at} desc limit 1)`,
       solvesSince: sql<number>`(select count(*)::int from ${solves} where ${solves.userId} = ${who} and ${solves.solvedAt} >= ${coachGoals.createdAt})`,
     })

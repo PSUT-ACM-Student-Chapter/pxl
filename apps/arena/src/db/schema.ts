@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -881,6 +882,26 @@ export const coachingRenewals = pgTable(
   (t) => [primaryKey({ columns: [t.coachingId, t.semesterId, t.side] })],
 );
 
+/**
+ * A training block: a named stretch of 14–28 days (Amman dates, both ends
+ * included) that the coach groups problems and goals into. A pair's blocks
+ * never overlap (checked in coaching.ts).
+ */
+export const coachBlocks = pgTable(
+  "coach_blocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    startsOn: date("starts_on").notNull(),
+    endsOn: date("ends_on").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_blocks_coaching_idx").on(t.coachingId, t.startsOn)],
+);
+
 /** A problem the coach assigned. Done once the trainee has a solve for it; removing it is a soft delete. */
 export const coachAssignments = pgTable(
   "coach_assignments",
@@ -897,6 +918,8 @@ export const coachAssignments = pgTable(
     dueAt: timestamp("due_at", { withTimezone: true }),
     assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
     removedAt: timestamp("removed_at", { withTimezone: true }),
+    // The training block it belongs to, if any (deleting an upcoming block leaves it in none).
+    blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -918,6 +941,7 @@ export const coachGoals = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     // Ticked by hand (custom goals).
     doneAt: timestamp("done_at", { withTimezone: true }),
+    blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
   },
   (t) => [index("coach_goals_coaching_idx").on(t.coachingId)],
 );

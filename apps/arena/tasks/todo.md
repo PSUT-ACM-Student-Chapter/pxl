@@ -56,7 +56,7 @@ walkthrough from the spec's testing table, then the PR.
 
 ## PR 4 · Phase 1 · `coaching-blocks` (migration 0027)
 
-- [ ] **T7: Blocks table and rules**
+- [x] **T7: Blocks table and rules**
   - Acceptance: `coach_blocks`, `block_id` on assignments and goals; create/rename/re-date by the current coach;
     14–28 days, no overlap; delete only UPCOMING (items fall back to no block). Pure `blockState`, `blockProblem`
     (length/overlap check) in `coach-stats.ts`.
