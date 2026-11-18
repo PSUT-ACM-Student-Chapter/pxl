@@ -106,6 +106,8 @@ Arena, UI:
   (`8b8659c`).
 - **The dark-mode colors appear twice in `globals.css` on purpose**: once for the dark button, once inside
   `@media (prefers-color-scheme)` for "follow device". CSS can't share one block between the two.
+- **A field that stretches in a wrapping row gets `min-w-48 flex-1`, not `min-w-0 flex-1`**: `min-w-0` let the goal
+  box shrink to ~33 px on phones, and Gboard then saved the text reversed ("Tessst" → "tssseT").
 - **React lint rules**: no `Date.now()` in render (use `serverNow()`), and set state in effects inside a `setTimeout`
   (see PR #44, `0ea1887`).
 

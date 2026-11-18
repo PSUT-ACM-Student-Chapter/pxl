@@ -14,6 +14,9 @@ walkthrough from the spec's testing table, then the PR.
   - Status: reproduced in Android emulation (CDP, Pixel UA, 412 px): an Arabic title in an LTR row puts its period
     and English words on the wrong side, and a stored U+202E reverses the whole text. Still open: a real phone, and
     the code points of the goal that was reported.
+  - Found (2026-11-18, a Redmi with Chrome and Gboard): the goal box was squeezed to ~33 px next to KIND
+    (`min-w-0 flex-1` in a wrapping row), so typed text never showed and Gboard put each letter at the start:
+    "Tessst" was saved as "tssseT". Fixed by `min-w-48` on the coaching forms' stretching fields.
 - [x] **T2: `cleanText` on save** (done regardless: a stored U+202E reverses the whole text)
   - Acceptance: strips unbalanced U+202A–U+202E / U+2066–U+2069; keeps Arabic, English, mixed, emoji; every coaching
     text field in `actions.ts` goes through it.
