@@ -19,10 +19,10 @@ submissions data, rules, the manager table, the roadmap, hints, the learning pla
 | 6 | `coaching-rules` | 3 | T16–T18a | 0029 |
 | 7 | `coaching-manage-table` | 4 | T19 | — |
 | 8 | `coaching-roadmap` | 5 | T20 | — |
-| 9 | `coaching-hints` | 6 | T21–T23 | 0030 |
-| 9b | `coaching-topics` | 6b | T23a–T23b | 0031 |
-| 10 | `coaching-notebook` | 7 | T24–T25 | 0032 |
-| 11 | `coaching-dashboards` | 8 | T26–T27 | 0033 |
+| 9 | `coaching-hints` | 6 | T21–T23 | 0031 |
+| 9b | `coaching-topics` | 6b | T23a–T23b | 0032 |
+| 10 | `coaching-notebook` | 7 | T24–T25 | 0033 |
+| 11 | `coaching-dashboards` | 8 | T26–T27 | 0034 |
 
 Migration numbers follow merge order; if another PR takes a number first, the next free one is used.
 

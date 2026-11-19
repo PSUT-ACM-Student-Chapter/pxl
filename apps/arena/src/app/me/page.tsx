@@ -26,7 +26,7 @@ export default async function MePage() {
           <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
           <p className="text-sm">
             {user.email} · {user.kind}
-            {user.isAdmin && (
+            {(user.isAdmin || user.isDeveloper) && (
               <>
                 {" "}<Link href="/admin" className="chip ml-1 align-middle">ADMIN PANEL ▶</Link>
               </>

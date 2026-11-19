@@ -214,13 +214,14 @@ nothing cascades in practice). Personal data is noted.
 | 1 | same | **`coach_assignments.block_id`** uuid null → coach_blocks `on delete set null`. **`coach_goals.block_id`** the same. |
 | 2 | `0028_coach_submissions` | **`coach_submissions`**: `submission_id` bigint pk, `user_id` → users `on delete cascade` (Codeforces data, like `solves`), `contest_id` int, `problem_key` text, `verdict` text, `passed_tests` int, `participant_type` text, `relative_sec` int null, `at` timestamptz. Indexes `(user_id, at)`, `(user_id, contest_id)`. Backfill state in `kv` (`coaching:subs-backfill:<pairId>`), no column. |
 | 3 | `0029_coach_rules` | **`coach_rules`**: `coaching_id` → coachings, `rule` text (`stretch` \| `minimum`), `count` int, `offset` int, `days` int, `on_since` timestamptz null (null = off). pk `(coaching_id, rule)`. No results table: computed on read. |
-| 6 | `0030_coach_hints` | **`coach_hints`**: `id` uuid pk, `assignment_id` → coach_assignments, `position` smallint 1–3, `body` text, `after_min` int, `opened_at` timestamptz null. Unique `(assignment_id, position)`. **`coach_assignments.started_at`** timestamptz null. |
-| 6b | `0031_coach_topics` | **`coach_topics`** (added 2026-11-19): `id` uuid pk, `coaching_id` → coachings, `title` text, `link` text null, `note` text null, `status` text (`todo` \| `learning` \| `done`, default `todo`), `status_by` → users `on delete set null` null, `status_at` timestamptz null, `position` int, `created_at`. Index `(coaching_id, position)`. **`coach_assignments.topic_id`** uuid null → coach_topics `on delete set null`. |
-| 7 | `0032_coach_notebook` | **`trainee_notes`**: `id` uuid pk, `user_id` → users `on delete cascade` (the member's own notebook goes with their account), `kind` text (`problem` \| `general` \| `cheatsheet`), `problem_key` text null, `body` text, `created_at`, `updated_at`. Unique partial index: one cheatsheet per user. Index `(user_id, updated_at)`. |
+| 6 | `0031_coach_hints` | **`coach_hints`**: `id` uuid pk, `assignment_id` → coach_assignments, `position` smallint 1–3, `body` text, `after_min` int, `opened_at` timestamptz null. Unique `(assignment_id, position)`. **`coach_assignments.started_at`** timestamptz null. |
+| 6b | `0032_coach_topics` | **`coach_topics`** (added 2026-11-19): `id` uuid pk, `coaching_id` → coachings, `title` text, `link` text null, `note` text null, `status` text (`todo` \| `learning` \| `done`, default `todo`), `status_by` → users `on delete set null` null, `status_at` timestamptz null, `position` int, `created_at`. Index `(coaching_id, position)`. **`coach_assignments.topic_id`** uuid null → coach_topics `on delete set null`. |
+| 7 | `0033_coach_notebook` | **`trainee_notes`**: `id` uuid pk, `user_id` → users `on delete cascade` (the member's own notebook goes with their account), `kind` text (`problem` \| `general` \| `cheatsheet`), `problem_key` text null, `body` text, `created_at`, `updated_at`. Unique partial index: one cheatsheet per user. Index `(user_id, updated_at)`. |
 | 7 | same | **`coach_feedback`**: `id` uuid pk, `coaching_id` → coachings, `assignment_id` null → coach_assignments, `author_id` → users `on delete set null`, `body` text, `created_at`. Index `(coaching_id, created_at)`. |
-| 8 | `0033_coach_charts` | **`coach_charts`**: `id` uuid pk, `coaching_id` → coachings, `count` text, `by` text, `frame` text, `position` int, `created_at`. Values checked against fixed lists in code. |
+| 8 | `0034_coach_charts` | **`coach_charts`**: `id` uuid pk, `coaching_id` → coachings, `count` text, `by` text, `frame` text, `position` int, `created_at`. Values checked against fixed lists in code. |
 
-Phases 0a, 0b, 0c, 4 and 5 change no schema. Approved on 2026-11-18; phase 6b's table and column approved on
+Phases 0a, 0b, 0c, 4 and 5 change no schema. Numbers moved up by one on 2026-11-19: `0030_developer_role` (PR #38)
+merged first. Approved on 2026-11-18; phase 6b's table and column approved on
 2026-11-19.
 
 ## Tech stack
@@ -246,7 +247,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --cond
 
 ```
 src/db/schema.ts                      the tables above, next to v1's coaching tables
-drizzle/0027_… – 0033_…               one per phase that changes schema, journal kept in step
+drizzle/0027_… – 0034_…               one per phase that changes schema, journal kept in step
 src/lib/coaching.ts                   v1 DB logic; v2 adds blocks, rules settings, hints, feedback, charts here
 src/lib/coach-stats.ts                v1 pure rules; v2 adds blockState, blockReport, parseProblemList,
                                       ruleResults, frameWindow, chartRows, roadmap, hintState, flags

@@ -5,8 +5,8 @@ import { saveFeedback } from "../actions";
 import { dateTimeFmt } from "@/components/format";
 
 
-/** Ideas and bug reports from /help: read them, set a status, reply to the sender. */
-export async function Feedback({ status, kind }: { status?: FeedbackStatus; kind?: FeedbackKind }) {
+/** Ideas and bug reports from /help: read them, set a status, reply to the sender. Developers don't see senders' emails. */
+export async function Feedback({ admin, status, kind }: { admin: boolean; status?: FeedbackStatus; kind?: FeedbackKind }) {
   const items = await feedbackInbox({ status, kind });
   const filter = (s?: string, k?: string) => `/admin?section=feedback${s ? `&status=${s}` : ""}${k ? `&kind=${k}` : ""}`;
   return (
@@ -43,7 +43,7 @@ export async function Feedback({ status, kind }: { status?: FeedbackStatus; kind
                 <p className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="font-semibold">{FEEDBACK_KINDS[f.kind]}</span>
                   <span className="font-term text-base text-ink/70">
-                    from {handle ? <Link href={`/u/${handle}`} className="underline">{handle}</Link> : email} · {dateTimeFmt.format(f.createdAt)}
+                    from {handle ? <Link href={`/u/${handle}`} className="underline">{handle}</Link> : admin ? email : "a member without a handle"} · {dateTimeFmt.format(f.createdAt)}
                     {f.page && (
                       <>
                         {" "}

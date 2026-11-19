@@ -8,8 +8,8 @@ import { currentSemester, headsOf } from "@/lib/semesters";
 import { trackOverview } from "@/lib/tracks";
 import { LogList } from "./Log";
 
-/** Numbers at a glance, things that need attention, and the latest admin actions. */
-export async function Overview() {
+/** Numbers at a glance, things that need attention, and the latest admin actions. Links only to sections `allowed` (developers see fewer). */
+export async function Overview({ allowed }: { allowed: (section: string) => boolean }) {
   const semester = await currentSemester();
   const [s, synced, log, newFeedback, heads, trackList, now] = await Promise.all([
     overviewStats(),
@@ -44,6 +44,7 @@ export async function Overview() {
     semesterDays > 150 && { text: `${semester.name} started ${semesterDays} days ago: time to start the next semester?`, href: "/admin?section=training" },
     s.pendingChecks > 0 && { text: `${s.pendingChecks} handle verification${s.pendingChecks === 1 ? "" : "s"} in progress`, href: null },
   ].filter(Boolean) as { text: string; href: string | null }[];
+  const open = (href: string | null | undefined) => (href && allowed(new URL(href, "http://x").searchParams.get("section") ?? "") ? href : null);
 
   return (
     <div className="space-y-6">
@@ -59,8 +60,8 @@ export async function Overview() {
           const box = "block h-full border-[3px] border-line bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]";
           return (
             <li key={t.label}>
-              {t.href ? (
-                <Link href={t.href} className={`${box} hover:bg-panel`}>
+              {open(t.href) ? (
+                <Link href={t.href!} className={`${box} hover:bg-panel`}>
                   {body}
                 </Link>
               ) : (
@@ -80,8 +81,8 @@ export async function Overview() {
               {attention.map((a) => (
                 <li key={a.text} className="flex flex-wrap items-center justify-between gap-2">
                   <span>⚠ {a.text}</span>
-                  {a.href && (
-                    <Link href={a.href} className="chip">
+                  {open(a.href) && (
+                    <Link href={a.href!} className="chip">
                       REVIEW ▶
                     </Link>
                   )}

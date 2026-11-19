@@ -1,6 +1,9 @@
 # `src/app/admin/` — admin panel (`/admin`)
 
-Only admins (`users.is_admin`) can open it; the page, the CSV export **and** every action call `requireAdmin()`.
+Admins (`users.is_admin`) can open all of it. **Developers** (`users.is_developer`) open only the sections in
+`DEVELOPER_SECTIONS` (`src/lib/auth.ts`): OVERVIEW, SYNC & DATA (without the members CSV), PXL IDE, ACTIVITY LOG and
+FEEDBACK (without senders' emails). The page and the actions of those sections call `requireDeveloper()`; every
+other action and the CSV export call `requireAdmin()`.
 Every action is written to the activity log (`admin_log` table), shown under **ACTIVITY LOG**.
 
 The panel shows one tool at a time, picked with `?section=` from the panel at the top (default: overview):
@@ -32,4 +35,4 @@ Other files:
 | `src/lib/admin.ts` | Queries behind the panel: overview numbers, member search, allowlist, types, log, announcement |
 
 How someone becomes admin: their email is in the `ADMIN_EMAILS` env var (applied when they sign in), or an
-existing admin presses **+ADMIN** on them under Members.
+existing admin presses **+ADMIN** on them under Members. Developers: an admin presses **+DEV** (and **−DEV** to remove it).

@@ -208,13 +208,13 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
     one under NEXT PROBLEM, Number theory as the next block. Open rule windows only checked by the unit test (the
     local trainee's contests are all closed).
 
-## PR 9 · Phase 6 · `coaching-hints` (migration 0030)
+## PR 9 · Phase 6 · `coaching-hints` (migration 0031)
 
 - [x] **T21: Coach writes hints**
   - Acceptance: `coach_hints`, `coach_assignments.started_at`; up to 3 per assignment with `after_min` 1–1440;
     editable until started.
   - Verify: characterization: only the current coach; edit refused after start.
-  - Files: `src/db/schema.ts`, `drizzle/0030_coach_hints.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0031_coach_hints.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`.
   - Done: `saveHints` replaces an assignment's hints (blank rows left out) under a row lock on the assignment, so a
     START at the same moment can't slip between the check and the write; the coach check runs inside the transaction
@@ -248,7 +248,7 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
     already stored keep theirs. `markHelp` ignores solo and "clear" for those; PROGRESS shows them as "🆘 HELP ·
     COACH'S HINT" without the buttons. README and tour mention hints.
 
-## PR 9b · Phase 6b · `coaching-topics` (migration 0031)
+## PR 9b · Phase 6b · `coaching-topics` (migration 0032)
 
 Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 6b). No Codeforces tags.
 
@@ -258,7 +258,7 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
     shows the plan (empty states) instead of the tag stats (suggestions already gone); HISTORY shows a past
     pair's plan read-only.
   - Verify: characterization: coach-only edits, trainee + coach status, manager/past coach/stranger refused; manual.
-  - Files: `src/db/schema.ts`, `drizzle/0031_coach_topics.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0032_coach_topics.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
 - [ ] **T23b: Problems tied to items**
   - Acceptance: `coach_assignments.topic_id`; topic picker on the assign and paste-list forms, MOVE on each problem;
@@ -267,13 +267,13 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
   - Files: `src/db/schema.ts` (same migration), `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
     `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`, `src/components/PxlTour.tsx`, `README.md`.
 
-## PR 10 · Phase 7 · `coaching-notebook` (migration 0032)
+## PR 10 · Phase 7 · `coaching-notebook` (migration 0033)
 
 - [ ] **T24: Trainee notebook**
   - Acceptance: `trainee_notes`; problem notes, general notes, one cheat sheet; owner writes; current coach and
     managers read; NOTEBOOK tab.
   - Verify: characterization: owner/coach/manager read, past coach and stranger can't, only the owner writes.
-  - Files: `src/db/schema.ts`, `drizzle/0032_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0033_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
 - [ ] **T25: Coach feedback and submission links**
   - Acceptance: `coach_feedback` on a done assignment or the pair; trainee reads it; private notes still never shown;
@@ -283,7 +283,7 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
   - Files: `src/lib/coaching.ts`, `src/lib/cf.ts` (URL helper if missing), `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
 
-## PR 11 · Phase 8 · `coaching-dashboards` (migration 0033)
+## PR 11 · Phase 8 · `coaching-dashboards` (migration 0034)
 
 - [ ] **T26: Time frames on the overview**
   - Acceptance: `?frame=7d|30d|90d|pair|block|custom` (+ `from`/`to`); every overview number shows the previous period
@@ -295,7 +295,7 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
     renders each with the page's `Bars`; trainee and managers read; empty state.
   - Verify: unit tests for `chartRows` per count and by; characterization: only the current coach writes; manual 3
     charts.
-  - Files: `src/db/schema.ts`, `drizzle/0033_coach_charts.sql`, `src/lib/coach-stats.ts`, `src/lib/coaching.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0034_coach_charts.sql`, `src/lib/coach-stats.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
 
 ### Checkpoint: done
