@@ -16,7 +16,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, ruleResults, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
@@ -34,7 +34,7 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["overview", "set", "goals", "rules", "topics", "notes", "history"] as const;
+const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notes", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
@@ -179,7 +179,8 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
  * private notes, the trainee's numbers and topics, and the pairs before it. The member, their current coach and
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
- * ?tab=overview|set|goals|rules|topics|notes|history.
+ * It opens on NEXT: what the trainee does next.
+ * ?tab=next|overview|set|goals|rules|topics|notes|history.
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -193,22 +194,23 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
   const [set, goalList, notes, history, tracker, blockList, now] = await Promise.all([
-    pair && tab === "set" ? problemSet(pair.id, trainee.id) : [],
+    pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
     tab === "history"
       ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), notes: await notesFor(access, p.id) })))
       : [],
     tab === "overview" || tab === "topics" || tab === "set" ? trackerData(trainee.id) : null,
-    pair && (tab === "set" || tab === "goals") ? blocks(pair.id) : [],
+    pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
-  const ruleList = pair && tab === "rules" ? await ruleResults(pair.id, trainee.id, now) : [];
+  const ruleList = pair && (tab === "rules" || tab === "next") ? await ruleResults(pair.id, trainee.id, now) : [];
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
   const tops = tracker && (tab === "topics" || edit) && tab !== "overview" ? topics(rated, trainee.rating) : null;
   const [ideas, tries] = pair && edit && tops ? await Promise.all([suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id), unsolvedTries(trainee.id, pair.id)]) : [[], []];
   const sum = assignmentSummary(set, now);
+  const road = pair && tab === "next" ? roadmap({ blocks: blockList, set, rules: ruleList }, now) : null;
   // Blocks: each one's state today, the open ones new problems and goals can go into (the active one first picked).
   const today = dayKey(now);
   const states = new Map(blockList.map((b) => [b.id, blockState(b, today)]));
@@ -223,6 +225,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     ));
   const href = (t: Tab) => `/coach/${encodeURIComponent(trainee.handle)}?tab=${t}`;
   const LABELS: Record<Tab, { icon: string; label: string }> = {
+    next: { icon: "⏭️", label: "NEXT" },
     overview: { icon: "📈", label: "OVERVIEW" },
     set: { icon: "📋", label: "PROBLEM SET" },
     goals: { icon: "🎯", label: "GOALS" },
@@ -256,6 +259,75 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       {fresh && <ProfileRefresher handle={trainee.handle} stale={stale} />}
 
       {tabs.length > 1 && <Tabs label="Coaching" tabs={tabs.map((t) => ({ href: href(t), ...LABELS[t], current: t === tab }))} />}
+
+      {tab === "next" && (
+        <Window title="NEXT.EXE">
+          {road ? (
+            <div className="space-y-4">
+              {road.active && (
+                <div className="space-y-1">
+                  <BlockHeading block={road.active.block} state="active" />
+                  <Meter label={`${road.active.daysLeft} day${road.active.daysLeft === 1 ? "" : "s"} left`} value={road.active.done} max={road.active.total}>
+                    {road.active.done}/{road.active.total} problems done
+                  </Meter>
+                </div>
+              )}
+              {road.overdue.length > 0 && (
+                <div className="space-y-1">
+                  <h2 className="label">Overdue</h2>
+                  <SetList set={road.overdue} now={now} edit={false} />
+                </div>
+              )}
+              {road.next && (
+                <div className="space-y-1">
+                  <h2 className="label">Next problem</h2>
+                  <SetList set={[road.next]} now={now} edit={false} />
+                </div>
+              )}
+              {road.windows.length > 0 && (
+                <div className="space-y-1">
+                  <h2 className="label">Open rule windows</h2>
+                  <ul className="divide-y-2 divide-ink/10">
+                    {road.windows.map((w) => (
+                      <li key={`${w.rule}-${w.contestId}`} className="space-y-1 py-1.5 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`${badge} bg-surface`}>{RULE_LABELS[w.rule]}</span>
+                          <span className="min-w-0 flex-1">{w.name}</span>
+                          <span className="text-ink/70">until {dateTimeFmt.format(w.deadline)}</span>
+                        </div>
+                        <p className="text-ink/80">
+                          {w.rule === "stretch" ? `Solve ${w.left} more rated ${w.bar} or more: ` : "Upsolve: "}
+                          {w.problems
+                            .filter((p) => !p.inTime)
+                            .map((p, i) => (
+                              <span key={p.key}>
+                                {i > 0 && " · "}
+                                <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className="hover:underline">
+                                  {p.key.replace("-", "")}
+                                </a>{" "}
+                                {p.rating ?? "not rated yet"}
+                              </span>
+                            ))}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {road.upcoming && (
+                <div className="space-y-1">
+                  <h2 className="label">Next block</h2>
+                  <BlockHeading block={road.upcoming} state="upcoming" />
+                </div>
+              )}
+              {!road.active && !road.overdue.length && !road.next && !road.windows.length && !road.upcoming &&
+                empty(`nothing open${access.role === "self" ? ": ask your coach for problems." : edit ? ": give them problems on PROBLEM SET." : "."}`)}
+            </div>
+          ) : (
+            noCoach
+          )}
+        </Window>
+      )}
 
       {act && tracker && (
         <>

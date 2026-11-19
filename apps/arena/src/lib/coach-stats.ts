@@ -428,3 +428,43 @@ export function sortTrainees<R extends TraineeRow>(rows: R[], sort: string) {
     return x < y ? -1 : x > y ? 1 : name(a.trainee).localeCompare(name(b.trainee));
   });
 }
+
+// ---------------------------------------------------------------------------
+// The tracker's NEXT tab (SPEC-coaching-v2.md, phase 5)
+// ---------------------------------------------------------------------------
+
+type Planned = { id: string; blockId: string | null; dueAt: Date | null; solvedAt: Date | null; assignedAt: Date };
+type Window = { result: RuleResult; deadline: Date; problems: { inTime: boolean }[] };
+
+/**
+ * What a trainee does next: the active block (days left counting today, its
+ * problems done), overdue problems (most overdue first), the next open problem
+ * (earliest due, then oldest assigned), rule windows still OPEN (closing
+ * soonest first, with how many problems are still `left`) and the next block.
+ */
+export function roadmap<B extends Block & { id: string }, A extends Planned, C extends Window>(
+  data: { blocks: B[]; set: A[]; rules: { rule: RuleName; count: number; contests: C[] }[] },
+  now: Date,
+) {
+  const today = dayKey(now);
+  const block = data.blocks.find((b) => blockState(b, today) === "active");
+  const inBlock = block ? data.set.filter((a) => a.blockId === block.id) : [];
+  const due = (a: A) => a.dueAt?.getTime() ?? Infinity;
+  const byDue = (x: A, y: A) => due(x) - due(y) || x.assignedAt.getTime() - y.assignedAt.getTime();
+  return {
+    active: block ? { block, daysLeft: daysBetween(today, block.endsOn) + 1, done: inBlock.filter((a) => a.solvedAt).length, total: inBlock.length } : null,
+    overdue: data.set.filter((a) => assignmentState(a, now) === "overdue").sort(byDue),
+    next: data.set.filter((a) => assignmentState(a, now) === "open").sort(byDue)[0] ?? null,
+    windows: data.rules
+      .flatMap((r) =>
+        r.contests
+          .filter((c) => c.result === "open")
+          .map((c) => {
+            const missing = c.problems.filter((p) => !p.inTime).length;
+            return { ...c, rule: r.rule, left: r.rule === "stretch" ? r.count - (c.problems.length - missing) : missing };
+          }),
+      )
+      .sort((x, y) => x.deadline.getTime() - y.deadline.getTime()),
+    upcoming: data.blocks.filter((b) => blockState(b, today) === "upcoming").sort((x, y) => x.startsOn.localeCompare(y.startsOn))[0] ?? null,
+  };
+}
