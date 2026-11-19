@@ -55,6 +55,21 @@ function ruleText(r: RuleNumbers & { rule: RuleName }) {
     ? `Solve at least ${r.count} problem${r.count === 1 ? "" : "s"} from each contest rated ${plus(r.offset)} or more, ${within}.`
     : `Solve every problem from each contest they submitted to during it and rated up to ${plus(r.offset)}, ${within}.`;
 }
+type Linked = { key: string; rating: number | null; inTime?: boolean; solvedAt?: Date | null };
+
+/** A contest's problems as links with their ratings; `marks` adds ✓, ✓ late or ✗. */
+function ProblemLinks({ list, marks = false }: { list: Linked[]; marks?: boolean }) {
+  return list.map((p, i) => (
+    <span key={p.key}>
+      {i > 0 && " · "}
+      <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className="hover:underline">
+        {p.key.replace("-", "")}
+      </a>{" "}
+      {p.rating ?? "not rated yet"}
+      {marks && (p.inTime ? " ✓" : p.solvedAt ? " ✓ late" : " ✗")}
+    </span>
+  ));
+}
 type Goal = Awaited<ReturnType<typeof goals>>[number];
 type Block = Awaited<ReturnType<typeof blocks>>[number];
 type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
@@ -297,17 +312,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                         </div>
                         <p className="text-ink/80">
                           {w.rule === "stretch" ? `Solve ${w.left} more rated ${w.bar} or more: ` : "Upsolve: "}
-                          {w.problems
-                            .filter((p) => !p.inTime)
-                            .map((p, i) => (
-                              <span key={p.key}>
-                                {i > 0 && " · "}
-                                <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className="hover:underline">
-                                  {p.key.replace("-", "")}
-                                </a>{" "}
-                                {p.rating ?? "not rated yet"}
-                              </span>
-                            ))}
+                          {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none rated that high yet."}
                         </p>
                       </li>
                     ))}
@@ -518,15 +523,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                                 ? r.rule === "stretch"
                                   ? "No problem in it is rated that high."
                                   : "Nothing they tried during it is at or below the bar."
-                                : c.problems.map((p, i) => (
-                                    <span key={p.key}>
-                                      {i > 0 && " · "}
-                                      <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className="hover:underline">
-                                        {p.key.replace("-", "")}
-                                      </a>{" "}
-                                      {p.rating ?? "not rated yet"} {p.inTime ? "✓" : p.solvedAt ? "✓ late" : "✗"}
-                                    </span>
-                                  ))}
+                                : <ProblemLinks list={c.problems} marks />}
                             </p>
                           </li>
                         ))}

@@ -434,15 +434,16 @@ export function sortTrainees<R extends TraineeRow>(rows: R[], sort: string) {
 // ---------------------------------------------------------------------------
 
 type Planned = { id: string; blockId: string | null; dueAt: Date | null; solvedAt: Date | null; assignedAt: Date };
-type Window = { result: RuleResult; deadline: Date; problems: { inTime: boolean }[] };
+type RuleWindow = { result: RuleResult; deadline: Date; problems: { inTime: boolean }[] };
 
 /**
  * What a trainee does next: the active block (days left counting today, its
  * problems done), overdue problems (most overdue first), the next open problem
  * (earliest due, then oldest assigned), rule windows still OPEN (closing
- * soonest first, with how many problems are still `left`) and the next block.
+ * soonest first, with how many problems are still `left`; none with nothing left,
+ * as Bare minimum waiting for ratings after it's done) and the next block.
  */
-export function roadmap<B extends Block & { id: string }, A extends Planned, C extends Window>(
+export function roadmap<B extends Block & { id: string }, A extends Planned, C extends RuleWindow>(
   data: { blocks: B[]; set: A[]; rules: { rule: RuleName; count: number; contests: C[] }[] },
   now: Date,
 ) {
@@ -464,6 +465,7 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
             return { ...c, rule: r.rule, left: r.rule === "stretch" ? r.count - (c.problems.length - missing) : missing };
           }),
       )
+      .filter((w) => w.left > 0)
       .sort((x, y) => x.deadline.getTime() - y.deadline.getTime()),
     upcoming: data.blocks.filter((b) => blockState(b, today) === "upcoming").sort((x, y) => x.startsOn.localeCompare(y.startsOn))[0] ?? null,
   };

@@ -429,13 +429,13 @@ test("roadmap: the active block, overdue, the next problem, open rule windows an
   const c = (contestId: number, result: "pass" | "fail" | "open" | "none", deadline: Date, inTime: boolean[]) => ({ contestId, result, deadline, problems: inTime.map((t, i) => ({ key: `${contestId}-${i}`, inTime: t })) });
   const rules = [
     { rule: "stretch" as const, count: 2, contests: [c(1, "open", at("2026-11-15"), [true, false, false]), c(2, "pass", at("2026-11-12"), [true, true]), c(3, "none", at("2026-11-13"), [])] },
-    { rule: "minimum" as const, count: 1, contests: [c(4, "open", at("2026-11-11"), [true, false, false]), c(5, "fail", at("2026-11-09"), [false])] },
+    { rule: "minimum" as const, count: 1, contests: [c(4, "open", at("2026-11-11"), [true, false, false]), c(5, "fail", at("2026-11-09"), [false]), c(6, "open", at("2026-11-10"), [true, true])] },
   ];
   const r = roadmap({ blocks, set, rules }, now);
   assert.deepEqual(r.active && { id: r.active.block.id, daysLeft: r.active.daysLeft, done: r.active.done, total: r.active.total }, { id: "dp", daysLeft: 5, done: 1, total: 3 }, "the 10th through the 14th");
   assert.deepEqual(r.overdue.map((x) => x.id), ["late1", "late2"], "most overdue first");
   assert.equal(r.next?.id, "due-near", "earliest due first");
-  assert.deepEqual(r.windows.map((w) => [w.contestId, w.rule, w.left]), [[4, "minimum", 2], [1, "stretch", 1]], "only OPEN ones, closing soonest first");
+  assert.deepEqual(r.windows.map((w) => [w.contestId, w.rule, w.left]), [[4, "minimum", 2], [1, "stretch", 1]], "only OPEN ones with something left, closing soonest first");
   assert.equal(r.upcoming?.id, "soon");
 });
 
