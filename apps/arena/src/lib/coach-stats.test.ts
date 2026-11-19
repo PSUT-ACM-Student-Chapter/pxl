@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -160,12 +160,9 @@ test("topics: critical, practice, not pushed and never-solved gitgud topics", ()
   assert.deepEqual(t.list.map((x) => x.tag).slice(0, 3), ["dp", "graphs", "math"], "worst first");
   assert.ok(t.neverSolved.includes("trees"));
   assert.ok(!t.neverSolved.includes("dp"));
-  assert.deepEqual(worstTopics(t), ["dp", "graphs", "math"]);
-  // Unrated trainees: nothing is "not pushed"; never-solved topics fill in.
+  // Unrated trainees: nothing is "not pushed".
   const u = topics(solves("math", 5, 1100), null);
   assert.deepEqual(u.list[0].flags, []);
-  assert.equal(worstTopics(u).length, 3);
-  assert.ok(worstTopics(u).every((x) => u.neverSolved.includes(x)));
 });
 
 test("blockState: upcoming before its first day, active through its last day, past after", () => {
@@ -445,4 +442,16 @@ test("roadmap: no due dates means the oldest problem next; empty when there's no
   assert.equal(roadmap({ blocks: [], set: [a("new", "2026-11-05"), a("old", "2026-11-02")], rules: [] }, now).next?.id, "old");
   assert.deepEqual(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-10-01", endsOn: "2026-10-14" }], set: [], rules: [] }, now), { active: null, overdue: [], next: null, windows: [], upcoming: null });
   assert.equal(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-11-01", endsOn: "2026-11-10" }], set: [], rules: [] }, now).active?.daysLeft, 1, "its last day");
+});
+
+test("hintState: each hint unlocks its minutes after the one before, the first after START; nothing before START", () => {
+  const start = new Date("2026-11-20T10:00:00Z");
+  const hints = [{ afterMin: 10 }, { afterMin: 30 }, { afterMin: 1440 }];
+  const at = (min: number) => new Date(start.getTime() + min * 60_000);
+  const s = hintState(start, hints, at(40));
+  assert.deepEqual(s.map((h) => h.unlocksAt), [at(10), at(40), at(1480)]);
+  assert.deepEqual(s.map((h) => h.unlocked), [true, true, false], "the second unlocks on the minute");
+  assert.deepEqual(hintState(start, hints, at(9.99)).map((h) => h.unlocked), [false, false, false]);
+  assert.deepEqual(hintState(null, hints, at(5000)), hints.map(() => ({ unlocksAt: null, unlocked: false })), "not started");
+  assert.deepEqual(hintState(start, [], at(40)), []);
 });

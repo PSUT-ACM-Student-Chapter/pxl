@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import { markHelp } from "../progress";
 import { dayKey } from "../scoring";
 import { backfillCoachSubmissions, importMember, refreshMember } from "../sync";
 
@@ -428,22 +429,6 @@ describe("the pair's workspace", () => {
     assert.ok("error" in (await coaching.tickGoal(coach, rating.id, true)), "only custom goals are ticked");
   });
 
-  test("suggestions: unsolved, from the trainee's rating to +200, not already assigned", async () => {
-    const t = "zz-coach-test";
-    await db.insert(contests).values({ id: 99990, name: "Coach Test Round", startsAt: new Date("2026-01-01"), durationSec: 7200 }).onConflictDoNothing();
-    const p = (index: string, rating: number) => ({ key: `99990-${index}`, contestId: 99990, index, name: `P${index}`, rating, tags: [t] });
-    await db.insert(problems).values([p("A", 1300), p("B", 1400), p("C", 1500), p("D", 1600), p("E", 1700)]).onConflictDoNothing();
-    await solve(kid, "99990-C", new Date("2026-02-01"));
-    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "99990D", name: "", note: "", dueAt: null })));
-    for (let i = 0; i < 5; i++) {
-      const [s] = await coaching.suggestions(kid.id, 1420, [t], pair);
-      assert.equal(s.tag, t);
-      assert.equal(s.problem?.key, "99990-B", "1300 and 1700 are out of range, C is solved, D is assigned");
-    }
-    assert.equal((await coaching.suggestions(kid.id, 1900, [t], pair))[0].problem, null);
-    assert.equal((await coaching.suggestions(kid.id, null, [t], pair))[0].problem, null, "unrated: 800 to 1000");
-  });
-
   test("notes: only the current coach writes or deletes; the trainee never reads them", async () => {
     for (const u of [kid, old, boss, nosy]) assert.ok("error" in (await coaching.addNote(u, pair, "kid rushes greedy")));
     assert.ok("error" in (await coaching.addNote(old, oldPair, "too late")), "not on an ended pair");
@@ -654,6 +639,56 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.contestId, 99993));
   });
 
+  test("hints: only the current coach writes up to 3, until the trainee starts", async () => {
+    const add = async (p: string) => (await db.insert(coachAssignments).values({ coachingId: p, problemKey: "99992-H", name: "Hinted" }).returning())[0].id;
+    const [a, oldA] = [await add(pair), await add(oldPair)];
+    const two = [{ body: "Think DP", afterMin: 10 }, { body: "dp[i][j]", afterMin: 20 }];
+    const list = async () => (await coaching.hintsFor([a])).map((h) => [h.position, h.body, h.afterMin]);
+    assert.ok("error" in (await coaching.saveHints(kid, a, two)), "the trainee can't");
+    assert.ok("error" in (await coaching.saveHints(boss, a, two)), "a manager can't");
+    assert.ok("error" in (await coaching.saveHints(old, oldA, two)), "not on an ended pair");
+    assert.ok("error" in (await coaching.saveHints(coach, a, [...two, ...two])), "at most 3");
+    assert.ok("ok" in (await coaching.saveHints(coach, a, two)));
+    assert.deepEqual(await list(), [[1, "Think DP", 10], [2, "dp[i][j]", 20]]);
+    assert.ok("ok" in (await coaching.saveHints(coach, a, [{ body: "Only this", afterMin: 5 }])));
+    assert.deepEqual(await list(), [[1, "Only this", 5]], "saving replaces them");
+    await db.update(coachAssignments).set({ startedAt: new Date() }).where(eq(coachAssignments.id, a));
+    assert.ok("error" in (await coaching.saveHints(coach, a, two)), "started: they can't change");
+    assert.deepEqual(await list(), [[1, "Only this", 5]]);
+    await db.update(coachAssignments).set({ startedAt: null, removedAt: new Date() }).where(eq(coachAssignments.id, a));
+    assert.ok("error" in (await coaching.saveHints(coach, a, two)), "not on a removed problem");
+    await db.delete(coachAssignments).where(inArray(coachAssignments.id, [a, oldA]));
+  });
+
+  test("hints for the trainee: START, unlocked on the database clock, OPEN; locked or unopened text never loaded", async () => {
+    const [{ id: a }] = await db.insert(coachAssignments).values({ coachingId: pair, problemKey: "99992-S", name: "Started" }).returning();
+    await coaching.saveHints(coach, a, [{ body: "first idea", afterMin: 1 }, { body: "second idea", afterMin: 60 }]);
+    const view = () => coaching.traineeHints([a]);
+    let v = await view();
+    assert.deepEqual(v.map((h) => [h.position, h.body, h.unlocksAt, h.unlocked]), [[1, null, null, false], [2, null, null, false]], "before START");
+    assert.ok("error" in (await coaching.openHint(kid, v[0].id)), "not started yet");
+    for (const u of [coach, boss, nosy]) assert.ok("error" in (await coaching.startAssignment(u, a)), "only the trainee starts");
+    assert.ok("ok" in (await coaching.startAssignment(kid, a)));
+    assert.ok("error" in (await coaching.startAssignment(kid, a)), "once");
+    assert.ok("error" in (await coaching.saveHints(coach, a, [{ body: "too late", afterMin: 1 }])), "the coach can't change them now");
+    // Started 2 minutes ago: the first is unlocked, the second isn't.
+    await db.update(coachAssignments).set({ startedAt: new Date(Date.now() - 2 * 60_000) }).where(eq(coachAssignments.id, a));
+    v = await view();
+    assert.deepEqual(v.map((h) => [h.unlocked, h.body]), [[true, null], [false, null]], "unlocked, not opened: still no text");
+    assert.ok("error" in (await coaching.openHint(kid, v[1].id)), "locked");
+    assert.ok("error" in (await coaching.openHint(coach, v[0].id)), "only the trainee opens");
+    assert.ok("ok" in (await coaching.openHint(kid, v[0].id)));
+    v = await view();
+    assert.equal(v[0].body, "first idea");
+    assert.ok(v[0].openedAt);
+    assert.ok(!JSON.stringify(v).includes("second idea"), "the locked text isn't anywhere in what the page gets");
+    const opened = v[0].openedAt;
+    assert.ok("ok" in (await coaching.openHint(kid, v[0].id)));
+    assert.deepEqual((await view())[0].openedAt, opened, "opening again keeps the first time");
+    assert.deepEqual((await coaching.hintsFor([a])).map((h) => Boolean(h.openedAt)), [true, false], "the coach sees which were opened");
+    await db.delete(coachAssignments).where(eq(coachAssignments.id, a));
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);
@@ -699,6 +734,29 @@ describe("coached submissions", () => {
     for (const u of [kid, loner]) await importMember(u.id);
     assert.deepEqual(await stored(kid), [1, 2], "the one still being judged comes with a later sync");
     assert.deepEqual(await stored(loner), []);
+  });
+
+  test("a hint opened before the first AC marks the solve helped, and PROGRESS can't undo it; opened after changes nothing", async () => {
+    const at = (n: number) => new Date((1_700_000_000 + n) * 1000);
+    const assigned: string[] = [];
+    for (const [index, openedAt] of [["B", at(5)], ["C", at(20)]] as const) {
+      const [{ id }] = await db.insert(coachAssignments).values({ coachingId: pair, problemKey: `99989-${index}`, name: "x", startedAt: at(0) }).returning();
+      await db.insert(coachHints).values({ assignmentId: id, position: 1, body: "h", afterMin: 1, openedAt });
+      assigned.push(id);
+    }
+    const ok = (n: number, index: string) => ({ ...sub(n, "OK"), problem: { ...sub(n, "OK").problem, index } });
+    cfSubs = [ok(10, "B"), ok(11, "C")];
+    await importMember(kid.id);
+    const help = async (key: string) => (await db.select({ help: solves.help }).from(solves).where(and(eq(solves.userId, kid.id), eq(solves.problemKey, key))))[0]?.help;
+    assert.equal(await help("99989-B"), true, "hint opened at 5, AC at 10");
+    assert.equal(await help("99989-C"), null, "hint opened at 20, after the AC at 11");
+    await markHelp(kid.id, "99989-B", false);
+    await markHelp(kid.id, "99989-B", null);
+    assert.equal(await help("99989-B"), true, "neither solo nor unmarked");
+    await markHelp(kid.id, "99989-C", false);
+    assert.equal(await help("99989-C"), false, "theirs to mark");
+    await db.delete(coachAssignments).where(inArray(coachAssignments.id, assigned));
+    await db.delete(coachSubmissions).where(inArray(coachSubmissions.submissionId, [base + 10, base + 11]));
   });
 
   test("backfill: the whole history once per pair, with one user.status call; kept after the pair ends", async () => {

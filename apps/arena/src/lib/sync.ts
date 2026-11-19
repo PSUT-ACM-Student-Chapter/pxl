@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { coachings, coachSubmissions, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
+import { helpedByHint, hintsOpened } from "./progress";
 import { decrypt } from "./crypto";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
@@ -50,10 +51,13 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
     .sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
   const seen = new Set<string>();
   const rows = [];
+  // A coach's hint opened before the first AC: the solve needed help (solves already stored keep theirs).
+  const opened = accepted.length ? await hintsOpened(member.id) : new Map<string, Date>();
   for (const s of accepted) {
     const key = cf.problemKey(s.problem);
     if (seen.has(key)) continue;
     seen.add(key);
+    const solvedAt = new Date(s.creationTimeSeconds * 1000);
     rows.push({
       userId: member.id,
       problemKey: key,
@@ -63,7 +67,8 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
       problemRating: s.problem.rating ?? null,
       tags: s.problem.tags ?? [],
       submissionId: s.id,
-      solvedAt: new Date(s.creationTimeSeconds * 1000),
+      solvedAt,
+      help: helpedByHint(opened.get(key), solvedAt) || undefined,
       points: solvePoints(s.problem.rating, member.cfRating),
       private: viaKey && s.problem.contestId! >= 100000,
     });

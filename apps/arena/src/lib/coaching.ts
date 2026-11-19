@@ -1,12 +1,11 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, LIVE, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
-import { gimme } from "./practice";
 import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester, isCurrentHead } from "./semesters";
 import { cleanText } from "./user-text";
@@ -778,6 +777,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       dueAt: coachAssignments.dueAt,
       assignedAt: coachAssignments.assignedAt,
       blockId: coachAssignments.blockId,
+      startedAt: coachAssignments.startedAt,
       solvedAt: solves.solvedAt,
     })
     .from(coachAssignments)
@@ -806,6 +806,88 @@ export async function unsolvedTries(traineeId: string, pairId: string) {
     )
     .orderBy(desc(problemTries.firstAt))
     .limit(20);
+}
+
+// ---------------------------------------------------------------------------
+// Hints (SPEC-coaching-v2.md, phase 6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The current coach writes an assignment's hints, replacing the ones before,
+ * until the trainee presses START (the assignment's row is locked, so a START
+ * at the same moment waits for this save or makes it fail). Body length and
+ * `afterMin` (1–1440) are only checked in actions.ts.
+ */
+export async function saveHints(coach: Who, assignmentId: string, list: { body: string; afterMin: number }[]): Promise<Result> {
+  if (list.length > MAX_HINTS) return { error: `At most ${MAX_HINTS} hints.` };
+  return db.transaction(async (tx) => {
+    // pairOfCoach's check, inside the transaction (a second connection would wait on this one locally).
+    const [a] = await tx
+      .select({ startedAt: coachAssignments.startedAt })
+      .from(coachAssignments)
+      .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
+      .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt), eq(coachings.coachId, coach.id), isNull(coachings.endedAt)))
+      .for("update", { of: coachAssignments });
+    if (!a) return { error: "Only their current coach can write hints." };
+    if (a.startedAt) return { error: "They've started it, so its hints can't change now." };
+    await tx.delete(coachHints).where(eq(coachHints.assignmentId, assignmentId));
+    if (list.length) await tx.insert(coachHints).values(list.map((h, i) => ({ assignmentId, position: i + 1, ...h })));
+    return { ok: list.length ? "Hints saved." : "Hints removed." };
+  });
+}
+
+
+/** The trainee starts one of their current assignments (once): its hints start unlocking, and the coach can't change them. */
+export async function startAssignment(trainee: Who, assignmentId: string): Promise<Result> {
+  const mine = db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
+  const done = await db
+    .update(coachAssignments)
+    .set({ startedAt: sql`now()` })
+    .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.startedAt), isNull(coachAssignments.removedAt), inArray(coachAssignments.coachingId, mine)))
+    .returning({ id: coachAssignments.id });
+  return done.length ? { ok: "Started: the clock is running." } : { error: "Only the trainee can start their own problems, once." };
+}
+
+/**
+ * Every hint on these assignments, in order, with its text and when it
+ * unlocks by the database clock (hintState): for the coach and managers,
+ * never the trainee's page (traineeHints).
+ */
+export async function hintsFor(assignmentIds: string[]) {
+  if (!assignmentIds.length) return [];
+  const rows = await db
+    .select({ hint: coachHints, startedAt: coachAssignments.startedAt, now: sql<Date>`now()`.mapWith(coachAssignments.startedAt) })
+    .from(coachHints)
+    .innerJoin(coachAssignments, eq(coachAssignments.id, coachHints.assignmentId))
+    .where(inArray(coachHints.assignmentId, assignmentIds))
+    .orderBy(asc(coachHints.position));
+  return assignmentIds.flatMap((id) => {
+    const list = rows.filter((r) => r.hint.assignmentId === id);
+    const times = list.length ? hintState(list[0].startedAt, list.map((r) => r.hint), list[0].now) : [];
+    return list.map((r, i) => ({ ...r.hint, ...times[i] }));
+  });
+}
+
+/**
+ * The trainee's hints: when each unlocks, and its text only once it's
+ * unlocked and they opened it. A locked hint's text never leaves this module.
+ */
+export async function traineeHints(assignmentIds: string[]) {
+  return (await hintsFor(assignmentIds)).map((h) => ({ ...h, body: h.unlocked && h.openedAt ? h.body : null }));
+}
+
+/** The trainee opens an unlocked hint on one of their current problems; the first time is kept. */
+export async function openHint(trainee: Who, hintId: string): Promise<Result> {
+  const [h] = await db
+    .select({ assignmentId: coachHints.assignmentId })
+    .from(coachHints)
+    .innerJoin(coachAssignments, eq(coachAssignments.id, coachHints.assignmentId))
+    .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
+    .where(and(eq(coachHints.id, hintId), isNull(coachAssignments.removedAt), eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
+  const hint = h && (await hintsFor([h.assignmentId])).find((x) => x.id === hintId);
+  if (!hint?.unlocked) return { error: "That hint isn't unlocked for you yet." };
+  await db.update(coachHints).set({ openedAt: sql`coalesce(${coachHints.openedAt}, now())` }).where(eq(coachHints.id, hintId));
+  return { ok: "Opened." };
 }
 
 /**
@@ -900,24 +982,6 @@ export async function trackerData(traineeId: string) {
     db.select().from(ratingChanges).where(eq(ratingChanges.userId, traineeId)).orderBy(asc(ratingChanges.at)),
   ]);
   return { list, history };
-}
-
-/**
- * One problem per topic for the coach to assign: unsolved, from the trainee's
- * rating (rounded, at least 800) to +200, not in the pair's set, and not
- * suggested twice. Null where nothing fits.
- */
-export async function suggestions(traineeId: string, rating: number | null, tags: string[], pairId: string) {
-  const from = Math.max(800, Math.round((rating ?? 0) / 100) * 100);
-  const assigned = await db.select({ key: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)));
-  const avoid = assigned.map((a) => a.key);
-  const out = [];
-  for (const tag of tags) {
-    const problem = await gimme(traineeId, { from, to: from + 200, tags: [tag], ban: [], avoid });
-    if (problem) avoid.push(problem.key);
-    out.push({ tag, problem });
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -208,33 +208,72 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
     one under NEXT PROBLEM, Number theory as the next block. Open rule windows only checked by the unit test (the
     local trainee's contests are all closed).
 
-## PR 9 · Phase 6 · `coaching-hints` (migration 0030)
+## PR 9 · Phase 6 · `coaching-hints` (migration 0031)
 
-- [ ] **T21: Coach writes hints**
+- [x] **T21: Coach writes hints**
   - Acceptance: `coach_hints`, `coach_assignments.started_at`; up to 3 per assignment with `after_min` 1–1440;
     editable until started.
   - Verify: characterization: only the current coach; edit refused after start.
-  - Files: `src/db/schema.ts`, `drizzle/0030_coach_hints.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0031_coach_hints.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`.
-- [ ] **T22: START, unlock and open**
+  - Done: `saveHints` replaces an assignment's hints (blank rows left out) under a row lock on the assignment, so a
+    START at the same moment can't slip between the check and the write; the coach check runs inside the transaction
+    (on local PGlite a second connection waits on the first, and the save hung). `MAX_HINTS` lives in
+    `coach-stats.ts` so the form can use it. The coach's set shows "Hints (n)" with the form on each unsolved problem
+    not yet started, and "Started …: hints can't change now" once it is. Local run: the coach's page has the hint
+    text and the form; the trainee's has neither. Saving through the form in a browser not tried (the action is
+    zod plus `saveHints`, which the characterization test covers).
+- [x] **T22: START, unlock and open**
   - Acceptance: trainee starts; pure `hintState` gives unlock times; locked hint text never loaded for the page; OPEN
     records `opened_at`; coach sees started/opened.
   - Verify: unit tests for `hintState`; characterization: loader returns no text for a locked hint.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
-- [ ] **T23: Opened hint marks the solve helped**
+  - Done: `startAssignment` (the trainee only, once, `started_at = now()` in the database), `openHint` (the trainee
+    only, once unlocked by the database clock; the first time is kept). `hintsFor` now gives every hint with its unlock
+    time (coach and managers); `traineeHints` blanks the text unless the hint is unlocked **and** opened, so an
+    unlocked hint the trainee hasn't opened isn't in the page either (OPEN means something). START and the hints show
+    on PROBLEM SET and on NEXT's overdue and next problem. Local run (DB edits for START and OPEN): before START the
+    trainee's page has START and no hint text; started 2 minutes ago, OPEN on hint 1 and "unlocks …" on hint 2, still
+    no text; after opening, only hint 1's text. The coach sees both texts, "unlocked, not opened", then "opened …".
+    Pressing START and OPEN in a browser not tried (the actions are a uuid check plus the tested functions).
+- [x] **T23: Opened hint marks the solve helped**
   - Acceptance: `recordSolves` sets `help = true` on a new solve if a hint on it was opened before; `markHelp` refuses
     false for those; opened after the solve changes nothing.
   - Verify: characterization for all three cases.
   - Files: `src/lib/sync.ts`, `src/lib/progress.ts`, `src/lib/characterization/coaching.test.ts`.
+  - Done: `hintsOpened` (`progress.ts`) gives each problem's first opened hint across every pair the member was
+    coached in, so a hint opened before a pair ended still counts for a solve after it. `recordSolves` stores a new
+    solve with `help = true` when that time is before the AC (one query, only when there are ACs to store); solves
+    already stored keep theirs. `markHelp` ignores solo and "clear" for those; PROGRESS shows them as "🆘 HELP ·
+    COACH'S HINT" without the buttons. README and tour mention hints.
 
-## PR 10 · Phase 7 · `coaching-notebook` (migration 0031)
+## PR 9b · Phase 6b · `coaching-topics` (migration 0032)
+
+Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 6b). No Codeforces tags.
+
+- [ ] **T23a: Plan items and status**
+  - Acceptance: `coach_topics`; the current coach adds, edits, reorders, deletes items (title ≤200, http(s) link, note
+    ≤1000); the trainee and the current coach set any status, recorded with who and when; nobody else writes. TOPICS
+    shows the plan (empty states) instead of the tag stats (suggestions already gone); HISTORY shows a past
+    pair's plan read-only.
+  - Verify: characterization: coach-only edits, trainee + coach status, manager/past coach/stranger refused; manual.
+  - Files: `src/db/schema.ts`, `drizzle/0032_coach_topics.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+    `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
+- [ ] **T23b: Problems tied to items**
+  - Acceptance: `coach_assignments.topic_id`; topic picker on the assign and paste-list forms, MOVE on each problem;
+    each item shows done/total; deleting an item leaves its problems tied to none.
+  - Verify: characterization: tie, solve, count; delete keeps problems; manual; tour and README.
+  - Files: `src/db/schema.ts` (same migration), `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
+    `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`, `src/components/PxlTour.tsx`, `README.md`.
+
+## PR 10 · Phase 7 · `coaching-notebook` (migration 0033)
 
 - [ ] **T24: Trainee notebook**
   - Acceptance: `trainee_notes`; problem notes, general notes, one cheat sheet; owner writes; current coach and
     managers read; NOTEBOOK tab.
   - Verify: characterization: owner/coach/manager read, past coach and stranger can't, only the owner writes.
-  - Files: `src/db/schema.ts`, `drizzle/0031_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0033_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
 - [ ] **T25: Coach feedback and submission links**
   - Acceptance: `coach_feedback` on a done assignment or the pair; trainee reads it; private notes still never shown;
@@ -244,7 +283,7 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
   - Files: `src/lib/coaching.ts`, `src/lib/cf.ts` (URL helper if missing), `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
 
-## PR 11 · Phase 8 · `coaching-dashboards` (migration 0032)
+## PR 11 · Phase 8 · `coaching-dashboards` (migration 0034)
 
 - [ ] **T26: Time frames on the overview**
   - Acceptance: `?frame=7d|30d|90d|pair|block|custom` (+ `from`/`to`); every overview number shows the previous period
@@ -256,7 +295,7 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
     renders each with the page's `Bars`; trainee and managers read; empty state.
   - Verify: unit tests for `chartRows` per count and by; characterization: only the current coach writes; manual 3
     charts.
-  - Files: `src/db/schema.ts`, `drizzle/0032_coach_charts.sql`, `src/lib/coach-stats.ts`, `src/lib/coaching.ts`,
+  - Files: `src/db/schema.ts`, `drizzle/0034_coach_charts.sql`, `src/lib/coach-stats.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
 
 ### Checkpoint: done

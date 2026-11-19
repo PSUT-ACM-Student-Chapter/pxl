@@ -9,6 +9,7 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -966,8 +967,27 @@ export const coachAssignments = pgTable(
     removedAt: timestamp("removed_at", { withTimezone: true }),
     // The training block it belongs to, if any (deleting an upcoming block leaves it in none).
     blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
+    // When the trainee pressed START: hints unlock from here and can't be edited after.
+    startedAt: timestamp("started_at", { withTimezone: true }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
+);
+
+// Up to 3 hints the coach writes on an assignment, each unlocking `after_min`
+// minutes after the previous one (the first after START).
+export const coachHints = pgTable(
+  "coach_hints",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    assignmentId: uuid("assignment_id")
+      .notNull()
+      .references(() => coachAssignments.id, { onDelete: "cascade" }),
+    position: smallint("position").notNull(),
+    body: text("body").notNull(),
+    afterMin: integer("after_min").notNull(),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("coach_hints_assignment_position_idx").on(t.assignmentId, t.position)],
 );
 
 export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "custom"]);

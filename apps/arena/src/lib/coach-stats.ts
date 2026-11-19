@@ -257,11 +257,6 @@ export function topics(list: ProgressSolve[], rating: number | null) {
   return { list: rows, neverSolved };
 }
 
-/** Up to 3 topics to suggest problems in: flagged ones first, then gitgud topics never solved. */
-export function worstTopics(t: ReturnType<typeof topics>) {
-  return [...t.list.filter((x) => x.flags.length).map((x) => x.tag), ...t.neverSolved].slice(0, 3);
-}
-
 /**
  * A `coach_submissions` row from a Codeforces submission, or null while it's
  * still being judged (or has no contest). Practice has no time into a contest
@@ -469,4 +464,25 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
       .sort((x, y) => x.deadline.getTime() - y.deadline.getTime()),
     upcoming: data.blocks.filter((b) => blockState(b, today) === "upcoming").sort((x, y) => x.startsOn.localeCompare(y.startsOn))[0] ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Hints (SPEC-coaching-v2.md, phase 6)
+// ---------------------------------------------------------------------------
+
+/** The most hints on one assignment. */
+export const MAX_HINTS = 3;
+
+/**
+ * When each of an assignment's hints (in order) unlocks: its `afterMin`
+ * minutes after the one before, the first after START. Nothing unlocks before
+ * START (`startedAt` null).
+ */
+export function hintState(startedAt: Date | null, hints: { afterMin: number }[], now: Date) {
+  let at = startedAt?.getTime() ?? 0;
+  return hints.map((h) => {
+    if (!startedAt) return { unlocksAt: null, unlocked: false };
+    at += h.afterMin * 60_000;
+    return { unlocksAt: new Date(at), unlocked: at <= now.getTime() };
+  });
 }

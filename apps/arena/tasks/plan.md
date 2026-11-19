@@ -7,7 +7,7 @@ before the next phase builds on it.
 ## Overview
 
 Eleven PRs on top of coaching v1: three fixes first (text direction, fresh ticks, who can trigger DMs), then blocks,
-submissions data, rules, the manager table, the roadmap, hints, the notebook and dashboards. Nothing in v1 is rebuilt.
+submissions data, rules, the manager table, the roadmap, hints, the learning plan, the notebook and dashboards. Nothing in v1 is rebuilt.
 
 | PR | Branch | Phase | Tasks | Migration |
 |---|---|---|---|---|
@@ -19,9 +19,10 @@ submissions data, rules, the manager table, the roadmap, hints, the notebook and
 | 6 | `coaching-rules` | 3 | T16–T18a | 0029 |
 | 7 | `coaching-manage-table` | 4 | T19 | — |
 | 8 | `coaching-roadmap` | 5 | T20 | — |
-| 9 | `coaching-hints` | 6 | T21–T23 | 0030 |
-| 10 | `coaching-notebook` | 7 | T24–T25 | 0031 |
-| 11 | `coaching-dashboards` | 8 | T26–T27 | 0032 |
+| 9 | `coaching-hints` | 6 | T21–T23 | 0031 |
+| 9b | `coaching-topics` | 6b | T23a–T23b | 0032 |
+| 10 | `coaching-notebook` | 7 | T24–T25 | 0033 |
+| 11 | `coaching-dashboards` | 8 | T26–T27 | 0034 |
 
 Migration numbers follow merge order; if another PR takes a number first, the next free one is used.
 
@@ -51,7 +52,7 @@ Migration numbers follow merge order; if another PR takes a number first, the ne
 0b fresh-ticks ────┼─→ 2 submissions ─→ 3 rules ─┬─→ 4 manage-table
 0c dm-guard        │                              └─→ 5 roadmap ←── 1 blocks
 1 blocks ──────────┴──────────────────────────────────→ 8 dashboards ←── 2 submissions
-6 hints, 7 notebook: v1 only (can move earlier)
+6 hints, 6b topics, 7 notebook: v1 only (6b after 6, decided 2026-11-19)
 ```
 
 ## Risks and mitigations
