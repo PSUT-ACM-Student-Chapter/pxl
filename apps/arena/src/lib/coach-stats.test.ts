@@ -107,7 +107,7 @@ test("goalProgress: rating from the rating when it was set, solves since then, c
   assert.deepEqual(goalProgress({ kind: "custom", target: null, doneAt: new Date() }, none), { done: true, from: 0, now: 1, target: 1, fraction: 1 });
 });
 
-test("activity: Amman weeks and months, days since the last solve, help share over 90 days", () => {
+test("activity: Amman weeks and months, days since the last solve", () => {
   // Saturday 14 Nov 2026, 12:00 Amman (UTC+3); the week started Sunday 8 Nov.
   const now = new Date("2026-11-14T09:00:00Z");
   const s = (at: string, rating: number | null, help: boolean | null = null) => ({ solvedAt: new Date(at), rating, help });
@@ -127,14 +127,12 @@ test("activity: Amman weeks and months, days since the last solve, help share ov
   assert.deepEqual(a.months.at(-1), { month: "2026-11", count: 3, avg: 1200 });
   assert.deepEqual(a.months.at(-2), { month: "2026-10", count: 1, avg: null }, "unrated solves count but have no rating");
   assert.equal(a.daysSinceLast, 4);
-  assert.equal(a.helpShare, 1 / 4);
   assert.equal(a.perDay.get("2026-11-08"), 1);
   assert.equal(a.buckets.get(1400), 1);
   assert.equal(a.unrated, 1);
 
   const none = activity([], now);
   assert.equal(none.daysSinceLast, null);
-  assert.equal(none.helpShare, null);
 });
 
 test("blockState: upcoming before its first day, active through its last day, past after", () => {

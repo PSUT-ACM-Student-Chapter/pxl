@@ -183,11 +183,10 @@ const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - D
 /**
  * A trainee's activity in Amman time: solves in each of the last 12 weeks
  * (from Sunday), solves and average problem rating in each of the last 6
- * months, days since the last solve, the share of the last 90 days' solves
- * that needed help, and the per-day and per-rating counts for the heatmap and
- * difficulty charts.
+ * months, days since the last solve, and the per-day and per-rating counts
+ * for the heatmap and difficulty charts.
  */
-export function activity(list: { solvedAt: Date; rating: number | null; help: boolean | null }[], now: Date) {
+export function activity(list: { solvedAt: Date; rating: number | null }[], now: Date) {
   const thisWeek = dayKey(weekStart(now));
   const weeks = Array.from({ length: 12 }, (_, i) => ({ week: addDaysKey(thisWeek, (i - 11) * 7), count: 0 }));
   const [y, m] = dayKey(now).split("-").map(Number);
@@ -199,8 +198,6 @@ export function activity(list: { solvedAt: Date; rating: number | null; help: bo
   const buckets = new Map<number, number>();
   let unrated = 0;
   let last: Date | null = null;
-  let recent = 0;
-  let helped = 0;
   for (const s of list) {
     const day = dayKey(s.solvedAt);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
@@ -217,16 +214,11 @@ export function activity(list: { solvedAt: Date; rating: number | null; help: bo
         mo.rated++;
       }
     }
-    if (now.getTime() - s.solvedAt.getTime() <= 90 * DAY) {
-      recent++;
-      if (s.help === true) helped++;
-    }
   }
   return {
     weeks,
     months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
     daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
-    helpShare: recent ? helped / recent : null,
     perDay,
     buckets,
     unrated,
@@ -554,7 +546,11 @@ export function chartRows(count: ChartCount, by: ChartBy, data: { submissions: C
       : by === "contest" ? [String(s.contestId)]
       : by === "minute" ? [s.relativeSec === null ? "practice" : `${Math.floor(s.relativeSec / 1800) * 30}′`]
       : test === null ? [] : [`test ${test}`];
-    for (const k of keys) groups.set(k, [...(groups.get(k) ?? []), s]);
+    for (const k of keys) {
+      const g = groups.get(k);
+      if (g) g.push(s);
+      else groups.set(k, [s]);
+    }
   }
   const rows = [...groups].flatMap(([label, list]) => {
     const rated = list.filter((s) => s.rating);

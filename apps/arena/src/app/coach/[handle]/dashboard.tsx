@@ -43,7 +43,7 @@ export function Dashboard({ pairId, list, edit }: { pairId: string; list: SavedC
             {!c.span ? (
               <p className="font-term text-lg text-ink/70">&gt; no active block right now.</p>
             ) : c.rows.length ? (
-              <Bars label={title} items={c.rows.map((r) => ({ ...r, title: `${r.label}: ${r.value}` }))} />
+              <Bars label={title} items={c.rows.map((r) => ({ label: c.by === "week" ? r.label.slice(5) : r.label, value: r.value, title: `${r.label}: ${r.value}` }))} />
             ) : (
               <p className="font-term text-lg text-ink/70">&gt; nothing in this time frame.</p>
             )}

@@ -826,6 +826,7 @@ describe("the pair's workspace", () => {
     const add = (u: User, by: "verdict" | "tag" | "week", p = pair) => dash.addChart(u, p, { count: "submissions", by, frame: "30d" });
     for (const u of [kid, boss, nosy]) assert.ok("error" in (await add(u, "verdict")), "only the current coach");
     assert.ok("error" in (await add(old, "verdict", oldPair)), "not on an ended pair");
+    assert.ok("error" in (await dash.addChart(coach, pair, { count: "solves", by: "test", frame: "30d" })), "solves have no failing test");
     for (const by of ["verdict", "tag", "week"] as const) assert.ok("ok" in (await add(coach, by)));
     const bys = async () => (await dash.charts(pair)).map((c) => c.by);
     assert.deepEqual(await bys(), ["verdict", "tag", "week"], "in the order added");

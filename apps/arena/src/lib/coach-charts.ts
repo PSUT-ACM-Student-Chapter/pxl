@@ -47,6 +47,8 @@ async function chartOfCoach(user: Who, chartId: string) {
 /** The current coach adds a chart at the end (the caller checks count, by and frame against coach-stats.ts's lists). */
 export async function addChart(coach: Who, pairId: string, input: { count: ChartCount; by: ChartBy; frame: Frame }): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can add charts." };
+  // A solve is accepted, so it never has a failing test: that chart would always be empty.
+  if (input.by === "test" && input.count !== "submissions" && input.count !== "rejected") return { error: "Failing test only goes with submissions or rejected tries." };
   return db.transaction(async (tx) => {
     await lockCoaching(tx);
     const [n] = await tx.select({ n: count() }).from(coachCharts).where(eq(coachCharts.coachingId, pairId));
