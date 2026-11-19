@@ -114,25 +114,29 @@ export function MarkSolves({ recent, action }: { recent: Recent; action: (form: 
             {s.help === null && s.struggle && (
               <span className="font-term text-base text-ink/75">{s.wrong > 0 ? `${s.wrong} wrong · ` : ""}solo?</span>
             )}
-            <form action={action} className="flex gap-1">
-              <input type="hidden" name="problem" value={s.key} />
-              <button
-                name="value"
-                value={s.help === false ? "clear" : "solo"}
-                aria-pressed={s.help !== true}
-                className={`${badge} ${s.help === true ? "bg-surface text-ink/70 hover:bg-phosphor/40" : "bg-phosphor"}`}
-              >
-                ✓ SOLO
-              </button>
-              <button
-                name="value"
-                value={s.help === true ? "clear" : "help"}
-                aria-pressed={s.help === true}
-                className={`${badge} ${s.help === true ? "bg-amber" : "bg-surface text-ink/70 hover:bg-amber/40"}`}
-              >
-                🆘 HELP
-              </button>
-            </form>
+            {s.hinted ? (
+              <span className={`${badge} bg-amber`} title="You opened a hint from your coach before solving it.">🆘 HELP · COACH&apos;S HINT</span>
+            ) : (
+              <form action={action} className="flex gap-1">
+                <input type="hidden" name="problem" value={s.key} />
+                <button
+                  name="value"
+                  value={s.help === false ? "clear" : "solo"}
+                  aria-pressed={s.help !== true}
+                  className={`${badge} ${s.help === true ? "bg-surface text-ink/70 hover:bg-phosphor/40" : "bg-phosphor"}`}
+                >
+                  ✓ SOLO
+                </button>
+                <button
+                  name="value"
+                  value={s.help === true ? "clear" : "help"}
+                  aria-pressed={s.help === true}
+                  className={`${badge} ${s.help === true ? "bg-amber" : "bg-surface text-ink/70 hover:bg-amber/40"}`}
+                >
+                  🆘 HELP
+                </button>
+              </form>
+            )}
           </li>
         ))}
       </ul>

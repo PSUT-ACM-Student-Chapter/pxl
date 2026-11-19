@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import { markHelp } from "../progress";
 import { dayKey } from "../scoring";
 import { backfillCoachSubmissions, importMember, refreshMember } from "../sync";
 
@@ -733,6 +734,29 @@ describe("coached submissions", () => {
     for (const u of [kid, loner]) await importMember(u.id);
     assert.deepEqual(await stored(kid), [1, 2], "the one still being judged comes with a later sync");
     assert.deepEqual(await stored(loner), []);
+  });
+
+  test("a hint opened before the first AC marks the solve helped, and PROGRESS can't undo it; opened after changes nothing", async () => {
+    const at = (n: number) => new Date((1_700_000_000 + n) * 1000);
+    const assigned: string[] = [];
+    for (const [index, openedAt] of [["B", at(5)], ["C", at(20)]] as const) {
+      const [{ id }] = await db.insert(coachAssignments).values({ coachingId: pair, problemKey: `99989-${index}`, name: "x", startedAt: at(0) }).returning();
+      await db.insert(coachHints).values({ assignmentId: id, position: 1, body: "h", afterMin: 1, openedAt });
+      assigned.push(id);
+    }
+    const ok = (n: number, index: string) => ({ ...sub(n, "OK"), problem: { ...sub(n, "OK").problem, index } });
+    cfSubs = [ok(10, "B"), ok(11, "C")];
+    await importMember(kid.id);
+    const help = async (key: string) => (await db.select({ help: solves.help }).from(solves).where(and(eq(solves.userId, kid.id), eq(solves.problemKey, key))))[0]?.help;
+    assert.equal(await help("99989-B"), true, "hint opened at 5, AC at 10");
+    assert.equal(await help("99989-C"), null, "hint opened at 20, after the AC at 11");
+    await markHelp(kid.id, "99989-B", false);
+    await markHelp(kid.id, "99989-B", null);
+    assert.equal(await help("99989-B"), true, "neither solo nor unmarked");
+    await markHelp(kid.id, "99989-C", false);
+    assert.equal(await help("99989-C"), false, "theirs to mark");
+    await db.delete(coachAssignments).where(inArray(coachAssignments.id, assigned));
+    await db.delete(coachSubmissions).where(inArray(coachSubmissions.submissionId, [base + 10, base + 11]));
   });
 
   test("backfill: the whole history once per pair, with one user.status call; kept after the pair ends", async () => {

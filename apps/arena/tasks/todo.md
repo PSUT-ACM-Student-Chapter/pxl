@@ -237,11 +237,16 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
     trainee's page has START and no hint text; started 2 minutes ago, OPEN on hint 1 and "unlocks …" on hint 2, still
     no text; after opening, only hint 1's text. The coach sees both texts, "unlocked, not opened", then "opened …".
     Pressing START and OPEN in a browser not tried (the actions are a uuid check plus the tested functions).
-- [ ] **T23: Opened hint marks the solve helped**
+- [x] **T23: Opened hint marks the solve helped**
   - Acceptance: `recordSolves` sets `help = true` on a new solve if a hint on it was opened before; `markHelp` refuses
     false for those; opened after the solve changes nothing.
   - Verify: characterization for all three cases.
   - Files: `src/lib/sync.ts`, `src/lib/progress.ts`, `src/lib/characterization/coaching.test.ts`.
+  - Done: `hintsOpened` (`progress.ts`) gives each problem's first opened hint across every pair the member was
+    coached in, so a hint opened before a pair ended still counts for a solve after it. `recordSolves` stores a new
+    solve with `help = true` when that time is before the AC (one query, only when there are ACs to store); solves
+    already stored keep theirs. `markHelp` ignores solo and "clear" for those; PROGRESS shows them as "🆘 HELP ·
+    COACH'S HINT" without the buttons. README and tour mention hints.
 
 ## PR 9b · Phase 6b · `coaching-topics` (migration 0031)
 
