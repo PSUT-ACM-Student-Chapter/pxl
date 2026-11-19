@@ -103,6 +103,7 @@ function SetList({ set, now, edit, move = [], hints, none = "nothing assigned ye
     <ul className="divide-y-2 divide-ink/10">
       {set.map((a) => {
         const state = STATE_BADGE[assignmentState(a, now)];
+        const mine = hints?.filter((h) => h.assignmentId === a.id) ?? [];
         return (
           <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
             <span className={`${badge} ${state.className}`}>{state.label}</span>
@@ -119,9 +120,9 @@ function SetList({ set, now, edit, move = [], hints, none = "nothing assigned ye
                 <p className="text-ink/70">Started {dateTimeFmt.format(a.startedAt)}: hints can&apos;t change now.</p>
               ) : (
                 <details>
-                  <summary className="cursor-pointer">Hints ({hints.filter((h) => h.assignmentId === a.id).length})</summary>
+                  <summary className="cursor-pointer">Hints ({mine.length})</summary>
                   <div className="mt-2">
-                    <HintForm assignment={a.id} hints={hints.filter((h) => h.assignmentId === a.id)} />
+                    <HintForm assignment={a.id} hints={mine} />
                   </div>
                 </details>
               ))}

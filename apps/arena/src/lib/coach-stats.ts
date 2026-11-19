@@ -291,9 +291,6 @@ export function failingTest(verdict: string, passedTests: number) {
 // Training rules (SPEC-coaching-v2.md, phase 3)
 // ---------------------------------------------------------------------------
 
-/** The most hints on one assignment (phase 6). */
-export const MAX_HINTS = 3;
-
 export const RULE_NAMES = ["stretch", "minimum"] as const;
 export type RuleName = (typeof RULE_NAMES)[number];
 /** A rule's numbers. Stretch: solve `count` problems rated ≥ peak + `offset` within `days`. Minimum: every tried one ≤ peak + `offset`. */
@@ -473,3 +470,10 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
     upcoming: data.blocks.filter((b) => blockState(b, today) === "upcoming").sort((x, y) => x.startsOn.localeCompare(y.startsOn))[0] ?? null,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Hints (SPEC-coaching-v2.md, phase 6)
+// ---------------------------------------------------------------------------
+
+/** The most hints on one assignment. */
+export const MAX_HINTS = 3;
