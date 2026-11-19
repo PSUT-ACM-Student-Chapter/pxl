@@ -284,12 +284,22 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
 
 ## PR 10 · Phase 7 · `coaching-notebook` (migration 0033)
 
-- [ ] **T24: Trainee notebook**
+- [x] **T24: Trainee notebook**
   - Acceptance: `trainee_notes`; problem notes, general notes, one cheat sheet; owner writes; current coach and
     managers read; NOTEBOOK tab.
   - Verify: characterization: owner/coach/manager read, past coach and stranger can't, only the owner writes.
   - Files: `src/db/schema.ts`, `drizzle/0033_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
+  - Done: the notebook lives in `src/lib/coach-notebook.ts` (`coaching.ts` is near its ~1200-line split), the tab in
+    `[handle]/notebook.tsx`. `notebook(access, traineeId)` gives the notes to the member, their current coach and
+    managers (null for a past coach); `saveTraineeNote` / `deleteTraineeNote` only touch the caller's own rows. A note
+    is on a problem when the member names one (ID or link, `parseProblem`), else general; the cheat sheet is one row
+    (partial unique index) that saving upserts. Notes ≤2000 characters, the cheat sheet ≤20000. NOTEBOOK shows for
+    self, coach and managers, with or without a current pair (it's the member's, not the pair's); past coaches still
+    only get HISTORY. README and tour mention it. Migration 0033 has only `trainee_notes` so far: T25 adds
+    `coach_feedback` to it (unmerged, regenerated). Local run (notes saved through `coach-notebook.ts`, page fetched
+    as each side): the trainee sees the cheat sheet form, ADD NOTE, the problem link and Edit/DELETE; the coach sees
+    the same text read-only. Saving through the forms in a browser not tried.
 - [ ] **T25: Coach feedback and submission links**
   - Acceptance: `coach_feedback` on a done assignment or the pair; trainee reads it; private notes still never shown;
     done assignments link to `solves.submissionId` (contest or gym URL); new feedback DMs the trainee at most once per

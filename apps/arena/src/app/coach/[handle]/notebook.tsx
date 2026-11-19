@@ -1,0 +1,66 @@
+import { dateTimeFmt } from "@/components/format";
+import { UserText } from "@/components/UserText";
+import { Window } from "@/components/Window";
+import { problemUrl } from "@/lib/cf";
+import type { notebook } from "@/lib/coach-notebook";
+import { ConfirmSubmit } from "../../training/forms";
+import { deleteTraineeNoteAction } from "../actions";
+import { CheatSheetForm, NotebookForm } from "../forms";
+
+// The member's notebook on NOTEBOOK (SPEC-coaching-v2.md, phase 7).
+
+type Note = NonNullable<Awaited<ReturnType<typeof notebook>>>[number];
+
+const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
+
+/** The cheat sheet, then the notes last edited first; `edit` (the owner only) gives the forms. */
+export function Notebook({ list, edit }: { list: Note[]; edit: boolean }) {
+  const sheet = list.find((n) => n.kind === "cheatsheet");
+  const notes = list.filter((n) => n.kind !== "cheatsheet");
+  return (
+    <>
+      <Window title="CHEAT_SHEET.TXT">
+        {edit ? <CheatSheetForm body={sheet?.body ?? ""} /> : sheet ? <UserText className="whitespace-pre-wrap font-mono text-sm" text={sheet.body} /> : empty("no cheat sheet yet.")}
+        {sheet && <p className="mt-2 text-xs text-ink/70">Saved {dateTimeFmt.format(sheet.updatedAt)}</p>}
+      </Window>
+      <Window title={`NOTEBOOK (${notes.length})`}>
+        <div className="space-y-4">
+          {edit && <NotebookForm />}
+          {notes.length === 0 && empty(`no notes yet${edit ? ": the key idea of a problem, what went wrong, what to remember." : "."}`)}
+          {notes.length > 0 && (
+            <ul className="divide-y-2 divide-ink/10">
+              {notes.map((n) => (
+                <li key={n.id} className="space-y-1 py-2 text-sm">
+                  <p className="text-ink/70">
+                    {n.problemKey && (
+                      <>
+                        <a href={problemUrl(n.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
+                          {n.problemKey} ↗
+                        </a>{" "}
+                        ·{" "}
+                      </>
+                    )}
+                    {dateTimeFmt.format(n.updatedAt)}
+                  </p>
+                  <UserText className="whitespace-pre-wrap" text={n.body} />
+                  {edit && (
+                    <details>
+                      <summary className="cursor-pointer">Edit</summary>
+                      <div className="mt-2 space-y-2">
+                        <NotebookForm note={n} />
+                        <form action={deleteTraineeNoteAction}>
+                          <input type="hidden" name="note" value={n.id} />
+                          <ConfirmSubmit message="Delete this note?">DELETE</ConfirmSubmit>
+                        </form>
+                      </div>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Window>
+    </>
+  );
+}

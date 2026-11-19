@@ -7,7 +7,7 @@ import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { MAX_HINTS } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -306,6 +306,45 @@ export function NoteForm({ pair }: { pair: string }) {
         <textarea name="body" dir="auto" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
       </label>
       <SubmitButton pending={pending}>SAVE NOTE</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The member writes a note in their notebook (on a problem if they name one), or (with `note`) edits one. */
+export function NotebookForm({ note }: { note?: { id: string; problemKey: string | null; body: string } }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(saveTraineeNoteAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, Boolean(note));
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="kind" value="note" />
+      {note && <input type="hidden" name="note" value={note.id} />}
+      <label className="block">
+        <span className="label">Problem (optional: an ID or link)</span>
+        <input name="problem" maxLength={200} defaultValue={note?.problemKey ?? ""} placeholder="1950B" className="field mt-1" />
+      </label>
+      <label className="block">
+        <span className="label">Note</span>
+        <textarea name="body" dir="auto" required maxLength={2000} rows={3} defaultValue={note?.body} placeholder="The key idea, what went wrong, what to remember" className="field mt-1" />
+      </label>
+      <SubmitButton pending={pending}>{note ? "SAVE" : "ADD NOTE"}</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The member's one cheat sheet: saving replaces it. */
+export function CheatSheetForm({ body }: { body: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(saveTraineeNoteAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, true);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="kind" value="cheatsheet" />
+      <label className="block">
+        <span className="label">Cheat sheet</span>
+        <textarea name="body" dir="auto" required maxLength={20000} rows={8} defaultValue={body} placeholder="Tricks, formulas and patterns you keep needing" className="field mt-1 font-mono text-sm" />
+      </label>
+      <SubmitButton pending={pending}>SAVE CHEAT SHEET</SubmitButton>
       <FormResult state={state} />
     </form>
   );

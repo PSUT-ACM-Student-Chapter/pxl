@@ -17,6 +17,7 @@ import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { notebook } from "@/lib/coach-notebook";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
@@ -25,6 +26,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
+import { Notebook } from "./notebook";
 import { TopicPlan } from "./topics";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -36,7 +38,7 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notes", "history"] as const;
+const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
@@ -251,11 +253,11 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
 
 /**
  * One member's coaching, in tabs: the current pair's problem set, goals and
- * private notes, the trainee's numbers and learning plan, and the pairs before it. The member, their current coach and
+ * private notes, the trainee's numbers, learning plan and notebook, and the pairs before it. The member, their current coach and
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
  * It opens on NEXT: what the trainee does next.
- * ?tab=next|overview|set|goals|rules|topics|notes|history.
+ * ?tab=next|overview|set|goals|rules|topics|notebook|notes|history.
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -268,7 +270,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, topicList, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, now] = await Promise.all([
     pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
@@ -278,6 +280,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
     pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
     pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
+    tab === "notebook" ? notebook(access, trainee.id) : null,
     serverNow().then((t) => new Date(t)),
   ]);
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
@@ -307,6 +310,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     goals: { icon: "🎯", label: "GOALS" },
     rules: { icon: "📏", label: "RULES" },
     topics: { icon: "🧩", label: "TOPICS" },
+    notebook: { icon: "📓", label: "NOTEBOOK" },
     notes: { icon: "🔒", label: "NOTES" },
     history: { icon: "🕘", label: "HISTORY" },
   };
@@ -554,6 +558,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           )}
         </Window>
       )}
+
+      {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} />}
 
       {tab === "notes" && (
         <Window title="PRIVATE_NOTES.EXE">

@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import * as notebook from "../coach-notebook";
 import * as plan from "../coach-topics";
 import { markHelp } from "../progress";
 import { dayKey } from "../scoring";
@@ -754,6 +755,32 @@ describe("the pair's workspace", () => {
     await db.delete(coachAssignments).where(eq(coachAssignments.coachingId, pair));
     await db.delete(solves).where(eq(solves.problemKey, "99989-A"));
     await db.delete(problems).where(eq(problems.contestId, 99989));
+  });
+
+  test("notebook: only the owner writes; they, their current coach and managers read; a past coach and strangers can't", async () => {
+    const read = async (u: User) => notebook.notebook(await coaching.coachingAccess(u, kid.id), kid.id);
+    const write = (u: User, input: Partial<Parameters<typeof notebook.saveTraineeNote>[1]>) => notebook.saveTraineeNote(u, { kind: "general", problemKey: null, body: "", ...input });
+    assert.ok("ok" in (await write(kid, { body: "Sort first, then think." })));
+    assert.ok("ok" in (await write(kid, { kind: "problem", problemKey: "99998-Z", body: "Key idea: prefix sums" })));
+    assert.ok("error" in (await write(kid, { kind: "problem", body: "no problem" })), "a problem note names its problem");
+    assert.ok("error" in (await write(kid, { body: "" })), "an empty note");
+    assert.ok("ok" in (await write(kid, { kind: "cheatsheet", body: "v1" })));
+    assert.ok("ok" in (await write(kid, { kind: "cheatsheet", body: "v2" })), "the cheat sheet is replaced, not added");
+    const mine = (await read(kid))!;
+    assert.deepEqual(mine.filter((n) => n.kind === "cheatsheet").map((n) => n.body), ["v2"]);
+    assert.equal(mine.length, 3);
+    for (const u of [coach, boss]) assert.equal((await read(u))?.length, 3, "the current coach and managers read it");
+    for (const u of [old, nosy]) assert.equal(await read(u), null, "a past coach and a stranger don't");
+    const general = mine.find((n) => n.kind === "general")!;
+    for (const u of [coach, boss, old, nosy]) {
+      assert.ok("error" in (await write(u, { noteId: general.id, body: "edited" })), "only the owner edits");
+      assert.ok("error" in (await notebook.deleteTraineeNote(u, general.id)), "only the owner deletes");
+    }
+    assert.ok("ok" in (await write(kid, { noteId: general.id, body: "Sort first." })));
+    assert.equal((await read(kid))![0].body, "Sort first.", "the last edited comes first");
+    assert.ok("ok" in (await notebook.deleteTraineeNote(kid, general.id)));
+    assert.equal((await read(kid))!.length, 2);
+    await db.delete(traineeNotes).where(eq(traineeNotes.userId, kid.id));
   });
 
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
