@@ -1,6 +1,6 @@
 # Spec: Arena coaching v2 (training blocks, rules, hints, data)
 
-Status: **approved** (2026-11-18), plan in `tasks/plan.md`. Nothing is built yet. Extends coaching v1 (`SPEC.md`, PRs #22, #24, #25,
+Status: **built** (PRs #28, #30–#37, #40–#42 and phase 8's `coaching-dashboards`, 2026-11-20); approved 2026-11-18. Extends coaching v1 (`SPEC.md`, PRs #22, #24, #25,
 #26), which stays as it is: nothing in v1 is rebuilt, renamed or dropped. Questions answered on 2026-11-18 are folded
 in below.
 
