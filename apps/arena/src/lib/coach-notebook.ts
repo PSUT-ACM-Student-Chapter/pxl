@@ -2,7 +2,7 @@ import "server-only";
 import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { coachAssignments, coachFeedback, db, solves, traineeNotes } from "@/db";
 import { claimOnce, type coachingAccess, dm, pairOfCoach, type Result, type Who } from "./coaching";
-import { SITE } from "./discord";
+import { discordConfigured, SITE } from "./discord";
 import { dayKey } from "./scoring";
 
 // NOTEBOOK (SPEC-coaching-v2.md, phase 7): a member's notebook (notes on a
@@ -10,8 +10,7 @@ import { dayKey } from "./scoring";
 // and their current coach and managers read; and the coach's feedback, which
 // the trainee reads (unlike the private notes).
 
-export const NOTE_KINDS = traineeNotes.kind.enumValues;
-export type NoteKind = (typeof NOTE_KINDS)[number];
+export type NoteKind = (typeof traineeNotes.kind.enumValues)[number];
 
 /** The member's notes, last edited first, for someone coachingAccess let in; null for a past coach (and nobody). */
 export async function notebook(access: Awaited<ReturnType<typeof coachingAccess>>, traineeId: string) {
@@ -22,9 +21,13 @@ export async function notebook(access: Awaited<ReturnType<typeof coachingAccess>
 /**
  * The member adds a note to their own notebook, or with `noteId` edits one
  * (which may gain or lose its problem). Saving the cheat sheet replaces it:
- * there's one per member.
+ * there's one per member, and saving it empty clears it.
  */
 export async function saveTraineeNote(owner: Who, input: { noteId?: string; kind: NoteKind; problemKey: string | null; body: string }): Promise<Result> {
+  if (input.kind === "cheatsheet" && !input.body) {
+    await db.delete(traineeNotes).where(and(eq(traineeNotes.userId, owner.id), eq(traineeNotes.kind, "cheatsheet")));
+    return { ok: "Cleared." };
+  }
   if (!input.body) return { error: "Write something first." };
   if (input.kind === "problem" && !input.problemKey) return { error: "Say which problem (ID or link)." };
   const problemKey = input.kind === "problem" ? input.problemKey : null;
@@ -64,7 +67,7 @@ export async function addFeedback(coach: Who, pairId: string, input: { assignmen
   }
   await db.insert(coachFeedback).values({ coachingId: pairId, assignmentId: input.assignmentId, authorId: coach.id, body: input.body });
   // At most one "new feedback" DM per pair per Amman day (claimed before sending).
-  if (await claimOnce(`coaching:feedback-dm:${pairId}:${dayKey(new Date())}`))
+  if (discordConfigured() && (await claimOnce(`coaching:feedback-dm:${pairId}:${dayKey(new Date())}`)))
     await dm(pair.traineeId, pair.coachId, (who) => `${who} left you feedback on PXL Arena: ${SITE}/coach`);
   return { ok: "Sent." };
 }

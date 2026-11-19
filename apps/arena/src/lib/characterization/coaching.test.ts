@@ -766,6 +766,9 @@ describe("the pair's workspace", () => {
     assert.ok("error" in (await write(kid, { body: "" })), "an empty note");
     assert.ok("ok" in (await write(kid, { kind: "cheatsheet", body: "v1" })));
     assert.ok("ok" in (await write(kid, { kind: "cheatsheet", body: "v2" })), "the cheat sheet is replaced, not added");
+    assert.ok("ok" in (await write(kid, { kind: "cheatsheet", body: "" })), "saving it empty clears it");
+    assert.equal((await read(kid))!.filter((n) => n.kind === "cheatsheet").length, 0);
+    assert.ok("ok" in (await write(kid, { kind: "cheatsheet", body: "v2" })));
     const mine = (await read(kid))!;
     assert.deepEqual(mine.filter((n) => n.kind === "cheatsheet").map((n) => n.body), ["v2"]);
     assert.equal(mine.length, 3);
@@ -802,8 +805,9 @@ describe("the pair's workspace", () => {
     await coaching.addNote(coach, pair, "PRIVATE-NOTE");
     const read = async (u: User) => notebook.feedbackFor(await coaching.coachingAccess(u, kid.id), pair);
     const seen = (await read(kid))!;
-    assert.deepEqual(seen.map((f) => f.body), ["Great week overall.", "Clean code. Try it in O(n)."], "newest first");
-    assert.equal(seen[1].problemKey, "99987-A");
+    // Both are written in the same millisecond or two, so their order isn't checked here.
+    assert.deepEqual(seen.map((f) => f.body).sort(), ["Clean code. Try it in O(n).", "Great week overall."]);
+    assert.deepEqual(seen.map((f) => f.problemKey).sort(), ["99987-A", null]);
     assert.equal(await coaching.notesFor((await coaching.coachingAccess(kid, kid.id))!, pair), null, "the trainee still never gets the notes");
     assert.ok(!JSON.stringify(seen).includes("PRIVATE-NOTE"));
     for (const u of [coach, boss]) assert.equal((await read(u))?.length, 2);

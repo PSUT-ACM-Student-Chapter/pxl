@@ -143,9 +143,11 @@ function Bars({ items, label }: { items: { label: string; value: number; title: 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
 /**
- * A pair's problem set with its `hints` (the trainee's own view if `self`);
- * `edit` gives the current coach REMOVE buttons, MOVE between the pair's
- * blocks (`move`) and plan items (`plan`), and the hint form until the trainee starts.
+ * A pair's problem set with its `hints` (the trainee's own view if `self`),
+ * and on each solved problem its accepted submission and `feedback`; `edit`
+ * gives the current coach REMOVE buttons, MOVE between the pair's blocks
+ * (`move`) and plan items (`plan`), the hint form until the trainee starts,
+ * and (with `pair`) the feedback form.
  */
 function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = [], pair, self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; feedback?: Feedback[]; pair?: string; self?: boolean; none?: string }) {
   if (!set.length) return empty(none);

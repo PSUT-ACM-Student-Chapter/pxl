@@ -360,7 +360,7 @@ export function CheatSheetForm({ body }: { body: string }) {
       <input type="hidden" name="kind" value="cheatsheet" />
       <label className="block">
         <span className="label">Cheat sheet</span>
-        <textarea name="body" dir="auto" required maxLength={20000} rows={8} defaultValue={body} placeholder="Tricks, formulas and patterns you keep needing" className="field mt-1 font-mono text-sm" />
+        <textarea name="body" dir="auto" maxLength={20000} rows={8} defaultValue={body} placeholder="Tricks, formulas and patterns you keep needing" className="field mt-1 font-mono text-sm" />
       </label>
       <SubmitButton pending={pending}>SAVE CHEAT SHEET</SubmitButton>
       <FormResult state={state} />
