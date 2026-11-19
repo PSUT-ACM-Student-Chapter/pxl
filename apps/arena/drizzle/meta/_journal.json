@@ -211,6 +211,13 @@
       "when": 1795031752055,
       "tag": "0029_coach_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795115873146,
+      "tag": "0030_developer_role",
+      "breakpoints": true
     }
   ]
 }

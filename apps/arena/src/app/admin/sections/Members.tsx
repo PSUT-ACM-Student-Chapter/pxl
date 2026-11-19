@@ -94,6 +94,7 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
                   <p className="break-all text-xs text-ink/75">{m.email}</p>
                   <p className="mt-1 flex flex-wrap gap-1.5 font-pixel text-[7px] leading-relaxed">
                     {m.isAdmin && <span className="bg-console px-1.5 py-0.5 text-paper">ADMIN</span>}
+                    {m.isDeveloper && <span className="bg-crt px-1.5 py-0.5 text-phosphor">DEVELOPER</span>}
                     {m.banned && <span className="bg-signal px-1.5 py-0.5 text-white">BANNED</span>}
                     {m.hidden && <span className="bg-beige px-1.5 py-0.5">HIDDEN</span>}
                     {m.id === me.id && <span className="bg-phosphor px-1.5 py-0.5">YOU</span>}
@@ -138,6 +139,9 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
                   {m.isAdmin
                     ? m.id !== me.id && <MemberAction id={m.id} action="remove-admin" label="−ADMIN" confirm={`Remove admin rights from ${m.cfHandle ?? m.email}?`} danger />
                     : <MemberAction id={m.id} action="make-admin" label="+ADMIN" confirm={`Make ${m.cfHandle ?? m.email} an admin? They'll be able to do everything you can.`} />}
+                  {m.isDeveloper
+                    ? <MemberAction id={m.id} action="remove-developer" label="−DEV" confirm={`Remove developer access from ${m.cfHandle ?? m.email}?`} danger />
+                    : <MemberAction id={m.id} action="make-developer" label="+DEV" confirm={`Make ${m.cfHandle ?? m.email} a developer? They'll get the admin panel's sync, IDE, activity log and feedback, nothing else.`} />}
                   {m.banned
                     ? <MemberAction id={m.id} action="unban" label="UNBAN" />
                     : m.id !== me.id && <MemberAction id={m.id} action="ban" label="BAN" confirm={`Ban ${m.cfHandle ?? m.email}? They're signed out and can't sign back in.`} danger />}

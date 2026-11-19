@@ -5,8 +5,8 @@ import { SeasonForm, SyncForm } from "../forms";
 
 const REPO = "https://github.com/PSUT-ACM-Student-Chapter/pxl-arena";
 
-/** Codeforces sync, the season start, backups and exports. */
-export async function Data() {
+/** Codeforces sync, the season start, backups and exports (the members CSV: admins only, it has emails). */
+export async function Data({ admin }: { admin: boolean }) {
   const [synced, season] = await Promise.all([lastSyncedLabel(), seasonStart()]);
   return (
     <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
@@ -29,12 +29,14 @@ export async function Data() {
           BACKUPS ON GITHUB ↗
         </a>
       </Window>
-      <Window title="EXPORT">
-        <p className="mb-3 text-sm">Every member as a spreadsheet (handle, name, email, type, batch, status, rating, joined). Contains emails: keep it private.</p>
-        <a href="/admin/export" className="btn btn-ghost">
-          ⇩ DOWNLOAD MEMBERS CSV
-        </a>
-      </Window>
+      {admin && (
+        <Window title="EXPORT">
+          <p className="mb-3 text-sm">Every member as a spreadsheet (handle, name, email, type, batch, status, rating, joined). Contains emails: keep it private.</p>
+          <a href="/admin/export" className="btn btn-ghost">
+            ⇩ DOWNLOAD MEMBERS CSV
+          </a>
+        </Window>
+      )}
     </div>
   );
 }

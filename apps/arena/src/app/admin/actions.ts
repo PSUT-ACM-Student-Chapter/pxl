@@ -6,7 +6,7 @@ import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
-import { requireAdmin, requireUser } from "@/lib/auth";
+import { requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
 import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedback";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
@@ -168,7 +168,7 @@ export async function deleteKind(_prev: AdminState, form: FormData): Promise<Adm
 // Members
 // ---------------------------------------------------------------------------
 
-const memberAction = z.enum(["ban", "unban", "hide", "unhide", "make-admin", "remove-admin", "unlink", "sign-out", "resync"]);
+const memberAction = z.enum(["ban", "unban", "hide", "unhide", "make-admin", "remove-admin", "make-developer", "remove-developer", "unlink", "sign-out", "resync"]);
 
 export async function updateMember(form: FormData) {
   const admin = await requireAdmin();
@@ -207,6 +207,8 @@ export async function updateMember(form: FormData) {
       unhide: { hidden: false },
       "make-admin": { isAdmin: true },
       "remove-admin": { isAdmin: false },
+      "make-developer": { isDeveloper: true },
+      "remove-developer": { isDeveloper: false },
       "sign-out": bump,
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
@@ -258,7 +260,7 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
 // ---------------------------------------------------------------------------
 
 export async function setSeasonStart(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const admin = await requireDeveloper();
   const raw = String(form.get("date") ?? "");
   if (!raw) {
     await db.delete(kv).where(eq(kv.key, "season:start"));
@@ -275,7 +277,7 @@ export async function setSeasonStart(_prev: AdminState, form: FormData): Promise
 }
 
 export async function syncNow(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const admin = await requireDeveloper();
   try {
     const r = await syncAll({ daily: true });
     revalidatePath("/", "layout");
@@ -536,7 +538,7 @@ export async function publishDiscordWelcome(): Promise<AdminState> {
 
 /** Set a help report's status and the reply its sender sees. */
 export async function saveFeedback(form: FormData) {
-  const me = await requireAdmin();
+  const me = await requireDeveloper();
   const id = uuid.parse(form.get("id"));
   const status = form.get("status");
   if (!isFeedbackStatus(status)) return;
@@ -552,7 +554,7 @@ export async function saveFeedback(form: FormData) {
 
 /** One-time (or repair): create the IDE runner sandbox and install the compilers. Takes a minute or two. */
 export async function prepareIdeRunner(): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const admin = await requireDeveloper();
   try {
     const info = await prepareRunner();
     await logAdmin(admin, "ide.prepare", null, info.versions.replace(/\n/g, " · "));

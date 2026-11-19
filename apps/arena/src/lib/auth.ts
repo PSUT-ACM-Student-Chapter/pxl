@@ -60,6 +60,20 @@ export async function requireAdmin() {
   return user;
 }
 
+/**
+ * The /admin sections a developer (not an admin) may open: system tools and
+ * help reports. Everything else (members, allowlist, training, club, Discord,
+ * the members CSV) stays admins only.
+ */
+export const DEVELOPER_SECTIONS = ["overview", "data", "ide", "log", "feedback"] as const;
+
+/** A signed-in admin or developer; anyone else is sent home. Call in the panel AND in actions developers may use. */
+export async function requireDeveloper() {
+  const user = await requireUser();
+  if (!user.isAdmin && !user.isDeveloper) redirect("/");
+  return user;
+}
+
 /** Set the 30-day session cookie. */
 export async function startSession(user: { id: string; sessionVersion: number }) {
   const expires = Date.now() + MAX_AGE * 1000;
