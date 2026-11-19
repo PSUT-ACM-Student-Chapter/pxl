@@ -140,6 +140,23 @@ Two bugs come first (phase 0): goal text showing up reversed on Android, and sol
   opened after the problem was already solved changes nothing.
 - The coach sees started / which hints were opened and when.
 
+**Phase 6b: learning plan** (`coach-topics`, added 2026-11-19)
+- The TOPICS tab becomes the pair's learning plan: a list of topics or techniques the coach writes for the trainee
+  to learn ("Binary search on the answer", "Exchange arguments", …). Each item has a title (≤200 chars), an optional
+  link (a blog, video or lecture; http/https only) and an optional note (≤1000 chars). The coach adds, edits,
+  reorders and deletes items.
+- Each item has a status: **TO LEARN**, **LEARNING** or **GOT IT**. The trainee and the current coach can both set
+  any status (the coach can move LEARNING back to TO LEARN when they agree there's too much at once). The tab shows
+  who changed it last and when.
+- Optionally, the coach ties assigned problems to an item (a topic picker on the assign forms and a MOVE on each
+  problem, like blocks); the item then shows its problems done/total, ticked by the sync. Deleting an item keeps its
+  problems, tied to none.
+- No Codeforces tags anywhere in the plan (they're too broad and often wrong). The automatic tag stats (critical /
+  practice / not pushed) leave the tab; PROBLEM SET's suggestions for weak topics stay as they are.
+- The trainee, their current coach and managers see the plan; past coaches see it read-only in HISTORY with the
+  rest of their pair. Empty state: "no topics yet" (coach: "add the first one").
+- No DM.
+
 **Phase 7: notebook and feedback** (`coach-notebook`)
 - Trainee notes: notes on a problem (key idea, what went wrong), general notes, and one cheat sheet (a single long
   note they edit). They belong to the trainee and stay theirs across coaches. Their **current coach and managers can
@@ -177,11 +194,12 @@ Two bugs come first (phase 0): goal text showing up reversed on Android, and sol
 | `coach-manage-table` | Red-flag table on `/coach/manage` | `coach-blocks`, `coach-rules` |
 | `coach-roadmap` | The trainee's NEXT tab | `coach-blocks`, `coach-rules` |
 | `coach-hints` | Hints, START timer, help marking | v1 assignments |
+| `coach-topics` | The learning plan on the TOPICS tab, problems tied to items | v1 assignments |
 | `coach-notebook` | Trainee notes, cheat sheet, coach feedback, submission links | v1 pair |
 | `coach-dashboards` | Time frames on stats, saved charts | `coach-submissions`, `coach-blocks` |
 
 Build order, one PR each: **0a text-direction → 0b fresh-ticks → 0c dm-guard → 1 blocks → 2 submissions → 3 rules → 4 manage-table
-→ 5 roadmap → 6 hints → 7 notebook → 8 dashboards.** 6 and 7 depend only on v1 and can move earlier if wanted.
+→ 5 roadmap → 6 hints → 6b topics → 7 notebook → 8 dashboards.** 6 and 7 depend only on v1 and can move earlier if wanted.
 
 ## New tables and columns (for approval in one go)
 
@@ -196,11 +214,13 @@ nothing cascades in practice). Personal data is noted.
 | 2 | `0028_coach_submissions` | **`coach_submissions`**: `submission_id` bigint pk, `user_id` → users `on delete cascade` (Codeforces data, like `solves`), `contest_id` int, `problem_key` text, `verdict` text, `passed_tests` int, `participant_type` text, `relative_sec` int null, `at` timestamptz. Indexes `(user_id, at)`, `(user_id, contest_id)`. Backfill state in `kv` (`coaching:subs-backfill:<pairId>`), no column. |
 | 3 | `0029_coach_rules` | **`coach_rules`**: `coaching_id` → coachings, `rule` text (`stretch` \| `minimum`), `count` int, `offset` int, `days` int, `on_since` timestamptz null (null = off). pk `(coaching_id, rule)`. No results table: computed on read. |
 | 6 | `0030_coach_hints` | **`coach_hints`**: `id` uuid pk, `assignment_id` → coach_assignments, `position` smallint 1–3, `body` text, `after_min` int, `opened_at` timestamptz null. Unique `(assignment_id, position)`. **`coach_assignments.started_at`** timestamptz null. |
-| 7 | `0031_coach_notebook` | **`trainee_notes`**: `id` uuid pk, `user_id` → users `on delete cascade` (the member's own notebook goes with their account), `kind` text (`problem` \| `general` \| `cheatsheet`), `problem_key` text null, `body` text, `created_at`, `updated_at`. Unique partial index: one cheatsheet per user. Index `(user_id, updated_at)`. |
+| 6b | `0031_coach_topics` | **`coach_topics`** (added 2026-11-19): `id` uuid pk, `coaching_id` → coachings, `title` text, `link` text null, `note` text null, `status` text (`todo` \| `learning` \| `done`, default `todo`), `status_by` → users `on delete set null` null, `status_at` timestamptz null, `position` int, `created_at`. Index `(coaching_id, position)`. **`coach_assignments.topic_id`** uuid null → coach_topics `on delete set null`. |
+| 7 | `0032_coach_notebook` | **`trainee_notes`**: `id` uuid pk, `user_id` → users `on delete cascade` (the member's own notebook goes with their account), `kind` text (`problem` \| `general` \| `cheatsheet`), `problem_key` text null, `body` text, `created_at`, `updated_at`. Unique partial index: one cheatsheet per user. Index `(user_id, updated_at)`. |
 | 7 | same | **`coach_feedback`**: `id` uuid pk, `coaching_id` → coachings, `assignment_id` null → coach_assignments, `author_id` → users `on delete set null`, `body` text, `created_at`. Index `(coaching_id, created_at)`. |
-| 8 | `0032_coach_charts` | **`coach_charts`**: `id` uuid pk, `coaching_id` → coachings, `count` text, `by` text, `frame` text, `position` int, `created_at`. Values checked against fixed lists in code. |
+| 8 | `0033_coach_charts` | **`coach_charts`**: `id` uuid pk, `coaching_id` → coachings, `count` text, `by` text, `frame` text, `position` int, `created_at`. Values checked against fixed lists in code. |
 
-Phases 0a, 0b, 0c, 4 and 5 change no schema. Approved on 2026-11-18.
+Phases 0a, 0b, 0c, 4 and 5 change no schema. Approved on 2026-11-18; phase 6b's table and column asked for on
+2026-11-19.
 
 ## Tech stack
 
@@ -225,7 +245,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --cond
 
 ```
 src/db/schema.ts                      the tables above, next to v1's coaching tables
-drizzle/0027_… – 0032_…               one per phase that changes schema, journal kept in step
+drizzle/0027_… – 0033_…               one per phase that changes schema, journal kept in step
 src/lib/coaching.ts                   v1 DB logic; v2 adds blocks, rules settings, hints, feedback, charts here
 src/lib/coach-stats.ts                v1 pure rules; v2 adds blockState, blockReport, parseProblemList,
                                       ruleResults, frameWindow, chartRows, roadmap, hintState, flags
@@ -235,7 +255,7 @@ src/components/UserText.tsx           <bdi>/dir="auto" wrapper for user-written 
 src/lib/sync.ts                       hook: store coach_submissions for coached members; backfill step
 src/lib/characterization/coaching.test.ts   v1 + v2 DB rules
 src/app/coach/[handle]/page.tsx       tabs: NEXT, overview (frames), set (blocks, hints, CHECK NOW), goals, rules,
-                                      notebook, notes (private), dashboard, history
+                                      topics (learning plan), notebook, notes (private), dashboard, history
 src/app/coach/manage/page.tsx         TREE and TRAINEES tabs
 src/app/coach/actions.ts, forms.tsx   new actions and forms, same patterns as v1
 src/app/api/refresh/[handle]/route.ts CHECK NOW's shorter limit for the trainee and their coach
@@ -283,6 +303,7 @@ PGlite), and a manual walkthrough with `DEV_LOGIN=1` written in the PR.
 | 4 | `flags`, sort | manager only (404 otherwise) | sort each column; phone width |
 | 5 | `roadmap` ordering and empty states | trainee sees only their own | trainee with/without block, rule, overdue |
 | 6 | `hintState` unlock times | locked hint text never returned early; hint opened before AC → help true, solo toggle refused; opened after → unchanged | start, wait out a 1-minute hint, open it, solve, check PROGRESS |
+| 6b | — | only the current coach adds/edits/deletes items; trainee and current coach set status, nobody else; deleting an item keeps its problems | add 3 items, tie a problem, solve it, trainee marks LEARNING, coach moves it back |
 | 7 | — | trainee notes: owner, current coach, manager read; past coach and stranger can't; feedback visible to trainee; private notes still not | write each kind, switch coach, check access |
 | 8 | `frameWindow` (each frame and its previous period), `chartRows` per count × by | charts only by current coach | build 3 charts, change frame, trainee view |
 
