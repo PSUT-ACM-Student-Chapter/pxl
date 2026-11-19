@@ -39,6 +39,8 @@ export const users = pgTable(
       .default("student")
       .references(() => memberKinds.slug, { onUpdate: "cascade" }),
     isAdmin: boolean("is_admin").notNull().default(false),
+    // Developers open part of /admin (DEVELOPER_SECTIONS in src/lib/auth.ts); admins grant it under Members.
+    isDeveloper: boolean("is_developer").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
     // Hidden members don't appear on public boards or profiles.

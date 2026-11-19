@@ -150,7 +150,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
         { href: "/help", label: "Help", hint: replies ? "the committee replied" : "ideas and bug reports", badge: replies },
         { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
-        ...(user.isAdmin ? [{ href: "/admin", label: "Admin panel", hint: "committee tools" }] : []),
+        ...(user.isAdmin || user.isDeveloper ? [{ href: "/admin", label: "Admin panel", hint: user.isAdmin ? "committee tools" : "developer tools" }] : []),
       ]
     : [];
 

@@ -134,7 +134,8 @@ top bar and in Mini Div lobbies. The shop isn't in the menus: it's the 🛒 SHOP
 ### Joining
 - **Sign in with Google**, restricted to `@std.psut.edu.jo`. Graduates/trainers: an admin adds their email to the allowlist.
 - **Handle verification:** submit a compile error to a problem we pick within 10 minutes. One handle per account.
-- Admins: emails in `ADMIN_EMAILS` become admins on sign-in; admins can promote others in `/admin`.
+- Admins: emails in `ADMIN_EMAILS` become admins on sign-in; admins can promote others in `/admin`, or make them
+  developers (system tools and feedback only).
 
 ### Look and feel
 - **Top bar:** the logo, then five menus (▶ play, 📚 training, ⚔ compete, ▤ ranks, ⌨ code; a ☰ menu below 1280px), then search, colors, help and your account (profile, settings,
@@ -407,6 +408,9 @@ Checklist each year:
 
 **Add an admin.** If they've signed in once: `/admin` → Members → **+ADMIN**. To make someone admin on their
 first sign-in, add their email to `ADMIN_EMAILS` in Vercel and redeploy.
+
+**Add a developer** (someone who maintains the site but shouldn't manage members): `/admin` → Members → **+DEV**.
+They get the admin panel's OVERVIEW, SYNC & DATA (no members CSV), PXL IDE, ACTIVITY LOG and FEEDBACK, nothing else.
 
 **Let in a non-student** (graduate, trainer, guest from another university…): `/admin` → Allowlist → add their email(s) with a type and, for guests, an end date. Need a new type? `/admin` → Member types.
 
