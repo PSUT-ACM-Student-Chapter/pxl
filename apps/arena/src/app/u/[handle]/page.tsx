@@ -178,10 +178,13 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               {member.batch ? ` · batch ${member.batch}` : ""}
               {member.kind !== "student" && <KindLabel slug={member.kind} />}
             </p>
-            {(roles.head || roles.trains.length > 0 || roles.studies.length > 0 || trainees !== null) && (
+            {(roles.head || member.isDeveloper || roles.trains.length > 0 || roles.studies.length > 0 || trainees !== null) && (
               <p className="flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
                 {roles.head && (
                   <Link href="/training" className="border-2 border-line bg-grape px-1.5 py-0.5 font-pixel text-[8px] text-white hover:brightness-110">HEAD OF TRAINING</Link>
+                )}
+                {member.isDeveloper && (
+                  <span className="border-2 border-line bg-crt px-1.5 py-0.5 font-pixel text-[8px] text-phosphor" title="Maintains the Arena">DEVELOPER</span>
                 )}
                 {trainees !== null && (
                   <Link href="/coach" className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
