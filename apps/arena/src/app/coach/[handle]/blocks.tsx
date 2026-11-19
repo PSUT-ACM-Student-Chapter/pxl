@@ -40,7 +40,7 @@ export function MoveTo({ what, id, current, list, to = "block" }: { what: "assig
   if (!list.length) return null;
   return (
     <form action={to === "block" ? moveToBlockAction : moveToTopicAction} className="flex items-center gap-1">
-      <input type="hidden" name="what" value={what} />
+      {to === "block" && <input type="hidden" name="what" value={what} />}
       <input type="hidden" name="id" value={id} />
       <select name={to} defaultValue={current ?? ""} aria-label={to === "block" ? "Block" : "Topic"} className="field w-auto py-1 text-xs">
         <option value="">{to === "block" ? "No block" : "No topic"}</option>
