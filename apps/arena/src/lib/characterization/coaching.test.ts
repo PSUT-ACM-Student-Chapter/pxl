@@ -659,6 +659,35 @@ describe("the pair's workspace", () => {
     await db.delete(coachAssignments).where(inArray(coachAssignments.id, [a, oldA]));
   });
 
+  test("hints for the trainee: START, unlocked on the database clock, OPEN; locked or unopened text never loaded", async () => {
+    const [{ id: a }] = await db.insert(coachAssignments).values({ coachingId: pair, problemKey: "99992-S", name: "Started" }).returning();
+    await coaching.saveHints(coach, a, [{ body: "first idea", afterMin: 1 }, { body: "second idea", afterMin: 60 }]);
+    const view = () => coaching.traineeHints([a]);
+    let v = await view();
+    assert.deepEqual(v.map((h) => [h.position, h.body, h.unlocksAt, h.unlocked]), [[1, null, null, false], [2, null, null, false]], "before START");
+    assert.ok("error" in (await coaching.openHint(kid, v[0].id)), "not started yet");
+    for (const u of [coach, boss, nosy]) assert.ok("error" in (await coaching.startAssignment(u, a)), "only the trainee starts");
+    assert.ok("ok" in (await coaching.startAssignment(kid, a)));
+    assert.ok("error" in (await coaching.startAssignment(kid, a)), "once");
+    assert.ok("error" in (await coaching.saveHints(coach, a, [{ body: "too late", afterMin: 1 }])), "the coach can't change them now");
+    // Started 2 minutes ago: the first is unlocked, the second isn't.
+    await db.update(coachAssignments).set({ startedAt: new Date(Date.now() - 2 * 60_000) }).where(eq(coachAssignments.id, a));
+    v = await view();
+    assert.deepEqual(v.map((h) => [h.unlocked, h.body]), [[true, null], [false, null]], "unlocked, not opened: still no text");
+    assert.ok("error" in (await coaching.openHint(kid, v[1].id)), "locked");
+    assert.ok("error" in (await coaching.openHint(coach, v[0].id)), "only the trainee opens");
+    assert.ok("ok" in (await coaching.openHint(kid, v[0].id)));
+    v = await view();
+    assert.equal(v[0].body, "first idea");
+    assert.ok(v[0].openedAt);
+    assert.ok(!JSON.stringify(v).includes("second idea"), "the locked text isn't anywhere in what the page gets");
+    const opened = v[0].openedAt;
+    assert.ok("ok" in (await coaching.openHint(kid, v[0].id)));
+    assert.deepEqual((await view())[0].openedAt, opened, "opening again keeps the first time");
+    assert.deepEqual((await coaching.hintsFor([a])).map((h) => Boolean(h.openedAt)), [true, false], "the coach sees which were opened");
+    await db.delete(coachAssignments).where(eq(coachAssignments.id, a));
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);

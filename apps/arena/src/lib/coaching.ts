@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull,
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { addDaysKey, dayKey } from "./scoring";
@@ -836,10 +836,58 @@ export async function saveHints(coach: Who, assignmentId: string, list: { body: 
   });
 }
 
-/** Every hint on these assignments, in order, with its text: for the coach who wrote them (never the trainee's page). */
+
+/** The trainee starts one of their current assignments (once): its hints start unlocking, and the coach can't change them. */
+export async function startAssignment(trainee: Who, assignmentId: string): Promise<Result> {
+  const mine = db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
+  const done = await db
+    .update(coachAssignments)
+    .set({ startedAt: sql`now()` })
+    .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.startedAt), isNull(coachAssignments.removedAt), inArray(coachAssignments.coachingId, mine)))
+    .returning({ id: coachAssignments.id });
+  return done.length ? { ok: "Started: the clock is running." } : { error: "Only the trainee can start their own problems, once." };
+}
+
+/**
+ * Every hint on these assignments, in order, with its text and when it
+ * unlocks by the database clock (hintState): for the coach and managers,
+ * never the trainee's page (traineeHints).
+ */
 export async function hintsFor(assignmentIds: string[]) {
   if (!assignmentIds.length) return [];
-  return db.select().from(coachHints).where(inArray(coachHints.assignmentId, assignmentIds)).orderBy(asc(coachHints.position));
+  const rows = await db
+    .select({ ...getTableColumns(coachHints), startedAt: coachAssignments.startedAt, now: sql<string>`now()` })
+    .from(coachHints)
+    .innerJoin(coachAssignments, eq(coachAssignments.id, coachHints.assignmentId))
+    .where(inArray(coachHints.assignmentId, assignmentIds))
+    .orderBy(asc(coachHints.position));
+  return assignmentIds.flatMap((id) => {
+    const list = rows.filter((h) => h.assignmentId === id);
+    const times = list.length ? hintState(list[0].startedAt, list, new Date(list[0].now)) : [];
+    return list.map((h, i) => ({ ...h, ...times[i] }));
+  });
+}
+
+/**
+ * The trainee's hints: when each unlocks, and its text only once it's
+ * unlocked and they opened it. A locked hint's text never leaves this module.
+ */
+export async function traineeHints(assignmentIds: string[]) {
+  return (await hintsFor(assignmentIds)).map((h) => ({ ...h, body: h.unlocked && h.openedAt ? h.body : null }));
+}
+
+/** The trainee opens an unlocked hint on one of their current problems; the first time is kept. */
+export async function openHint(trainee: Who, hintId: string): Promise<Result> {
+  const [h] = await db
+    .select({ assignmentId: coachHints.assignmentId })
+    .from(coachHints)
+    .innerJoin(coachAssignments, eq(coachAssignments.id, coachHints.assignmentId))
+    .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
+    .where(and(eq(coachHints.id, hintId), isNull(coachAssignments.removedAt), eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
+  const hint = h && (await hintsFor([h.assignmentId])).find((x) => x.id === hintId);
+  if (!hint?.unlocked) return { error: "That hint isn't unlocked for you yet." };
+  await db.update(coachHints).set({ openedAt: sql`coalesce(${coachHints.openedAt}, now())` }).where(eq(coachHints.id, hintId));
+  return { ok: "Opened." };
 }
 
 /**

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, saveHints, sendOffer, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { MAX_HINTS, RULE_NAMES } from "@/lib/coach-stats";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
@@ -188,6 +188,24 @@ export async function saveHintsAction(_prev: CoachState, form: FormData): Promis
   const r = await saveHints(me, parsed.data.assignment, parsed.data.hints);
   refresh();
   return r;
+}
+
+/** The trainee starts a problem: its hints start unlocking. */
+export async function startAssignmentAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("assignment"));
+  if (!id.success) return;
+  await startAssignment(me, id.data);
+  refresh();
+}
+
+/** The trainee opens an unlocked hint. */
+export async function openHintAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("hint"));
+  if (!id.success) return;
+  await openHint(me, id.data);
+  refresh();
 }
 
 export async function addGoalAction(_prev: CoachState, form: FormData): Promise<CoachState> {

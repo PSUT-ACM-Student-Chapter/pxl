@@ -223,12 +223,20 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
     not yet started, and "Started …: hints can't change now" once it is. Local run: the coach's page has the hint
     text and the form; the trainee's has neither. Saving through the form in a browser not tried (the action is
     zod plus `saveHints`, which the characterization test covers).
-- [ ] **T22: START, unlock and open**
+- [x] **T22: START, unlock and open**
   - Acceptance: trainee starts; pure `hintState` gives unlock times; locked hint text never loaded for the page; OPEN
     records `opened_at`; coach sees started/opened.
   - Verify: unit tests for `hintState`; characterization: loader returns no text for a locked hint.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
+  - Done: `startAssignment` (the trainee only, once, `started_at = now()` in the database), `openHint` (the trainee
+    only, once unlocked by the database clock; the first time is kept). `hintsFor` now gives every hint with its unlock
+    time (coach and managers); `traineeHints` blanks the text unless the hint is unlocked **and** opened, so an
+    unlocked hint the trainee hasn't opened isn't in the page either (OPEN means something). START and the hints show
+    on PROBLEM SET and on NEXT's overdue and next problem. Local run (DB edits for START and OPEN): before START the
+    trainee's page has START and no hint text; started 2 minutes ago, OPEN on hint 1 and "unlocks …" on hint 2, still
+    no text; after opening, only hint 1's text. The coach sees both texts, "unlocked, not opened", then "opened …".
+    Pressing START and OPEN in a browser not tried (the actions are a uuid check plus the tested functions).
 - [ ] **T23: Opened hint marks the solve helped**
   - Acceptance: `recordSolves` sets `help = true` on a new solve if a hint on it was opened before; `markHelp` refuses
     false for those; opened after the solve changes nothing.

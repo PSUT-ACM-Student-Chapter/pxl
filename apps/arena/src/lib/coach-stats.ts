@@ -472,3 +472,17 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
 
 /** The most hints on one assignment. */
 export const MAX_HINTS = 3;
+
+/**
+ * When each of an assignment's hints (in order) unlocks: its `afterMin`
+ * minutes after the one before, the first after START. Nothing unlocks before
+ * START (`startedAt` null).
+ */
+export function hintState(startedAt: Date | null, hints: { afterMin: number }[], now: Date) {
+  let at = startedAt?.getTime() ?? 0;
+  return hints.map((h) => {
+    if (!startedAt) return { unlocksAt: null, unlocked: false };
+    at += h.afterMin * 60_000;
+    return { unlocksAt: new Date(at), unlocked: at <= now.getTime() };
+  });
+}

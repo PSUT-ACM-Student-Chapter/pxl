@@ -18,10 +18,10 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
+import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 
@@ -38,7 +38,48 @@ const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notes", "h
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
-type Hint = Awaited<ReturnType<typeof hintsFor>>[number];
+// The coach's and managers' hints have their text; the trainee's only once opened.
+type Hint = Awaited<ReturnType<typeof traineeHints>>[number];
+
+/** An assignment's started hints: when each unlocks and whether it was opened; the trainee (`self`) gets START and OPEN. */
+function HintList({ a, hints, self }: { a: Assignment; hints: Hint[]; self: boolean }) {
+  if (!a.startedAt) {
+    if (!self) return <p className="text-ink/70">{hints.length} hint{hints.length === 1 ? "" : "s"}, not started.</p>;
+    return a.solvedAt ? null : (
+      <form action={startAssignmentAction} className="flex flex-wrap items-center gap-2">
+        <input type="hidden" name="assignment" value={a.id} />
+        <button className="chip">▶ START</button>
+        <span className="text-ink/70">
+          {hints.length} hint{hints.length === 1 ? "" : "s"} from your coach, unlocking over time once you start.
+        </span>
+      </form>
+    );
+  }
+  return (
+    <ul className="space-y-1">
+      <li className="text-ink/70">Started {dateTimeFmt.format(a.startedAt)}.</li>
+      {hints.map((h) => (
+        <li key={h.id} className="flex flex-wrap items-start gap-2">
+          <span className="label">Hint {h.position}</span>
+          {h.body !== null && <UserText className="min-w-0 flex-1 whitespace-pre-wrap" text={h.body} />}
+          <span className="text-ink/70">
+            {!h.unlocked
+              ? `unlocks ${dateTimeFmt.format(h.unlocksAt!)}`
+              : h.openedAt
+                ? `opened ${dateTimeFmt.format(h.openedAt)}`
+                : !self && "unlocked, not opened"}
+          </span>
+          {self && h.unlocked && !h.openedAt && (
+            <form action={openHintAction}>
+              <input type="hidden" name="hint" value={h.id} />
+              <button className="chip">OPEN</button>
+            </form>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const RESULT_BADGE: Record<RuleResult, { label: string; className: string }> = {
   pass: { label: "✓ PASS", className: "bg-phosphor" },
@@ -96,14 +137,18 @@ function Bars({ items, label }: { items: { label: string; value: number; title: 
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
-/** A pair's problem set; `edit` gives the current coach REMOVE buttons, MOVE between the pair's blocks (`move`) and their `hints`. */
-function SetList({ set, now, edit, move = [], hints, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; hints?: Hint[]; none?: string }) {
+/**
+ * A pair's problem set with its `hints` (the trainee's own view if `self`);
+ * `edit` gives the current coach REMOVE buttons, MOVE between the pair's
+ * blocks (`move`) and the hint form until the trainee starts.
+ */
+function SetList({ set, now, edit, move = [], hints = [], self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; hints?: Hint[]; self?: boolean; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
       {set.map((a) => {
         const state = STATE_BADGE[assignmentState(a, now)];
-        const mine = hints?.filter((h) => h.assignmentId === a.id) ?? [];
+        const mine = hints.filter((h) => h.assignmentId === a.id);
         return (
           <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
             <span className={`${badge} ${state.className}`}>{state.label}</span>
@@ -116,16 +161,16 @@ function SetList({ set, now, edit, move = [], hints, none = "nothing assigned ye
                 {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
               </span>
               {a.note && <UserText className="text-ink/80" text={a.note} />}
-              {edit && hints && !a.solvedAt && (a.startedAt ? (
-                <p className="text-ink/70">Started {dateTimeFmt.format(a.startedAt)}: hints can&apos;t change now.</p>
-              ) : (
+              {edit && !a.solvedAt && !a.startedAt ? (
                 <details>
                   <summary className="cursor-pointer">Hints ({mine.length})</summary>
                   <div className="mt-2">
                     <HintForm assignment={a.id} hints={mine} />
                   </div>
                 </details>
-              ))}
+              ) : (
+                mine.length > 0 && <HintList a={a} hints={mine} self={self} />
+              )}
             </div>
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && (
@@ -231,7 +276,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
-  const hints = edit && tab === "set" ? await hintsFor(set.map((a) => a.id)) : undefined;
+  const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
+  const hints = access.role === "self" ? await traineeHints(hintIds) : await hintsFor(hintIds);
   const ruleList = pair && (tab === "rules" || tab === "next") ? await ruleResults(pair.id, trainee.id, now) : [];
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
@@ -303,13 +349,13 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               {road.overdue.length > 0 && (
                 <div className="space-y-1">
                   <h2 className="label">Overdue</h2>
-                  <SetList set={road.overdue} now={now} edit={false} />
+                  <SetList set={road.overdue} now={now} edit={false} hints={hints} self={access.role === "self"} />
                 </div>
               )}
               {road.next && (
                 <div className="space-y-1">
                   <h2 className="label">Next problem</h2>
-                  <SetList set={[road.next]} now={now} edit={false} />
+                  <SetList set={[road.next]} now={now} edit={false} hints={hints} self={access.role === "self"} />
                 </div>
               )}
               {road.windows.length > 0 && (
@@ -461,7 +507,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} hints={hints} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} hints={hints} self={access.role === "self"} none={none || undefined} />)}
             </div>
           ) : (
             noCoach

@@ -292,7 +292,7 @@ export function NoteForm({ pair }: { pair: string }) {
 }
 
 /** The coach writes up to 3 hints on an assignment, each unlocking some minutes after the one before (the first after START). */
-export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string; afterMin: number }[] }) {
+export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number }[] }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveHintsAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
   return (
