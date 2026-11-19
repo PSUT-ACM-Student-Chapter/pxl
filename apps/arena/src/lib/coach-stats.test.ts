@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -474,4 +474,39 @@ test("frameNumbers: solves, average rating, help share and rating change inside 
   ];
   assert.deepEqual(frameNumbers(list, history, at("2026-11-01T00:00:00Z"), at("2026-11-05T00:00:00Z")), { solves: 3, avg: 1350, helpShare: 1 / 3, ratingChange: 20 });
   assert.deepEqual(frameNumbers(list, history, at("2026-12-01"), at("2026-12-02")), { solves: 0, avg: null, helpShare: null, ratingChange: null });
+});
+
+test("chartRows: each count by each grouping", () => {
+  const item = (o: Partial<ChartItem>): ChartItem => ({ at: new Date("2026-11-10T10:00:00Z"), verdict: "OK", contestId: 1, relativeSec: null, passedTests: 0, rating: null, tags: [], help: null, ...o });
+  const submissions = [
+    item({ verdict: "WRONG_ANSWER", passedTests: 2, contestId: 2, relativeSec: 600, rating: 1450, tags: ["dp", "greedy"] }),
+    item({ verdict: "WRONG_ANSWER", passedTests: 2, contestId: 2, relativeSec: 2000, rating: 1450, tags: ["dp", "greedy"] }),
+    item({ verdict: "TIME_LIMIT_EXCEEDED", passedTests: 10, contestId: 2, relativeSec: 2400, rating: 1450, tags: ["dp", "greedy"] }),
+    item({ verdict: "OK", passedTests: 30, contestId: 2, relativeSec: 3000, rating: 1450, tags: ["dp", "greedy"] }),
+    item({ verdict: "COMPILATION_ERROR", contestId: 10, rating: 1999, at: new Date("2026-11-01T10:00:00Z") }),
+  ];
+  const solves = [
+    item({ rating: 1450, tags: ["dp", "greedy"], help: true, contestId: 2, relativeSec: 3000 }),
+    item({ rating: 1900, tags: ["dp"], help: false, contestId: 10, at: new Date("2026-11-01T10:00:00Z") }),
+    item({ rating: null, tags: [], help: null, contestId: 10, at: new Date("2026-11-01T10:00:00Z") }),
+  ];
+  const data = { submissions, solves };
+  const rows = (count: Parameters<typeof chartRows>[0], by: Parameters<typeof chartRows>[1]) => chartRows(count, by, data).map((r) => [r.label, r.value]);
+  assert.deepEqual(rows("submissions", "verdict"), [["WRONG_ANSWER", 2], ["COMPILATION_ERROR", 1], ["OK", 1], ["TIME_LIMIT_EXCEEDED", 1]], "most first");
+  assert.deepEqual(rows("rejected", "test"), [["test 3", 2], ["test 11", 1]], "compile errors aren't tries; in test order");
+  assert.deepEqual(rows("submissions", "minute"), [["0′", 1], ["30′", 3], ["practice", 1]]);
+  assert.deepEqual(rows("rejected", "minute"), [["0′", 1], ["30′", 2]], "30-minute steps into the contest");
+  assert.deepEqual(rows("solves", "tag"), [["dp", 2], ["greedy", 1], ["no tags", 1]]);
+  assert.deepEqual(rows("solves", "rating"), [["1400", 1], ["1900", 1], ["unrated", 1]], "bands of 100");
+  assert.deepEqual(rows("rating", "contest"), [["2", 1450], ["10", 1900]], "average rating of the rated solves; contests in order");
+  assert.deepEqual(rows("help", "week"), [["2026-11-01", 0], ["2026-11-08", 100]], "percent that needed help, weeks from Sunday");
+  assert.deepEqual(chartRows("solves", "verdict", { submissions: [], solves: [] }), []);
+});
+
+test("chartRows: at most 20 bars, the biggest or the latest", () => {
+  const solves = Array.from({ length: 25 }, (_, i) => ({ at: new Date("2026-11-10T10:00:00Z"), verdict: "OK", contestId: i + 1, relativeSec: null, passedTests: 0, rating: null, tags: [`t${i}`], help: null }));
+  solves.push({ ...solves[0], contestId: 1, tags: ["t0"] });
+  assert.equal(chartRows("solves", "contest", { submissions: [], solves }).at(0)?.label, "6");
+  assert.equal(chartRows("solves", "contest", { submissions: [], solves }).length, 20);
+  assert.equal(chartRows("solves", "tag", { submissions: [], solves }).at(0)?.label, "t0");
 });

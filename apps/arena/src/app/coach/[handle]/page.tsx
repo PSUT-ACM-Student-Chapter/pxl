@@ -16,7 +16,8 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, FRAMES, frameNumbers, frameWindow, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
@@ -26,6 +27,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
+import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
 import { TopicPlan } from "./topics";
 
@@ -38,7 +40,7 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "history"] as const;
+const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "dashboard", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
@@ -123,27 +125,10 @@ type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
 type Topic = Awaited<ReturnType<typeof topics>>[number];
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
-const FRAME_LABELS: Record<(typeof FRAMES)[number], string> = { "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days", pair: "since coaching started", block: "this block", custom: "custom dates" };
 const signed = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x)}`;
 /** " (+3)": how far a number moved from the period before, or nothing when either side has none. */
 const delta = (now: number | null, before: number | null, show: (x: number) => string | number = (x) => x) =>
   now === null || before === null ? "" : ` (${now >= before ? "+" : "−"}${show(Math.abs(now - before))})`;
-
-/** A small bar chart: one column per entry, labelled underneath. */
-function Bars({ items, label }: { items: { label: string; value: number; title: string }[]; label: string }) {
-  const max = Math.max(1, ...items.map((i) => i.value));
-  return (
-    <div role="img" aria-label={label} className="flex h-28 items-end gap-1">
-      {items.map((i) => (
-        <div key={i.label} title={i.title} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
-          <span className="font-term text-sm">{i.value || ""}</span>
-          <div className="w-full border-2 border-line bg-phosphor" style={{ height: `${(i.value / max) * 70}%` }} />
-          <span className="truncate font-pixel text-[7px]">{i.label}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
@@ -281,7 +266,7 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
  * It opens on NEXT: what the trainee does next.
- * ?tab=next|overview|set|goals|rules|topics|notebook|notes|history; the overview
+ * ?tab=next|overview|set|goals|rules|topics|notebook|notes|dashboard|history; the overview
  * also takes ?frame=7d|30d|90d|pair|block|custom (with ?from=&to= dates).
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
@@ -296,7 +281,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = query.tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, chartList, now] = await Promise.all([
     pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
@@ -304,10 +289,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), topics: await topics(p.id), notes: await notesFor(access, p.id), feedback: (await feedbackFor(access, p.id)) ?? [] })))
       : [],
     tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
-    pair && (tab === "set" || tab === "goals" || tab === "next" || tab === "overview") ? blocks(pair.id) : [],
+    pair && (tab === "set" || tab === "goals" || tab === "next" || tab === "overview" || tab === "dashboard") ? blocks(pair.id) : [],
     pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
     tab === "notebook" ? notebook(access, trainee.id) : null,
     pair && (tab === "notebook" || tab === "set") ? feedbackFor(access, pair.id) : null,
+    pair && tab === "dashboard" ? charts(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
@@ -324,10 +310,24 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   // OVERVIEW's time frame; one that doesn't apply (no coach, no active block, bad dates) shows the last 30 days.
   const frame = FRAMES.find((f) => f === query.frame) ?? "30d";
   const asText = (v: string | string[] | undefined) => (typeof v === "string" ? v : undefined);
-  const framed = frameWindow(frame, now, { pairStart: pair?.startedAt, block: blockList.find((b) => states.get(b.id) === "active"), from: asText(query.from), to: asText(query.to) });
+  const activeBlock = blockList.find((b) => states.get(b.id) === "active");
+  const framed = frameWindow(frame, now, { pairStart: pair?.startedAt, block: activeBlock, from: asText(query.from), to: asText(query.to) });
   const win = framed ?? frameWindow("30d", now, {})!;
   const span = (from: Date, to: Date) => `${fullDateFmt.format(from)} – ${fullDateFmt.format(new Date(to.getTime() - 1))}`;
   const nums = tracker && tab === "overview" ? { now: frameNumbers(tracker.list, tracker.history, win.from, win.to), before: frameNumbers(tracker.list, tracker.history, win.prevFrom, win.from) } : null;
+  // DASHBOARD: each chart over its own frame, from one load since the earliest of them.
+  const chartWins = chartList.map((c) => ({ c, win: frameWindow(c.frame, now, { pairStart: pair?.startedAt, block: activeBlock }) }));
+  const since = Math.min(...chartWins.map((x) => x.win?.from.getTime() ?? Infinity));
+  const data = since < Infinity ? await chartData(trainee.id, new Date(since)) : null;
+  const within = (list: ChartItem[], w: { from: Date; to: Date }) => list.filter((s) => s.at >= w.from && s.at < w.to);
+  const saved = chartWins.map(({ c, win }) => ({
+    id: c.id,
+    count: c.count as ChartCount,
+    by: c.by as ChartBy,
+    frame: c.frame as Frame,
+    span: win && span(win.from, win.to),
+    rows: win && data ? chartRows(c.count as ChartCount, c.by as ChartBy, { submissions: within(data.submissions, win), solves: within(data.solves, win) }) : [],
+  }));
   const choice = { blocks: open.map((b) => ({ id: b.id, name: b.name })), picked: open.find((b) => states.get(b.id) === "active")?.id ?? null };
   const grouped = <T extends { blockId: string | null }>(items: T[], render: (items: T[], none: string) => React.ReactNode) =>
     byBlock(items, blockList, today).map((g) => (
@@ -346,6 +346,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     topics: { icon: "🧩", label: "TOPICS" },
     notebook: { icon: "📓", label: "NOTEBOOK" },
     notes: { icon: "🔒", label: "NOTES" },
+    dashboard: { icon: "📊", label: "DASHBOARD" },
     history: { icon: "🕘", label: "HISTORY" },
   };
   // Fresh Codeforces data for whoever works with the trainee (a hidden trainee's data only refreshes for themselves).
@@ -627,6 +628,10 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </Window>
       )}
       {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} />}
+
+      {tab === "dashboard" && (
+        <Window title={`DASHBOARD (${saved.length})`}>{pair ? <Dashboard pairId={pair.id} list={saved} edit={edit} /> : noCoach}</Window>
+      )}
 
       {tab === "notes" && (
         <Window title="PRIVATE_NOTES.EXE">

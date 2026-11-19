@@ -5,9 +5,9 @@ import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
-import { MAX_HINTS } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -324,6 +324,32 @@ export function FeedbackForm({ pair, assignment }: { pair: string; assignment?: 
         <textarea name="body" dir="auto" required maxLength={2000} rows={3} placeholder={assignment ? "What was good in their solution, what to do differently" : "How they're doing, what to work on next"} className="field mt-1" />
       </label>
       <SubmitButton pending={pending}>SEND FEEDBACK</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach adds a chart to the pair's DASHBOARD: count × by × frame, from fixed menus. */
+export function ChartForm({ pair }: { pair: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(addChartAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, true);
+  const menu = <T extends string>(name: string, label: string, values: readonly T[], labels: Record<T, string>, first: T) => (
+    <label className="block">
+      <span className="label">{label}</span>
+      <select name={name} defaultValue={first} className="field mt-1 w-auto">
+        {values.map((v) => <option key={v} value={v}>{labels[v]}</option>)}
+      </select>
+    </label>
+  );
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="pair" value={pair} />
+      <div className="flex flex-wrap items-end gap-3">
+        {menu("count", "Count", CHART_COUNTS, COUNT_LABELS, "submissions")}
+        {menu("by", "By", CHART_BYS, BY_LABELS, "verdict")}
+        {menu("frame", "Time frame", CHART_FRAMES, FRAME_LABELS, "30d")}
+        <SubmitButton pending={pending}>ADD CHART</SubmitButton>
+      </div>
       <FormResult state={state} />
     </form>
   );

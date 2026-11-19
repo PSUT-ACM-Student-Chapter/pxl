@@ -469,6 +469,7 @@ export function hintState(startedAt: Date | null, hints: { afterMin: number }[],
 
 export const FRAMES = ["7d", "30d", "90d", "pair", "block", "custom"] as const;
 export type Frame = (typeof FRAMES)[number];
+export const FRAME_LABELS: Record<Frame, string> = { "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days", pair: "since coaching started", block: "this block", custom: "custom dates" };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -512,4 +513,55 @@ export function frameNumbers(
     helpShare: solved.length ? solved.filter((s) => s.help === true).length / solved.length : null,
     ratingChange: contests.length ? contests.reduce((n, h) => n + h.newRating - h.oldRating, 0) : null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Saved charts on DASHBOARD (SPEC-coaching-v2.md, phase 8)
+// ---------------------------------------------------------------------------
+
+/** What a chart counts: submissions, solves, rejected tries, the average solved rating, the share of solves that needed help (%). */
+export const CHART_COUNTS = ["submissions", "solves", "rejected", "rating", "help"] as const;
+export type ChartCount = (typeof CHART_COUNTS)[number];
+export const COUNT_LABELS: Record<ChartCount, string> = { submissions: "Submissions", solves: "Solves", rejected: "Rejected tries", rating: "Average solved rating", help: "Needed help (%)" };
+/** What a chart groups by: verdict, tag, rating band of 100, week (from Sunday), contest, 30 minutes into the contest, failing test. */
+export const CHART_BYS = ["verdict", "tag", "rating", "week", "contest", "minute", "test"] as const;
+export type ChartBy = (typeof CHART_BYS)[number];
+export const BY_LABELS: Record<ChartBy, string> = { verdict: "verdict", tag: "tag", rating: "rating (bands of 100)", week: "week", contest: "contest", minute: "minutes into the contest", test: "failing test" };
+/** A saved chart's frame: every overview frame but custom dates. */
+export const CHART_FRAMES = ["7d", "30d", "90d", "pair", "block"] as const satisfies readonly Frame[];
+
+/** A submission, or a solve (verdict OK), with its problem's rating and tags and, when known, its time into the contest. */
+export type ChartItem = { at: Date; verdict: string; contestId: number; relativeSec: number | null; passedTests: number; rating: number | null; tags: string[]; help: boolean | null };
+
+const MAX_BARS = 20;
+
+/**
+ * A chart's bars: `count` over the items `by` puts each one in (a solve with
+ * two tags counts in both). Verdicts and tags are biggest first, the rest in
+ * order; past 20 bars only the biggest or the latest stay.
+ */
+export function chartRows(count: ChartCount, by: ChartBy, data: { submissions: ChartItem[]; solves: ChartItem[] }) {
+  const items =
+    count === "submissions" ? data.submissions : count === "rejected" ? data.submissions.filter((s) => s.verdict !== "OK" && !isFreeVerdict(s.verdict)) : data.solves;
+  const groups = new Map<string, ChartItem[]>();
+  for (const s of items) {
+    const test = failingTest(s.verdict, s.passedTests);
+    const keys =
+      by === "verdict" ? [s.verdict]
+      : by === "tag" ? (s.tags.length ? s.tags : ["no tags"])
+      : by === "rating" ? [s.rating ? String(Math.floor(s.rating / 100) * 100) : "unrated"]
+      : by === "week" ? [dayKey(weekStart(s.at))]
+      : by === "contest" ? [String(s.contestId)]
+      : by === "minute" ? [s.relativeSec === null ? "practice" : `${Math.floor(s.relativeSec / 1800) * 30}′`]
+      : test === null ? [] : [`test ${test}`];
+    for (const k of keys) groups.set(k, [...(groups.get(k) ?? []), s]);
+  }
+  const rows = [...groups].flatMap(([label, list]) => {
+    const rated = list.filter((s) => s.rating);
+    if (count === "rating") return rated.length ? [{ label, value: Math.round(rated.reduce((n, s) => n + s.rating!, 0) / rated.length) }] : [];
+    if (count === "help") return [{ label, value: Math.round((100 * list.filter((s) => s.help === true).length) / list.length) }];
+    return [{ label, value: list.length }];
+  });
+  if (by === "verdict" || by === "tag") return rows.sort((a, b) => b.value - a.value || a.label.localeCompare(b.label)).slice(0, MAX_BARS);
+  return rows.sort((a, b) => a.label.localeCompare(b.label, "en", { numeric: true })).slice(-MAX_BARS);
 }

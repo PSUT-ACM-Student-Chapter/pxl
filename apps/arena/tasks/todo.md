@@ -335,13 +335,25 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
     stay as of now, the four framed numbers show "before: X (+/−d)". The weekly, monthly, heatmap and difficulty
     charts keep their fixed windows. Local run (coach and trainee, tourist's 3066 solves): every frame, custom
     2025-01-01..2025-06-30, and reversed dates falling back to 30 days.
-- [ ] **T27: Saved charts**
+- [x] **T27: Saved charts**
   - Acceptance: `coach_charts`; the coach adds count × by × frame from fixed menus, reorders, deletes; DASHBOARD tab
     renders each with the page's `Bars`; trainee and managers read; empty state.
   - Verify: unit tests for `chartRows` per count and by; characterization: only the current coach writes; manual 3
     charts.
   - Files: `src/db/schema.ts`, `drizzle/0034_coach_charts.sql`, `src/lib/coach-stats.ts`, `src/lib/coaching.ts`,
     `src/app/coach/[handle]/page.tsx`.
+  - Done: the charts live in `src/lib/coach-charts.ts` (`charts`, `chartData`, `addChart`, `moveChart`,
+    `deleteChart`; current coach only, at most 12, renumbered under the coaching lock like topics), the tab in
+    `[handle]/dashboard.tsx` (which now also holds `Bars`). `chartRows(count, by, {submissions, solves})` is pure in
+    `coach-stats.ts`: counts are submissions, solves, rejected tries (compile errors and skipped don't count), average
+    solved rating and help share (%); "each verdict" is submissions by verdict rather than a count per verdict.
+    Groups: verdict and tag biggest first, the rest in order (practice/unrated last), at most 20 bars. Submissions
+    get rating and tags from `problems`, solves their time into the contest and passed tests from their accepted
+    submission. Saved frames are the overview's minus custom; "this block" with no active block says so. The menus'
+    values are checked with zod in `actions.ts`. README and tour mention it. Local run (charts added through
+    `coach-charts.ts`: solves × rating × 90 days, rejected × verdict × pair, help × week × block): the coach sees the
+    three with UP/DOWN/DELETE and the form, the trainee the same charts read-only; the trainee's own add was refused.
+    The form and buttons not tried in a browser.
 
 ### Checkpoint: done
 - [ ] Every spec success criterion met; README and tour cover every new tab; this folder is deleted in the last PR
