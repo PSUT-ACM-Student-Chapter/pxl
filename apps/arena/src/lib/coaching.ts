@@ -979,7 +979,7 @@ export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coa
 // Learning plan (SPEC-coaching-v2.md, phase 6b)
 // ---------------------------------------------------------------------------
 
-export const TOPIC_STATUSES = ["todo", "learning", "done"] as const;
+export const TOPIC_STATUSES = coachTopics.status.enumValues;
 export type TopicStatus = (typeof TOPIC_STATUSES)[number];
 
 /** A pair's plan in the coach's order, with the handle of whoever set each status last. */

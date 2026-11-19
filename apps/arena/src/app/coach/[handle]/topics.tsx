@@ -11,10 +11,10 @@ import { TopicForm } from "../forms";
 type Topic = Awaited<ReturnType<typeof topics>>[number];
 
 const badge = "inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle";
-const STATUS: Record<TopicStatus, { label: string; className: string }> = {
-  todo: { label: "TO LEARN", className: "bg-surface" },
-  learning: { label: "LEARNING", className: "bg-amber" },
-  done: { label: "✓ GOT IT", className: "bg-phosphor" },
+const STATUS: Record<TopicStatus, { label: string; word: string; className: string }> = {
+  todo: { label: "TO LEARN", word: "To learn", className: "bg-surface" },
+  learning: { label: "LEARNING", word: "Learning", className: "bg-amber" },
+  done: { label: "✓ GOT IT", word: "Got it", className: "bg-phosphor" },
 };
 
 /**
@@ -43,7 +43,7 @@ export function TopicPlan({ pairId, list, status, edit }: { pairId: string; list
                   {t.note && <UserText className="whitespace-pre-wrap text-ink/80" text={t.note} />}
                   {t.statusAt && (
                     <p className="text-xs text-ink/70">
-                      {STATUS[t.status].label.replace("✓ ", "")} since {dateTimeFmt.format(t.statusAt)}, set by {t.statusBy ?? "a deleted member"}
+                      {STATUS[t.status].word} since {dateTimeFmt.format(t.statusAt)}, set by {t.statusBy ?? "a deleted member"}
                     </p>
                   )}
                 </div>
