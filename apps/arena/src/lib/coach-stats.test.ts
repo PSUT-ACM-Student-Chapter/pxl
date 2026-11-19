@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -379,4 +379,30 @@ test("decidingProblems and ruleDeadline: what the RULES tab lists for a contest"
   assert.deepEqual(keys("minimum", 0), ["3-A", "3-D"], "tried, at or below the bar, and tried ones still unrated");
   assert.deepEqual(keys("minimum", 100), ["3-A", "3-B", "3-D"]);
   assert.deepEqual(ruleDeadline({ count: 1, offset: 0, days: 7 }, c), after(7));
+});
+
+test("traineeFlags: a week without a solve, none in 14 days, anything overdue, any rule failure", () => {
+  const ok: TraineeRow = { trainee: "a", coach: "c", daysSince: 6, solves14: 1, overdue: 0, fails: 0, block: null };
+  assert.deepEqual(traineeFlags(ok), { last: false, solves: false, overdue: false, fails: false });
+  assert.deepEqual(traineeFlags({ ...ok, daysSince: 7, solves14: 0, overdue: 1, fails: 2 }), { last: true, solves: true, overdue: true, fails: true });
+  assert.equal(traineeFlags({ ...ok, daysSince: null }).last, true, "never solved anything");
+});
+
+test("sortTrainees: each column worst first, handles A–Z, the most flags by default", () => {
+  const row = (trainee: string, r: Partial<TraineeRow>): TraineeRow => ({ trainee, coach: "c", daysSince: 1, solves14: 3, overdue: 0, fails: 0, block: null, ...r });
+  const rows = [
+    row("b", { coach: "z", daysSince: 3, solves14: 0, block: { done: 1, total: 2 } }),
+    row("a", { coach: null, daysSince: null, overdue: 2, fails: 1 }),
+    row("C", { coach: "y", daysSince: 9, solves14: 5, fails: 3, block: { done: 0, total: 4 } }),
+    row("d", { block: { done: 3, total: 3 } }),
+  ];
+  const order = (sort: string) => sortTrainees(rows, sort).map((r) => r.trainee);
+  assert.deepEqual(order("trainee"), ["a", "b", "C", "d"]);
+  assert.deepEqual(order("coach"), ["d", "C", "b", "a"], "c, y, z, then a deleted coach");
+  assert.deepEqual(order("last"), ["a", "C", "b", "d"], "never solved comes first");
+  assert.deepEqual(order("solves"), ["b", "a", "d", "C"], "fewest first; ties by handle");
+  assert.deepEqual(order("overdue"), ["a", "b", "C", "d"]);
+  assert.deepEqual(order("fails"), ["C", "a", "b", "d"]);
+  assert.deepEqual(order("block"), ["C", "b", "d", "a"], "least done first, no block last");
+  assert.deepEqual(order("anything else"), ["a", "C", "b", "d"], "a: 3 flags, C: 2, b: 1, d: none");
 });

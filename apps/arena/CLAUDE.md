@@ -7,7 +7,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 
 ## Branch → PR → merge (merging is deploying)
 - Never commit or push to `main`. One branch per change, named after it (`shop`, `minidiv-solo`…).
-- Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
+- After the checks and the ponytail review below, open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
 - A merge to `main` deploys to production through CI (`.github/workflows/arena.yml` (repo root)): migrations first, then the deploy.
   Never deploy by hand (`vercel deploy --prod`), and never push to `main` to "just fix" something.
@@ -19,6 +19,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## Before every PR
 - `npm run lint`, `npm run typecheck` (route types + `tsc`), `npm test` (`src/lib/*.test.ts`).
 - Try it locally (below). Say in the PR what you checked and what you didn't.
+- Then a ponytail review of the branch (`/ponytail:ponytail-review` in Claude Code). No PR before it: fix its "must
+  fix" findings (or say in the PR why not), rerun the checks, and put the verdict and what you fixed in the PR.
 
 ## Local development
 - `npm run db:local` (PGlite on :5434), then

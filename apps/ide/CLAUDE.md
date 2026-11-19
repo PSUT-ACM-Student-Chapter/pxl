@@ -7,13 +7,15 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 
 ## Branch → PR → merge (merging is deploying)
 - Never commit or push to `main`. One branch per change, named after it.
-- Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
+- After the checks and the ponytail review below, open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
 - A merge to `main` deploys to production through CI (`.github/workflows/ide.yml` (repo root), needs the `VERCEL_TOKEN` repo
   secret). Never deploy by hand. After merging, watch the run until `deploy` succeeds and check the page.
 
 ## Before every PR
 - `npm run lint`, `npm run typecheck`, `npm test`. Try it locally. Say in the PR what you checked.
+- Then a ponytail review of the branch (`/ponytail:ponytail-review` in Claude Code). No PR before it: fix its "must
+  fix" findings (or say in the PR why not), rerun the checks, and put the verdict and what you fixed in the PR.
 
 ## Local development
 - `npm run dev` runs code on the live Arena, which only accepts calls from ide.psutacm.com: locally, run `apps/arena`

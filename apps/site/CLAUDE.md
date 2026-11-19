@@ -7,7 +7,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 
 ## Branch → PR → merge (merging is deploying)
 - Never commit or push to `main`. One branch per change, named after it.
-- Open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
+- After the checks and the ponytail review below, open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
 - A merge to `main` deploys to production through CI (`.github/workflows/site.yml` (repo root)). Never deploy by hand, and never
   push to `main` to "just fix" something. After merging, watch the run until `deploy` succeeds and check the page.
@@ -15,6 +15,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## Before every PR
 - `npm run lint` and `npm run typecheck` (it also catches broken JSON in `src/data/`). Look at the page locally
   (`npm run dev`), on a phone width too. Say in the PR what you checked.
+- Then a ponytail review of the branch (`/ponytail:ponytail-review` in Claude Code). No PR before it: fix its "must
+  fix" findings (or say in the PR why not), rerun the checks, and put the verdict and what you fixed in the PR.
 
 ## Content
 - Almost every yearly update is a data edit: `src/data/` (see src/data/README.md) plus photos in `public/`.
