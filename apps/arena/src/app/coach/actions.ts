@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, deleteTopic, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, moveTopic, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, saveTopic, setCapacity, setTopicStatus, star, stopCoaching, tickGoal, TOPIC_STATUSES, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { MAX_HINTS, RULE_NAMES } from "@/lib/coach-stats";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
@@ -291,6 +291,50 @@ export async function moveToBlockAction(form: FormData) {
   const parsed = z.object({ what: z.enum(["assignment", "goal"]), id: uuid, block }).safeParse({ what: form.get("what"), id: form.get("id"), block: form.get("block") ?? "" });
   if (!parsed.success) return;
   await moveToBlock(me, parsed.data.what, parsed.data.id, parsed.data.block);
+  refresh();
+}
+
+/** Add an item to the learning plan, or (with `topic`) edit one. */
+export async function saveTopicAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({
+      pair: uuid,
+      topic: uuid.optional(),
+      title: text.min(1, "Name the topic.").max(200, "Keep the title under 200 characters."),
+      link: z.string().trim().max(500, "That link is too long."),
+      note: text.max(1000, "Keep the note under 1000 characters."),
+    })
+    .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic });
+  refresh();
+  return r;
+}
+
+export async function deleteTopicAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("topic"));
+  if (!id.success) return;
+  await deleteTopic(me, id.data);
+  refresh();
+}
+
+/** Move a plan item up (`by` -1) or down (1). */
+export async function moveTopicAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ topic: uuid, by: z.enum(["-1", "1"]) }).safeParse({ topic: form.get("topic"), by: form.get("by") });
+  if (!parsed.success) return;
+  await moveTopic(me, parsed.data.topic, parsed.data.by === "1" ? 1 : -1);
+  refresh();
+}
+
+/** The trainee or their coach sets a plan item's status. */
+export async function topicStatusAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ topic: uuid, status: z.enum(TOPIC_STATUSES) }).safeParse({ topic: form.get("topic"), status: form.get("status") });
+  if (!parsed.success) return;
+  await setTopicStatus(me, parsed.data.topic, parsed.data.status);
   refresh();
 }
 

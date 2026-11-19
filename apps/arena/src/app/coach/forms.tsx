@@ -7,7 +7,7 @@ import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { MAX_HINTS } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -286,6 +286,32 @@ export function NoteForm({ pair }: { pair: string }) {
         <textarea name="body" dir="auto" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
       </label>
       <SubmitButton pending={pending}>SAVE NOTE</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach adds an item to the learning plan, or (with `topic`) edits one. */
+export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string; title: string; link: string | null; note: string | null } }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(saveTopicAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, Boolean(topic));
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="pair" value={pair} />
+      {topic && <input type="hidden" name="topic" value={topic.id} />}
+      <label className="block">
+        <span className="label">Topic</span>
+        <input name="title" dir="auto" required maxLength={200} defaultValue={topic?.title} placeholder="Binary search on the answer" className="field mt-1" />
+      </label>
+      <label className="block">
+        <span className="label">Link (optional: a blog, video or lecture)</span>
+        <input name="link" type="url" maxLength={500} defaultValue={topic?.link ?? ""} placeholder="https://" className="field mt-1" />
+      </label>
+      <label className="block">
+        <span className="label">Note (optional)</span>
+        <textarea name="note" dir="auto" maxLength={1000} rows={2} defaultValue={topic?.note ?? ""} placeholder="What to focus on, what to read first" className="field mt-1" />
+      </label>
+      <SubmitButton pending={pending}>{topic ? "SAVE" : "ADD TOPIC"}</SubmitButton>
       <FormResult state={state} />
     </form>
   );

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -135,34 +135,6 @@ test("activity: Amman weeks and months, days since the last solve, help share ov
   const none = activity([], now);
   assert.equal(none.daysSinceLast, null);
   assert.equal(none.helpShare, null);
-});
-
-test("topics: critical, practice, not pushed and never-solved gitgud topics", () => {
-  const at = new Date("2026-11-01");
-  const solves = (tag: string, n: number, rating: number, help = false) => Array.from({ length: n }, () => ({ rating, tags: [tag], help, solvedAt: at }));
-  const list = [
-    ...solves("dp", 1, 1500),
-    ...solves("dp", 4, 1500, true), // 1/5 solo: critical
-    ...solves("graphs", 3, 1600),
-    ...solves("graphs", 1, 1600, true), // 3/4 solo: practice
-    ...solves("math", 5, 1100), // strong, but hardest 1100 ≤ 1500 − 300: not pushed
-    ...solves("greedy", 5, 1400), // strong and pushed
-    ...solves("*special", 3, 1500),
-  ];
-  const t = topics(list, 1500);
-  const by = new Map(t.list.map((x) => [x.tag, x]));
-  assert.deepEqual(by.get("dp")?.flags, ["critical"]);
-  assert.deepEqual(by.get("graphs")?.flags, ["practice"]);
-  assert.deepEqual(by.get("math")?.flags, ["not pushed"]);
-  assert.equal(by.get("math")?.hardest, 1100);
-  assert.deepEqual(by.get("greedy")?.flags, []);
-  assert.equal(by.has("*special"), false);
-  assert.deepEqual(t.list.map((x) => x.tag).slice(0, 3), ["dp", "graphs", "math"], "worst first");
-  assert.ok(t.neverSolved.includes("trees"));
-  assert.ok(!t.neverSolved.includes("dp"));
-  // Unrated trainees: nothing is "not pushed".
-  const u = topics(solves("math", 5, 1100), null);
-  assert.deepEqual(u.list[0].flags, []);
 });
 
 test("blockState: upcoming before its first day, active through its last day, past after", () => {

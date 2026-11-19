@@ -689,6 +689,44 @@ describe("the pair's workspace", () => {
     await db.delete(coachAssignments).where(eq(coachAssignments.id, a));
   });
 
+  test("learning plan: only the current coach writes items; the trainee and the coach set status; nobody else", async () => {
+    const add = (u: User, title: string, link = "", topicId?: string) => coaching.saveTopic(u, pair, { topicId, title, link, note: "" });
+    assert.ok("error" in (await add(kid, "Mine")), "the trainee can't add");
+    assert.ok("error" in (await add(boss, "Boss")), "a manager can't add");
+    assert.ok("error" in (await coaching.saveTopic(old, oldPair, { title: "Old", link: "", note: "" })), "not on an ended pair");
+    assert.ok("error" in (await add(coach, "Bad link", "javascript:alert(1)")), "http(s) links only");
+    assert.ok("ok" in (await add(coach, "Binary search on the answer", "https://codeforces.com/blog/entry/1")));
+    assert.ok("ok" in (await add(coach, "Exchange arguments")));
+    assert.ok("ok" in (await add(coach, "Two pointers")));
+    const titles = async () => (await coaching.topics(pair)).map((t) => t.title);
+    assert.deepEqual(await titles(), ["Binary search on the answer", "Exchange arguments", "Two pointers"], "in the order added");
+    const [bs, ex, tp] = await coaching.topics(pair);
+    assert.equal(bs.status, "todo");
+    assert.ok("ok" in (await add(coach, "Binary search", "", bs.id)), "renamed");
+    assert.ok("error" in (await coaching.saveTopic(coach, pair, { topicId: crypto.randomUUID(), title: "x", link: "", note: "" })), "not an item of theirs");
+    assert.ok("error" in (await coaching.moveTopic(kid, tp.id, -1)), "the trainee can't reorder");
+    assert.ok("ok" in (await coaching.moveTopic(coach, tp.id, -1)));
+    assert.deepEqual(await titles(), ["Binary search", "Two pointers", "Exchange arguments"]);
+    assert.ok("ok" in (await coaching.moveTopic(coach, bs.id, -1)), "already first: stays");
+    assert.equal((await titles())[0], "Binary search");
+    assert.ok("ok" in (await coaching.setTopicStatus(kid, ex.id, "learning")));
+    let item = (await coaching.topics(pair)).find((t) => t.id === ex.id)!;
+    assert.deepEqual([item.status, item.statusBy], ["learning", kid.cfHandle], "who changed it last");
+    assert.ok(item.statusAt);
+    assert.ok("ok" in (await coaching.setTopicStatus(coach, ex.id, "todo")), "the coach moves it back");
+    item = (await coaching.topics(pair)).find((t) => t.id === ex.id)!;
+    assert.deepEqual([item.status, item.statusBy], ["todo", coach.cfHandle]);
+    for (const u of [boss, old, nosy]) assert.ok("error" in (await coaching.setTopicStatus(u, ex.id, "done")), "only the trainee and their coach");
+    assert.ok("error" in (await coaching.deleteTopic(kid, ex.id)), "the trainee can't delete");
+    assert.ok("ok" in (await coaching.deleteTopic(coach, ex.id)));
+    assert.deepEqual(await titles(), ["Binary search", "Two pointers"]);
+    await coaching.endPair(coach, pair);
+    assert.ok("error" in (await coaching.setTopicStatus(kid, bs.id, "done")), "an ended pair's plan is read-only");
+    assert.deepEqual(await titles(), ["Binary search", "Two pointers"], "kept for HISTORY");
+    await coaching.pairDirectly(boss, coach.cfHandle!, kid.cfHandle!);
+    pair = (await coaching.myCoach(kid.id))!.id;
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);

@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
@@ -975,10 +975,83 @@ export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coa
   return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
 }
 
-/** Everything the tracker's numbers come from: every solve (for coach-stats' activity and topics) and the rating history. */
+// ---------------------------------------------------------------------------
+// Learning plan (SPEC-coaching-v2.md, phase 6b)
+// ---------------------------------------------------------------------------
+
+export const TOPIC_STATUSES = ["todo", "learning", "done"] as const;
+export type TopicStatus = (typeof TOPIC_STATUSES)[number];
+
+/** A pair's plan in the coach's order, with the handle of whoever set each status last. */
+export async function topics(pairId: string) {
+  return db
+    .select({ ...getTableColumns(coachTopics), statusBy: users.cfHandle })
+    .from(coachTopics)
+    .leftJoin(users, eq(users.id, coachTopics.statusBy))
+    .where(eq(coachTopics.coachingId, pairId))
+    .orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
+}
+
+/** The item and its pair, if `user` is that pair's current coach. */
+async function topicOfCoach(user: Who, topicId: string) {
+  const [t] = await db.select().from(coachTopics).where(eq(coachTopics.id, topicId));
+  return t && (await pairOfCoach(user, t.coachingId)) ? t : null;
+}
+
+/** The current coach adds an item at the end of the plan, or with `topicId` edits one. Links are http(s) only. */
+export async function saveTopic(coach: Who, pairId: string, input: { topicId?: string; title: string; link: string; note: string }): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can plan topics." };
+  if (!input.title) return { error: "Name the topic." };
+  if (input.link && !/^https?:\/\/[^\s]+$/i.test(input.link)) return { error: "Links start with http:// or https://." };
+  const values = { title: input.title, link: input.link || null, note: input.note || null };
+  if (input.topicId) {
+    const done = await db.update(coachTopics).set(values).where(and(eq(coachTopics.id, input.topicId), eq(coachTopics.coachingId, pairId))).returning({ id: coachTopics.id });
+    return done.length ? { ok: "Saved." } : { error: "That topic isn't in their plan." };
+  }
+  const last = sql<number>`coalesce((select max(${coachTopics.position}) from ${coachTopics} where ${coachTopics.coachingId} = ${pairId}), 0) + 1`;
+  await db.insert(coachTopics).values({ coachingId: pairId, ...values, position: last });
+  return { ok: "Topic added." };
+}
+
+/** The current coach moves an item one place up (-1) or down (1); at either end it stays. */
+export async function moveTopic(coach: Who, topicId: string, by: -1 | 1): Promise<Result> {
+  const t = await topicOfCoach(coach, topicId);
+  if (!t) return { error: "Only their current coach can reorder topics." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const list = await tx.select({ id: coachTopics.id }).from(coachTopics).where(eq(coachTopics.coachingId, t.coachingId)).orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
+    const i = list.findIndex((x) => x.id === topicId);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= list.length) return { ok: "Moved." };
+    [list[i], list[j]] = [list[j], list[i]];
+    // Renumber the whole plan: two items added at once can share a position, and a swap must still move them.
+    for (const [n, x] of list.entries()) await tx.update(coachTopics).set({ position: n + 1 }).where(eq(coachTopics.id, x.id));
+    return { ok: "Moved." };
+  });
+}
+
+/** The current coach deletes an item. */
+export async function deleteTopic(coach: Who, topicId: string): Promise<Result> {
+  if (!(await topicOfCoach(coach, topicId))) return { error: "Only their current coach can delete topics." };
+  await db.delete(coachTopics).where(eq(coachTopics.id, topicId));
+  return { ok: "Deleted." };
+}
+
+/** The trainee or their current coach sets an item's status (any way, e.g. LEARNING back to TO LEARN). */
+export async function setTopicStatus(user: Who, topicId: string, status: TopicStatus): Promise<Result> {
+  const mine = db.select({ id: coachings.id }).from(coachings).where(and(isNull(coachings.endedAt), or(eq(coachings.traineeId, user.id), eq(coachings.coachId, user.id))));
+  const done = await db
+    .update(coachTopics)
+    .set({ status, statusBy: user.id, statusAt: sql`now()` })
+    .where(and(eq(coachTopics.id, topicId), inArray(coachTopics.coachingId, mine)))
+    .returning({ id: coachTopics.id });
+  return done.length ? { ok: "Saved." } : { error: "Only the trainee and their current coach can change it." };
+}
+
+/** Everything the tracker's numbers come from: every solve (for coach-stats' activity and block reports) and the rating history. */
 export async function trackerData(traineeId: string) {
   const [list, history] = await Promise.all([
-    db.select({ solvedAt: solves.solvedAt, rating: solves.problemRating, tags: solves.tags, help: solves.help }).from(solves).where(eq(solves.userId, traineeId)),
+    db.select({ solvedAt: solves.solvedAt, rating: solves.problemRating, help: solves.help }).from(solves).where(eq(solves.userId, traineeId)),
     db.select().from(ratingChanges).where(eq(ratingChanges.userId, traineeId)).orderBy(asc(ratingChanges.at)),
   ]);
   return { list, history };

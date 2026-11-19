@@ -1012,6 +1012,27 @@ export const coachGoals = pgTable(
   (t) => [index("coach_goals_coaching_idx").on(t.coachingId)],
 );
 
+// The pair's learning plan (TOPICS): what the coach wants the trainee to learn, in order.
+export const coachTopics = pgTable(
+  "coach_topics",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    link: text("link"),
+    note: text("note"),
+    status: text("status", { enum: ["todo", "learning", "done"] }).notNull().default("todo"),
+    // Who set the status last (the trainee or the coach), and when.
+    statusBy: uuid("status_by").references(() => users.id, { onDelete: "set null" }),
+    statusAt: timestamp("status_at", { withTimezone: true }),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_topics_coaching_idx").on(t.coachingId, t.position)],
+);
+
 /** The coach's private notes on a pair (managers can read them; the trainee never does). */
 export const coachNotes = pgTable(
   "coach_notes",
