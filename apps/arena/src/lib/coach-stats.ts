@@ -462,3 +462,54 @@ export function hintState(startedAt: Date | null, hints: { afterMin: number }[],
     return { unlocksAt: new Date(at), unlocked: at <= now.getTime() };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Time frames (SPEC-coaching-v2.md, phase 8)
+// ---------------------------------------------------------------------------
+
+export const FRAMES = ["7d", "30d", "90d", "pair", "block", "custom"] as const;
+export type Frame = (typeof FRAMES)[number];
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The instants [from, to) a frame covers, and `prevFrom`: the start of the
+ * period of the same length just before it (it ends at `from`). 7/30/90 days
+ * are whole Amman days with today; "pair" runs from the pair's start, "block"
+ * from the active block's first day; custom takes Amman dates, both included.
+ * Nothing ends after now. Null when the frame doesn't apply (no pair, no
+ * active block, bad dates).
+ */
+export function frameWindow(frame: string, now: Date, o: { pairStart?: Date | null; block?: Block | null; from?: string; to?: string }) {
+  const today = dayKey(now);
+  let from: Date;
+  let to = now;
+  if (frame === "7d" || frame === "30d" || frame === "90d") from = ammanMidnight(addDaysKey(today, 1 - parseInt(frame)));
+  else if (frame === "pair" && o.pairStart) from = o.pairStart;
+  else if (frame === "block" && o.block) from = ammanMidnight(o.block.startsOn);
+  else if (frame === "custom" && o.from && o.to && DATE_RE.test(o.from) && DATE_RE.test(o.to) && o.from <= o.to && o.from <= today) {
+    from = ammanMidnight(o.from);
+    const end = ammanMidnight(addDaysKey(o.to, 1));
+    if (end < now) to = end;
+  } else return null;
+  return { from, to, prevFrom: new Date(2 * from.getTime() - to.getTime()) };
+}
+
+/** A trainee's overview numbers for [from, to): solves, their average rating, the share that needed help, and the rating change. */
+export function frameNumbers(
+  list: { solvedAt: Date; rating: number | null; help: boolean | null }[],
+  history: { at: Date; oldRating: number; newRating: number }[],
+  from: Date,
+  to: Date,
+) {
+  const inside = (d: Date) => d >= from && d < to;
+  const solved = list.filter((s) => inside(s.solvedAt));
+  const rated = solved.filter((s) => s.rating);
+  const contests = history.filter((h) => inside(h.at));
+  return {
+    solves: solved.length,
+    avg: rated.length ? Math.round(rated.reduce((n, s) => n + s.rating!, 0) / rated.length) : null,
+    helpShare: solved.length ? solved.filter((s) => s.help === true).length / solved.length : null,
+    ratingChange: contests.length ? contests.reduce((n, h) => n + h.newRating - h.oldRating, 0) : null,
+  };
+}

@@ -16,7 +16,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, FRAMES, frameNumbers, frameWindow, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
@@ -123,6 +123,11 @@ type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
 type Topic = Awaited<ReturnType<typeof topics>>[number];
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
+const FRAME_LABELS: Record<(typeof FRAMES)[number], string> = { "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days", pair: "since coaching started", block: "this block", custom: "custom dates" };
+const signed = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x)}`;
+/** " (+3)": how far a number moved from the period before, or nothing when either side has none. */
+const delta = (now: number | null, before: number | null, show: (x: number) => string | number = (x) => x) =>
+  now === null || before === null ? "" : ` (${now >= before ? "+" : "−"}${show(Math.abs(now - before))})`;
 
 /** A small bar chart: one column per entry, labelled underneath. */
 function Bars({ items, label }: { items: { label: string; value: number; title: string }[]; label: string }) {
@@ -276,7 +281,8 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
  * It opens on NEXT: what the trainee does next.
- * ?tab=next|overview|set|goals|rules|topics|notebook|notes|history.
+ * ?tab=next|overview|set|goals|rules|topics|notebook|notes|history; the overview
+ * also takes ?frame=7d|30d|90d|pair|block|custom (with ?from=&to= dates).
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -286,7 +292,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const pair = access.current;
   const edit = access.role === "coach";
   const tabs: Tab[] = access.role === "past" ? ["history"] : TABS.filter((t) => t !== "notes" || access.role !== "self");
-  const asked = (await searchParams).tab as Tab;
+  const query = await searchParams;
+  const asked = query.tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
   const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, now] = await Promise.all([
@@ -297,7 +304,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), topics: await topics(p.id), notes: await notesFor(access, p.id), feedback: (await feedbackFor(access, p.id)) ?? [] })))
       : [],
     tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
-    pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
+    pair && (tab === "set" || tab === "goals" || tab === "next" || tab === "overview") ? blocks(pair.id) : [],
     pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
     tab === "notebook" ? notebook(access, trainee.id) : null,
     pair && (tab === "notebook" || tab === "set") ? feedbackFor(access, pair.id) : null,
@@ -314,6 +321,13 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const today = dayKey(now);
   const states = new Map(blockList.map((b) => [b.id, blockState(b, today)]));
   const open = blockList.filter((b) => states.get(b.id) !== "past");
+  // OVERVIEW's time frame; one that doesn't apply (no coach, no active block, bad dates) shows the last 30 days.
+  const frame = FRAMES.find((f) => f === query.frame) ?? "30d";
+  const asText = (v: string | string[] | undefined) => (typeof v === "string" ? v : undefined);
+  const framed = frameWindow(frame, now, { pairStart: pair?.startedAt, block: blockList.find((b) => states.get(b.id) === "active"), from: asText(query.from), to: asText(query.to) });
+  const win = framed ?? frameWindow("30d", now, {})!;
+  const span = (from: Date, to: Date) => `${fullDateFmt.format(from)} – ${fullDateFmt.format(new Date(to.getTime() - 1))}`;
+  const nums = tracker && tab === "overview" ? { now: frameNumbers(tracker.list, tracker.history, win.from, win.to), before: frameNumbers(tracker.list, tracker.history, win.prevFrom, win.from) } : null;
   const choice = { blocks: open.map((b) => ({ id: b.id, name: b.name })), picked: open.find((b) => states.get(b.id) === "active")?.id ?? null };
   const grouped = <T extends { blockId: string | null }>(items: T[], render: (items: T[], none: string) => React.ReactNode) =>
     byBlock(items, blockList, today).map((g) => (
@@ -419,19 +433,44 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </Window>
       )}
 
-      {act && tracker && (
+      {act && tracker && nums && (
         <>
           <Window title="AT_A_GLANCE.EXE">
-            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+            <form method="get" className="mb-3 flex flex-wrap items-end gap-3">
+              <input type="hidden" name="tab" value="overview" />
+              <div>
+                <label htmlFor="frame" className="label block">Time frame</label>
+                <select id="frame" name="frame" defaultValue={frame} className="field mt-1 w-auto">
+                  {FRAMES.map((f) => <option key={f} value={f}>{FRAME_LABELS[f]}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="frame-from" className="label block">From (custom)</label>
+                <input id="frame-from" type="date" name="from" defaultValue={asText(query.from)} className="field mt-1 w-auto" />
+              </div>
+              <div>
+                <label htmlFor="frame-to" className="label block">To</label>
+                <input id="frame-to" type="date" name="to" defaultValue={asText(query.to)} className="field mt-1 w-auto" />
+              </div>
+              <button className="btn !py-2">SHOW</button>
+            </form>
+            <p className="mb-3 font-term text-lg text-ink/75">
+              {framed ? "" : `> no ${frame === "pair" ? "coach yet" : frame === "block" ? "active block" : "valid dates"}: showing the last 30 days. `}
+              &gt; {span(win.from, win.to)}, against {span(win.prevFrom, win.from)} (+/−).
+            </p>
+            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
               {[
-                ["Rating", trainee.rating ?? "unrated"],
-                ["Solves", tracker.list.length],
-                ["Since the last solve", act.daysSinceLast === null ? "never solved" : act.daysSinceLast === 0 ? "today" : `${act.daysSinceLast} day${act.daysSinceLast === 1 ? "" : "s"}`],
-                ["Needed help (90 days)", act.helpShare === null ? "no solves" : pct(act.helpShare)],
-              ].map(([k, v]) => (
+                ["Rating", trainee.rating ?? "unrated", null],
+                ["Since the last solve", act.daysSinceLast === null ? "never solved" : act.daysSinceLast === 0 ? "today" : `${act.daysSinceLast} day${act.daysSinceLast === 1 ? "" : "s"}`, null],
+                ["Rating change", nums.now.ratingChange === null ? "no contests" : signed(nums.now.ratingChange), `${nums.before.ratingChange === null ? "no contests" : signed(nums.before.ratingChange)}${delta(nums.now.ratingChange, nums.before.ratingChange)}`],
+                ["Solves", nums.now.solves, `${nums.before.solves}${delta(nums.now.solves, nums.before.solves)}`],
+                ["Average solved rating", nums.now.avg ?? "–", `${nums.before.avg ?? "–"}${delta(nums.now.avg, nums.before.avg)}`],
+                ["Needed help", nums.now.helpShare === null ? "no solves" : pct(nums.now.helpShare), `${nums.before.helpShare === null ? "no solves" : pct(nums.before.helpShare)}${delta(nums.now.helpShare, nums.before.helpShare, pct)}`],
+              ].map(([k, v, before]) => (
                 <div key={k} className="border-2 border-line bg-surface p-2">
                   <dt className="label">{k}</dt>
                   <dd className="font-term text-2xl">{v}</dd>
+                  {before !== null && <dd className="text-xs text-ink/70">before: {before}</dd>}
                 </div>
               ))}
             </dl>

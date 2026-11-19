@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -433,4 +433,45 @@ test("hintState: each hint unlocks its minutes after the one before, the first a
   assert.deepEqual(hintState(start, hints, at(9.99)).map((h) => h.unlocked), [false, false, false]);
   assert.deepEqual(hintState(null, hints, at(5000)), hints.map(() => ({ unlocksAt: null, unlocked: false })), "not started");
   assert.deepEqual(hintState(start, [], at(40)), []);
+});
+
+test("frameWindow: each frame and the period of the same length just before it", () => {
+  const now = new Date("2026-11-20T09:00:00Z"); // 12:00 in Amman (UTC+3)
+  const iso = (w: ReturnType<typeof frameWindow>) => w && [w.from.toISOString(), w.to.toISOString(), w.prevFrom.toISOString()];
+  assert.deepEqual(iso(frameWindow("7d", now, {})), ["2026-11-13T21:00:00.000Z", now.toISOString(), "2026-11-07T09:00:00.000Z"], "the last 7 Amman days, today included");
+  assert.equal(frameWindow("90d", now, {})?.from.toISOString(), "2026-08-22T21:00:00.000Z");
+  const start = new Date("2026-11-10T09:00:00Z");
+  assert.deepEqual(iso(frameWindow("pair", now, { pairStart: start })), [start.toISOString(), now.toISOString(), "2026-10-31T09:00:00.000Z"]);
+  assert.equal(frameWindow("pair", now, { pairStart: null }), null, "no coach");
+  const block = { startsOn: "2026-11-15", endsOn: "2026-11-28" };
+  assert.deepEqual(iso(frameWindow("block", now, { block })), ["2026-11-14T21:00:00.000Z", now.toISOString(), "2026-11-09T09:00:00.000Z"], "up to now while it runs");
+  assert.equal(frameWindow("block", now, { block: null }), null, "no active block");
+  assert.equal(frameWindow("nope", now, {}), null);
+});
+
+test("frameWindow: custom dates are whole Amman days, never past now, and must make sense", () => {
+  const now = new Date("2026-11-20T09:00:00Z");
+  const w = frameWindow("custom", now, { from: "2026-11-01", to: "2026-11-10" });
+  assert.deepEqual(w && [w.from.toISOString(), w.to.toISOString(), w.prevFrom.toISOString()], ["2026-10-31T21:00:00.000Z", "2026-11-10T21:00:00.000Z", "2026-10-21T21:00:00.000Z"]);
+  assert.equal(frameWindow("custom", now, { from: "2026-11-18", to: "2026-12-31" })?.to.getTime(), now.getTime());
+  assert.equal(frameWindow("custom", now, { from: "2026-11-10", to: "2026-11-10" })?.to.toISOString(), "2026-11-10T21:00:00.000Z", "one day");
+  for (const [from, to] of [["2026-11-10", "2026-11-01"], ["2026-11-21", "2026-11-30"], ["11/01/2026", "2026-11-10"], ["2026-11-01", undefined]])
+    assert.equal(frameWindow("custom", now, { from, to }), null, `${from} – ${to}`);
+});
+
+test("frameNumbers: solves, average rating, help share and rating change inside [from, to)", () => {
+  const at = (s: string) => new Date(s);
+  const list = [
+    { solvedAt: at("2026-11-01T10:00:00Z"), rating: 1200, help: false },
+    { solvedAt: at("2026-11-02T10:00:00Z"), rating: 1500, help: true },
+    { solvedAt: at("2026-11-03T10:00:00Z"), rating: null, help: null },
+    { solvedAt: at("2026-11-05T00:00:00Z"), rating: 3000, help: true }, // the end is excluded
+  ];
+  const history = [
+    { at: at("2026-11-02T18:00:00Z"), oldRating: 1400, newRating: 1450 },
+    { at: at("2026-11-04T18:00:00Z"), oldRating: 1450, newRating: 1420 },
+    { at: at("2026-10-01T18:00:00Z"), oldRating: 1000, newRating: 1400 },
+  ];
+  assert.deepEqual(frameNumbers(list, history, at("2026-11-01T00:00:00Z"), at("2026-11-05T00:00:00Z")), { solves: 3, avg: 1350, helpShare: 1 / 3, ratingChange: 20 });
+  assert.deepEqual(frameNumbers(list, history, at("2026-12-01"), at("2026-12-02")), { solves: 0, avg: null, helpShare: null, ratingChange: null });
 });

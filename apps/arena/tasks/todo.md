@@ -322,11 +322,19 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
 
 ## PR 11 · Phase 8 · `coaching-dashboards` (migration 0034)
 
-- [ ] **T26: Time frames on the overview**
+- [x] **T26: Time frames on the overview**
   - Acceptance: `?frame=7d|30d|90d|pair|block|custom` (+ `from`/`to`); every overview number shows the previous period
     and +/−.
   - Verify: unit tests for `frameWindow` (each frame, custom bounds, no active block).
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`.
+  - Done: `frameWindow(frame, now, {pairStart, block, from, to})` gives `[from, to)` and `prevFrom` (the same length
+    just before); 7/30/90 days are whole Amman days with today, custom dates are whole Amman days (both included),
+    nothing ends after now; null for no pair, no active block or bad dates, and the page then shows the last 30 days
+    with a note. `frameNumbers` counts solves, average solved rating, help share and rating change in a window.
+    AT_A_GLANCE gets a GET form (frame, from, to) and shows the two windows' dates; Rating and "since the last solve"
+    stay as of now, the four framed numbers show "before: X (+/−d)". The weekly, monthly, heatmap and difficulty
+    charts keep their fixed windows. Local run (coach and trainee, tourist's 3066 solves): every frame, custom
+    2025-01-01..2025-06-30, and reversed dates falling back to 30 days.
 - [ ] **T27: Saved charts**
   - Acceptance: `coach_charts`; the coach adds count × by × frame from fixed menus, reorders, deletes; DASHBOARD tab
     renders each with the page's `Bars`; trainee and managers read; empty state.
