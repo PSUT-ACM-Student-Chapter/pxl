@@ -317,7 +317,7 @@ export function HintForm({ assignment, hints }: { assignment: string; hints: { b
   );
 }
 
-/** One click to add a suggested problem to the set (into the active block, if any). */
+/** One click to add one of their unsolved tries to the set (into the active block, if any). */
 export function AssignSuggestion({ pair, problem, block }: { pair: string; problem: string; block: string | null }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
   return (

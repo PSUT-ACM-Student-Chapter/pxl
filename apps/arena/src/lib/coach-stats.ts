@@ -257,11 +257,6 @@ export function topics(list: ProgressSolve[], rating: number | null) {
   return { list: rows, neverSolved };
 }
 
-/** Up to 3 topics to suggest problems in: flagged ones first, then gitgud topics never solved. */
-export function worstTopics(t: ReturnType<typeof topics>) {
-  return [...t.list.filter((x) => x.flags.length).map((x) => x.tag), ...t.neverSolved].slice(0, 3);
-}
-
 /**
  * A `coach_submissions` row from a Codeforces submission, or null while it's
  * still being judged (or has no contest). Practice has no time into a contest

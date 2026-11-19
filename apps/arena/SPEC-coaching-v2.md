@@ -152,7 +152,8 @@ Two bugs come first (phase 0): goal text showing up reversed on Android, and sol
   problem, like blocks); the item then shows its problems done/total, ticked by the sync. Deleting an item keeps its
   problems, tied to none.
 - No Codeforces tags anywhere in the plan (they're too broad and often wrong). The automatic tag stats (critical /
-  practice / not pushed) leave the tab; PROBLEM SET's suggestions for weak topics stay as they are.
+  practice / not pushed) leave the tab, and PROBLEM SET's tag-based "suggestions for their weakest topics" are
+  removed (2026-11-19, ahead of this phase, in the hints PR).
 - The trainee, their current coach and managers see the plan; past coaches see it read-only in HISTORY with the
   rest of their pair. Empty state: "no topics yet" (coach: "add the first one").
 - No DM.
@@ -219,7 +220,7 @@ nothing cascades in practice). Personal data is noted.
 | 7 | same | **`coach_feedback`**: `id` uuid pk, `coaching_id` → coachings, `assignment_id` null → coach_assignments, `author_id` → users `on delete set null`, `body` text, `created_at`. Index `(coaching_id, created_at)`. |
 | 8 | `0033_coach_charts` | **`coach_charts`**: `id` uuid pk, `coaching_id` → coachings, `count` text, `by` text, `frame` text, `position` int, `created_at`. Values checked against fixed lists in code. |
 
-Phases 0a, 0b, 0c, 4 and 5 change no schema. Approved on 2026-11-18; phase 6b's table and column asked for on
+Phases 0a, 0b, 0c, 4 and 5 change no schema. Approved on 2026-11-18; phase 6b's table and column approved on
 2026-11-19.
 
 ## Tech stack

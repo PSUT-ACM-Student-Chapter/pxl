@@ -16,9 +16,9 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
@@ -235,8 +235,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const ruleList = pair && (tab === "rules" || tab === "next") ? await ruleResults(pair.id, trainee.id, now) : [];
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
-  const tops = tracker && (tab === "topics" || edit) && tab !== "overview" ? topics(rated, trainee.rating) : null;
-  const [ideas, tries] = pair && edit && tops ? await Promise.all([suggestions(trainee.id, trainee.rating, worstTopics(tops), pair.id), unsolvedTries(trainee.id, pair.id)]) : [[], []];
+  const tops = tracker && tab === "topics" ? topics(rated, trainee.rating) : null;
+  const tries = pair && edit && tab === "set" ? await unsolvedTries(trainee.id, pair.id) : [];
   const sum = assignmentSummary(set, now);
   const road = pair && tab === "next" ? roadmap({ blocks: blockList, set, rules: ruleList }, now) : null;
   // Blocks: each one's state today, the open ones new problems and goals can go into (the active one first picked).
@@ -441,28 +441,6 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     <AssignListForm pair={pair.id} choice={choice} />
                   </div>
                 </details>
-              )}
-              {ideas.length > 0 && (
-                <div className="space-y-1">
-                  <h2 className="label">Suggestions for their weakest topics</h2>
-                  <ul className="divide-y-2 divide-ink/10">
-                    {ideas.map(({ tag, problem }) => (
-                      <li key={tag} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
-                        <span className="text-ink/70">{tag}:</span>
-                        {problem ? (
-                          <>
-                            <a href={problemUrl(problem.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline">
-                              {problem.key.replace("-", "")} · {problem.name} · {problem.rating}
-                            </a>
-                            <AssignSuggestion pair={pair.id} problem={problem.key} block={choice.picked} />
-                          </>
-                        ) : (
-                          <span className="flex-1 text-ink/70">nothing unsolved in their range</span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
               )}
               {tries.length > 0 && (
                 <details>

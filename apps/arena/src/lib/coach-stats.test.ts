@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -160,12 +160,9 @@ test("topics: critical, practice, not pushed and never-solved gitgud topics", ()
   assert.deepEqual(t.list.map((x) => x.tag).slice(0, 3), ["dp", "graphs", "math"], "worst first");
   assert.ok(t.neverSolved.includes("trees"));
   assert.ok(!t.neverSolved.includes("dp"));
-  assert.deepEqual(worstTopics(t), ["dp", "graphs", "math"]);
-  // Unrated trainees: nothing is "not pushed"; never-solved topics fill in.
+  // Unrated trainees: nothing is "not pushed".
   const u = topics(solves("math", 5, 1100), null);
   assert.deepEqual(u.list[0].flags, []);
-  assert.equal(worstTopics(u).length, 3);
-  assert.ok(worstTopics(u).every((x) => u.neverSolved.includes(x)));
 });
 
 test("blockState: upcoming before its first day, active through its last day, past after", () => {

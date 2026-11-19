@@ -242,7 +242,7 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
 - [ ] **T23a: Plan items and status**
   - Acceptance: `coach_topics`; the current coach adds, edits, reorders, deletes items (title ≤200, http(s) link, note
     ≤1000); the trainee and the current coach set any status, recorded with who and when; nobody else writes. TOPICS
-    shows the plan (empty states) instead of the tag stats; PROBLEM SET's suggestions unchanged; HISTORY shows a past
+    shows the plan (empty states) instead of the tag stats (suggestions already gone); HISTORY shows a past
     pair's plan read-only.
   - Verify: characterization: coach-only edits, trainee + coach status, manager/past coach/stranger refused; manual.
   - Files: `src/db/schema.ts`, `drizzle/0031_coach_topics.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,

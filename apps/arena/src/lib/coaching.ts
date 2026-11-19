@@ -6,7 +6,6 @@ import type { User } from "./auth";
 import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
-import { gimme } from "./practice";
 import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester, isCurrentHead } from "./semesters";
 import { cleanText } from "./user-text";
@@ -935,24 +934,6 @@ export async function trackerData(traineeId: string) {
     db.select().from(ratingChanges).where(eq(ratingChanges.userId, traineeId)).orderBy(asc(ratingChanges.at)),
   ]);
   return { list, history };
-}
-
-/**
- * One problem per topic for the coach to assign: unsolved, from the trainee's
- * rating (rounded, at least 800) to +200, not in the pair's set, and not
- * suggested twice. Null where nothing fits.
- */
-export async function suggestions(traineeId: string, rating: number | null, tags: string[], pairId: string) {
-  const from = Math.max(800, Math.round((rating ?? 0) / 100) * 100);
-  const assigned = await db.select({ key: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)));
-  const avoid = assigned.map((a) => a.key);
-  const out = [];
-  for (const tag of tags) {
-    const problem = await gimme(traineeId, { from, to: from + 200, tags: [tag], ban: [], avoid });
-    if (problem) avoid.push(problem.key);
-    out.push({ tag, problem });
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
