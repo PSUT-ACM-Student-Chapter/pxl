@@ -1071,3 +1071,19 @@ export const traineeNotes = pgTable(
     index("trainee_notes_user_idx").on(t.userId, t.updatedAt),
   ],
 );
+
+// The coach's feedback the trainee reads (unlike coach_notes): on a done assignment, or on the pair (no assignment).
+export const coachFeedback = pgTable(
+  "coach_feedback",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    assignmentId: uuid("assignment_id").references(() => coachAssignments.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_feedback_coaching_idx").on(t.coachingId, t.createdAt)],
+);

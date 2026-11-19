@@ -1,11 +1,14 @@
 import "server-only";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
-import { db, traineeNotes } from "@/db";
-import type { coachingAccess, Result, Who } from "./coaching";
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { coachAssignments, coachFeedback, db, solves, traineeNotes } from "@/db";
+import { claimOnce, type coachingAccess, dm, pairOfCoach, type Result, type Who } from "./coaching";
+import { SITE } from "./discord";
+import { dayKey } from "./scoring";
 
-// A member's notebook on NOTEBOOK (SPEC-coaching-v2.md, phase 7): notes on a
-// problem, general notes and one cheat sheet. Only the member writes; their
-// current coach and managers read it.
+// NOTEBOOK (SPEC-coaching-v2.md, phase 7): a member's notebook (notes on a
+// problem, general notes and one cheat sheet), which only the member writes
+// and their current coach and managers read; and the coach's feedback, which
+// the trainee reads (unlike the private notes).
 
 export const NOTE_KINDS = traineeNotes.kind.enumValues;
 export type NoteKind = (typeof NOTE_KINDS)[number];
@@ -44,4 +47,47 @@ export async function saveTraineeNote(owner: Who, input: { noteId?: string; kind
 export async function deleteTraineeNote(owner: Who, noteId: string): Promise<Result> {
   const done = await db.delete(traineeNotes).where(and(eq(traineeNotes.id, noteId), eq(traineeNotes.userId, owner.id))).returning({ id: traineeNotes.id });
   return done.length ? { ok: "Deleted." } : { error: "That note isn't in your notebook." };
+}
+
+/** The current coach gives feedback on the pair, or on one of its problems the trainee solved (`assignmentId`). */
+export async function addFeedback(coach: Who, pairId: string, input: { assignmentId: string | null; body: string }): Promise<Result> {
+  const pair = await pairOfCoach(coach, pairId);
+  if (!pair?.traineeId) return { error: "Only their current coach can give feedback." };
+  if (!input.body) return { error: "Write something first." };
+  if (input.assignmentId) {
+    const [done] = await db
+      .select({ id: coachAssignments.id })
+      .from(coachAssignments)
+      .innerJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, pair.traineeId)))
+      .where(and(eq(coachAssignments.id, input.assignmentId), eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)));
+    if (!done) return { error: "Feedback goes on a problem of their set they solved." };
+  }
+  await db.insert(coachFeedback).values({ coachingId: pairId, assignmentId: input.assignmentId, authorId: coach.id, body: input.body });
+  // At most one "new feedback" DM per pair per Amman day (claimed before sending).
+  if (await claimOnce(`coaching:feedback-dm:${pairId}:${dayKey(new Date())}`))
+    await dm(pair.traineeId, pair.coachId, (who) => `${who} left you feedback on PXL Arena: ${SITE}/coach`);
+  return { ok: "Sent." };
+}
+
+/** The current coach deletes feedback on their pair. */
+export async function deleteFeedback(coach: Who, feedbackId: string): Promise<Result> {
+  const [f] = await db.select({ coachingId: coachFeedback.coachingId }).from(coachFeedback).where(eq(coachFeedback.id, feedbackId));
+  if (!f || !(await pairOfCoach(coach, f.coachingId))) return { error: "Only their current coach can delete feedback." };
+  await db.delete(coachFeedback).where(eq(coachFeedback.id, feedbackId));
+  return { ok: "Deleted." };
+}
+
+/**
+ * A pair's feedback, newest first, with the problem each is on, for someone
+ * coachingAccess let in (the trainee too); null for a pair outside
+ * `access.pairs` (a past coach only reads the pairs they coached).
+ */
+export async function feedbackFor(access: Awaited<ReturnType<typeof coachingAccess>>, pairId: string) {
+  if (!access?.pairs.some((p) => p.id === pairId)) return null;
+  return db
+    .select({ id: coachFeedback.id, assignmentId: coachFeedback.assignmentId, problemKey: coachAssignments.problemKey, body: coachFeedback.body, createdAt: coachFeedback.createdAt })
+    .from(coachFeedback)
+    .leftJoin(coachAssignments, eq(coachAssignments.id, coachFeedback.assignmentId))
+    .where(eq(coachFeedback.coachingId, pairId))
+    .orderBy(desc(coachFeedback.createdAt));
 }

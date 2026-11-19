@@ -7,7 +7,7 @@ import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { MAX_HINTS } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -306,6 +306,24 @@ export function NoteForm({ pair }: { pair: string }) {
         <textarea name="body" dir="auto" required maxLength={2000} rows={3} placeholder="What you noticed, what to try next" className="field mt-1" />
       </label>
       <SubmitButton pending={pending}>SAVE NOTE</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach gives feedback the trainee reads: on a solved problem (`assignment`) or on the pair. */
+export function FeedbackForm({ pair, assignment }: { pair: string; assignment?: string }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(addFeedbackAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="pair" value={pair} />
+      {assignment && <input type="hidden" name="assignment" value={assignment} />}
+      <label className="block">
+        <span className="label">Feedback (they read it)</span>
+        <textarea name="body" dir="auto" required maxLength={2000} rows={3} placeholder={assignment ? "What was good in their solution, what to do differently" : "How they're doing, what to work on next"} className="field mt-1" />
+      </label>
+      <SubmitButton pending={pending}>SEND FEEDBACK</SubmitButton>
       <FormResult state={state} />
     </form>
   );

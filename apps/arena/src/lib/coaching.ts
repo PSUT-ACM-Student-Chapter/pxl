@@ -123,7 +123,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export const lockCoaching = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('coaching'))`);
 
 /** Claim a "sent once" key in kv; true only for the first caller (an insert that conflicts claims nothing). */
-async function claimOnce(key: string) {
+export async function claimOnce(key: string) {
   return (await db.insert(kv).values({ key, value: new Date().toISOString() }).onConflictDoNothing().returning({ key: kv.key })).length > 0;
 }
 
@@ -134,7 +134,7 @@ async function claimOnce(key: string) {
  * phase 0c), so any member can't make the bot message people: a trainee's
  * accept or end only follows a coach's offer or a manager's pairing.
  */
-async function dm(to: string | null, from: string | null, text: (who: string) => string) {
+export async function dm(to: string | null, from: string | null, text: (who: string) => string) {
   if (!to || !discordConfigured()) return;
   const rows = await db.select({ id: users.id, discordId: users.discordId, handle: users.cfHandle }).from(users).where(inArray(users.id, from ? [to, from] : [to]));
   const target = rows.find((r) => r.id === to)?.discordId;
@@ -789,6 +789,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       topicId: coachAssignments.topicId,
       startedAt: coachAssignments.startedAt,
       solvedAt: solves.solvedAt,
+      submissionId: solves.submissionId,
     })
     .from(coachAssignments)
     .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), traineeId ? eq(solves.userId, traineeId) : sql`false`))

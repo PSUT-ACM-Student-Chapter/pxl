@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
+import { coachAssignments, coachBlocks, coaches, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import * as notebook from "../coach-notebook";
@@ -783,6 +783,40 @@ describe("the pair's workspace", () => {
     await db.delete(traineeNotes).where(eq(traineeNotes.userId, kid.id));
   });
 
+  test("feedback: the current coach writes it on a done problem or the pair; the trainee reads it, never the private notes", async () => {
+    await db.insert(problems).values(["A", "B"].map((index) => ({ key: `99987-${index}`, contestId: 99987, index, name: "x", rating: 1200, tags: [] }))).onConflictDoNothing();
+    for (const p of ["99987A", "99987B"]) assert.ok("ok" in (await coaching.assign(coach, pair, { problem: p, name: "", note: "", dueAt: null })));
+    await solve(kid, "99987-A", new Date());
+    const set = await coaching.problemSet(pair, kid.id);
+    const done = set.find((a) => a.problemKey === "99987-A")!;
+    const open = set.find((a) => a.problemKey === "99987-B")!;
+    assert.equal(done.submissionId, 1, "the accepted submission, for its link");
+    const give = (u: User, assignmentId: string | null, body: string, pairId = pair) => notebook.addFeedback(u, pairId, { assignmentId, body });
+    assert.ok("ok" in (await give(coach, done.id, "Clean code. Try it in O(n).")));
+    assert.ok("ok" in (await give(coach, null, "Great week overall.")));
+    assert.ok("error" in (await give(coach, open.id, "too early")), "only on a done problem");
+    assert.ok("error" in (await give(coach, crypto.randomUUID(), "x")), "not a problem of this pair");
+    assert.ok("error" in (await give(coach, null, "")), "empty");
+    for (const u of [kid, boss, nosy]) assert.ok("error" in (await give(u, null, "me too")), "only the current coach writes");
+    assert.ok("error" in (await give(old, null, "old", oldPair)), "not on an ended pair");
+    await coaching.addNote(coach, pair, "PRIVATE-NOTE");
+    const read = async (u: User) => notebook.feedbackFor(await coaching.coachingAccess(u, kid.id), pair);
+    const seen = (await read(kid))!;
+    assert.deepEqual(seen.map((f) => f.body), ["Great week overall.", "Clean code. Try it in O(n)."], "newest first");
+    assert.equal(seen[1].problemKey, "99987-A");
+    assert.equal(await coaching.notesFor((await coaching.coachingAccess(kid, kid.id))!, pair), null, "the trainee still never gets the notes");
+    assert.ok(!JSON.stringify(seen).includes("PRIVATE-NOTE"));
+    for (const u of [coach, boss]) assert.equal((await read(u))?.length, 2);
+    for (const u of [old, nosy]) assert.equal(await read(u), null, "not their pair");
+    assert.ok("error" in (await notebook.deleteFeedback(kid, seen[0].id)), "only the current coach deletes");
+    assert.ok("ok" in (await notebook.deleteFeedback(coach, seen[0].id)));
+    assert.equal((await read(kid))!.length, 1);
+    await db.delete(coachNotes).where(eq(coachNotes.coachingId, pair));
+    await db.delete(coachAssignments).where(eq(coachAssignments.coachingId, pair));
+    await db.delete(solves).where(eq(solves.problemKey, "99987-A"));
+    await db.delete(problems).where(eq(problems.contestId, 99987));
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);
@@ -1109,6 +1143,15 @@ describe("Discord DMs", () => {
     await db.delete(coachAssignments).where(eq(coachAssignments.coachingId, await pairOf(kid)));
     await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, await pairOf(kid)));
     await db.delete(problems).where(eq(problems.contestId, 99992));
+  });
+
+  test("new feedback DMs the trainee once a day per pair", async () => {
+    const pair = await pairOf(kid);
+    dmsSent();
+    assert.ok("ok" in (await notebook.addFeedback(coach, pair, { assignmentId: null, body: "Nice *work*" })));
+    assert.ok("ok" in (await notebook.addFeedback(coach, pair, { assignmentId: null, body: "And again" })));
+    assert.deepEqual(dmsSent(), [kid.discordId], "one DM for the day");
+    await db.delete(coachFeedback).where(eq(coachFeedback.coachingId, pair));
   });
 
   after(async () => {

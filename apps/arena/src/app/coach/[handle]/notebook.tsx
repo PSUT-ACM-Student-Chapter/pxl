@@ -2,14 +2,15 @@ import { dateTimeFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
-import type { notebook } from "@/lib/coach-notebook";
+import type { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteTraineeNoteAction } from "../actions";
+import { deleteFeedbackAction, deleteTraineeNoteAction } from "../actions";
 import { CheatSheetForm, NotebookForm } from "../forms";
 
-// The member's notebook on NOTEBOOK (SPEC-coaching-v2.md, phase 7).
+// NOTEBOOK (SPEC-coaching-v2.md, phase 7): the member's notebook, and the coach's feedback.
 
 type Note = NonNullable<Awaited<ReturnType<typeof notebook>>>[number];
+type Feedback = NonNullable<Awaited<ReturnType<typeof feedbackFor>>>[number];
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
@@ -62,5 +63,38 @@ export function Notebook({ list, edit }: { list: Note[]; edit: boolean }) {
         </div>
       </Window>
     </>
+  );
+}
+
+/** The coach's feedback, newest first, each with the problem it's on (unless `bare`); `edit` gives the current coach DELETE. */
+export function FeedbackList({ list, edit, bare = false }: { list: Feedback[]; edit: boolean; bare?: boolean }) {
+  if (!list.length) return bare ? null : empty("no feedback yet.");
+  return (
+    <ul className="divide-y-2 divide-ink/10">
+      {list.map((f) => (
+        <li key={f.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
+          <div className="min-w-0 flex-1">
+            <p className="text-ink/70">
+              {!bare && f.problemKey && (
+                <>
+                  <a href={problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
+                    {f.problemKey.replace("-", "")} ↗
+                  </a>{" "}
+                  ·{" "}
+                </>
+              )}
+              {dateTimeFmt.format(f.createdAt)}
+            </p>
+            <UserText className="whitespace-pre-wrap" text={f.body} />
+          </div>
+          {edit && (
+            <form action={deleteFeedbackAction}>
+              <input type="hidden" name="feedback" value={f.id} />
+              <ConfirmSubmit message="Delete this feedback?">DELETE</ConfirmSubmit>
+            </form>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }

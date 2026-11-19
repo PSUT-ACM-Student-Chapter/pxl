@@ -5,7 +5,7 @@ import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
 import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
-import { deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
+import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { deleteTopic, moveTopic, moveToTopic, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { ammanDateTime } from "@/lib/track-input";
@@ -289,6 +289,26 @@ export async function deleteTraineeNoteAction(form: FormData) {
   const id = uuid.safeParse(form.get("note"));
   if (!id.success) return;
   await deleteTraineeNote(me, id.data);
+  refresh();
+}
+
+/** The coach gives feedback the trainee reads: on a solved problem of the set (`assignment`), or on the pair. */
+export async function addFeedbackAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({ pair: uuid, assignment: block, body: text.min(1, "Write something first.").max(2000, "Keep it under 2000 characters.") })
+    .safeParse({ pair: form.get("pair"), assignment: form.get("assignment") ?? "", body: form.get("body") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await addFeedback(me, parsed.data.pair, { assignmentId: parsed.data.assignment, body: parsed.data.body });
+  refresh();
+  return r;
+}
+
+export async function deleteFeedbackAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("feedback"));
+  if (!id.success) return;
+  await deleteFeedback(me, id.data);
   refresh();
 }
 

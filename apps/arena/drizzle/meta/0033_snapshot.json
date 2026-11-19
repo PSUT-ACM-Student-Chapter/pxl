@@ -1,5 +1,5 @@
 {
-  "id": "e371bb97-89a1-443f-bceb-84f716c79c01",
+  "id": "649e69ce-5e7a-488e-bb50-524f303316c9",
   "prevId": "02430c95-764a-429a-ba71-97d66c9f96cd",
   "version": "7",
   "dialect": "postgresql",
@@ -447,6 +447,119 @@
             "id"
           ],
           "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.coach_feedback": {
+      "name": "coach_feedback",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "coaching_id": {
+          "name": "coaching_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assignment_id": {
+          "name": "assignment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "author_id": {
+          "name": "author_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "coach_feedback_coaching_idx": {
+          "name": "coach_feedback_coaching_idx",
+          "columns": [
+            {
+              "expression": "coaching_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "coach_feedback_coaching_id_coachings_id_fk": {
+          "name": "coach_feedback_coaching_id_coachings_id_fk",
+          "tableFrom": "coach_feedback",
+          "tableTo": "coachings",
+          "columnsFrom": [
+            "coaching_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "coach_feedback_assignment_id_coach_assignments_id_fk": {
+          "name": "coach_feedback_assignment_id_coach_assignments_id_fk",
+          "tableFrom": "coach_feedback",
+          "tableTo": "coach_assignments",
+          "columnsFrom": [
+            "assignment_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "coach_feedback_author_id_users_id_fk": {
+          "name": "coach_feedback_author_id_users_id_fk",
+          "tableFrom": "coach_feedback",
+          "tableTo": "users",
+          "columnsFrom": [
+            "author_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

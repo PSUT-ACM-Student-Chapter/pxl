@@ -300,13 +300,25 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
     `coach_feedback` to it (unmerged, regenerated). Local run (notes saved through `coach-notebook.ts`, page fetched
     as each side): the trainee sees the cheat sheet form, ADD NOTE, the problem link and Edit/DELETE; the coach sees
     the same text read-only. Saving through the forms in a browser not tried.
-- [ ] **T25: Coach feedback and submission links**
+- [x] **T25: Coach feedback and submission links**
   - Acceptance: `coach_feedback` on a done assignment or the pair; trainee reads it; private notes still never shown;
     done assignments link to `solves.submissionId` (contest or gym URL); new feedback DMs the trainee at most once per
     pair per Amman day.
   - Verify: characterization: trainee loader returns feedback and no notes; unit test for the submission URL.
   - Files: `src/lib/coaching.ts`, `src/lib/cf.ts` (URL helper if missing), `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
+  - Done: `coach_feedback` joins `trainee_notes` in the same (unmerged) migration 0033, regenerated; fresh PGlite
+    applies every migration. `addFeedback`, `deleteFeedback` (current coach only) and `feedbackFor` (anyone
+    `coachingAccess` lets into that pair: the trainee, the current coach, managers, a past coach on their own pair) in
+    `coach-notebook.ts`, which uses `coaching.ts`'s now-exported `claimOnce` and `dm`. Feedback on a problem needs it
+    solved by the trainee and still in the set. `submissionUrl` lives in `coach-stats.ts` (unit-tested; `cf.ts` is
+    server-only), and `problemSet` returns the solve's `submissionId`. PROBLEM SET shows "Accepted submission ↗" and
+    the feedback under each solved problem, with "Give feedback" for the coach; NOTEBOOK opens with COACH_FEEDBACK
+    (all of the pair's feedback, the coach's form for general feedback); HISTORY shows each past pair's feedback on its
+    problems. README (pair section and DM list) and tour updated. Local run (feedback saved through
+    `coach-notebook.ts`, pages fetched as each side): both sides see both feedbacks and the 6 submission links
+    (contest URLs); only the coach gets the forms and DELETE; no private note in either page. Sending from the forms
+    in a browser not tried.
 
 ## PR 11 · Phase 8 · `coaching-dashboards` (migration 0034)
 

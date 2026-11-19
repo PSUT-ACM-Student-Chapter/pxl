@@ -47,6 +47,13 @@ export function parseProblem(input: string) {
   return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000 };
 }
 
+/** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms); null without an id. */
+export function submissionUrl(problemKey: string, submissionId: number | null) {
+  if (!submissionId) return null;
+  const contestId = Number(problemKey.split("-")[0]);
+  return `https://codeforces.com/${contestId >= 100000 ? "gym" : "contest"}/${contestId}/submission/${submissionId}`;
+}
+
 /**
  * Problems from a pasted list (up to the caller to cap it): one per line,
  * comma or space, each an ID or link as parseProblem reads them ("1950 B"
