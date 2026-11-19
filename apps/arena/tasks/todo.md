@@ -284,19 +284,41 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
 
 ## PR 10 · Phase 7 · `coaching-notebook` (migration 0033)
 
-- [ ] **T24: Trainee notebook**
+- [x] **T24: Trainee notebook**
   - Acceptance: `trainee_notes`; problem notes, general notes, one cheat sheet; owner writes; current coach and
     managers read; NOTEBOOK tab.
   - Verify: characterization: owner/coach/manager read, past coach and stranger can't, only the owner writes.
   - Files: `src/db/schema.ts`, `drizzle/0033_coach_notebook.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
-- [ ] **T25: Coach feedback and submission links**
+  - Done: the notebook lives in `src/lib/coach-notebook.ts` (`coaching.ts` is near its ~1200-line split), the tab in
+    `[handle]/notebook.tsx`. `notebook(access, traineeId)` gives the notes to the member, their current coach and
+    managers (null for a past coach); `saveTraineeNote` / `deleteTraineeNote` only touch the caller's own rows. A note
+    is on a problem when the member names one (ID or link, `parseProblem`), else general; the cheat sheet is one row
+    (partial unique index) that saving upserts. Notes ≤2000 characters, the cheat sheet ≤20000. NOTEBOOK shows for
+    self, coach and managers, with or without a current pair (it's the member's, not the pair's); past coaches still
+    only get HISTORY. README and tour mention it. Migration 0033 has only `trainee_notes` so far: T25 adds
+    `coach_feedback` to it (unmerged, regenerated). Local run (notes saved through `coach-notebook.ts`, page fetched
+    as each side): the trainee sees the cheat sheet form, ADD NOTE, the problem link and Edit/DELETE; the coach sees
+    the same text read-only. Saving through the forms in a browser not tried.
+- [x] **T25: Coach feedback and submission links**
   - Acceptance: `coach_feedback` on a done assignment or the pair; trainee reads it; private notes still never shown;
     done assignments link to `solves.submissionId` (contest or gym URL); new feedback DMs the trainee at most once per
     pair per Amman day.
   - Verify: characterization: trainee loader returns feedback and no notes; unit test for the submission URL.
   - Files: `src/lib/coaching.ts`, `src/lib/cf.ts` (URL helper if missing), `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
+  - Done: `coach_feedback` joins `trainee_notes` in the same (unmerged) migration 0033, regenerated; fresh PGlite
+    applies every migration. `addFeedback`, `deleteFeedback` (current coach only) and `feedbackFor` (anyone
+    `coachingAccess` lets into that pair: the trainee, the current coach, managers, a past coach on their own pair) in
+    `coach-notebook.ts`, which uses `coaching.ts`'s now-exported `claimOnce` and `dm`. Feedback on a problem needs it
+    solved by the trainee and still in the set. `submissionUrl` lives in `coach-stats.ts` (unit-tested; `cf.ts` is
+    server-only), and `problemSet` returns the solve's `submissionId`. PROBLEM SET shows "Accepted submission ↗" and
+    the feedback under each solved problem, with "Give feedback" for the coach; NOTEBOOK opens with COACH_FEEDBACK
+    (all of the pair's feedback, the coach's form for general feedback); HISTORY shows each past pair's feedback on its
+    problems. README (pair section and DM list) and tour updated. Local run (feedback saved through
+    `coach-notebook.ts`, pages fetched as each side): both sides see both feedbacks and the 6 submission links
+    (contest URLs); only the coach gets the forms and DELETE; no private note in either page. Sending from the forms
+    in a browser not tried.
 
 ## PR 11 · Phase 8 · `coaching-dashboards` (migration 0034)
 

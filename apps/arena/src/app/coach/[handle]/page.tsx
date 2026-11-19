@@ -16,15 +16,17 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
+import { FeedbackList, Notebook } from "./notebook";
 import { TopicPlan } from "./topics";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -36,12 +38,13 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notes", "history"] as const;
+const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
 // The coach's and managers' hints have their text; the trainee's only once opened.
 type Hint = Awaited<ReturnType<typeof traineeHints>>[number];
+type Feedback = NonNullable<Awaited<ReturnType<typeof feedbackFor>>>[number];
 
 /** An assignment's started hints: when each unlocks and whether it was opened; the trainee (`self`) gets START and OPEN. */
 function HintList({ a, hints, self }: { a: Assignment; hints: Hint[]; self: boolean }) {
@@ -140,17 +143,21 @@ function Bars({ items, label }: { items: { label: string; value: number; title: 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
 /**
- * A pair's problem set with its `hints` (the trainee's own view if `self`);
- * `edit` gives the current coach REMOVE buttons, MOVE between the pair's
- * blocks (`move`) and plan items (`plan`), and the hint form until the trainee starts.
+ * A pair's problem set with its `hints` (the trainee's own view if `self`),
+ * and on each solved problem its accepted submission and `feedback`; `edit`
+ * gives the current coach REMOVE buttons, MOVE between the pair's blocks
+ * (`move`) and plan items (`plan`), the hint form until the trainee starts,
+ * and (with `pair`) the feedback form.
  */
-function SetList({ set, now, edit, move = [], plan = [], hints = [], self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; self?: boolean; none?: string }) {
+function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = [], pair, self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; feedback?: Feedback[]; pair?: string; self?: boolean; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
       {set.map((a) => {
         const state = STATE_BADGE[assignmentState(a, now)];
         const mine = hints.filter((h) => h.assignmentId === a.id);
+        const said = feedback.filter((f) => f.assignmentId === a.id);
+        const sub = submissionUrl(a.problemKey, a.submissionId);
         return (
           <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
             <span className={`${badge} ${state.className}`}>{state.label}</span>
@@ -172,6 +179,20 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], self = fals
                 </details>
               ) : (
                 mine.length > 0 && <HintList a={a} hints={mine} self={self} />
+              )}
+              {sub && (
+                <a href={sub} target="_blank" rel="noreferrer" className="block text-ink/80 hover:underline">
+                  Accepted submission ↗
+                </a>
+              )}
+              <FeedbackList list={said} edit={edit} bare />
+              {edit && pair && a.solvedAt && (
+                <details>
+                  <summary className="cursor-pointer">Give feedback</summary>
+                  <div className="mt-2">
+                    <FeedbackForm pair={pair} assignment={a.id} />
+                  </div>
+                </details>
               )}
             </div>
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
@@ -251,11 +272,11 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
 
 /**
  * One member's coaching, in tabs: the current pair's problem set, goals and
- * private notes, the trainee's numbers and learning plan, and the pairs before it. The member, their current coach and
+ * private notes, the trainee's numbers, learning plan and notebook, and the pairs before it. The member, their current coach and
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
  * It opens on NEXT: what the trainee does next.
- * ?tab=next|overview|set|goals|rules|topics|notes|history.
+ * ?tab=next|overview|set|goals|rules|topics|notebook|notes|history.
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -268,16 +289,18 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, topicList, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, now] = await Promise.all([
     pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
     tab === "history"
-      ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), topics: await topics(p.id), notes: await notesFor(access, p.id) })))
+      ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), topics: await topics(p.id), notes: await notesFor(access, p.id), feedback: (await feedbackFor(access, p.id)) ?? [] })))
       : [],
     tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
     pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
     pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
+    tab === "notebook" ? notebook(access, trainee.id) : null,
+    pair && (tab === "notebook" || tab === "set") ? feedbackFor(access, pair.id) : null,
     serverNow().then((t) => new Date(t)),
   ]);
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
@@ -307,6 +330,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     goals: { icon: "🎯", label: "GOALS" },
     rules: { icon: "📏", label: "RULES" },
     topics: { icon: "🧩", label: "TOPICS" },
+    notebook: { icon: "📓", label: "NOTEBOOK" },
     notes: { icon: "🔒", label: "NOTES" },
     history: { icon: "🕘", label: "HISTORY" },
   };
@@ -486,7 +510,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} self={access.role === "self"} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} feedback={feedback ?? []} pair={pair.id} self={access.role === "self"} none={none || undefined} />)}
             </div>
           ) : (
             noCoach
@@ -555,6 +579,16 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </Window>
       )}
 
+      {tab === "notebook" && pair && feedback && (
+        <Window title={`COACH_FEEDBACK (${feedback.length})`}>
+          <div className="space-y-4">
+            {edit && <FeedbackForm pair={pair.id} />}
+            <FeedbackList list={feedback} edit={edit} />
+          </div>
+        </Window>
+      )}
+      {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} />}
+
       {tab === "notes" && (
         <Window title="PRIVATE_NOTES.EXE">
           {pair && notes ? (
@@ -579,7 +613,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   Coached by {h.pair.coachHandle ? <Handle handle={h.pair.coachHandle} rating={h.pair.coachRating} /> : "a deleted member"}.
                 </p>
                 <h2 className="label">Problem set</h2>
-                <SetList set={h.set} now={now} edit={false} />
+                <SetList set={h.set} now={now} edit={false} feedback={h.feedback} />
                 <h2 className="label">Goals</h2>
                 <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
                 <h2 className="label">Learning plan</h2>

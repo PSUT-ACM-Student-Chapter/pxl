@@ -1050,3 +1050,40 @@ export const coachNotes = pgTable(
   },
   (t) => [index("coach_notes_coaching_idx").on(t.coachingId, t.createdAt)],
 );
+
+// A member's own notebook (coaching v2, phase 7): notes on a problem, general notes and one cheat sheet. Theirs across
+// coaches; their current coach and managers read it.
+export const traineeNotes = pgTable(
+  "trainee_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["problem", "general", "cheatsheet"] }).notNull(),
+    problemKey: text("problem_key"),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("trainee_notes_one_cheatsheet_idx").on(t.userId).where(sql`${t.kind} = 'cheatsheet'`),
+    index("trainee_notes_user_idx").on(t.userId, t.updatedAt),
+  ],
+);
+
+// The coach's feedback the trainee reads (unlike coach_notes): on a done assignment, or on the pair (no assignment).
+export const coachFeedback = pgTable(
+  "coach_feedback",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    assignmentId: uuid("assignment_id").references(() => coachAssignments.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_feedback_coaching_idx").on(t.coachingId, t.createdAt)],
+);

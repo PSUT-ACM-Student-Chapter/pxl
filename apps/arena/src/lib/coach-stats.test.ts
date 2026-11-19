@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -191,6 +191,13 @@ test("blockReport: an active block compares its days so far; no rating yet means
   assert.equal(r.final, false);
   assert.deepEqual(r.during, { solves: 0, avg: null, ratingChange: null });
   assert.deepEqual(r.before, { solves: 1, avg: 1000, ratingChange: null }, "the 4 days before");
+});
+
+test("submissionUrl: contest and gym submissions; none without an id", () => {
+  assert.equal(submissionUrl("1950-B", 255000000), "https://codeforces.com/contest/1950/submission/255000000");
+  assert.equal(submissionUrl("104000-C", 7), "https://codeforces.com/gym/104000/submission/7");
+  assert.equal(submissionUrl("1950-B", null), null);
+  assert.equal(submissionUrl("1950-B", 0), null);
 });
 
 test("parseProblemList: IDs or links by line, comma or space; says which didn't parse; no repeats", () => {
