@@ -195,12 +195,18 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
 
 ## PR 8 · Phase 5 · `coaching-roadmap`
 
-- [ ] **T20: NEXT tab**
+- [x] **T20: NEXT tab**
   - Acceptance: default tab for trainee and coach; active block, overdue, next assignment, open rule windows, next
     block; empty states.
   - Verify: unit tests for `roadmap` ordering and empty cases; manual with/without block, rule, overdue.
   - Files: `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`, `src/app/coach/[handle]/page.tsx`,
     `src/components/PxlTour.tsx`.
+  - Done: pure `roadmap` (one test with every section, one for no due dates and empty). NEXT is the first tab for
+    everyone with access to the pair (managers too), past coaches still only get HISTORY. A rule window shows how many
+    Stretch problems are still needed at what bar, or the Bare minimum problems left to upsolve. Local run as the
+    trainee and the coach: DP sprint "13 days left, 6/6 done", a past-due problem under OVERDUE, the earliest-due open
+    one under NEXT PROBLEM, Number theory as the next block. Open rule windows only checked by the unit test (the
+    local trainee's contests are all closed).
 
 ## PR 9 · Phase 6 · `coaching-hints` (migration 0030)
 

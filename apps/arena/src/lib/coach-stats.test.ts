@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, topics, worstTopics, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -405,4 +405,44 @@ test("sortTrainees: each column worst first, handles A–Z, the most flags by de
   assert.deepEqual(order("fails"), ["C", "a", "b", "d"]);
   assert.deepEqual(order("block"), ["C", "b", "d", "a"], "least done first, no block last");
   assert.deepEqual(order("anything else"), ["a", "C", "b", "d"], "a: 3 flags, C: 2, b: 1, d: none");
+});
+
+test("roadmap: the active block, overdue, the next problem, open rule windows and the next block, in order", () => {
+  const at = (day: string, hour = 12) => new Date(`${day}T${String(hour).padStart(2, "0")}:00:00+03:00`);
+  const now = at("2026-11-10");
+  const blocks = [
+    { id: "dp", name: "DP", startsOn: "2026-11-01", endsOn: "2026-11-14" },
+    { id: "old", name: "Old", startsOn: "2026-10-01", endsOn: "2026-10-14" },
+    { id: "late", name: "Later", startsOn: "2026-12-01", endsOn: "2026-12-14" },
+    { id: "soon", name: "Soon", startsOn: "2026-11-15", endsOn: "2026-11-28" },
+  ];
+  const a = (id: string, r: { blockId?: string | null; dueAt?: Date | null; solvedAt?: Date | null; assignedAt?: Date }) => ({ id, blockId: null, dueAt: null, solvedAt: null, assignedAt: at("2026-11-01"), ...r });
+  const set = [
+    a("done", { blockId: "dp", solvedAt: at("2026-11-05") }),
+    a("late2", { blockId: "dp", dueAt: at("2026-11-09") }),
+    a("late1", { dueAt: at("2026-11-08") }),
+    a("nodue-new", { blockId: "dp", assignedAt: at("2026-11-05") }),
+    a("nodue-old", { assignedAt: at("2026-11-02") }),
+    a("due-far", { dueAt: at("2026-11-20") }),
+    a("due-near", { dueAt: at("2026-11-12") }),
+  ];
+  const c = (contestId: number, result: "pass" | "fail" | "open" | "none", deadline: Date, inTime: boolean[]) => ({ contestId, result, deadline, problems: inTime.map((t, i) => ({ key: `${contestId}-${i}`, inTime: t })) });
+  const rules = [
+    { rule: "stretch" as const, count: 2, contests: [c(1, "open", at("2026-11-15"), [true, false, false]), c(2, "pass", at("2026-11-12"), [true, true]), c(3, "none", at("2026-11-13"), [])] },
+    { rule: "minimum" as const, count: 1, contests: [c(4, "open", at("2026-11-11"), [true, false, false]), c(5, "fail", at("2026-11-09"), [false]), c(6, "open", at("2026-11-10"), [true, true])] },
+  ];
+  const r = roadmap({ blocks, set, rules }, now);
+  assert.deepEqual(r.active && { id: r.active.block.id, daysLeft: r.active.daysLeft, done: r.active.done, total: r.active.total }, { id: "dp", daysLeft: 5, done: 1, total: 3 }, "the 10th through the 14th");
+  assert.deepEqual(r.overdue.map((x) => x.id), ["late1", "late2"], "most overdue first");
+  assert.equal(r.next?.id, "due-near", "earliest due first");
+  assert.deepEqual(r.windows.map((w) => [w.contestId, w.rule, w.left]), [[4, "minimum", 2], [1, "stretch", 1]], "only OPEN ones with something left, closing soonest first");
+  assert.equal(r.upcoming?.id, "soon");
+});
+
+test("roadmap: no due dates means the oldest problem next; empty when there's nothing", () => {
+  const now = new Date("2026-11-10T09:00:00Z");
+  const a = (id: string, assignedAt: string) => ({ id, blockId: null, dueAt: null, solvedAt: null, assignedAt: new Date(assignedAt) });
+  assert.equal(roadmap({ blocks: [], set: [a("new", "2026-11-05"), a("old", "2026-11-02")], rules: [] }, now).next?.id, "old");
+  assert.deepEqual(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-10-01", endsOn: "2026-10-14" }], set: [], rules: [] }, now), { active: null, overdue: [], next: null, windows: [], upcoming: null });
+  assert.equal(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-11-01", endsOn: "2026-11-10" }], set: [], rules: [] }, now).active?.daysLeft, 1, "its last day");
 });
