@@ -17,8 +17,9 @@ import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, topics, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
@@ -116,6 +117,7 @@ function ProblemLinks({ list, marks = false }: { list: Linked[]; marks?: boolean
 type Goal = Awaited<ReturnType<typeof goals>>[number];
 type Block = Awaited<ReturnType<typeof blocks>>[number];
 type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
+type Topic = Awaited<ReturnType<typeof topics>>[number];
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
@@ -140,9 +142,9 @@ const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt
 /**
  * A pair's problem set with its `hints` (the trainee's own view if `self`);
  * `edit` gives the current coach REMOVE buttons, MOVE between the pair's
- * blocks (`move`) and the hint form until the trainee starts.
+ * blocks (`move`) and plan items (`plan`), and the hint form until the trainee starts.
  */
-function SetList({ set, now, edit, move = [], hints = [], self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; hints?: Hint[]; self?: boolean; none?: string }) {
+function SetList({ set, now, edit, move = [], plan = [], hints = [], self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; self?: boolean; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
@@ -173,6 +175,7 @@ function SetList({ set, now, edit, move = [], hints = [], self = false, none = "
               )}
             </div>
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
+            {edit && <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />}
             {edit && (
               <form action={unassignAction}>
                 <input type="hidden" name="assignment" value={a.id} />
@@ -274,7 +277,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       : [],
     tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
     pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
-    pair && tab === "topics" ? topics(pair.id) : [],
+    pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
@@ -455,12 +458,12 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           {pair ? (
             <div className="space-y-4">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
-              {edit && <AssignForm pair={pair.id} choice={choice} />}
+              {edit && <AssignForm pair={pair.id} choice={choice} topics={topicList} />}
               {edit && (
                 <details>
                   <summary className="cursor-pointer text-sm">Paste a list of problems</summary>
                   <div className="mt-2">
-                    <AssignListForm pair={pair.id} choice={choice} />
+                    <AssignListForm pair={pair.id} choice={choice} topics={topicList} />
                   </div>
                 </details>
               )}
@@ -483,7 +486,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} hints={hints} self={access.role === "self"} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} self={access.role === "self"} none={none || undefined} />)}
             </div>
           ) : (
             noCoach

@@ -184,8 +184,26 @@ export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch"
   );
 }
 
+export type TopicChoice = { id: string; title: string }[];
+
+/** Which learning plan item a new problem practises (nothing shown while the plan is empty). */
+function TopicPicker({ topics }: { topics: TopicChoice }) {
+  if (!topics.length) return null;
+  return (
+    <label className="block">
+      <span className="label">Topic</span>
+      <select name="topic" defaultValue="" className="field mt-1 w-auto">
+        <option value="">No topic</option>
+        {topics.map((t) => (
+          <option key={t.id} value={t.id} dir="auto">{t.title}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** The coach adds a problem to a trainee's set (/coach/[handle]). */
-export function AssignForm({ pair, choice }: { pair: string; choice: BlockChoice }) {
+export function AssignForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
   return (
@@ -211,6 +229,7 @@ export function AssignForm({ pair, choice }: { pair: string; choice: BlockChoice
           <input name="due" type="datetime-local" className="field mt-1 w-auto" />
         </label>
         <BlockPicker {...choice} />
+        <TopicPicker topics={topics} />
       </div>
       <SubmitButton pending={pending}>ASSIGN</SubmitButton>
       <FormResult state={state} />
@@ -219,7 +238,7 @@ export function AssignForm({ pair, choice }: { pair: string; choice: BlockChoice
 }
 
 /** The coach pastes a list of problems (IDs or links, up to 30) into the set at once. */
-export function AssignListForm({ pair, choice }: { pair: string; choice: BlockChoice }) {
+export function AssignListForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
   return (
@@ -231,6 +250,7 @@ export function AssignListForm({ pair, choice }: { pair: string; choice: BlockCh
       </label>
       <div className="flex flex-wrap items-end gap-2">
         <BlockPicker {...choice} />
+        <TopicPicker topics={topics} />
         <SubmitButton pending={pending}>ASSIGN ALL</SubmitButton>
       </div>
       <FormResult state={state} />

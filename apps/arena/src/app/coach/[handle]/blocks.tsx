@@ -6,7 +6,7 @@ import type { blocks } from "@/lib/coaching";
 import { ammanMidnight } from "@/lib/scoring";
 import { quoteText } from "@/lib/user-text";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteBlockAction, moveToBlockAction } from "../actions";
+import { deleteBlockAction, moveToBlockAction, moveToTopicAction } from "../actions";
 import { BlockForm } from "../forms";
 
 // Training blocks on the tracker (SPEC-coaching-v2.md, phase 1).
@@ -35,15 +35,15 @@ export function BlockHeading({ block, state }: { block: Block | null; state: Blo
   );
 }
 
-/** The coach moves a problem or goal into another block (or out of any). */
-export function MoveTo({ what, id, current, list }: { what: "assignment" | "goal"; id: string; current: string | null; list: Block[] }) {
+/** The coach moves a problem or goal into another block (or out of any), or with `to="topic"` ties a problem to another plan item. */
+export function MoveTo({ what, id, current, list, to = "block" }: { what: "assignment" | "goal"; id: string; current: string | null; list: { id: string; name: string }[]; to?: "block" | "topic" }) {
   if (!list.length) return null;
   return (
-    <form action={moveToBlockAction} className="flex items-center gap-1">
+    <form action={to === "block" ? moveToBlockAction : moveToTopicAction} className="flex items-center gap-1">
       <input type="hidden" name="what" value={what} />
       <input type="hidden" name="id" value={id} />
-      <select name="block" defaultValue={current ?? ""} aria-label="Block" className="field w-auto py-1 text-xs">
-        <option value="">No block</option>
+      <select name={to} defaultValue={current ?? ""} aria-label={to === "block" ? "Block" : "Topic"} className="field w-auto py-1 text-xs">
+        <option value="">{to === "block" ? "No block" : "No topic"}</option>
         {list.map((b) => (
           <option key={b.id} value={b.id} dir="auto">{b.name}</option>
         ))}

@@ -268,12 +268,19 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
     fetched as each side): the coach sees the plan with Edit/▲/▼/DELETE and ADD TOPIC; the trainee sees the three
     status buttons and "LEARNING since …, set by tourist", no edit forms. Pressing the buttons in a browser not tried.
     `coaching.ts` is now 1199 lines: the plan's split (~1200) comes due with T23b.
-- [ ] **T23b: Problems tied to items**
+- [x] **T23b: Problems tied to items**
   - Acceptance: `coach_assignments.topic_id`; topic picker on the assign and paste-list forms, MOVE on each problem;
     each item shows done/total; deleting an item leaves its problems tied to none.
   - Verify: characterization: tie, solve, count; delete keeps problems; manual; tour and README.
   - Files: `src/db/schema.ts` (same migration), `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
     `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`, `src/components/PxlTour.tsx`, `README.md`.
+  - Done: `coach_assignments.topic_id` joins `coach_topics` in the same (unmerged) migration 0032, regenerated.
+    `coaching.ts` passed ~1200 lines, so the learning plan moved to `src/lib/coach-topics.ts` (using `coaching.ts`'s
+    exported `pairOfCoach`, `lockCoaching` and `inPlan`; `assign` checks the item is the pair's). `topics` counts each
+    item's problems still in the set and those the trainee solved (any time, as the set does). `MoveTo` takes
+    `to="topic"` for the second MOVE on each problem; the topic picker shows only while the plan has items. Fresh
+    PGlite: every migration applies. Local run as the coach: PROBLEM SET has the topic picker on both forms and a
+    topic MOVE on each problem; TOPICS shows "1/1 problems done" on the item a solved problem was tied to.
 
 ## PR 10 · Phase 7 · `coaching-notebook` (migration 0033)
 

@@ -1,6 +1,6 @@
 import { dateTimeFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
-import type { topics, TopicStatus } from "@/lib/coaching";
+import type { topics, TopicStatus } from "@/lib/coach-topics";
 import { quoteText } from "@/lib/user-text";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteTopicAction, moveTopicAction, topicStatusAction } from "../actions";
@@ -40,6 +40,7 @@ export function TopicPlan({ pairId, list, status, edit }: { pairId: string; list
                   ) : (
                     <UserText as="span" text={t.title} />
                   )}
+                  {t.total > 0 && <p className="text-ink/80">{t.done}/{t.total} problems done</p>}
                   {t.note && <UserText className="whitespace-pre-wrap text-ink/80" text={t.note} />}
                   {t.statusAt && (
                     <p className="text-xs text-ink/70">
@@ -68,7 +69,7 @@ export function TopicPlan({ pairId, list, status, edit }: { pairId: string; list
                       {i < list.length - 1 && <MoveButton topic={t.id} by="1" label="▼ DOWN" />}
                       <form action={deleteTopicAction}>
                         <input type="hidden" name="topic" value={t.id} />
-                        <ConfirmSubmit message={`Delete the topic ${quoteText(t.title)}?`}>DELETE</ConfirmSubmit>
+                        <ConfirmSubmit message={`Delete the topic ${quoteText(t.title)}?${t.total ? " Its problems stay in the set, tied to no topic." : ""}`}>DELETE</ConfirmSubmit>
                       </form>
                     </div>
                   </div>

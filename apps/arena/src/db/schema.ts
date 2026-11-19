@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   date,
@@ -969,6 +970,8 @@ export const coachAssignments = pgTable(
     blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
     // When the trainee pressed START: hints unlock from here and can't be edited after.
     startedAt: timestamp("started_at", { withTimezone: true }),
+    // The learning plan item it practises (TOPICS), if any.
+    topicId: uuid("topic_id").references((): AnyPgColumn => coachTopics.id, { onDelete: "set null" }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );

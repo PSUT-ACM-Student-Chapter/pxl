@@ -1,5 +1,5 @@
 {
-  "id": "20035fe3-b1d4-4612-816a-2904bd71dafc",
+  "id": "02430c95-764a-429a-ba71-97d66c9f96cd",
   "prevId": "0a9d4c56-a044-448b-8bff-43dfec2660e8",
   "version": "7",
   "dialect": "postgresql",
@@ -291,6 +291,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "topic_id": {
+          "name": "topic_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -336,6 +342,19 @@
           "tableTo": "coach_blocks",
           "columnsFrom": [
             "block_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "coach_assignments_topic_id_coach_topics_id_fk": {
+          "name": "coach_assignments_topic_id_coach_topics_id_fk",
+          "tableFrom": "coach_assignments",
+          "tableTo": "coach_topics",
+          "columnsFrom": [
+            "topic_id"
           ],
           "columnsTo": [
             "id"

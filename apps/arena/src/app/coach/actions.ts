@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, deleteTopic, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, moveTopic, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, saveTopic, setCapacity, setTopicStatus, star, stopCoaching, tickGoal, TOPIC_STATUSES, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { MAX_HINTS, RULE_NAMES } from "@/lib/coach-stats";
+import { deleteTopic, moveTopic, moveToTopic, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -20,6 +21,8 @@ const uuid = z.string().uuid();
 const text = z.string().overwrite(cleanText);
 // A block picked in a form: one of the pair's blocks, or "" for none (coaching.ts checks it's theirs).
 const block = z.union([z.literal("").transform(() => null), uuid]);
+// The same for a learning plan item.
+const topic = block;
 
 const refresh = () => {
   revalidatePath("/coach");
@@ -145,12 +148,13 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
       note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
       block,
+      topic,
     })
-    .safeParse({ pair: form.get("pair"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "", block: form.get("block") ?? "" });
+    .safeParse({ pair: form.get("pair"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "", block: form.get("block") ?? "", topic: form.get("topic") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt, blockId: parsed.data.block });
+  const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt, blockId: parsed.data.block, topicId: parsed.data.topic });
   refresh();
   return r;
 }
@@ -159,10 +163,10 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
 export async function assignListAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
-    .object({ pair: uuid, list: z.string().trim().min(1, "Paste problem links or IDs.").max(5000, "That's too long: paste up to 30 problems."), block })
-    .safeParse({ pair: form.get("pair"), list: form.get("list") ?? "", block: form.get("block") ?? "" });
+    .object({ pair: uuid, list: z.string().trim().min(1, "Paste problem links or IDs.").max(5000, "That's too long: paste up to 30 problems."), block, topic })
+    .safeParse({ pair: form.get("pair"), list: form.get("list") ?? "", block: form.get("block") ?? "", topic: form.get("topic") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const r = await assignMany(me, parsed.data.pair, parsed.data.list, parsed.data.block);
+  const r = await assignMany(me, parsed.data.pair, parsed.data.list, parsed.data.block, parsed.data.topic);
   refresh();
   return r;
 }
@@ -326,6 +330,15 @@ export async function moveTopicAction(form: FormData) {
   const parsed = z.object({ topic: uuid, by: z.enum(["-1", "1"]) }).safeParse({ topic: form.get("topic"), by: form.get("by") });
   if (!parsed.success) return;
   await moveTopic(me, parsed.data.topic, parsed.data.by === "1" ? 1 : -1);
+  refresh();
+}
+
+/** Tie a problem in the set to a plan item, or to none. */
+export async function moveToTopicAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ id: uuid, topic }).safeParse({ id: form.get("id"), topic: form.get("topic") ?? "" });
+  if (!parsed.success) return;
+  await moveToTopic(me, parsed.data.id, parsed.data.topic);
   refresh();
 }
 
