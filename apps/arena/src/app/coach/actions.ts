@@ -5,8 +5,9 @@ import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
 import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
-import { MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
+import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { deleteTopic, moveTopic, moveToTopic, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
@@ -309,6 +310,36 @@ export async function deleteFeedbackAction(form: FormData) {
   const id = uuid.safeParse(form.get("feedback"));
   if (!id.success) return;
   await deleteFeedback(me, id.data);
+  refresh();
+}
+
+/** The coach saves a chart on the pair's DASHBOARD. */
+export async function addChartAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({ pair: uuid, count: z.enum(CHART_COUNTS), by: z.enum(CHART_BYS), frame: z.enum(CHART_FRAMES) })
+    .safeParse({ pair: form.get("pair"), count: form.get("count"), by: form.get("by"), frame: form.get("frame") });
+  if (!parsed.success) return { error: "Pick from the menus." };
+  const { pair, ...chart } = parsed.data;
+  const r = await addChart(me, pair, chart);
+  refresh();
+  return r;
+}
+
+/** Move a chart up (`by` -1) or down (1). */
+export async function moveChartAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ chart: uuid, by: z.enum(["-1", "1"]) }).safeParse({ chart: form.get("chart"), by: form.get("by") });
+  if (!parsed.success) return;
+  await moveChart(me, parsed.data.chart, parsed.data.by === "1" ? 1 : -1);
+  refresh();
+}
+
+export async function deleteChartAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("chart"));
+  if (!id.success) return;
+  await deleteChart(me, id.data);
   refresh();
 }
 

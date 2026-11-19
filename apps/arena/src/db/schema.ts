@@ -1087,3 +1087,20 @@ export const coachFeedback = pgTable(
   },
   (t) => [index("coach_feedback_coaching_idx").on(t.coachingId, t.createdAt)],
 );
+
+// A chart the coach saved on the pair's DASHBOARD; `count`, `by` and `frame` are checked against coach-stats.ts's lists.
+export const coachCharts = pgTable(
+  "coach_charts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    count: text("count").notNull(),
+    by: text("by").notNull(),
+    frame: text("frame").notNull(),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_charts_coaching_idx").on(t.coachingId, t.position)],
+);

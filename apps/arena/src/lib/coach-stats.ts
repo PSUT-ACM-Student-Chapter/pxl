@@ -183,11 +183,10 @@ const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - D
 /**
  * A trainee's activity in Amman time: solves in each of the last 12 weeks
  * (from Sunday), solves and average problem rating in each of the last 6
- * months, days since the last solve, the share of the last 90 days' solves
- * that needed help, and the per-day and per-rating counts for the heatmap and
- * difficulty charts.
+ * months, days since the last solve, and the per-day and per-rating counts
+ * for the heatmap and difficulty charts.
  */
-export function activity(list: { solvedAt: Date; rating: number | null; help: boolean | null }[], now: Date) {
+export function activity(list: { solvedAt: Date; rating: number | null }[], now: Date) {
   const thisWeek = dayKey(weekStart(now));
   const weeks = Array.from({ length: 12 }, (_, i) => ({ week: addDaysKey(thisWeek, (i - 11) * 7), count: 0 }));
   const [y, m] = dayKey(now).split("-").map(Number);
@@ -199,8 +198,6 @@ export function activity(list: { solvedAt: Date; rating: number | null; help: bo
   const buckets = new Map<number, number>();
   let unrated = 0;
   let last: Date | null = null;
-  let recent = 0;
-  let helped = 0;
   for (const s of list) {
     const day = dayKey(s.solvedAt);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
@@ -217,16 +214,11 @@ export function activity(list: { solvedAt: Date; rating: number | null; help: bo
         mo.rated++;
       }
     }
-    if (now.getTime() - s.solvedAt.getTime() <= 90 * DAY) {
-      recent++;
-      if (s.help === true) helped++;
-    }
   }
   return {
     weeks,
     months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
     daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
-    helpShare: recent ? helped / recent : null,
     perDay,
     buckets,
     unrated,
@@ -461,4 +453,111 @@ export function hintState(startedAt: Date | null, hints: { afterMin: number }[],
     at += h.afterMin * 60_000;
     return { unlocksAt: new Date(at), unlocked: at <= now.getTime() };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Time frames (SPEC-coaching-v2.md, phase 8)
+// ---------------------------------------------------------------------------
+
+export const FRAMES = ["7d", "30d", "90d", "pair", "block", "custom"] as const;
+export type Frame = (typeof FRAMES)[number];
+export const FRAME_LABELS: Record<Frame, string> = { "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days", pair: "since coaching started", block: "this block", custom: "custom dates" };
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The instants [from, to) a frame covers, and `prevFrom`: the start of the
+ * period of the same length just before it (it ends at `from`). 7/30/90 days
+ * are whole Amman days with today; "pair" runs from the pair's start, "block"
+ * from the active block's first day; custom takes Amman dates, both included.
+ * Nothing ends after now. Null when the frame doesn't apply (no pair, no
+ * active block, bad dates).
+ */
+export function frameWindow(frame: string, now: Date, o: { pairStart?: Date | null; block?: Block | null; from?: string; to?: string }) {
+  const today = dayKey(now);
+  let from: Date;
+  let to = now;
+  if (frame === "7d" || frame === "30d" || frame === "90d") from = ammanMidnight(addDaysKey(today, 1 - parseInt(frame)));
+  else if (frame === "pair" && o.pairStart) from = o.pairStart;
+  else if (frame === "block" && o.block) from = ammanMidnight(o.block.startsOn);
+  else if (frame === "custom" && o.from && o.to && DATE_RE.test(o.from) && DATE_RE.test(o.to) && o.from <= o.to && o.from <= today) {
+    from = ammanMidnight(o.from);
+    const end = ammanMidnight(addDaysKey(o.to, 1));
+    if (end < now) to = end;
+  } else return null;
+  return { from, to, prevFrom: new Date(2 * from.getTime() - to.getTime()) };
+}
+
+/** A trainee's overview numbers for [from, to): solves, their average rating, the share that needed help, and the rating change. */
+export function frameNumbers(
+  list: { solvedAt: Date; rating: number | null; help: boolean | null }[],
+  history: { at: Date; oldRating: number; newRating: number }[],
+  from: Date,
+  to: Date,
+) {
+  const inside = (d: Date) => d >= from && d < to;
+  const solved = list.filter((s) => inside(s.solvedAt));
+  const rated = solved.filter((s) => s.rating);
+  const contests = history.filter((h) => inside(h.at));
+  return {
+    solves: solved.length,
+    avg: rated.length ? Math.round(rated.reduce((n, s) => n + s.rating!, 0) / rated.length) : null,
+    helpShare: solved.length ? solved.filter((s) => s.help === true).length / solved.length : null,
+    ratingChange: contests.length ? contests.reduce((n, h) => n + h.newRating - h.oldRating, 0) : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Saved charts on DASHBOARD (SPEC-coaching-v2.md, phase 8)
+// ---------------------------------------------------------------------------
+
+/** What a chart counts: submissions, solves, rejected tries, the average solved rating, the share of solves that needed help (%). */
+export const CHART_COUNTS = ["submissions", "solves", "rejected", "rating", "help"] as const;
+export type ChartCount = (typeof CHART_COUNTS)[number];
+export const COUNT_LABELS: Record<ChartCount, string> = { submissions: "Submissions", solves: "Solves", rejected: "Rejected tries", rating: "Average solved rating", help: "Needed help (%)" };
+/** What a chart groups by: verdict, tag, rating band of 100, week (from Sunday), contest, 30 minutes into the contest, failing test. */
+export const CHART_BYS = ["verdict", "tag", "rating", "week", "contest", "minute", "test"] as const;
+export type ChartBy = (typeof CHART_BYS)[number];
+export const BY_LABELS: Record<ChartBy, string> = { verdict: "verdict", tag: "tag", rating: "rating (bands of 100)", week: "week", contest: "contest", minute: "minutes into the contest", test: "failing test" };
+/** A saved chart's frame: every overview frame but custom dates. */
+export const CHART_FRAMES = ["7d", "30d", "90d", "pair", "block"] as const satisfies readonly Frame[];
+
+/** A submission, or a solve (verdict OK), with its problem's rating and tags and, when known, its time into the contest. */
+export type ChartItem = { at: Date; verdict: string; contestId: number; relativeSec: number | null; passedTests: number; rating: number | null; tags: string[]; help: boolean | null };
+
+const MAX_BARS = 20;
+
+/**
+ * A chart's bars: `count` over the items `by` puts each one in (a solve with
+ * two tags counts in both). Verdicts and tags are biggest first, the rest in
+ * order; past 20 bars only the biggest or the latest stay.
+ */
+export function chartRows(count: ChartCount, by: ChartBy, data: { submissions: ChartItem[]; solves: ChartItem[] }) {
+  const items =
+    count === "submissions" ? data.submissions : count === "rejected" ? data.submissions.filter((s) => s.verdict !== "OK" && !isFreeVerdict(s.verdict)) : data.solves;
+  const groups = new Map<string, ChartItem[]>();
+  for (const s of items) {
+    const test = failingTest(s.verdict, s.passedTests);
+    const keys =
+      by === "verdict" ? [s.verdict]
+      : by === "tag" ? (s.tags.length ? s.tags : ["no tags"])
+      : by === "rating" ? [s.rating ? String(Math.floor(s.rating / 100) * 100) : "unrated"]
+      : by === "week" ? [dayKey(weekStart(s.at))]
+      : by === "contest" ? [String(s.contestId)]
+      : by === "minute" ? [s.relativeSec === null ? "practice" : `${Math.floor(s.relativeSec / 1800) * 30}′`]
+      : test === null ? [] : [`test ${test}`];
+    for (const k of keys) {
+      const g = groups.get(k);
+      if (g) g.push(s);
+      else groups.set(k, [s]);
+    }
+  }
+  const rows = [...groups].flatMap(([label, list]) => {
+    const rated = list.filter((s) => s.rating);
+    if (count === "rating") return rated.length ? [{ label, value: Math.round(rated.reduce((n, s) => n + s.rating!, 0) / rated.length) }] : [];
+    if (count === "help") return [{ label, value: Math.round((100 * list.filter((s) => s.help === true).length) / list.length) }];
+    return [{ label, value: list.length }];
+  });
+  if (by === "verdict" || by === "tag") return rows.sort((a, b) => b.value - a.value || a.label.localeCompare(b.label)).slice(0, MAX_BARS);
+  return rows.sort((a, b) => a.label.localeCompare(b.label, "en", { numeric: true })).slice(-MAX_BARS);
 }

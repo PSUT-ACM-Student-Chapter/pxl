@@ -9,9 +9,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coaches, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
+import { coachAssignments, coachBlocks, coachCharts, coaches, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
+import * as dash from "../coach-charts";
 import * as notebook from "../coach-notebook";
 import * as plan from "../coach-topics";
 import { markHelp } from "../progress";
@@ -819,6 +820,43 @@ describe("the pair's workspace", () => {
     await db.delete(coachAssignments).where(eq(coachAssignments.coachingId, pair));
     await db.delete(solves).where(eq(solves.problemKey, "99987-A"));
     await db.delete(problems).where(eq(problems.contestId, 99987));
+  });
+
+  test("dashboard: only the current coach adds, reorders and deletes charts; at most 12", async () => {
+    const add = (u: User, by: "verdict" | "tag" | "week", p = pair) => dash.addChart(u, p, { count: "submissions", by, frame: "30d" });
+    for (const u of [kid, boss, nosy]) assert.ok("error" in (await add(u, "verdict")), "only the current coach");
+    assert.ok("error" in (await add(old, "verdict", oldPair)), "not on an ended pair");
+    assert.ok("error" in (await dash.addChart(coach, pair, { count: "solves", by: "test", frame: "30d" })), "solves have no failing test");
+    for (const by of ["verdict", "tag", "week"] as const) assert.ok("ok" in (await add(coach, by)));
+    const bys = async () => (await dash.charts(pair)).map((c) => c.by);
+    assert.deepEqual(await bys(), ["verdict", "tag", "week"], "in the order added");
+    const [v, , w] = await dash.charts(pair);
+    for (const u of [kid, boss]) assert.ok("error" in (await dash.moveChart(u, w.id, -1)));
+    assert.ok("ok" in (await dash.moveChart(coach, w.id, -1)));
+    assert.deepEqual(await bys(), ["verdict", "week", "tag"]);
+    assert.ok("error" in (await dash.deleteChart(kid, v.id)), "the trainee can't delete");
+    assert.ok("ok" in (await dash.deleteChart(coach, v.id)));
+    assert.deepEqual(await bys(), ["week", "tag"]);
+    for (let i = 0; i < dash.MAX_CHARTS - 2; i++) await add(coach, "tag");
+    assert.ok("error" in (await add(coach, "tag")), "at most 12");
+    await db.delete(coachCharts).where(eq(coachCharts.coachingId, pair));
+  });
+
+  test("dashboard data: submissions get their problem's rating and tags, solves their time into the contest", async () => {
+    await db.insert(problems).values({ key: "99986-A", contestId: 99986, index: "A", name: "x", rating: 1700, tags: ["dp"] }).onConflictDoNothing();
+    const at = new Date(Date.now() - 3600_000);
+    const sub = (submissionId: number, verdict: string) => ({ submissionId, userId: kid.id, contestId: 99986, problemKey: "99986-A", verdict, passedTests: 4, participantType: "CONTESTANT", relativeSec: 900, at });
+    await db.insert(coachSubmissions).values([sub(99986001, "WRONG_ANSWER"), sub(99986002, "OK")]);
+    await db.insert(solves).values({ userId: kid.id, problemKey: "99986-A", contestId: 99986, problemIndex: "A", problemName: "x", problemRating: 1700, tags: ["dp"], submissionId: 99986002, solvedAt: at, points: 1, help: true });
+    const d = await dash.chartData(kid.id, new Date(Date.now() - 2 * 3600_000));
+    const mine = (l: typeof d.solves) => l.filter((s) => s.contestId === 99986); // earlier tests leave other solves
+    assert.deepEqual(mine(d.submissions).map((s) => [s.verdict, s.rating, s.tags, s.relativeSec]).sort(), [["OK", 1700, ["dp"], 900], ["WRONG_ANSWER", 1700, ["dp"], 900]]);
+    assert.deepEqual(mine(d.solves).map((s) => [s.verdict, s.rating, s.relativeSec, s.passedTests, s.help]), [["OK", 1700, 900, 4, true]]);
+    const later = await dash.chartData(kid.id, new Date(at.getTime() + 1));
+    assert.deepEqual([mine(later.submissions), mine(later.solves)], [[], []], "only since `since`");
+    await db.delete(coachSubmissions).where(eq(coachSubmissions.contestId, 99986));
+    await db.delete(solves).where(eq(solves.problemKey, "99986-A"));
+    await db.delete(problems).where(eq(problems.contestId, 99986));
   });
 
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {

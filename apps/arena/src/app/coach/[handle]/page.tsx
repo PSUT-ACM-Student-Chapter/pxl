@@ -16,7 +16,8 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
@@ -26,6 +27,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
+import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
 import { TopicPlan } from "./topics";
 
@@ -38,7 +40,7 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "history"] as const;
+const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "dashboard", "history"] as const;
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
@@ -123,22 +125,10 @@ type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
 type Topic = Awaited<ReturnType<typeof topics>>[number];
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
-
-/** A small bar chart: one column per entry, labelled underneath. */
-function Bars({ items, label }: { items: { label: string; value: number; title: string }[]; label: string }) {
-  const max = Math.max(1, ...items.map((i) => i.value));
-  return (
-    <div role="img" aria-label={label} className="flex h-28 items-end gap-1">
-      {items.map((i) => (
-        <div key={i.label} title={i.title} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
-          <span className="font-term text-sm">{i.value || ""}</span>
-          <div className="w-full border-2 border-line bg-phosphor" style={{ height: `${(i.value / max) * 70}%` }} />
-          <span className="truncate font-pixel text-[7px]">{i.label}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
+const signed = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(x)}`;
+/** " (+3)": how far a number moved from the period before, or nothing when either side has none. */
+const delta = (now: number | null, before: number | null, show: (x: number) => string | number = (x) => x) =>
+  now === null || before === null ? "" : ` (${now >= before ? "+" : "−"}${show(Math.abs(now - before))})`;
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
@@ -276,7 +266,8 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
  * It opens on NEXT: what the trainee does next.
- * ?tab=next|overview|set|goals|rules|topics|notebook|notes|history.
+ * ?tab=next|overview|set|goals|rules|topics|notebook|notes|dashboard|history; the overview
+ * also takes ?frame=7d|30d|90d|pair|block|custom (with ?from=&to= dates).
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
@@ -286,10 +277,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const pair = access.current;
   const edit = access.role === "coach";
   const tabs: Tab[] = access.role === "past" ? ["history"] : TABS.filter((t) => t !== "notes" || access.role !== "self");
-  const asked = (await searchParams).tab as Tab;
+  const query = await searchParams;
+  const asked = query.tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, chartList, now] = await Promise.all([
     pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
@@ -297,10 +289,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), topics: await topics(p.id), notes: await notesFor(access, p.id), feedback: (await feedbackFor(access, p.id)) ?? [] })))
       : [],
     tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
-    pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
+    pair && (tab === "set" || tab === "goals" || tab === "next" || tab === "overview" || tab === "dashboard") ? blocks(pair.id) : [],
     pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
     tab === "notebook" ? notebook(access, trainee.id) : null,
     pair && (tab === "notebook" || tab === "set") ? feedbackFor(access, pair.id) : null,
+    pair && tab === "dashboard" ? charts(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
@@ -314,6 +307,27 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const today = dayKey(now);
   const states = new Map(blockList.map((b) => [b.id, blockState(b, today)]));
   const open = blockList.filter((b) => states.get(b.id) !== "past");
+  // OVERVIEW's time frame; one that doesn't apply (no coach, no active block, bad dates) shows the last 30 days.
+  const frame = FRAMES.find((f) => f === query.frame) ?? "30d";
+  const asText = (v: string | string[] | undefined) => (typeof v === "string" ? v : undefined);
+  const activeBlock = blockList.find((b) => states.get(b.id) === "active");
+  const framed = frameWindow(frame, now, { pairStart: pair?.startedAt, block: activeBlock, from: asText(query.from), to: asText(query.to) });
+  const win = framed ?? frameWindow("30d", now, {})!;
+  const span = (from: Date, to: Date) => `${fullDateFmt.format(from)} – ${fullDateFmt.format(new Date(to.getTime() - 1))}`;
+  const nums = tracker && tab === "overview" ? { now: frameNumbers(tracker.list, tracker.history, win.from, win.to), before: frameNumbers(tracker.list, tracker.history, win.prevFrom, win.from) } : null;
+  // DASHBOARD: each chart over its own frame, from one load since the earliest of them.
+  const chartWins = chartList.map((c) => ({ c, win: frameWindow(c.frame, now, { pairStart: pair?.startedAt, block: activeBlock }) }));
+  const since = Math.min(...chartWins.map((x) => x.win?.from.getTime() ?? Infinity));
+  const data = since < Infinity ? await chartData(trainee.id, new Date(since)) : null;
+  const within = (list: ChartItem[], w: { from: Date; to: Date }) => list.filter((s) => s.at >= w.from && s.at < w.to);
+  const saved = chartWins.map(({ c, win }) => ({
+    id: c.id,
+    count: c.count as ChartCount,
+    by: c.by as ChartBy,
+    frame: c.frame as Frame,
+    span: win && span(win.from, win.to),
+    rows: win && data ? chartRows(c.count as ChartCount, c.by as ChartBy, { submissions: within(data.submissions, win), solves: within(data.solves, win) }) : [],
+  }));
   const choice = { blocks: open.map((b) => ({ id: b.id, name: b.name })), picked: open.find((b) => states.get(b.id) === "active")?.id ?? null };
   const grouped = <T extends { blockId: string | null }>(items: T[], render: (items: T[], none: string) => React.ReactNode) =>
     byBlock(items, blockList, today).map((g) => (
@@ -332,6 +346,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     topics: { icon: "🧩", label: "TOPICS" },
     notebook: { icon: "📓", label: "NOTEBOOK" },
     notes: { icon: "🔒", label: "NOTES" },
+    dashboard: { icon: "📊", label: "DASHBOARD" },
     history: { icon: "🕘", label: "HISTORY" },
   };
   // Fresh Codeforces data for whoever works with the trainee (a hidden trainee's data only refreshes for themselves).
@@ -419,19 +434,44 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </Window>
       )}
 
-      {act && tracker && (
+      {act && tracker && nums && (
         <>
           <Window title="AT_A_GLANCE.EXE">
-            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+            <form method="get" className="mb-3 flex flex-wrap items-end gap-3">
+              <input type="hidden" name="tab" value="overview" />
+              <div>
+                <label htmlFor="frame" className="label block">Time frame</label>
+                <select id="frame" name="frame" defaultValue={frame} className="field mt-1 w-auto">
+                  {FRAMES.map((f) => <option key={f} value={f}>{FRAME_LABELS[f]}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="frame-from" className="label block">From (custom)</label>
+                <input id="frame-from" type="date" name="from" defaultValue={asText(query.from)} className="field mt-1 w-auto" />
+              </div>
+              <div>
+                <label htmlFor="frame-to" className="label block">To</label>
+                <input id="frame-to" type="date" name="to" defaultValue={asText(query.to)} className="field mt-1 w-auto" />
+              </div>
+              <button className="btn !py-2">SHOW</button>
+            </form>
+            <p className="mb-3 font-term text-lg text-ink/75">
+              {framed ? "" : `> no ${frame === "pair" ? "coach yet" : frame === "block" ? "active block" : "valid dates"}: showing the last 30 days. `}
+              &gt; {span(win.from, win.to)}, against {span(win.prevFrom, win.from)} (+/−).
+            </p>
+            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
               {[
-                ["Rating", trainee.rating ?? "unrated"],
-                ["Solves", tracker.list.length],
-                ["Since the last solve", act.daysSinceLast === null ? "never solved" : act.daysSinceLast === 0 ? "today" : `${act.daysSinceLast} day${act.daysSinceLast === 1 ? "" : "s"}`],
-                ["Needed help (90 days)", act.helpShare === null ? "no solves" : pct(act.helpShare)],
-              ].map(([k, v]) => (
+                ["Rating", trainee.rating ?? "unrated", null],
+                ["Since the last solve", act.daysSinceLast === null ? "never solved" : act.daysSinceLast === 0 ? "today" : `${act.daysSinceLast} day${act.daysSinceLast === 1 ? "" : "s"}`, null],
+                ["Rating change", nums.now.ratingChange === null ? "no contests" : signed(nums.now.ratingChange), `${nums.before.ratingChange === null ? "no contests" : signed(nums.before.ratingChange)}${delta(nums.now.ratingChange, nums.before.ratingChange)}`],
+                ["Solves", nums.now.solves, `${nums.before.solves}${delta(nums.now.solves, nums.before.solves)}`],
+                ["Average solved rating", nums.now.avg ?? "–", `${nums.before.avg ?? "–"}${delta(nums.now.avg, nums.before.avg)}`],
+                ["Needed help", nums.now.helpShare === null ? "no solves" : pct(nums.now.helpShare), `${nums.before.helpShare === null ? "no solves" : pct(nums.before.helpShare)}${delta(nums.now.helpShare === null ? null : Math.round(nums.now.helpShare * 100), nums.before.helpShare === null ? null : Math.round(nums.before.helpShare * 100), (x) => `${x}%`)}`],
+              ].map(([k, v, before]) => (
                 <div key={k} className="border-2 border-line bg-surface p-2">
                   <dt className="label">{k}</dt>
                   <dd className="font-term text-2xl">{v}</dd>
+                  {before !== null && <dd className="text-xs text-ink/70">before: {before}</dd>}
                 </div>
               ))}
             </dl>
@@ -588,6 +628,10 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </Window>
       )}
       {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} />}
+
+      {tab === "dashboard" && (
+        <Window title={`DASHBOARD (${saved.length})`}>{pair ? <Dashboard pairId={pair.id} list={saved} edit={edit} /> : noCoach}</Window>
+      )}
 
       {tab === "notes" && (
         <Window title="PRIVATE_NOTES.EXE">
