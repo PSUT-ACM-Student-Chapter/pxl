@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
@@ -14,8 +14,8 @@ import { cleanText } from "./user-text";
 // each other in a tree. This module holds every rule and permission check;
 // server actions are public endpoints, so each write checks who's asking.
 
-type Who = Pick<User, "id" | "isAdmin">;
-type Result = { error: string } | { ok: string };
+export type Who = Pick<User, "id" | "isAdmin">;
+export type Result = { error: string } | { ok: string };
 
 /** The most trainees a coach picks for themselves; a manager can go up to MAX_MANAGER_CAPACITY. */
 export const MAX_CAPACITY = 5;
@@ -120,7 +120,7 @@ export async function coachList() {
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Every write that links two members takes this one lock, so caps and the no-loop rule can't race. */
-const lockCoaching = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('coaching'))`);
+export const lockCoaching = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('coaching'))`);
 
 /** Claim a "sent once" key in kv; true only for the first caller (an insert that conflicts claims nothing). */
 async function claimOnce(key: string) {
@@ -634,7 +634,7 @@ export async function refreshAge(viewer: Who | null, traineeId: string) {
 }
 
 /** The pair, if `user` is its coach and it's still active (every coach-only write goes through this). */
-async function pairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
+export async function pairOfCoach(user: Who, pairId: string): Promise<Pair | null> {
   const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
   return pair && !pair.endedAt && pair.coachId === user.id ? pair : null;
 }
@@ -685,6 +685,13 @@ async function inPair(pairId: string, blockId: string | null | undefined) {
   return Boolean(b);
 }
 
+/** Whether `topicId` (if given) is an item of the pair's learning plan. */
+export async function inPlan(pairId: string, topicId: string | null | undefined) {
+  if (!topicId) return true;
+  const [t] = await db.select({ id: coachTopics.id }).from(coachTopics).where(and(eq(coachTopics.id, topicId), eq(coachTopics.coachingId, pairId)));
+  return Boolean(t);
+}
+
 /** The current coach moves a problem or goal into one of the pair's blocks, or out of any (`blockId` null). */
 export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: string, blockId: string | null): Promise<Result> {
   const table = what === "assignment" ? coachAssignments : coachGoals;
@@ -700,10 +707,11 @@ export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: s
  * must be ones we know (name, rating and tags come from `problems`); gym
  * problems aren't in the problemset, so the coach names them.
  */
-export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null }): Promise<Result> {
+export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null }): Promise<Result> {
   const pair = await pairOfCoach(coach, pairId);
   if (!pair) return { error: "Only their current coach can assign problems." };
   if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
+  if (!(await inPlan(pairId, input.topicId))) return { error: "That topic isn't in their learning plan." };
   const p = parseProblem(input.problem);
   if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
   const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
@@ -723,6 +731,7 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     note: input.note || null,
     dueAt: input.dueAt,
     blockId: input.blockId ?? null,
+    topicId: input.topicId ?? null,
   });
   // At most one "new problems" DM per pair per Amman day, however many are assigned (claimed before sending).
   if (discordConfigured() && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
@@ -735,7 +744,7 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
  * `assign`, and the answer says what was added and what was skipped and why.
  * Nothing added is an error.
  */
-export async function assignMany(coach: Who, pairId: string, text: string, blockId: string | null): Promise<Result> {
+export async function assignMany(coach: Who, pairId: string, text: string, blockId: string | null, topicId: string | null = null): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
   const list = parseProblemList(text);
   if (!list.length) return { error: "Paste problem links or IDs." };
@@ -747,7 +756,7 @@ export async function assignMany(coach: Who, pairId: string, text: string, block
       skipped.push(`${input} (not a problem link or ID)`);
       continue;
     }
-    const r = await assign(coach, pairId, { problem: input, name: "", note: "", dueAt: null, blockId });
+    const r = await assign(coach, pairId, { problem: input, name: "", note: "", dueAt: null, blockId, topicId });
     const id = `${problem.contestId}${problem.index}`;
     if ("ok" in r) added.push(id);
     else skipped.push(`${id} (${r.error[0].toLowerCase()}${r.error.slice(1).replace(/\.$/, "")})`);
@@ -777,6 +786,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       dueAt: coachAssignments.dueAt,
       assignedAt: coachAssignments.assignedAt,
       blockId: coachAssignments.blockId,
+      topicId: coachAssignments.topicId,
       startedAt: coachAssignments.startedAt,
       solvedAt: solves.solvedAt,
     })
@@ -975,10 +985,10 @@ export async function notesFor(access: NonNullable<Awaited<ReturnType<typeof coa
   return db.select().from(coachNotes).where(eq(coachNotes.coachingId, pairId)).orderBy(desc(coachNotes.createdAt));
 }
 
-/** Everything the tracker's numbers come from: every solve (for coach-stats' activity and topics) and the rating history. */
+/** Everything the tracker's numbers come from: every solve (for coach-stats' activity and block reports) and the rating history. */
 export async function trackerData(traineeId: string) {
   const [list, history] = await Promise.all([
-    db.select({ solvedAt: solves.solvedAt, rating: solves.problemRating, tags: solves.tags, help: solves.help }).from(solves).where(eq(solves.userId, traineeId)),
+    db.select({ solvedAt: solves.solvedAt, rating: solves.problemRating, help: solves.help }).from(solves).where(eq(solves.userId, traineeId)),
     db.select().from(ratingChanges).where(eq(ratingChanges.userId, traineeId)).orderBy(asc(ratingChanges.at)),
   ]);
   return { list, history };

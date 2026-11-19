@@ -252,7 +252,7 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
 
 Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 6b). No Codeforces tags.
 
-- [ ] **T23a: Plan items and status**
+- [x] **T23a: Plan items and status**
   - Acceptance: `coach_topics`; the current coach adds, edits, reorders, deletes items (title ≤200, http(s) link, note
     ≤1000); the trainee and the current coach set any status, recorded with who and when; nobody else writes. TOPICS
     shows the plan (empty states) instead of the tag stats (suggestions already gone); HISTORY shows a past
@@ -260,12 +260,27 @@ Added 2026-11-19: the TOPICS tab becomes the coach's learning plan (spec, phase 
   - Verify: characterization: coach-only edits, trainee + coach status, manager/past coach/stranger refused; manual.
   - Files: `src/db/schema.ts`, `drizzle/0032_coach_topics.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`, `src/app/coach/[handle]/page.tsx`.
-- [ ] **T23b: Problems tied to items**
+  - Done: `topics`, `saveTopic`, `moveTopic` (▲/▼, renumbers the plan under the coaching lock), `deleteTopic`,
+    `setTopicStatus` (one update scoped to the user's active pairs as trainee or coach) in `coaching.ts`; the list in
+    `[handle]/topics.tsx`. Links must start with http(s):// (checked in `saveTopic`, so a `javascript:` link never
+    reaches an `href`). The tag stats (`topics`/`TopicFlag` in `coach-stats.ts`, its unit test, `tags` in
+    `trackerData`) are deleted; `weakTopics` stays for the pool. Local run (items saved through `coaching.ts`, page
+    fetched as each side): the coach sees the plan with Edit/▲/▼/DELETE and ADD TOPIC; the trainee sees the three
+    status buttons and "LEARNING since …, set by tourist", no edit forms. Pressing the buttons in a browser not tried.
+    `coaching.ts` is now 1199 lines: the plan's split (~1200) comes due with T23b.
+- [x] **T23b: Problems tied to items**
   - Acceptance: `coach_assignments.topic_id`; topic picker on the assign and paste-list forms, MOVE on each problem;
     each item shows done/total; deleting an item leaves its problems tied to none.
   - Verify: characterization: tie, solve, count; delete keeps problems; manual; tour and README.
   - Files: `src/db/schema.ts` (same migration), `src/lib/coaching.ts`, `src/app/coach/forms.tsx`,
     `src/app/coach/actions.ts`, `src/app/coach/[handle]/page.tsx`, `src/components/PxlTour.tsx`, `README.md`.
+  - Done: `coach_assignments.topic_id` joins `coach_topics` in the same (unmerged) migration 0032, regenerated.
+    `coaching.ts` passed ~1200 lines, so the learning plan moved to `src/lib/coach-topics.ts` (using `coaching.ts`'s
+    exported `pairOfCoach`, `lockCoaching` and `inPlan`; `assign` checks the item is the pair's). `topics` counts each
+    item's problems still in the set and those the trainee solved (any time, as the set does). `MoveTo` takes
+    `to="topic"` for the second MOVE on each problem; the topic picker shows only while the plan has items. Fresh
+    PGlite: every migration applies. Local run as the coach: PROBLEM SET has the topic picker on both forms and a
+    topic MOVE on each problem; TOPICS shows "1/1 problems done" on the item a solved problem was tied to.
 
 ## PR 10 · Phase 7 · `coaching-notebook` (migration 0033)
 

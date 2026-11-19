@@ -16,7 +16,8 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics } from "@/lib/coach-stats";
+import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
@@ -24,6 +25,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
+import { TopicPlan } from "./topics";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -115,8 +117,8 @@ function ProblemLinks({ list, marks = false }: { list: Linked[]; marks?: boolean
 type Goal = Awaited<ReturnType<typeof goals>>[number];
 type Block = Awaited<ReturnType<typeof blocks>>[number];
 type Note = NonNullable<Awaited<ReturnType<typeof notesFor>>>[number];
+type Topic = Awaited<ReturnType<typeof topics>>[number];
 
-const FLAG_BADGE: Record<TopicFlag, string> = { critical: "bg-signal text-white", practice: "bg-amber", "not pushed": "bg-surface" };
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 /** A small bar chart: one column per entry, labelled underneath. */
@@ -140,9 +142,9 @@ const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt
 /**
  * A pair's problem set with its `hints` (the trainee's own view if `self`);
  * `edit` gives the current coach REMOVE buttons, MOVE between the pair's
- * blocks (`move`) and the hint form until the trainee starts.
+ * blocks (`move`) and plan items (`plan`), and the hint form until the trainee starts.
  */
-function SetList({ set, now, edit, move = [], hints = [], self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; hints?: Hint[]; self?: boolean; none?: string }) {
+function SetList({ set, now, edit, move = [], plan = [], hints = [], self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; self?: boolean; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
@@ -173,6 +175,7 @@ function SetList({ set, now, edit, move = [], hints = [], self = false, none = "
               )}
             </div>
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
+            {edit && <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />}
             {edit && (
               <form action={unassignAction}>
                 <input type="hidden" name="assignment" value={a.id} />
@@ -248,7 +251,7 @@ function NoteList({ list, edit }: { list: Note[]; edit: boolean }) {
 
 /**
  * One member's coaching, in tabs: the current pair's problem set, goals and
- * private notes, the trainee's numbers and topics, and the pairs before it. The member, their current coach and
+ * private notes, the trainee's numbers and learning plan, and the pairs before it. The member, their current coach and
  * managers see it (the member never sees notes); a past coach sees only the
  * pairs they coached, read-only; anyone else gets a 404 (coachingAccess).
  * It opens on NEXT: what the trainee does next.
@@ -265,23 +268,22 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const asked = (await searchParams).tab as Tab;
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
-  const [set, goalList, notes, history, tracker, blockList, now] = await Promise.all([
+  const [set, goalList, notes, history, tracker, blockList, topicList, now] = await Promise.all([
     pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
     tab === "history"
-      ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), notes: await notesFor(access, p.id) })))
+      ? Promise.all(past.map(async (p) => ({ pair: p, set: await problemSet(p.id, trainee.id), goals: await goals(p.id, trainee.id), topics: await topics(p.id), notes: await notesFor(access, p.id) })))
       : [],
-    tab === "overview" || tab === "topics" || tab === "set" ? trackerData(trainee.id) : null,
+    tab === "overview" || tab === "set" ? trackerData(trainee.id) : null,
     pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
+    pair && (tab === "topics" || (tab === "set" && edit)) ? topics(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
   const hints = access.role === "self" ? await traineeHints(hintIds) : await hintsFor(hintIds);
   const ruleList = pair && (tab === "rules" || tab === "next") ? await ruleResults(pair.id, trainee.id, now) : [];
-  const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
-  const tops = tracker && tab === "topics" ? topics(rated, trainee.rating) : null;
   const tries = pair && edit && tab === "set" ? await unsolvedTries(trainee.id, pair.id) : [];
   const sum = assignmentSummary(set, now);
   const road = pair && tab === "next" ? roadmap({ blocks: blockList, set, rules: ruleList }, now) : null;
@@ -439,32 +441,9 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         </>
       )}
 
-      {tab === "topics" && tops && (
-        <Window title="TOPICS.EXE">
-          <div className="space-y-4">
-            <p className="text-xs text-ink/75">
-              Critical and practice come from the solo rate on recent solves (PROGRESS). Not pushed: the hardest solve is 300+ below their rating.
-            </p>
-            {tops.list.length === 0 ? (
-              empty("no rated solves yet.")
-            ) : (
-              <ul className="divide-y-2 divide-ink/10">
-                {tops.list.map((t) => (
-                  <li key={t.tag} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
-                    <span className="min-w-0 flex-1 truncate">{t.tag}</span>
-                    <span className="font-term text-lg" style={{ fontVariantNumeric: "tabular-nums" }}>
-                      {t.total} solved · hardest {t.hardest}
-                      {t.solo !== null && ` · ${t.solo}/${t.windowed} solo`}
-                    </span>
-                    {t.flags.map((f) => (
-                      <span key={f} className={`${badge} ${FLAG_BADGE[f]}`}>{f.toUpperCase()}</span>
-                    ))}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {tops.neverSolved.length > 0 && <p className="text-sm">Never solved: {tops.neverSolved.join(", ")}.</p>}
-          </div>
+      {tab === "topics" && (
+        <Window title={pair ? `LEARNING_PLAN (${topicList.length})` : "LEARNING_PLAN.EXE"}>
+          {pair ? <TopicPlan pairId={pair.id} list={topicList} status={access.role === "self" || edit} edit={edit} /> : noCoach}
         </Window>
       )}
 
@@ -479,12 +458,12 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           {pair ? (
             <div className="space-y-4">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
-              {edit && <AssignForm pair={pair.id} choice={choice} />}
+              {edit && <AssignForm pair={pair.id} choice={choice} topics={topicList} />}
               {edit && (
                 <details>
                   <summary className="cursor-pointer text-sm">Paste a list of problems</summary>
                   <div className="mt-2">
-                    <AssignListForm pair={pair.id} choice={choice} />
+                    <AssignListForm pair={pair.id} choice={choice} topics={topicList} />
                   </div>
                 </details>
               )}
@@ -507,7 +486,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} hints={hints} self={access.role === "self"} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} self={access.role === "self"} none={none || undefined} />)}
             </div>
           ) : (
             noCoach
@@ -603,6 +582,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                 <SetList set={h.set} now={now} edit={false} />
                 <h2 className="label">Goals</h2>
                 <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
+                <h2 className="label">Learning plan</h2>
+                <TopicPlan pairId={h.pair.id} list={h.topics} status={false} edit={false} />
                 {h.notes && (
                   <>
                     <h2 className="label">Notes</h2>

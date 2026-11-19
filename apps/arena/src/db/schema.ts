@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   date,
@@ -969,6 +970,8 @@ export const coachAssignments = pgTable(
     blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
     // When the trainee pressed START: hints unlock from here and can't be edited after.
     startedAt: timestamp("started_at", { withTimezone: true }),
+    // The learning plan item it practises (TOPICS), if any.
+    topicId: uuid("topic_id").references((): AnyPgColumn => coachTopics.id, { onDelete: "set null" }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -1010,6 +1013,27 @@ export const coachGoals = pgTable(
     blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
   },
   (t) => [index("coach_goals_coaching_idx").on(t.coachingId)],
+);
+
+// The pair's learning plan (TOPICS): what the coach wants the trainee to learn, in order.
+export const coachTopics = pgTable(
+  "coach_topics",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    link: text("link"),
+    note: text("note"),
+    status: text("status", { enum: ["todo", "learning", "done"] }).notNull().default("todo"),
+    // Who set the status last (the trainee or the coach), and when.
+    statusBy: uuid("status_by").references(() => users.id, { onDelete: "set null" }),
+    statusAt: timestamp("status_at", { withTimezone: true }),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("coach_topics_coaching_idx").on(t.coachingId, t.position)],
 );
 
 /** The coach's private notes on a pair (managers can read them; the trainee never does). */

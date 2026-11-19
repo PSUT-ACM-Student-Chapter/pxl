@@ -1,6 +1,5 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
-import { GIT_GUD_TAGS } from "./gitgud";
-import { progress, type ProgressSolve, type TagStatus } from "./progress-rules";
+import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, weekStart } from "./scoring";
 
@@ -225,36 +224,6 @@ export function activity(list: { solvedAt: Date; rating: number | null; help: bo
     buckets,
     unrated,
   };
-}
-
-export type TopicFlag = "critical" | "practice" | "not pushed";
-const FLAG_ORDER: TopicFlag[] = ["critical", "practice", "not pushed"];
-
-/**
- * A trainee's topics, worst first: PROGRESS's status (critical or practice
- * from the solo rate), "not pushed" when the hardest solve in it is 300+ below
- * their rating, and the gitgud topics they've never solved.
- */
-export function topics(list: ProgressSolve[], rating: number | null) {
-  const status = new Map(progress(list).weakness.map((w) => [w.tag, w]));
-  const all = new Map<string, { total: number; hardest: number }>();
-  for (const s of list)
-    for (const t of s.tags) {
-      if (t.startsWith("*")) continue;
-      const x = all.get(t) ?? { total: 0, hardest: 0 };
-      all.set(t, { total: x.total + 1, hardest: Math.max(x.hardest, s.rating) });
-    }
-  const rank = (flags: TopicFlag[]) => (flags.length ? FLAG_ORDER.indexOf(flags[0]) : FLAG_ORDER.length);
-  const rows = [...all.entries()].map(([tag, x]) => {
-    const st: TagStatus = status.get(tag)?.status ?? "more-data";
-    const flags: TopicFlag[] = [];
-    if (st === "critical" || st === "practice") flags.push(st);
-    if (rating !== null && x.hardest <= rating - 300) flags.push("not pushed");
-    return { tag, total: x.total, solo: status.get(tag)?.solo ?? null, windowed: status.get(tag)?.total ?? 0, hardest: x.hardest, status: st, flags };
-  });
-  rows.sort((a, b) => rank(a.flags) - rank(b.flags) || b.total - a.total);
-  const neverSolved: string[] = GIT_GUD_TAGS.filter((t) => !all.has(t));
-  return { list: rows, neverSolved };
 }
 
 /**
