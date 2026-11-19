@@ -856,15 +856,15 @@ export async function startAssignment(trainee: Who, assignmentId: string): Promi
 export async function hintsFor(assignmentIds: string[]) {
   if (!assignmentIds.length) return [];
   const rows = await db
-    .select({ ...getTableColumns(coachHints), startedAt: coachAssignments.startedAt, now: sql<string>`now()` })
+    .select({ hint: coachHints, startedAt: coachAssignments.startedAt, now: sql<Date>`now()`.mapWith(coachAssignments.startedAt) })
     .from(coachHints)
     .innerJoin(coachAssignments, eq(coachAssignments.id, coachHints.assignmentId))
     .where(inArray(coachHints.assignmentId, assignmentIds))
     .orderBy(asc(coachHints.position));
   return assignmentIds.flatMap((id) => {
-    const list = rows.filter((h) => h.assignmentId === id);
-    const times = list.length ? hintState(list[0].startedAt, list, new Date(list[0].now)) : [];
-    return list.map((h, i) => ({ ...h, ...times[i] }));
+    const list = rows.filter((r) => r.hint.assignmentId === id);
+    const times = list.length ? hintState(list[0].startedAt, list.map((r) => r.hint), list[0].now) : [];
+    return list.map((r, i) => ({ ...r.hint, ...times[i] }));
   });
 }
 

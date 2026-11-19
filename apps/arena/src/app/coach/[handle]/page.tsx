@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
-import { agoShort, dateTimeFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
+import { agoShort, dateTimeFmt, dateTimeSecFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
@@ -64,7 +64,7 @@ function HintList({ a, hints, self }: { a: Assignment; hints: Hint[]; self: bool
           {h.body !== null && <UserText className="min-w-0 flex-1 whitespace-pre-wrap" text={h.body} />}
           <span className="text-ink/70">
             {!h.unlocked
-              ? `unlocks ${dateTimeFmt.format(h.unlocksAt!)}`
+              ? `unlocks ${dateTimeSecFmt.format(h.unlocksAt!)}`
               : h.openedAt
                 ? `opened ${dateTimeFmt.format(h.openedAt)}`
                 : !self && "unlocked, not opened"}

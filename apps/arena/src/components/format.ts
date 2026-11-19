@@ -29,5 +29,7 @@ export const dayMonthFmt = amman({ day: "numeric", month: "short" });
 export const fullDateFmt = amman({ day: "numeric", month: "short", year: "numeric" });
 /** "8 Nov, 21:00" */
 export const dateTimeFmt = amman({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+/** "8 Nov, 21:00:30" (a hint's unlock time: a minute early would look broken) */
+export const dateTimeSecFmt = amman({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 /** "Sun 8 Nov, 21:00" */
 export const weekdayTimeFmt = amman({ weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
