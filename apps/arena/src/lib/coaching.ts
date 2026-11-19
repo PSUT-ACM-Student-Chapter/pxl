@@ -1,9 +1,9 @@
 import "server-only";
 import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { coachAssignments, coachBlocks, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, LIVE, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { gimme } from "./practice";
@@ -778,6 +778,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       dueAt: coachAssignments.dueAt,
       assignedAt: coachAssignments.assignedAt,
       blockId: coachAssignments.blockId,
+      startedAt: coachAssignments.startedAt,
       solvedAt: solves.solvedAt,
     })
     .from(coachAssignments)
@@ -806,6 +807,40 @@ export async function unsolvedTries(traineeId: string, pairId: string) {
     )
     .orderBy(desc(problemTries.firstAt))
     .limit(20);
+}
+
+// ---------------------------------------------------------------------------
+// Hints (SPEC-coaching-v2.md, phase 6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The current coach writes an assignment's hints, replacing the ones before,
+ * until the trainee presses START (the assignment's row is locked, so a START
+ * at the same moment waits for this save or makes it fail). Body length and
+ * `afterMin` (1–1440) are only checked in actions.ts.
+ */
+export async function saveHints(coach: Who, assignmentId: string, list: { body: string; afterMin: number }[]): Promise<Result> {
+  if (list.length > MAX_HINTS) return { error: `At most ${MAX_HINTS} hints.` };
+  return db.transaction(async (tx) => {
+    // pairOfCoach's check, inside the transaction (a second connection would wait on this one locally).
+    const [a] = await tx
+      .select({ startedAt: coachAssignments.startedAt })
+      .from(coachAssignments)
+      .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
+      .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt), eq(coachings.coachId, coach.id), isNull(coachings.endedAt)))
+      .for("update", { of: coachAssignments });
+    if (!a) return { error: "Only their current coach can write hints." };
+    if (a.startedAt) return { error: "They've started it, so its hints can't change now." };
+    await tx.delete(coachHints).where(eq(coachHints.assignmentId, assignmentId));
+    if (list.length) await tx.insert(coachHints).values(list.map((h, i) => ({ assignmentId, position: i + 1, ...h })));
+    return { ok: list.length ? "Hints saved." : "Hints removed." };
+  });
+}
+
+/** Every hint on these assignments, in order, with its text: for the coach who wrote them (never the trainee's page). */
+export async function hintsFor(assignmentIds: string[]) {
+  if (!assignmentIds.length) return [];
+  return db.select().from(coachHints).where(inArray(coachHints.assignmentId, assignmentIds)).orderBy(asc(coachHints.position));
 }
 
 /**

@@ -18,11 +18,11 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, type RuleName, type RuleNumbers, type RuleResult, type TopicFlag, topics, worstTopics } from "@/lib/coach-stats";
 import { cleanText, quoteText } from "@/lib/user-text";
-import { blocks, coachingAccess, goals, memberForPage, notesFor, problemSet, ruleResults, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, suggestions, trackerData, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, NoteForm, RuleForm } from "../forms";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -38,6 +38,7 @@ const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notes", "h
 type Tab = (typeof TABS)[number];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
+type Hint = Awaited<ReturnType<typeof hintsFor>>[number];
 
 const RESULT_BADGE: Record<RuleResult, { label: string; className: string }> = {
   pass: { label: "✓ PASS", className: "bg-phosphor" },
@@ -95,8 +96,8 @@ function Bars({ items, label }: { items: { label: string; value: number; title: 
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
-/** A pair's problem set; `edit` gives the current coach REMOVE buttons, and MOVE between the pair's blocks (`move`). */
-function SetList({ set, now, edit, move = [], none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; none?: string }) {
+/** A pair's problem set; `edit` gives the current coach REMOVE buttons, MOVE between the pair's blocks (`move`) and their `hints`. */
+function SetList({ set, now, edit, move = [], hints, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; hints?: Hint[]; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
@@ -114,6 +115,16 @@ function SetList({ set, now, edit, move = [], none = "nothing assigned yet." }: 
                 {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
               </span>
               {a.note && <UserText className="text-ink/80" text={a.note} />}
+              {edit && hints && !a.solvedAt && (a.startedAt ? (
+                <p className="text-ink/70">Started {dateTimeFmt.format(a.startedAt)}: hints can&apos;t change now.</p>
+              ) : (
+                <details>
+                  <summary className="cursor-pointer">Hints ({hints.filter((h) => h.assignmentId === a.id).length})</summary>
+                  <div className="mt-2">
+                    <HintForm assignment={a.id} hints={hints.filter((h) => h.assignmentId === a.id)} />
+                  </div>
+                </details>
+              ))}
             </div>
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && (
@@ -219,6 +230,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
     pair && (tab === "set" || tab === "goals" || tab === "next") ? blocks(pair.id) : [],
     serverNow().then((t) => new Date(t)),
   ]);
+  const hints = edit && tab === "set" ? await hintsFor(set.map((a) => a.id)) : undefined;
   const ruleList = pair && (tab === "rules" || tab === "next") ? await ruleResults(pair.id, trainee.id, now) : [];
   const rated = (tracker?.list ?? []).flatMap((s) => (s.rating ? [{ ...s, rating: s.rating }] : []));
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
@@ -470,7 +482,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} hints={hints} none={none || undefined} />)}
             </div>
           ) : (
             noCoach

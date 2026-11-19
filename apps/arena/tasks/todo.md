@@ -210,12 +210,19 @@ walkthrough from the spec's testing table, then a ponytail review (fix its "must
 
 ## PR 9 · Phase 6 · `coaching-hints` (migration 0030)
 
-- [ ] **T21: Coach writes hints**
+- [x] **T21: Coach writes hints**
   - Acceptance: `coach_hints`, `coach_assignments.started_at`; up to 3 per assignment with `after_min` 1–1440;
     editable until started.
   - Verify: characterization: only the current coach; edit refused after start.
   - Files: `src/db/schema.ts`, `drizzle/0030_coach_hints.sql`, `src/lib/coaching.ts`, `src/app/coach/actions.ts`,
     `src/app/coach/forms.tsx`.
+  - Done: `saveHints` replaces an assignment's hints (blank rows left out) under a row lock on the assignment, so a
+    START at the same moment can't slip between the check and the write; the coach check runs inside the transaction
+    (on local PGlite a second connection waits on the first, and the save hung). `MAX_HINTS` lives in
+    `coach-stats.ts` so the form can use it. The coach's set shows "Hints (n)" with the form on each unsolved problem
+    not yet started, and "Started …: hints can't change now" once it is. Local run: the coach's page has the hint
+    text and the form; the trainee's has neither. Saving through the form in a browser not tried (the action is
+    zod plus `saveHints`, which the characterization test covers).
 - [ ] **T22: START, unlock and open**
   - Acceptance: trainee starts; pure `hintState` gives unlock times; locked hint text never loaded for the page; OPEN
     records `opened_at`; coach sees started/opened.

@@ -654,6 +654,27 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.contestId, 99993));
   });
 
+  test("hints: only the current coach writes up to 3, until the trainee starts", async () => {
+    const add = async (p: string) => (await db.insert(coachAssignments).values({ coachingId: p, problemKey: "99992-H", name: "Hinted" }).returning())[0].id;
+    const [a, oldA] = [await add(pair), await add(oldPair)];
+    const two = [{ body: "Think DP", afterMin: 10 }, { body: "dp[i][j]", afterMin: 20 }];
+    const list = async () => (await coaching.hintsFor([a])).map((h) => [h.position, h.body, h.afterMin]);
+    assert.ok("error" in (await coaching.saveHints(kid, a, two)), "the trainee can't");
+    assert.ok("error" in (await coaching.saveHints(boss, a, two)), "a manager can't");
+    assert.ok("error" in (await coaching.saveHints(old, oldA, two)), "not on an ended pair");
+    assert.ok("error" in (await coaching.saveHints(coach, a, [...two, ...two])), "at most 3");
+    assert.ok("ok" in (await coaching.saveHints(coach, a, two)));
+    assert.deepEqual(await list(), [[1, "Think DP", 10], [2, "dp[i][j]", 20]]);
+    assert.ok("ok" in (await coaching.saveHints(coach, a, [{ body: "Only this", afterMin: 5 }])));
+    assert.deepEqual(await list(), [[1, "Only this", 5]], "saving replaces them");
+    await db.update(coachAssignments).set({ startedAt: new Date() }).where(eq(coachAssignments.id, a));
+    assert.ok("error" in (await coaching.saveHints(coach, a, two)), "started: they can't change");
+    assert.deepEqual(await list(), [[1, "Only this", 5]]);
+    await db.update(coachAssignments).set({ startedAt: null, removedAt: new Date() }).where(eq(coachAssignments.id, a));
+    assert.ok("error" in (await coaching.saveHints(coach, a, two)), "not on a removed problem");
+    await db.delete(coachAssignments).where(inArray(coachAssignments.id, [a, oldA]));
+  });
+
   test("CHECK NOW: the trainee and their coach may refresh after a minute, anyone else after 5", async () => {
     for (const u of [kid, coach]) assert.equal(await coaching.refreshAge(u, kid.id), 60_000);
     for (const u of [boss, old, nosy, null]) assert.equal(await coaching.refreshAge(u, kid.id), 5 * 60_000);

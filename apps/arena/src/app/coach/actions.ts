@@ -4,8 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, sendOffer, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
-import { RULE_NAMES } from "@/lib/coach-stats";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, saveBlock, saveHints, sendOffer, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { MAX_HINTS, RULE_NAMES } from "@/lib/coach-stats";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -173,6 +173,21 @@ export async function unassignAction(form: FormData) {
   if (!id.success) return;
   await unassign(me, id.data);
   refresh();
+}
+
+/** Write an assignment's hints (blank ones are left out), replacing the ones before. */
+export async function saveHintsAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const hint = z.object({
+    body: text.max(1000, "Keep each hint under 1000 characters."),
+    afterMin: z.coerce.number().int().min(1, "A hint unlocks at least 1 minute after the one before.").max(1440, "A hint unlocks at most 1440 minutes (a day) after the one before."),
+  });
+  const rows = Array.from({ length: MAX_HINTS }, (_, i) => ({ body: cleanText(String(form.get(`body${i}`) ?? "")), afterMin: form.get(`after${i}`) }));
+  const parsed = z.object({ assignment: uuid, hints: z.array(hint) }).safeParse({ assignment: form.get("assignment"), hints: rows.filter((h) => h.body) });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const r = await saveHints(me, parsed.data.assignment, parsed.data.hints);
+  refresh();
+  return r;
 }
 
 export async function addGoalAction(_prev: CoachState, form: FormData): Promise<CoachState> {

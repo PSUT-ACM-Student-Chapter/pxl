@@ -291,6 +291,9 @@ export function failingTest(verdict: string, passedTests: number) {
 // Training rules (SPEC-coaching-v2.md, phase 3)
 // ---------------------------------------------------------------------------
 
+/** The most hints on one assignment (phase 6). */
+export const MAX_HINTS = 3;
+
 export const RULE_NAMES = ["stretch", "minimum"] as const;
 export type RuleName = (typeof RULE_NAMES)[number];
 /** A rule's numbers. Stretch: solve `count` problems rated ≥ peak + `offset` within `days`. Minimum: every tried one ≤ peak + `offset`. */
