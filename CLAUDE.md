@@ -48,15 +48,17 @@ calendar (`/api/contests.ics`).
 ## Branch → PR → merge (merging is deploying)
 - Never commit or push to `main`. One branch per change, named after it. A change that spans apps (e.g. the IDE and
   the Arena's run endpoint) goes in **one** PR.
-- After the checks and the ponytail review below, open a PR with what changed and how you tested it. Wait for every triggered check to pass.
+- After the checks and the ponytail review below (started by the person you're working for), open a PR with what changed and how you tested it. Wait for every triggered check to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
 - A merge to `main` deploys each app whose folder changed (migrations first for Arena and Reviews). Never deploy by
   hand, and never push to `main` to "just fix" something. After merging, watch those runs until `deploy` succeeds.
 
 ## Before every PR (in each app you touched)
 - `npm run lint`, `npm run typecheck`, `npm test` (the site has no tests). Try it locally; say what you checked.
-- Then a ponytail review of the branch (`/ponytail:ponytail-review` in Claude Code). No PR before it: fix its "must
-  fix" findings (or say in the PR why not), rerun the checks, and put the verdict and what you fixed in the PR.
+- Then **stop and wait for the person you're working for to start the ponytail review** of the branch
+  (`/ponytail:ponytail-review` in Claude Code). Claude never starts it on its own, and never opens a PR or merges
+  before that person says the review is done. Then fix its "must fix" findings (or say in the PR why not), rerun
+  the checks, and put the verdict and what you fixed in the PR.
 
 ## Safety
 - Never point a local copy at a production database (see each app's README for the local PGlite setup).
