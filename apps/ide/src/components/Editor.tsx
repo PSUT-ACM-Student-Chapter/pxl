@@ -2,9 +2,6 @@
 
 import { acceptCompletion } from "@codemirror/autocomplete";
 import { indentLess, indentMore, temporarilySetTabFocusMode } from "@codemirror/commands";
-import { cpp } from "@codemirror/lang-cpp";
-import { java } from "@codemirror/lang-java";
-import { python } from "@codemirror/lang-python";
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic as CmDiagnostic } from "@codemirror/lint";
 import { Compartment, EditorSelection, EditorState, type Text } from "@codemirror/state";
@@ -18,7 +15,12 @@ import type { Diagnostic } from "@/lib/ide-diagnostics";
 // The code editor: CodeMirror 6 with the Arena's colors. It works without
 // eval or extra scripts, so it fits the site's Content-Security-Policy.
 
-const LANG = { cpp: () => cpp(), java: () => java(), python: () => python() } satisfies Record<Language, () => unknown>;
+// Each language's parser is its own chunk, loaded when a file in that language is open.
+const LANG = {
+  cpp: () => import("@codemirror/lang-cpp").then((m) => m.cpp()),
+  java: () => import("@codemirror/lang-java").then((m) => m.java()),
+  python: () => import("@codemirror/lang-python").then((m) => m.python()),
+} satisfies Record<Language, () => Promise<unknown>>;
 
 /**
  * Tab accepts an open suggestion, or types spaces up to the next 4-column stop
@@ -131,7 +133,7 @@ export function Editor({
           tabKeys,
           lintGutter(),
           indentUnit.of("    "),
-          lang.current.of(LANG[language]() as never),
+          lang.current.of([]),
           theme,
           syntaxHighlighting(highlight),
           EditorState.readOnly.of(readOnly),
@@ -153,7 +155,14 @@ export function Editor({
   }, []);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: lang.current.reconfigure(LANG[language]() as never) });
+    let current = true;
+    LANG[language]().then((ext) => {
+      // A quick switch to another language: only the latest one applies.
+      if (current) view.current?.dispatch({ effects: lang.current.reconfigure(ext as never) });
+    });
+    return () => {
+      current = false;
+    };
   }, [language]);
 
   // Replace the text when it changes from outside (e.g. switching to a language template).

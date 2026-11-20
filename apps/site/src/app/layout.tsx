@@ -89,7 +89,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <img src="/brand/acm-psut-white.svg" alt="ACM PSUT Student Chapter" className="h-12 w-auto" />
                 <a href="https://www.psut.edu.jo/" aria-label="Princess Sumaya University for Technology">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src="/brand/psut.svg" alt="" className="h-12 w-auto brightness-0 invert" />
+                  <img src="/brand/psut.svg" alt="" loading="lazy" width={48} height={48} className="h-12 w-auto brightness-0 invert" />
                 </a>
               </div>
               <p className="max-w-sm text-sm text-paper/80">

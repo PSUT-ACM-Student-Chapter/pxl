@@ -372,6 +372,34 @@ export async function memberCount() {
 // Profiles
 // ---------------------------------------------------------------------------
 
+/** A member's last 5 finished duels, with each opponent's handle and rating. */
+async function profileDuels(memberId: string) {
+  const duelRows = await db
+    .select()
+    .from(duels)
+    .where(and(eq(duels.status, "finished"), or(eq(duels.challengerId, memberId), eq(duels.opponentId, memberId))))
+    .orderBy(desc(duels.finishedAt))
+    .limit(5);
+  const opponentIds = duelRows.map((d) => (d.challengerId === memberId ? d.opponentId : d.challengerId));
+  const opponents = opponentIds.length
+    ? await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating, hidden: users.hidden }).from(users).where(inArray(users.id, opponentIds))
+    : [];
+  return duelRows.map((d) => {
+    // A hidden opponent stays unnamed on this (public) profile.
+    const opp = opponents.find((o) => o.id === (d.challengerId === memberId ? d.opponentId : d.challengerId) && !o.hidden);
+    return {
+      id: d.id,
+      opponent: opp?.handle ?? "?",
+      opponentRating: opp?.rating ?? null,
+      result: d.winnerId === memberId ? ("win" as const) : d.winnerId ? ("loss" as const) : ("draw" as const),
+      delta: d.challengerId === memberId ? d.challengerDelta : d.opponentDelta,
+      problemRating: d.problemRating ?? d.targetRating,
+      rated: d.rated,
+      at: d.finishedAt,
+    };
+  });
+}
+
 /** Everything the profile page /u/<handle> shows. Hidden members are visible only to themselves. */
 export async function profile(handle: string, viewerId?: string) {
   const [member] = await db
@@ -381,11 +409,22 @@ export async function profile(handle: string, viewerId?: string) {
   if (!member || !member.cfHandle) return null;
   if (member.hidden && member.id !== viewerId) return null;
 
-  const all = await db
-    .select()
-    .from(solves)
-    .where(eq(solves.userId, member.id))
-    .orderBy(desc(solves.solvedAt));
+  // Everything below only needs the member: one round trip's wait instead of six.
+  const [all, history, recentDuels, weekBoard, [gp]] = await Promise.all([
+    db.select().from(solves).where(eq(solves.userId, member.id)).orderBy(desc(solves.solvedAt)),
+    db.select().from(ratingChanges).where(eq(ratingChanges.userId, member.id)).orderBy(asc(ratingChanges.at)),
+    profileDuels(member.id),
+    gitGudBoard(weekStart()),
+    db
+      .select({
+        week: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${weekStart().toISOString()}::timestamptz), 0)::int`,
+        month: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${monthStart().toISOString()}::timestamptz), 0)::int`,
+        all: sql<number>`coalesce(sum(${quests.gp}), 0)::int`,
+        done: sql<number>`count(*)::int`,
+      })
+      .from(quests)
+      .where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))),
+  ]);
   const days = all.map((s) => dayKey(s.solvedAt));
   const perDay = new Map<string, number>();
   for (const d of days) perDay.set(d, (perDay.get(d) ?? 0) + 1);
@@ -394,54 +433,13 @@ export async function profile(handle: string, viewerId?: string) {
   for (const s of all) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
   const tags = [...tagCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
 
-  const history = await db
-    .select()
-    .from(ratingChanges)
-    .where(eq(ratingChanges.userId, member.id))
-    .orderBy(asc(ratingChanges.at));
-
   const buckets = new Map<number, number>();
   let unrated = 0;
   for (const s of all) {
     if (s.problemRating) buckets.set(s.problemRating, (buckets.get(s.problemRating) ?? 0) + 1);
     else unrated++;
   }
-
-  const duelRows = await db
-    .select()
-    .from(duels)
-    .where(and(eq(duels.status, "finished"), or(eq(duels.challengerId, member.id), eq(duels.opponentId, member.id))))
-    .orderBy(desc(duels.finishedAt))
-    .limit(5);
-  const opponentIds = duelRows.map((d) => (d.challengerId === member.id ? d.opponentId : d.challengerId));
-  const opponents = opponentIds.length
-    ? await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(inArray(users.id, opponentIds))
-    : [];
-  const recentDuels = duelRows.map((d) => {
-    const opp = opponents.find((o) => o.id === (d.challengerId === member.id ? d.opponentId : d.challengerId));
-    return {
-      id: d.id,
-      opponent: opp?.handle ?? "?",
-      opponentRating: opp?.rating ?? null,
-      result: d.winnerId === member.id ? ("win" as const) : d.winnerId ? ("loss" as const) : ("draw" as const),
-      delta: d.challengerId === member.id ? d.challengerDelta : d.opponentDelta,
-      problemRating: d.problemRating ?? d.targetRating,
-      rated: d.rated,
-      at: d.finishedAt,
-    };
-  });
-
-  const weekBoard = await gitGudBoard(weekStart());
   const weekRank = weekBoard.findIndex((r) => r.id === member.id) + 1 || null;
-  const [gp] = await db
-    .select({
-      week: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${weekStart().toISOString()}::timestamptz), 0)::int`,
-      month: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${monthStart().toISOString()}::timestamptz), 0)::int`,
-      all: sql<number>`coalesce(sum(${quests.gp}), 0)::int`,
-      done: sql<number>`count(*)::int`,
-    })
-    .from(quests)
-    .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
 
   return {
     member,

@@ -1,7 +1,20 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useKeptForm } from "@/lib/use-kept-form";
 import { joinLecture } from "./actions";
+
+// Why /j/<token> sent the student back to the home page (?e=).
+const ERRORS: Record<string, string> = {
+  expired: "That QR code has expired. Scan the one on screen now, or type the current code.",
+  limited: "Too many wrong codes from this network. Wait a few minutes.",
+};
+
+/** The home page's form, with the ?e= error from the URL (needs a <Suspense> around it). */
+export function JoinFormFromUrl() {
+  const e = useSearchParams().get("e");
+  return <JoinForm initialError={e && Object.hasOwn(ERRORS, e) ? ERRORS[e] : undefined} />;
+}
 
 export function JoinForm({ initialError, label = "Code on screen" }: { initialError?: string; label?: string }) {
   const [state, submit, pending] = useKeptForm(joinLecture, { error: initialError });

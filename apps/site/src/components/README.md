@@ -25,7 +25,7 @@ One file per section of the home page, in the order `src/app/page.tsx` renders t
 | `Apps.tsx` | Cards for PXL Arena and PXL Reviews, plus the live "NEXT ROUNDS" list (receives the contests from `page.tsx`) |
 | `HallOfFame.tsx` | The HIGH SCORES table and the photo gallery (the photo list is at the top of the file) |
 | `Story.tsx` | Wraps `Storyline` with the timeline data |
-| `Team.tsx` | Current committee (group photo `public/photos/committee-{year}.jpg` + cards) and past committees |
+| `Team.tsx` | Current committee (group photo `public/photos/committee-{year}.webp` + cards) and past committees |
 | `ContestArchive.tsx` | Four windows of contest links: Marathons, Mini Marathons, Contests, Groups |
 | `Join.tsx` | The three "join" steps and the FAQ |
 | `Contact.tsx` | Social buttons and the map link |

@@ -87,14 +87,27 @@ export function Compiler() {
     return () => clearTimeout(t);
   }, []);
 
-  // Save on every change (after loading, so the defaults never overwrite saved files).
+  // Save after changes (after loading, so the defaults never overwrite saved files): a moment after typing or
+  // dragging stops rather than on every key, and at once if the tab is closed or hidden first.
   useEffect(() => {
     if (!ready) return;
-    try {
-      localStorage.setItem(STORE, JSON.stringify(files));
-      localStorage.setItem(ACTIVE, activeId);
-      localStorage.setItem(PANEL, String(Math.round(panel)));
-    } catch {}
+    const save = () => {
+      try {
+        localStorage.setItem(STORE, JSON.stringify(files));
+        localStorage.setItem(ACTIVE, activeId);
+        localStorage.setItem(PANEL, String(Math.round(panel)));
+      } catch {}
+    };
+    // Phones often background a tab without a pagehide, so going hidden saves too.
+    const hidden = () => document.visibilityState === "hidden" && save();
+    const t = setTimeout(save, 300);
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", hidden);
+    };
   }, [files, activeId, panel, ready]);
 
   const startResize = (e: React.PointerEvent) => {

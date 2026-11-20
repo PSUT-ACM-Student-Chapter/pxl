@@ -12,7 +12,7 @@ export const TIMELINE: Year[] = [
     moments: [
       { month: "October", star: true, title: "13th worldwide at IEEEXtreme 16.0", text: "Team “MEOWWW” placed 13th worldwide and 1st in Jordan." },
       { month: "October", title: "JCPC: 1st and 4th", text: "Teams “Welcome to A CBC” and “Ahlam el aser” placed 1st and 4th in the JCPC." },
-      { month: "October", title: "Big Tech Q&A panel", text: "With GDSC PSUT, a Q&A panel with students who interned at Big Tech companies.", photo: "/photos/bigtech-qa.jpg" },
+      { month: "October", title: "Big Tech Q&A panel", text: "With GDSC PSUT, a Q&A panel with students who interned at Big Tech companies.", photo: "/photos/bigtech-qa.webp" },
       { month: "May", title: "Coding Marathon IX", text: "The annual ICPC-style problem-solving contest, on campus for students of all levels. Problems written by Thabit's team." },
       { month: "May", title: "Mini Coding Marathon VI", text: "Back on campus for the first time in two years: an ICPC-style contest for students with no competitive programming experience, with problems by senior students." },
       { month: "April", star: true, title: "The first Ramadan Coding Marathon", text: "A new problem every day of Ramadan with a daily leaderboard for the first 10 solvers, hosted on Thabit.io and open to all Arab competitive programmers." },
@@ -44,7 +44,7 @@ export const TIMELINE: Year[] = [
   {
     year: 2019,
     moments: [
-      { month: "December", star: true, title: "ACPC: 1st AND 2nd place", text: "The first university in ACPC history to take first and second place in the same year.", list: ["1st: Team Aurora", "2nd: Team 3legs", "51st: Team Momentum"], photo: "/photos/img4.jpg" },
+      { month: "December", star: true, title: "ACPC: 1st AND 2nd place", text: "The first university in ACPC history to take first and second place in the same year.", list: ["1st: Team Aurora", "2nd: Team 3legs", "51st: Team Momentum"], photo: "/photos/img4.webp" },
       { month: "December", star: true, title: "First Tech Talk", text: "Wa'el Farhan, director of machine learning at Mawdoo3, on the world of machine learning." },
       { month: "November", star: true, title: "JCPC: 4 teams in the top 10", text: "A new record: four PSUT teams in the top 10, qualifying for the ACPC.", list: ["1st: Team Aurora", "2nd: Team 3legs", "6th: Team Momentum", "7th: Team Good"] },
       { month: "October", star: true, title: "IEEEXtreme 13.0: two teams in the world top 10", text: "Five of the top 100 teams worldwide were from PSUT.", list: ["4th: Team Aurora", "6th: Team Klapaucius", "22nd: Team X", "61st: Team PSUTPSUTPSUTPSUT", "91st: Team Momentum"] },

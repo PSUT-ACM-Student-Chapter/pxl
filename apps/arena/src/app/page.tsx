@@ -17,7 +17,6 @@ import { TodayRetro } from "./_home/TodayRetro";
 // Everyone else gets who we are and where to go. Both end
 // with what PSUT is solving right now.
 export default async function Home() {
-  await syncIfStale();
   const [user, ticker, members, live, unlocks, look] = await Promise.all([
     currentUser(),
     recentSolves(20),
@@ -25,6 +24,8 @@ export default async function Home() {
     cachedLiveContests(),
     recentUnlocks(8),
     currentLook(),
+    // Only checks the last sync time; the sync itself runs after the response (after()).
+    syncIfStale(),
   ]);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
