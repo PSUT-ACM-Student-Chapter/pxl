@@ -1,4 +1,4 @@
-import { dateTimeFmt } from "@/components/format";
+import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
@@ -24,7 +24,7 @@ export function Notebook({ list, edit, handle }: { list: Note[]; edit: boolean; 
       <Window title="CHEAT_SHEET.TXT">
         {edit ? <CheatSheetForm body={sheet?.body ?? ""} /> : sheet ? <UserText className="whitespace-pre-wrap font-mono text-sm" text={sheet.body} /> : empty("no cheat sheet yet.")}
         {sheet && <p className="mt-2 text-xs text-ink/70">Saved {dateTimeFmt.format(sheet.updatedAt)}</p>}
-        {sheet?.body.trim() && <SheetExport handle={handle} body={sheet.body} saved={dateTimeFmt.format(sheet.updatedAt)} />}
+        {sheet && <SheetExport handle={handle} body={sheet.body} saved={fullDateFmt.format(sheet.updatedAt)} />}
       </Window>
       <Window title={`NOTEBOOK (${notes.length})`}>
         <div className="space-y-4">
