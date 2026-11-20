@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { downloadName, TEMPLATES } from "./ide";
+import { downloadName, readTimer, TEMPLATES, timerKey, timerTotal, toggleTimer } from "./ide";
 
 test("C++ and Python downloads are named after the title", () => {
   assert.equal(downloadName("2275D · Precision Alignment", "cpp", ""), "2275D_Precision_Alignment.cpp");
@@ -36,4 +36,19 @@ test("firstDiff finds the first differing line and column", async () => {
   const short = firstDiff("YES\nNO", "YES")!;
   assert.deepEqual([short.line, short.col, short.expected, short.got], [2, null, "NO", null]);
   assert.equal(firstDiff("10 20 30", "10 21 30")!.col, 5);
+});
+
+test("IDE timer: per file and Amman day, start/stop adds up, stored values are checked", () => {
+  const t0 = Date.UTC(2026, 10, 20, 20, 30); // 23:30 in Amman (UTC+3)
+  assert.equal(timerKey("f1", t0), "ide-timer:f1:2026-11-20");
+  assert.equal(timerKey("f1", t0 + 3600_000), "ide-timer:f1:2026-11-21", "Amman midnight, not UTC");
+  const running = toggleTimer({ ms: 0, since: null }, t0);
+  assert.deepEqual(running, { ms: 0, since: t0 });
+  assert.equal(timerTotal(running, t0 + 90_000), 90_000);
+  const stopped = toggleTimer(running, t0 + 90_000);
+  assert.deepEqual(stopped, { ms: 90_000, since: null });
+  assert.equal(timerTotal(toggleTimer(stopped, t0 + 200_000), t0 + 210_000), 100_000);
+  assert.deepEqual(readTimer(JSON.stringify(stopped)), stopped);
+  for (const bad of [null, "", "nope", "[]", '{"ms":-5,"since":null}', '{"ms":"1","since":null}', '{"ms":1,"since":"x"}'])
+    assert.deepEqual(readTimer(bad), { ms: 0, since: null }, String(bad));
 });

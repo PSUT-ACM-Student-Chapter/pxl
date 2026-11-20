@@ -8,6 +8,7 @@ import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { bookmarklet, IMPORT_MARK, isCodeforces, parseSamples, readSamplesMessage, SAMPLES_HASH } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
 import { Editor, type Jump } from "./Editor";
+import { IdeTimer } from "./IdeTimer";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 
 type Test = { input: string; expected: string };
@@ -153,6 +154,7 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
           >
             {running === "tests" ? "TESTING…" : "✔ TESTS"}
           </button>
+          <IdeTimer fileId={file.id} className="chip tabular-nums" />
           <span aria-hidden className="mx-1 hidden h-7 border-l-2 border-line/30 sm:block" />
           {file.problemKey && (
             <a href={problemUrl(file.problemKey)} target="_blank" rel="noreferrer" className="chip" title="Open the problem on Codeforces">

@@ -147,3 +147,27 @@ export function problemFromLink(link: string) {
     /codeforces\.com\/(?:problemset\/problem|contest)\/(\d{1,6})\/(?:problem\/)?([A-Za-z]\d?)\b/i.exec(s) ?? /^(\d{1,6})\s*-?\s*([A-Za-z]\d?)$/.exec(s);
   return url ? `${url[1]}-${url[2].toUpperCase()}` : null;
 }
+
+// The IDE's ⏱ timer (IdeTimer.tsx): today's time on a file, kept in this
+// browser's localStorage only; nothing is sent anywhere.
+export type TimerState = { ms: number; since: number | null };
+
+/** The timer's localStorage key for a file on an Amman day: "ide-timer:<file>:2026-11-20". */
+export const timerKey = (fileId: string, now: number) => `ide-timer:${fileId}:${new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Amman" }).format(now)}`;
+
+/** The time on the timer at `now`: the stopped total plus the running stretch. */
+export const timerTotal = (t: TimerState, now: number) => t.ms + (t.since === null ? 0 : now - t.since);
+
+/** Start a stopped timer at `now`, or stop a running one. */
+export const toggleTimer = (t: TimerState, now: number): TimerState => (t.since === null ? { ms: t.ms, since: now } : { ms: timerTotal(t, now), since: null });
+
+/** A stored timer, or a stopped empty one when it's missing or broken (localStorage can hold anything). */
+export function readTimer(raw: string | null): TimerState {
+  try {
+    const t = JSON.parse(raw ?? "null");
+    if (Number.isFinite(t?.ms) && t.ms >= 0 && (t.since === null || Number.isFinite(t.since))) return { ms: t.ms, since: t.since };
+  } catch {
+    // Broken JSON: start over.
+  }
+  return { ms: 0, since: null };
+}

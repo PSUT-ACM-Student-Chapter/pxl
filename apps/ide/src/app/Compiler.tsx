@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Editor, type Jump } from "@/components/Editor";
 import { OutputDiff } from "@/components/OutputDiff";
 import { FileMenu } from "@/components/FileMenu";
+import { IdeTimer } from "@/components/IdeTimer";
 import { Pxl } from "@/components/Pxl";
 import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
@@ -261,6 +262,7 @@ export function Compiler() {
         </select>
         <FileMenu onShare={share} onDownload={download} />
         <span className="ml-auto flex items-center gap-2 font-term text-lg sm:gap-3">
+          <IdeTimer fileId={file.id} className="h-8 shrink-0 border-2 border-paper/40 px-2 tabular-nums hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor" />
           <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
             {running ? "RUNNING…" : "▶ RUN"}
           </button>

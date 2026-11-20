@@ -67,10 +67,10 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: cron DMs once at 4 h with I'M STILL HERE (`session:here:<id>`); press keeps it and re-asks 4 h later; no answer in 1 h → stopped at DM time, auto-stopped; no Discord → stop at 4 h; solve stops it; same question answerable on the Arena clock.
   - Verify: fake Discord server (`DISCORD_API_BASE=http://localhost:5999`), sessions with backdated `started_at`, run the cron route twice.
   - Files: `src/lib/coach-sessions.ts`, `src/lib/discord-play.ts`, `src/app/api/cron/sync/route.ts`, `src/lib/sync.ts` (solve hook)
-- [ ] Checkpoint: checks, characterization tests, **wait for your ponytail review**, fixes, PR (say the DM is approved), merge.
+- [x] Checkpoint: checks, characterization tests, **wait for your ponytail review**, fixes, PR (say the DM is approved), merge. (PR #51)
 
 ## Phase 6 — `ide-timer`
-- [ ] T14: Stopwatch in both IDEs
+- [x] T14: Stopwatch in both IDEs (the math is in both `ide.ts` copies, tested in Arena's `ide.test.ts`)
   - Acceptance: ⏱ start/stop in the header of Arena `/ide/<id>` and ide.psutacm.com; today's total per file; survives reload; no network calls; same file in both apps.
   - Verify: both apps locally (`npm run dev` in each); reload mid-session; CSP console clean on the IDE.
   - Files: `apps/arena/src/app/ide/IdeTimer.tsx`, `Workspace.tsx`, `apps/ide/src/components/IdeTimer.tsx`, `apps/ide/src/app/Compiler.tsx`
