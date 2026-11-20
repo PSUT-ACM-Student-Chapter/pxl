@@ -149,7 +149,7 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
     .where(and(eq(duels.status, "finished"), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))));
   const oppIds = [...new Set(played.map((x) => (x.challengerId === userId ? x.opponentId : x.challengerId)))];
   const opps = oppIds.length
-    ? await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating }).from(users).where(inArray(users.id, oppIds))
+    ? await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating, hidden: users.hidden }).from(users).where(inArray(users.id, oppIds))
     : [];
   const oppOf = (x: (typeof played)[number]) => opps.find((o) => o.id === (x.challengerId === userId ? x.opponentId : x.challengerId));
   const wins = played.filter((x) => x.winnerId === userId);
@@ -172,12 +172,14 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   v["sparring-partner"] = oppIds.length;
   const vs = new Map<string, number>();
   for (const x of played) {
-    const o = oppOf(x)?.handle ?? "?";
+    const o = x.challengerId === userId ? x.opponentId : x.challengerId;
     vs.set(o, (vs.get(o) ?? 0) + 1);
   }
   const rival = [...vs].sort((a, b) => b[1] - a[1])[0];
   v["rivalry"] = rival?.[1] ?? 0;
-  if (rival && rival[1] >= 5) d["rivalry"] = `vs ${rival[0]}`;
+  // The caption shows on this member's public profile: a hidden rival still counts, unnamed.
+  const rivalUser = rival && opps.find((o) => o.id === rival[0]);
+  if (rival && rival[1] >= 5 && rivalUser?.handle && !rivalUser.hidden) d["rivalry"] = `vs ${rivalUser.handle}`;
   const wake = await db.execute<{ n: number }>(sql`
     select count(*)::int as n from ${duels} d
     where d.challenger_id = ${userId} and d.status = 'finished'

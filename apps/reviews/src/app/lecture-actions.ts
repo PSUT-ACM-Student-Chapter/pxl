@@ -14,6 +14,7 @@ import { audit } from "@/lib/audit";
 import { baseUrl } from "@/lib/base-url";
 import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
+import { isUniqueViolation } from "@/lib/db-errors";
 import { currentLiveCode } from "@/lib/live-code";
 
 /** When a lecture created (or reopened) now stops accepting reviews. */
@@ -65,7 +66,7 @@ export async function createLecture(_prev: LectureFormState, formData: FormData)
         .returning({ id: lectures.id });
       id = row.id;
     } catch (e) {
-      if (attempt >= 4 || !String(e).includes("lectures_code_idx")) throw e;
+      if (attempt >= 4 || !isUniqueViolation(e, "lectures_code_idx")) throw e;
     }
   }
   await audit(actor, "lecture.create", { type: "lecture", id, label: input.title, trainerId: input.trainerId }, {

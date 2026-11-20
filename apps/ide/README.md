@@ -23,7 +23,7 @@ no Codeforces link. Part of the PSUT ACM apps:
 - **Running code** goes to PXL Arena: `POST https://arena.psutacm.com/api/ide/public-run` (code in
   `apps/arena/src/app/api/ide/public-run/route.ts`). It runs in the Arena's Vercel Sandbox (an isolated VM, no internet,
   5 s per run, memory caps). That endpoint only accepts calls from this site (CORS, `PUBLIC_IDE_ORIGINS` in the Arena),
-  and has no run limits. Each run is recorded anonymously (an HMAC of the visitor's network address and the day; no IP
+  and only caps each network at 400 runs an hour (scripts can fake the origin; a whole lab shares one address). Each run is recorded anonymously (an HMAC of the visitor's network address and the day; no IP
   address is stored), and admins watch the totals in the Arena's /admin → IDE. Runs use the same free sandbox allowance
   as members' Arena IDE: if it runs out, both pause until next month.
 - Languages, starter code and limits (`src/lib/ide.ts`) are copied from the Arena's `src/lib/ide.ts`: keep them in step.
