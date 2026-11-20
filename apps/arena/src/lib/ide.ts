@@ -171,3 +171,17 @@ export function readTimer(raw: string | null): TimerState {
   }
   return { ms: 0, since: null };
 }
+
+/**
+ * The timer to show for a file at `now` (`read` gets a stored value): today's,
+ * or yesterday's while it still runs, since a stretch past midnight counts on
+ * the day it started (and a reload after midnight must still find it).
+ */
+export function currentTimer(fileId: string, now: number, read: (key: string) => string | null) {
+  const key = timerKey(fileId, now);
+  const t = readTimer(read(key));
+  if (t.ms || t.since !== null) return { key, t };
+  const before = timerKey(fileId, now - 86_400_000);
+  const y = readTimer(read(before));
+  return y.since !== null ? { key: before, t: y } : { key, t };
+}

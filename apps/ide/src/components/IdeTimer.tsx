@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { readTimer, timerKey, timerTotal, toggleTimer, type TimerState } from "@/lib/ide";
+import { currentTimer, timerKey, timerTotal, toggleTimer, type TimerState } from "@/lib/ide";
 
 // The same file in PXL Arena (src/app/ide/IdeTimer.tsx) and the PXL IDE
 // (src/components/IdeTimer.tsx): keep the two in step.
@@ -10,7 +10,7 @@ import { readTimer, timerKey, timerTotal, toggleTimer, type TimerState } from "@
  * ⏱ start/stop for the open file, showing today's total (Amman day). Kept in
  * this browser's localStorage only, so it survives a reload and never needs
  * the network. shortcut: a stretch running past midnight counts on the day it
- * started; split it at midnight if anyone asks.
+ * started (currentTimer); split it at midnight if anyone asks.
  */
 export function IdeTimer({ fileId, className = "" }: { fileId: string; className?: string }) {
   const [timer, setTimer] = useState<{ key: string; t: TimerState } | null>(null);
@@ -19,7 +19,7 @@ export function IdeTimer({ fileId, className = "" }: { fileId: string; className
   useEffect(() => {
     const id = setTimeout(() => {
       const n = Date.now();
-      setTimer(load(timerKey(fileId, n)));
+      setTimer(load(fileId, n));
       setNow(n);
     }, 0);
     return () => clearTimeout(id);
@@ -35,14 +35,15 @@ export function IdeTimer({ fileId, className = "" }: { fileId: string; className
   const toggle = () => {
     const n = Date.now();
     // Starting picks up today's total (the day may have changed); stopping adds to the day it started.
-    const { key, t } = running && timer ? timer : load(timerKey(fileId, n));
+    const { key, t } = running && timer ? timer : load(fileId, n);
     const next = toggleTimer(t, n);
     try {
       localStorage.setItem(key, JSON.stringify(next));
     } catch {
       // Storage blocked (private mode): the timer still runs until the page closes.
     }
-    setTimer({ key, t: next });
+    // Stopping yesterday's stretch after midnight: show today's total again.
+    setTimer(next.since === null && key !== timerKey(fileId, n) ? load(fileId, n) : { key, t: next });
     setNow(n);
   };
 
@@ -61,12 +62,12 @@ export function IdeTimer({ fileId, className = "" }: { fileId: string; className
   );
 }
 
-function load(key: string) {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(key);
-  } catch {
-    // Storage blocked: start from zero.
-  }
-  return { key, t: readTimer(raw) };
+function load(fileId: string, now: number) {
+  return currentTimer(fileId, now, (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null; // Storage blocked: start from zero.
+    }
+  });
 }
