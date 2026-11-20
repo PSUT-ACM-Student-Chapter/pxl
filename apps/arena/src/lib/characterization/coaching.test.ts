@@ -9,11 +9,12 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coachCharts, coaches, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
+import { coachAssignments, coachBlocks, coachCharts, coaches, coachSessions, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import * as dash from "../coach-charts";
 import * as notebook from "../coach-notebook";
+import * as sessions from "../coach-sessions";
 import * as plan from "../coach-topics";
 import { markHelp } from "../progress";
 import { dayKey } from "../scoring";
@@ -1210,5 +1211,62 @@ describe("Discord DMs", () => {
         await tx.update(semesters).set({ isCurrent: true }).where(eq(semesters.id, oldSemester));
       });
     globalThis.fetch = realFetch;
+  });
+});
+
+describe("study sessions", () => {
+  let coach: User, kid: User, boss: User, other: User;
+  let pair: string, problem: string, topic: string, foreign: string;
+
+  before(async () => {
+    [coach, kid, boss, other] = await Promise.all([member("sc"), member("sk"), member("sb", { isAdmin: true }), member("so")]);
+    await coaching.volunteer(coach, { capacity: 2, bio: "" });
+    await coaching.approveCoach(boss, coach.id);
+    await coaching.pairDirectly(boss, coach.cfHandle!, kid.cfHandle!);
+    await coaching.pairDirectly(boss, coach.cfHandle!, other.cfHandle!);
+    pair = (await coaching.myCoach(kid.id))!.id;
+    const otherPair = (await coaching.myCoach(other.id))!.id;
+    [{ id: problem }, { id: foreign }] = await db
+      .insert(coachAssignments)
+      .values([
+        { coachingId: pair, problemKey: "99997-A", name: "Mine" },
+        { coachingId: otherPair, problemKey: "99997-A", name: "Theirs" },
+      ])
+      .returning({ id: coachAssignments.id });
+    assert.ok("ok" in (await plan.saveTopic(coach, pair, { title: "Binary search", link: "", note: "" })));
+    topic = (await plan.topics(pair))[0].id;
+  });
+
+  const running = () => db.select().from(coachSessions).where(and(eq(coachSessions.coachingId, pair), isNull(coachSessions.endedAt)));
+
+  test("only the trainee starts one, on their own plan", async () => {
+    assert.ok("error" in (await sessions.startSession(coach, "assignment", problem)), "not the coach");
+    assert.ok("error" in (await sessions.startSession(kid, "assignment", foreign)), "not another pair's problem");
+    assert.deepEqual(await running(), []);
+  });
+
+  test("starting another stops the first; one runs at a time, even in the database", async () => {
+    assert.ok("ok" in (await sessions.startSession(kid, "assignment", problem)));
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    const now = await running();
+    assert.equal(now.length, 1);
+    assert.equal(now[0].topicId, topic);
+    assert.equal((await db.select().from(coachSessions).where(eq(coachSessions.coachingId, pair))).length, 2);
+    await assert.rejects(db.insert(coachSessions).values({ coachingId: pair, topicId: topic }), "the unique index refuses a second running one");
+    await Promise.all([sessions.startSession(kid, "assignment", problem), sessions.startSession(kid, "topic", topic)]);
+    assert.equal((await running()).length, 1, "two quick starts take turns");
+  });
+
+  test("stopping ends it; nothing left to stop after", async () => {
+    assert.ok("ok" in (await sessions.stopSession(kid)));
+    assert.deepEqual(await running(), []);
+    assert.ok("error" in (await sessions.stopSession(kid)));
+  });
+
+  after(async () => {
+    const ids = [coach, kid, boss, other].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
   });
 });

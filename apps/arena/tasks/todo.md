@@ -48,10 +48,10 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: bar + walking PXL after 100 ms on in-site link click or form submit; finishes on route change or action end (`pxl:done` from `SubmitButton`); 10 s safety; none for hash/external/new-tab; reduced motion = no walking.
   - Verify: throttled network (DevTools "Slow 4G") on a few pages and forms; no stuck bar after a failing action.
   - Files: new `src/components/nav/LoadingBar.tsx`, `src/components/SubmitButton.tsx`, `src/app/layout.tsx`, `src/app/globals.css`
-- [ ] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge.
+- [x] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge. (PR #50)
 
 ## Phase 5 — `study-sessions` (migration 0035)
-- [ ] T10: Table and session logic
+- [x] T10: Table and session logic (migration approved 2026-11-20; the pure math is `sessionCheck`/`sessionTotal` in `coach-stats.ts`, DB tests in `characterization/coaching.test.ts`)
   - Acceptance: `coach_sessions` + partial unique index (one running per pair); `lib/coach-sessions.ts` with start (stops the running one), stop, totals, `nextCheck`.
   - Verify: `src/lib/coach-sessions.test.ts`: totals, DM at 4 h, stop at DM time after 1 h unanswered, keep after answer, no-Discord stop at 4 h, stop on solve, one running. Migration applies on local PGlite.
   - Files: `src/db/schema.ts`, `drizzle/0035_coach_sessions.sql` + journal, `src/lib/coach-sessions.ts` (+ test)
