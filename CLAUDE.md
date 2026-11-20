@@ -71,7 +71,7 @@ calendar (`/api/contests.ics`).
 ## Conventions
 - Match the surrounding code: comment density, naming, plain-English UI text.
 - Shared pieces are still copied between apps: the PXL mascot (Arena, Reviews, site, IDE), the styles, the holiday
-  effects in `look-fx`, `ide.ts`, `ide-diagnostics.ts`, `Editor.tsx` and `OutputDiff.tsx` (Arena and IDE).
+  effects in `look-fx`, `ide.ts`, `ide-diagnostics.ts`, `Editor.tsx`, `OutputDiff.tsx` and `IdeTimer.tsx` (Arena and IDE).
   Change every copy, or move it into a shared package first.
 - Pick work from the issues / PXL Roadmap board and write `Closes #N` in the PR.
 
