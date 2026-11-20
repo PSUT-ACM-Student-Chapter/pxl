@@ -63,7 +63,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: per problem/topic total, session count, session list; DASHBOARD "time to solve by rating" (median per 100 band).
   - Verify: seed sessions locally, check numbers by hand.
   - Files: `src/app/coach/[handle]/page.tsx`, `dashboard.tsx`, `src/lib/coach-stats.ts`
-- [ ] T13: Still-there DM and auto-stop
+- [x] T13: Still-there DM and auto-stop (solves are stopped by the cron's `sessionChecks`, not a hook in `sync.ts`)
   - Acceptance: cron DMs once at 4 h with I'M STILL HERE (`session:here:<id>`); press keeps it and re-asks 4 h later; no answer in 1 h → stopped at DM time, auto-stopped; no Discord → stop at 4 h; solve stops it; same question answerable on the Arena clock.
   - Verify: fake Discord server (`DISCORD_API_BASE=http://localhost:5999`), sessions with backdated `started_at`, run the cron route twice.
   - Files: `src/lib/coach-sessions.ts`, `src/lib/discord-play.ts`, `src/app/api/cron/sync/route.ts`, `src/lib/sync.ts` (solve hook)

@@ -1,7 +1,9 @@
 import "server-only";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { coachAssignments, coachings, coachSessions, coachTopics, db } from "@/db";
-import type { Result, Who } from "./coaching";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { coachAssignments, coachings, coachSessions, coachTopics, db, solves, users } from "@/db";
+import { claimOnce, type Result, type Who } from "./coaching";
+import { sessionCheck, SESSION_CHECK_MS } from "./coach-stats";
+import { discordConfigured, md, sendDm } from "./discord";
 
 // Study sessions (SPEC-coach-polish.md, phase 5): the trainee starts one on an
 // assigned problem or a TOPICS item and stops it; one runs at a time per pair
@@ -69,4 +71,57 @@ export async function pairSessions(pairId: string) {
     .from(coachSessions)
     .where(eq(coachSessions.coachingId, pairId))
     .orderBy(desc(coachSessions.startedAt));
+}
+
+/** The trainee answers "still there?" (the DM's button or the Arena clock): the session keeps going. */
+export async function answerStillHere(trainee: Who, sessionId: string): Promise<Result> {
+  const mine = db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
+  const done = await db
+    .update(coachSessions)
+    .set({ checkSentAt: null })
+    .where(and(eq(coachSessions.id, sessionId), inArray(coachSessions.coachingId, mine), isNull(coachSessions.endedAt), isNotNull(coachSessions.checkSentAt)))
+    .returning({ id: coachSessions.id });
+  return done.length ? { ok: "Got it: your session keeps going." } : { error: "That session already ended." };
+}
+
+/**
+ * From the cron: every running session gets sessionCheck's verdict. A solve
+ * stops it at the solve; 4 hours in, the trainee gets one "still there?" DM
+ * per 4-hour round (claimed in kv, an approved DM: SPEC-coach-polish.md),
+ * and no answer in an hour stops it when the DM went out. No Discord, or a
+ * DM that fails, stops it at the 4-hour mark.
+ */
+export async function sessionChecks() {
+  const list = await db
+    .select({
+      id: coachSessions.id,
+      startedAt: coachSessions.startedAt,
+      checkSentAt: coachSessions.checkSentAt,
+      discordId: users.discordId,
+      solvedAt: solves.solvedAt,
+      problemKey: coachAssignments.problemKey,
+      problemName: coachAssignments.name,
+      topic: coachTopics.title,
+    })
+    .from(coachSessions)
+    .innerJoin(coachings, eq(coachings.id, coachSessions.coachingId))
+    .innerJoin(users, eq(users.id, coachings.traineeId))
+    .leftJoin(coachAssignments, eq(coachAssignments.id, coachSessions.assignmentId))
+    .leftJoin(solves, and(eq(solves.userId, coachings.traineeId), eq(solves.problemKey, coachAssignments.problemKey)))
+    .leftJoin(coachTopics, eq(coachTopics.id, coachSessions.topicId))
+    .where(isNull(coachSessions.endedAt));
+  const now = new Date();
+  const stop = (id: string, at: Date, auto: boolean) =>
+    db.update(coachSessions).set({ endedAt: at, autoStopped: auto, checkSentAt: null }).where(and(eq(coachSessions.id, id), isNull(coachSessions.endedAt)));
+  for (const s of list) {
+    const check = sessionCheck(s, now, { discord: Boolean(s.discordId && discordConfigured()), solvedAt: s.solvedAt });
+    if (check.kind === "stop") await stop(s.id, check.at, check.auto);
+    if (check.kind !== "dm" || !(await claimOnce(`coach:session-check:${s.id}:${check.round}`))) continue;
+    const name = s.problemKey ? `${s.problemKey.replace("-", "")} · ${s.problemName}` : (s.topic ?? "a deleted item");
+    const sent = await sendDm(s.discordId!, `Your study session on **${md(name)}** has been running for ${check.round * 4} hours. Still on it? If you don't answer within an hour, it stops at the time of this message.`, [
+      { type: 1, components: [{ type: 2, style: 3, label: "I'M STILL HERE", custom_id: `session:here:${s.id}` }] },
+    ]);
+    if (sent) await db.update(coachSessions).set({ checkSentAt: sql`now()` }).where(and(eq(coachSessions.id, s.id), isNull(coachSessions.endedAt)));
+    else await stop(s.id, new Date(s.startedAt.getTime() + check.round * SESSION_CHECK_MS), true);
+  }
 }

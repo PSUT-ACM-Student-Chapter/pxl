@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { hms } from "@/components/format";
 import { SubmitButton } from "@/components/SubmitButton";
 import type { pairSessions, runningSession } from "@/lib/coach-sessions";
-import { startSessionAction, stopSessionAction } from "../actions";
+import { startSessionAction, stillHereAction, stopSessionAction } from "../actions";
 
 // Study sessions (SPEC-coach-polish.md, phase 5): the trainee's START SESSION /
 // STOP buttons and the running session's clock.
@@ -32,6 +32,7 @@ export function SessionControl({ what, id, running, self, serverNow }: { what: "
     return (
       <span className="flex flex-wrap items-center gap-2">
         <SessionClock startedAt={running.startedAt} serverNow={serverNow} />
+        <StillThere running={running} self={self} />
         {self && <StopButton />}
       </span>
     );
@@ -42,6 +43,21 @@ export function SessionControl({ what, id, running, self, serverNow }: { what: "
       <input type="hidden" name="id" value={id} />
       <SubmitButton className="chip" pendingText="STARTING…">
         ▶ START SESSION
+      </SubmitButton>
+    </form>
+  );
+}
+
+/** The "still there?" question while it waits (4 h in): I'M STILL HERE for the trainee, a note for anyone else. */
+export function StillThere({ running, self }: { running: NonNullable<Running>; self: boolean }) {
+  if (!running.checkSentAt) return null;
+  if (!self) return <span className="text-ink/70">asked if they&apos;re still there</span>;
+  return (
+    <form action={stillHereAction} className="flex flex-wrap items-center gap-2">
+      <input type="hidden" name="session" value={running.id} />
+      <span>Still there? It stops in an hour without an answer.</span>
+      <SubmitButton className="chip" pendingText="SAVING…">
+        I&apos;M STILL HERE
       </SubmitButton>
     </form>
   );

@@ -32,7 +32,7 @@ import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, G
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
-import { type Running, type Session, SessionClock, SessionControl, StopButton } from "./sessions";
+import { type Running, type Session, SessionClock, SessionControl, StillThere, StopButton } from "./sessions";
 import { SessionLog, TopicPlan } from "./topics";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -372,6 +372,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     <UserText as="span" text={running.name} />
                   </span>
                   <SessionClock startedAt={running.startedAt} serverNow={now.getTime()} />
+                  <StillThere running={running} self={access.role === "self"} />
                   {access.role === "self" && <StopButton />}
                 </div>
               )}

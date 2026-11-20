@@ -484,7 +484,9 @@ The Arena posts to the club's Discord server through the **PXL** bot (code: `src
   Trainees also hear when their coach adds problems (at most once a day per pair), and both sides when a training block
   ends (once per block, by the cron, `blockDms()`). A training rule turning FAIL for a contest DMs the trainee what
   was missing (once per pair, rule and contest, by the cron, `ruleDms()`). New feedback from the coach DMs the trainee
-  (at most once a day per pair).
+  (at most once a day per pair). A study session running 4 hours DMs the trainee "still there?" with an I'M STILL HERE
+  button (`session:here:<id>`, once per 4-hour round, by the cron, `sessionChecks()`); no answer within an hour stops
+  it at the time of the DM, and without Discord (or when the DM fails) it stops at 4 hours.
   Only an approved coach, a manager or the cron can cause a coaching DM, so no member can make the bot message people
   (starring a coach sends nothing; they see stars on `/coach`). Coaching never posts in a channel, and a failed DM
   never fails the action.

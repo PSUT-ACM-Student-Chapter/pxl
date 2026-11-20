@@ -1,4 +1,5 @@
 import { blockDms, renewalDms, ruleDms } from "@/lib/coaching";
+import { sessionChecks } from "@/lib/coach-sessions";
 import { discordTick, postRatedRound, warmDiscordNames } from "@/lib/discord";
 import { pollAbandoned } from "@/lib/duels";
 import { contestsState, sweepFinishedRounds } from "@/lib/live";
@@ -36,6 +37,8 @@ export async function GET(request: Request) {
   await renewalDms().catch((e) => console.error("[cron] coaching DMs failed", e));
   await blockDms().catch((e) => console.error("[cron] block DMs failed", e));
   await ruleDms().catch((e) => console.error("[cron] rule DMs failed", e));
+  // Study sessions: stop on a solve, ask "still there?" at 4 h, stop when unanswered (after the sync, so solves are in).
+  await sessionChecks().catch((e) => console.error("[cron] study sessions failed", e));
   // Discord usernames for FIND A PLAYER (a few per run).
   await warmDiscordNames().catch((e) => console.error("[cron] discord names failed", e));
   return Response.json(report);

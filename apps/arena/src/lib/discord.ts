@@ -406,12 +406,12 @@ export async function postToDiscord(where: "arena" | "announce" | "contests", me
   }
 }
 
-/** DM a member who linked Discord. Never throws: a failed DM is logged and skipped, never retried. */
-export async function sendDm(discordId: string, content: string) {
+/** DM a member who linked Discord (with optional button rows). Never throws: a failed DM is logged and skipped, never retried. */
+export async function sendDm(discordId: string, content: string, components?: unknown[]) {
   if (!discordConfigured()) return false;
   try {
     const channel = await api<{ id: string }>("/users/@me/channels", { method: "POST", body: { recipient_id: discordId } });
-    await api(`/channels/${channel.id}/messages`, { method: "POST", body: withArenaButton({ content, allowed_mentions: { parse: [] } }) });
+    await api(`/channels/${channel.id}/messages`, { method: "POST", body: withArenaButton({ content, components, allowed_mentions: { parse: [] } }) });
     return true;
   } catch (e) {
     console.error("[discord] dm failed", (e as Error).message);

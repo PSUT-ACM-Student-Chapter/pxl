@@ -8,7 +8,7 @@ import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, ass
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
-import { startSession, stopSession } from "@/lib/coach-sessions";
+import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
 import { deleteTopic, moveTopic, moveToTopic, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
@@ -219,6 +219,15 @@ export async function startSessionAction(form: FormData) {
 export async function stopSessionAction() {
   const me = await requireMember();
   await stopSession(me);
+  refresh();
+}
+
+/** The trainee answers "still there?" on the Arena (as with the DM's button). */
+export async function stillHereAction(form: FormData) {
+  const me = await requireMember();
+  const id = uuid.safeParse(form.get("session"));
+  if (!id.success) return;
+  await answerStillHere(me, id.data);
   refresh();
 }
 
