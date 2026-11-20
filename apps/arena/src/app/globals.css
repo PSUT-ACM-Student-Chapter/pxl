@@ -306,6 +306,37 @@ summary.chip::-webkit-details-marker {
   }
 }
 
+/* The loading bar (nav/LoadingBar.tsx): under the header, grows towards 90 %
+ * while waiting, then fills and fades. PXL rides its tip. */
+.loading-bar {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  height: 3px;
+  background: var(--color-amber);
+  animation: loading-grow 10s cubic-bezier(0.1, 0.7, 0.3, 1) forwards;
+  pointer-events: none;
+}
+.loading-bar-done {
+  width: 100% !important;
+  opacity: 0;
+  animation: none;
+  transition: opacity 0.3s;
+}
+.loading-pxl {
+  position: absolute;
+  right: -7px;
+  bottom: 3px;
+}
+@keyframes loading-grow {
+  from {
+    width: 0;
+  }
+  to {
+    width: 90%;
+  }
+}
+
 /* ───────────────────────── Seasons and holidays ─────────────────────────
  * <html data-look> is today's look. src/lib/look-fx.ts draws the effects and
  * the sound dock; the layout's <style> shows PXL's outfit.

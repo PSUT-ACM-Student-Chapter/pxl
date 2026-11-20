@@ -8,7 +8,7 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 
 | Component | What | Client component? |
 | --- | --- | --- |
-| `nav/` | The top bar and its pieces: `Dropdown` (the five sections and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (one button for light or dark; follows the device until pressed), `MobileTabs` (the bottom tab bar on phones) and `MoreSheet` (its MORE: every page). What's in them comes from `lib/nav.ts` | yes |
+| `nav/` | The top bar and its pieces: `Dropdown` (the five sections and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (one button for light or dark; follows the device until pressed), `MobileTabs` (the bottom tab bar on phones), `MoreSheet` (its MORE: every page) and `LoadingBar` (the amber bar with PXL while a page or form loads; a `SubmitButton` starts and ends it for its action). What's in them comes from `lib/nav.ts` | yes |
 | `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds every page's tab list (GIT GUD, contests, Mini Div, scoreboards, profile, coaching, admin), shared with the search in `lib/nav.ts` | no |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
 | `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |

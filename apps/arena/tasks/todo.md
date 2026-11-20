@@ -41,10 +41,10 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: DOWNLOAD saves `cheatsheet-<handle>.txt`; SAVE AS PDF prints a view with only title (handle, date) and the sheet, black on white. For anyone who can see the sheet.
   - Verify: both buttons in Chrome and Safari; print preview has no nav/footer; Arabic text keeps its direction.
   - Files: `src/app/coach/[handle]/notebook.tsx`, new client component, `src/app/globals.css`
-- [ ] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge.
+- [x] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge. (PR #49)
 
 ## Phase 4 — `nav-progress`
-- [ ] T9: PXL loading bar
+- [x] T9: PXL loading bar
   - Acceptance: bar + walking PXL after 100 ms on in-site link click or form submit; finishes on route change or action end (`pxl:done` from `SubmitButton`); 10 s safety; none for hash/external/new-tab; reduced motion = no walking.
   - Verify: throttled network (DevTools "Slow 4G") on a few pages and forms; no stuck bar after a failing action.
   - Files: new `src/components/nav/LoadingBar.tsx`, `src/components/SubmitButton.tsx`, `src/app/layout.tsx`, `src/app/globals.css`

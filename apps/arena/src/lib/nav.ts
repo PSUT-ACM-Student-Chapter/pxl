@@ -167,3 +167,10 @@ export function matchPages(list: SearchEntry[], q: string, limit = 12): SearchEn
   });
   return [...scored.filter((s) => s.inName), ...scored.filter((s) => !s.inName)].slice(0, limit).map((s) => s.e);
 }
+
+/** True when a link to `to` loads another page of this site (not just a #hash, not another site, not a file from /api/). */
+export function loadsPage(to: string, from: string): boolean {
+  const a = new URL(to, from);
+  const b = new URL(from);
+  return a.origin === b.origin && !a.pathname.startsWith("/api/") && a.pathname + a.search !== b.pathname + b.search;
+}

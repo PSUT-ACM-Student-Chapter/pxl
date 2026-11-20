@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Gochi_Hand, IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
+import { Suspense } from "react";
 import { and, eq, sql } from "drizzle-orm";
 import { db, duels } from "@/db";
 import { Avatar } from "@/components/Avatar";
@@ -8,6 +9,7 @@ import { FallingGifts } from "@/components/FallingGifts";
 import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown } from "@/components/nav/Dropdown";
+import { LoadingBar } from "@/components/nav/LoadingBar";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
 import { PxlTour } from "@/components/PxlTour";
@@ -189,6 +191,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               )}
             </div>
           </div>
+          {/* useSearchParams needs a Suspense boundary, or every page renders on the client. */}
+          <Suspense>
+            <LoadingBar />
+          </Suspense>
         </header>
         <div className="checker" aria-hidden />
         {announcement && (
