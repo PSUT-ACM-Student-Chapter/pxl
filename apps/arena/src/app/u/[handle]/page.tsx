@@ -31,6 +31,7 @@ import { ownedItems, wallet } from "@/lib/shop";
 import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
 import { setHelp, toggleShowcase } from "./actions";
+import { PROFILE_TABS } from "@/components/sections";
 
 function isStale(d: Date) {
   return Date.now() - d.getTime() > 5 * 60_000;
@@ -49,13 +50,7 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
 // Charts the profile doesn't already draw itself.
 const MORE_CHARTS = GRAPH_KINDS.filter((k) => ["perf", "extreme", "speed", "scatter", "curve", "howgud"].includes(k.id));
 
-// Three tabs (?tab=) instead of one long scroll: who they are, how they're
-// improving, and the full history.
-const PROFILE_TABS = [
-  { id: "overview", label: "OVERVIEW", icon: "☺" },
-  { id: "progress", label: "PROGRESS", icon: "▲" },
-  { id: "history", label: "HISTORY", icon: "◷" },
-] as const;
+// Three tabs (?tab=, PROFILE_TABS) instead of one long scroll.
 type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
 
 /** Wins, losses and draws between the viewer and this member. */

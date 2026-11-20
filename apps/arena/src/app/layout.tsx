@@ -7,13 +7,13 @@ import { Avatar } from "@/components/Avatar";
 import { FallingGifts } from "@/components/FallingGifts";
 import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
-import { Dropdown, type NavItem } from "@/components/nav/Dropdown";
+import { Dropdown } from "@/components/nav/Dropdown";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { PxlTour } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { getAnnouncement } from "@/lib/admin";
-import { currentUser } from "@/lib/auth";
+import { currentUser, DEVELOPER_SECTIONS } from "@/lib/auth";
 import { dailySolvedToday } from "@/lib/daily";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
@@ -24,6 +24,9 @@ import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
 import { trainingMenu } from "@/lib/tracks";
 import { giftSeason } from "@/lib/gifts";
+import { coachingMenu } from "@/lib/coaching";
+import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
+import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -56,32 +59,10 @@ async function incomingChallenges(userId: string) {
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 
-/** Every page the command palette can jump to. */
-const PAGES = [
-  { href: "/", label: "Home", hint: "today in the arena" },
-  { href: "/gitgud", label: "Git gud", hint: "roll a gitgud, earn GP" },
-  { href: "/daily", label: "Daily Gud", hint: "today's four problems and every past round" },
-  { href: "/training", label: "Training", hint: "lectures, slides and problems for each level" },
-  { href: "/duels", label: "Duels", hint: "challenge someone 1v1" },
-  { href: "/minidiv", label: "Mini Div", hint: "small contests between members" },
-  { href: "/live", label: "Live", hint: "watch a Codeforces round with PSUT" },
-  { href: "/contests", label: "Contests", hint: "upcoming Codeforces and AtCoder rounds" },
-  { href: "/wrapup", label: "Weekly results (wrap-up)", hint: "every week's headlines" },
-  { href: "/ratings", label: "Round results (rating changes)", hint: "who gained, lost and ranked up in each round" },
-  { href: "/leaderboard", label: "Scoreboards", hint: "GP, rating, streaks, duels" },
-  { href: "/u", label: "Find a player", hint: "search members by Codeforces handle, name or Discord" },
-  { href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" },
-  { href: "/ide", label: "PXL IDE", hint: "write, run and test code" },
-  { href: "/me", label: "Settings", hint: "handle, batch, privacy, API key" },
-  { href: "/help", label: "Help", hint: "suggest an add-on or report a bug" },
-  { href: "#tour", label: "Tour with PXL", hint: "lost? a one-minute walk around the Arena" },
-  { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
-];
-
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training] = await Promise.all([
+  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -91,68 +72,28 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
+    user ? coachingMenu(user) : null,
   ]);
   const dailyDot = dailyDone === 0;
 
-  // The top bar: four groups named after what you came to do, then search,
-  // colors, help and you. Each item says in plain words what it is, so the
-  // club's names (gitgud, Daily Gud, Mini Div…) never need explaining first.
-  const groups: { label: string; icon: string; items: NavItem[] }[] = [
-    {
-      label: "practice",
-      icon: "▶",
-      items: [
-        { href: "/daily", label: "Daily Gud", hint: dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: dailyDot },
-        { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
-        { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
-        // December's gift pile: in the menu for all of December and its last few days before (a countdown).
-        ...(member && giftSeason().show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: giftSeason().open ? "every problem you solve this month is a gift" : `opens December 1st (${giftSeason().daysLeft} day${giftSeason().daysLeft === 1 ? "" : "s"} to go)` }] : []),
-      ],
-    },
-    {
-      label: "learn",
-      icon: "📚",
-      items: [
-        // Your own tracks and panels this semester first, then everything.
-        ...(training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: training!.semester })),
-        ...(training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
-        ...(training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
-        { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
-        { href: "/coach", label: "Coaching", hint: "get a coach, or coach someone" },
-        { href: REVIEWS_URL, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
-      ],
-    },
-    {
-      label: "compete",
-      icon: "⚔",
-      items: [
-        { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
-        { href: "/live", label: live.length ? "● Live now" : "Live", hint: live.length ? live.map((c) => c.name).join(" + ") : "follow PSUT during a Codeforces round", dot: live.length > 0 },
-        { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: incoming },
-        { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
-      ],
-    },
-    {
-      label: "community",
-      icon: "▤",
-      items: [
-        { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
-        { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
-        { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
-        // Also opens anyone's solved list (the old "Stalk" page) from a handle search.
-        { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" },
-      ],
-    },
-  ];
-  const account: NavItem[] = user
-    ? [
-        ...(member ? [{ href: `/u/${member.cfHandle}`, label: "Your profile", hint: member.cfHandle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-        { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
-        { href: "/help", label: "Help", hint: replies ? "the committee replied" : "ideas and bug reports", badge: replies },
-        { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
-        ...(user.isAdmin || user.isDeveloper ? [{ href: "/admin", label: "Admin panel", hint: user.isAdmin ? "committee tools" : "developer tools" }] : []),
-      ]
-    : [];
+  // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
+  const gifts = giftSeason();
+  const viewer: Viewer = {
+    signedIn: Boolean(user),
+    handle: member?.cfHandle ?? null,
+    adminSections: user?.isAdmin ? ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id)) : user?.isDeveloper ? DEVELOPER_SECTIONS : [],
+    adminLabel: user?.isAdmin ? "committee tools" : user?.isDeveloper ? "developer tools" : null,
+    training,
+    coaching: coaching ?? { hasCoach: false, trainees: [], manager: false },
+    gifts,
+    live: live.map((c) => c.name),
+    incoming,
+    replies,
+    dailyDot,
+    reviewsUrl: REVIEWS_URL,
+  };
+  const groups = navGroups(viewer);
+  const account = accountItems(viewer);
 
   return (
     <html
@@ -303,7 +244,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             { href: member ? `/u/${member.cfHandle}` : user ? "/me" : "/login", label: user ? "Me" : "Login", icon: "☺", match: ["/u", "/me", "/help"], dot: replies > 0 },
           ]}
         />
-        <CommandPalette pages={PAGES} />
+        <CommandPalette pages={searchEntries(viewer)} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && <FallingGifts on={look.on} />}

@@ -9,7 +9,7 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 | Component | What | Client component? |
 | --- | --- | --- |
 | `nav/` | The top bar and its pieces: `Dropdown` (the play / compete / ranks / code menus and the account menu), `CommandPalette` (Ctrl/⌘+K search), `ThemeToggle` (one button for light or dark; follows the device until pressed), `MobileTabs` (the bottom tab bar on phones) | yes |
-| `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds the GIT GUD tabs and scoreboards | no |
+| `SideMenu.tsx`, `sections.ts` | A page's sections (GIT GUD tabs, admin tools) as a vertical menu beside the content (`WithSideMenu`); a two-column grid on phones. `sections.ts` holds every page's tab list (GIT GUD, contests, Mini Div, scoreboards, profile, coaching, admin), shared with the search in `lib/nav.ts` | no |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
 | `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |
 | `PxlTour.tsx` | PXL's tour of the site: it opens each page and spotlights its `data-tour` parts (members see every page, visitors the public ones), the one-time offer on the home page, and `TourButton` / `startTour()` to open it | yes |

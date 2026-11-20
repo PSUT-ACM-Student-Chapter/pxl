@@ -8,17 +8,12 @@ import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
 import { CreateForm } from "./CreateForm";
 import { Empty } from "@/components/Empty";
 import { weekdayTimeFmt } from "@/components/format";
+import { MINIDIV_TABS as TABS } from "@/components/sections";
 
 export const metadata: Metadata = { title: "Mini Div · PXL Arena" };
 
 const STATUS: Record<string, string> = { lobby: "bg-amber", running: "bg-signal text-white", finished: "bg-phosphor", cancelled: "bg-beige" };
 
-// Two tabs (?tab=): JOIN (open lobbies and running rounds, then past ones)
-// and HOST (the form), so neither is buried under the other.
-const TABS = {
-  join: { label: "JOIN A MINI DIV", icon: "▶" },
-  host: { label: "HOST A MINI DIV", icon: "✚" },
-} as const;
 type Tab = keyof typeof TABS;
 
 type Round = Awaited<ReturnType<typeof listMinidivs>>[number];

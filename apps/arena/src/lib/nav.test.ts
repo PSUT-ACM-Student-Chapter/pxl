@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import { accountItems, navGroups, searchEntries, type Viewer } from "./nav";
+
+const member: Viewer = {
+  signedIn: true,
+  handle: "tourist",
+  adminSections: [],
+  adminLabel: null,
+  training: { semester: "Fall 2026", studies: [{ slug: "beginner", name: "Beginner" }], trains: [], head: false },
+  coaching: { hasCoach: true, trainees: [], manager: false },
+  gifts: { show: false, open: false, daysLeft: 0 },
+  live: [],
+  incoming: 0,
+  replies: 0,
+  dailyDot: false,
+  reviewsUrl: "https://reviews.example/",
+};
+const allSections = ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id));
+const admin: Viewer = { ...member, adminSections: allSections, adminLabel: "committee tools", coaching: { hasCoach: true, trainees: ["petr"], manager: true } };
+const hrefs = (v: Viewer) => new Set(searchEntries(v).map((e) => e.href));
+
+test("search lists every menu item (but external links)", () => {
+  for (const v of [member, admin, { ...member, signedIn: false, handle: null }]) {
+    const found = hrefs(v);
+    for (const item of [...navGroups(v).flatMap((g) => g.items), ...accountItems(v)]) {
+      if (!item.external) assert.ok(found.has(item.href), `${item.label} (${item.href}) is missing from search`);
+    }
+  }
+});
+
+test("search lists every tab of every page, for someone who may open them all", () => {
+  const labels = searchEntries(admin).map((e) => e.label);
+  const has = (label: string) => assert.ok(labels.some((l) => l.endsWith(`· ${label}`)), `tab ${label} is missing`);
+  for (const t of [...GIT_GUD_SECTIONS, ...Object.values(CONTEST_TABS), ...Object.values(MINIDIV_TABS), ...Object.values(LEADERBOARD_VIEWS), ...PROFILE_TABS, ...Object.values(COACHING_TABS), ...Object.values(MANAGE_TABS), ...ADMIN_GROUPS.flatMap((g) => g.items)]) has(t.label);
+  for (const g of PAIR_MENU)
+    for (const t of g.items) {
+      assert.ok(hrefs(admin).has(`/coach/petr?tab=${t.id}`), `trainee tab ${t.id} is missing`);
+      if (t.id !== "notes") assert.ok(hrefs(admin).has(`/coach/tourist?tab=${t.id}`), `own plan tab ${t.id} is missing`);
+    }
+});
+
+test("search only offers what the viewer can open", () => {
+  const found = [...hrefs(member)];
+  assert.ok(!found.some((h) => h.startsWith("/admin")), "a member gets no admin sections");
+  assert.ok(!found.some((h) => h.startsWith("/coach/manage")), "a member gets no coaching manager");
+  assert.ok(!found.includes("/coach/tourist?tab=notes"), "a trainee never gets the coach's notes");
+  const dev = [...hrefs({ ...member, adminSections: ["overview", "log"], adminLabel: "developer tools" })].filter((h) => h.startsWith("/admin?"));
+  assert.deepEqual(dev.sort(), ["/admin?section=log", "/admin?section=overview"]);
+  const out = [...hrefs({ ...member, signedIn: false, handle: null, coaching: { hasCoach: false, trainees: [], manager: false } })];
+  assert.ok(!out.some((h) => h.startsWith("/coach")), "signed out: no coaching");
+  assert.ok(out.includes("/login"));
+});
+
+test("COACH is a section for everyone signed in, with your plan and trainees", () => {
+  assert.deepEqual(navGroups(member).map((g) => g.label), ["practice", "learn", "coach", "compete", "community"]);
+  assert.deepEqual(navGroups({ ...member, signedIn: false }).map((g) => g.label), ["practice", "learn", "compete", "community"]);
+  assert.deepEqual(navGroups(admin).find((g) => g.label === "coach")!.items.map((i) => i.href), ["/coach", "/coach/tourist", "/coach/petr", "/coach/manage"]);
+  assert.ok(!navGroups(member).find((g) => g.label === "learn")!.items.some((i) => i.href === "/coach"), "Coaching moved out of LEARN");
+});
+
+test("search has no duplicates", () => {
+  const list = searchEntries(admin).map((e) => e.href);
+  assert.equal(new Set(list).size, list.length);
+});

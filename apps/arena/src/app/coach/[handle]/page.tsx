@@ -10,7 +10,7 @@ import { monthLabel } from "@/components/MonthNav";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
 import { RatingChart } from "@/components/RatingChart";
-import { type SubItem } from "@/components/sections";
+import { PAIR_MENU as MENU } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { Tabs } from "@/components/Tabs";
 import { UserText } from "@/components/UserText";
@@ -42,34 +42,7 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-// The pair page's tabs, grouped for the menu; the first opens by default. The only list of tabs, so none can miss the menu.
-const MENU = [
-  {
-    title: "TRAINING",
-    items: [
-      { id: "next", label: "NEXT", hint: "what to solve now", icon: "▶", color: "bg-signal text-white" },
-      { id: "set", label: "PROBLEM SET", hint: "every problem, by block", icon: "#", color: "bg-sky" },
-      { id: "topics", label: "TOPICS", hint: "the learning plan", icon: "◆", color: "bg-phosphor" },
-      { id: "goals", label: "GOALS", hint: "rating, solves and more", icon: "★", color: "bg-amber" },
-      { id: "rules", label: "RULES", hint: "stretch and minimum rating rules", icon: "!", color: "bg-beige" },
-    ],
-  },
-  {
-    title: "PROGRESS",
-    items: [
-      { id: "overview", label: "OVERVIEW", hint: "rating, activity, difficulty", icon: "↗", color: "bg-acm text-white" },
-      { id: "dashboard", label: "DASHBOARD", hint: "the coach's charts", icon: "▤", color: "bg-navy text-paper" },
-      { id: "history", label: "HISTORY", hint: "past coaches and problems", icon: "↻", color: "bg-panel" },
-    ],
-  },
-  {
-    title: "NOTES",
-    items: [
-      { id: "notebook", label: "NOTEBOOK", hint: "cheat sheet, notes, feedback", icon: "✎", color: "bg-grape text-white" },
-      { id: "notes", label: "NOTES", hint: "the coach's private notes", icon: "≡", color: "bg-crt text-phosphor" },
-    ],
-  },
-] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
+// The only list of the tabs is PAIR_MENU, so none can miss the menu.
 type Tab = (typeof MENU)[number]["items"][number]["id"];
 const TABS: Tab[] = MENU.flatMap((g) => g.items.map((i) => i.id));
 

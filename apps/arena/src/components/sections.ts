@@ -1,6 +1,6 @@
-// The sections GIT GUD lists in its SideMenu, in one place so labels, hints
-// and icons stay consistent. `icon` is a glyph on a
-// small colored square, like the scoreboard cards.
+// Every page's tabs and menu sections, in one place so labels, hints and
+// icons stay consistent, and so the search (`lib/nav.ts`) lists every tab.
+// `icon` is a glyph on a small colored square, like the scoreboard cards.
 
 export type BadgeKey = "quest";
 
@@ -11,4 +11,105 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
   { id: "gimme", label: "GIMME", hint: "a problem that fits your filters", icon: "?", color: "bg-sky" },
   { id: "upsolve", label: "UPSOLVE", hint: "contest leftovers and old misses", icon: "↻", color: "bg-beige" },
   { id: "sheet", label: "TLE SHEET", hint: "the CP-31 sheet, 800 to 1900", icon: "#", color: "bg-phosphor" },
+];
+
+// /contests?tab=
+export const CONTEST_TABS = {
+  codeforces: { label: "CODEFORCES", icon: "▲", hint: "upcoming Codeforces rounds" },
+  atcoder: { label: "ATCODER", icon: "◆", hint: "upcoming AtCoder rounds" },
+  minidivs: { label: "MINI DIVS", icon: "◷", hint: "upcoming Mini Divs between members" },
+} as const;
+
+// /minidiv?tab=: JOIN (open lobbies and running rounds, then past ones) and
+// HOST (the form), so neither is buried under the other.
+export const MINIDIV_TABS = {
+  join: { label: "JOIN A MINI DIV", icon: "▶", hint: "open lobbies, running and past rounds" },
+  host: { label: "HOST A MINI DIV", icon: "✚", hint: "start a mini contest with friends" },
+} as const;
+
+// /leaderboard?view= (and ?period= for GIT GUD points).
+export const LEADERBOARD_VIEWS = {
+  gp: { label: "GIT GUD POINTS", icon: "★", unit: "GP", blurb: "Points from gitguds: harder, faster, no rerolls and combos pay more." },
+  rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
+  streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
+  duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
+} as const;
+export const GP_PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
+
+// /u/<handle>?tab=: who they are, how they're improving, and the full history.
+export const PROFILE_TABS = [
+  { id: "overview", label: "OVERVIEW", icon: "☺", hint: "badges, stats and showcase" },
+  { id: "progress", label: "PROGRESS", icon: "▲", hint: "rating, solves and charts" },
+  { id: "history", label: "HISTORY", icon: "◷", hint: "every solve, duel and round" },
+] as const;
+
+// /coach?tab= and /coach/manage?tab=.
+export const COACHING_TABS = {
+  trainee: { label: "GET COACHED", icon: "🎯", hint: "join the pool, star coaches, your coach" },
+  coach: { label: "COACH", icon: "🧑‍🏫", hint: "volunteer, your trainees, the pool" },
+} as const;
+export const MANAGE_TABS = {
+  tree: { label: "TREE", icon: "🌳", hint: "approve coaches, pair members, who coaches whom" },
+  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers and red flags" },
+} as const;
+
+// /coach/<handle>?tab=, grouped for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
+export const PAIR_MENU = [
+  {
+    title: "TRAINING",
+    items: [
+      { id: "next", label: "NEXT", hint: "what to solve now", icon: "▶", color: "bg-signal text-white" },
+      { id: "set", label: "PROBLEM SET", hint: "every problem, by block", icon: "#", color: "bg-sky" },
+      { id: "topics", label: "TOPICS", hint: "the learning plan", icon: "◆", color: "bg-phosphor" },
+      { id: "goals", label: "GOALS", hint: "rating, solves and more", icon: "★", color: "bg-amber" },
+      { id: "rules", label: "RULES", hint: "stretch and minimum rating rules", icon: "!", color: "bg-beige" },
+    ],
+  },
+  {
+    title: "PROGRESS",
+    items: [
+      { id: "overview", label: "OVERVIEW", hint: "rating, activity, difficulty", icon: "↗", color: "bg-acm text-white" },
+      { id: "dashboard", label: "DASHBOARD", hint: "the coach's charts", icon: "▤", color: "bg-navy text-paper" },
+      { id: "history", label: "HISTORY", hint: "past coaches and problems", icon: "↻", color: "bg-panel" },
+    ],
+  },
+  {
+    title: "NOTES",
+    items: [
+      { id: "notebook", label: "NOTEBOOK", hint: "cheat sheet, notes, feedback", icon: "✎", color: "bg-grape text-white" },
+      { id: "notes", label: "NOTES", hint: "the coach's private notes", icon: "≡", color: "bg-crt text-phosphor" },
+    ],
+  },
+] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
+
+// /admin?section=, grouped for its SideMenu (developers see only DEVELOPER_SECTIONS).
+export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
+  {
+    title: "PEOPLE",
+    items: [
+      { id: "members", label: "MEMBERS", hint: "search, edit, ban, delete", icon: "☺", color: "bg-sky" },
+      { id: "access", label: "ALLOWLIST", hint: "let non-PSUT people sign in", icon: "✓", color: "bg-phosphor" },
+      { id: "kinds", label: "MEMBER TYPES", hint: "alumni, trainers, your own", icon: "#", color: "bg-amber" },
+      { id: "feedback", label: "FEEDBACK", hint: "add-on ideas and bug reports", icon: "?", color: "bg-phosphor" },
+    ],
+  },
+  {
+    title: "CLUB",
+    items: [
+      { id: "training", label: "TRAINING", hint: "tracks, trainers, channels", icon: "✎", color: "bg-phosphor" },
+      { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
+      { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
+      { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
+      { id: "discord", label: "DISCORD", hint: "the PXL bot and channels", icon: "◆", color: "bg-acm text-white" },
+    ],
+  },
+  {
+    title: "SYSTEM",
+    items: [
+      { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
+      { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
+      { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
+      { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-panel" },
+    ],
+  },
 ];

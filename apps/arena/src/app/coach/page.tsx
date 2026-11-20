@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
+import { COACHING_TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
@@ -77,8 +78,8 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
       <Tabs
         label="Coaching"
         tabs={[
-          { href: "/coach?tab=trainee", icon: "🎯", label: "GET COACHED", current: tab === "trainee" },
-          { href: "/coach?tab=coach", icon: "🧑‍🏫", label: "COACH", current: tab === "coach" },
+          { href: "/coach?tab=trainee", ...COACHING_TABS.trainee, current: tab === "trainee" },
+          { href: "/coach?tab=coach", ...COACHING_TABS.coach, current: tab === "coach" },
         ]}
       />
 

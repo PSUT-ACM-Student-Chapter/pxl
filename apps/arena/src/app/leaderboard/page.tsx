@@ -12,19 +12,13 @@ import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves,
 import { allSemesters } from "@/lib/semesters";
 import { rankInk } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
+import { GP_PERIODS as PERIODS, LEADERBOARD_VIEWS as VIEWS } from "@/components/sections";
 
 // Four scoreboards, one page: GIT GUD points (this week, month or all time),
 // Codeforces rating (with this season's gain), streaks and duels. Everyone who
 // isn't on the board yet is listed underneath, so nobody is left out.
 
-const VIEWS = {
-  gp: { label: "GIT GUD POINTS", icon: "★", unit: "GP", blurb: "Points from gitguds: harder, faster, no rerolls and combos pay more." },
-  rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
-  streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
-  duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
-} as const;
 type View = keyof typeof VIEWS;
-const PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
 type Period = keyof typeof PERIODS;
 
 // Older links (?board=gg-month, improved, zzz…) land on the matching view.
