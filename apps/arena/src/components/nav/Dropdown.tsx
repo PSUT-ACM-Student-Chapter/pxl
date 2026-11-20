@@ -24,6 +24,7 @@ export function Dropdown({
   trigger,
   footer,
   tour,
+  match = [],
 }: {
   label: string;
   items: NavItem[];
@@ -33,13 +34,15 @@ export function Dropdown({
   footer?: React.ReactNode;
   /** Marks the menu for PXL's tour (data-tour). */
   tour?: string;
+  /** More paths that mark the menu current (e.g. any /coach/… page, not only the ones it links to). */
+  match?: string[];
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState(pathname);
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
-  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match));
+  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
   const dot = items.some((i) => i.dot || i.badge);
   // Navigating closes the menu.
   if (open && openedAt !== pathname) {
@@ -74,7 +77,7 @@ export function Dropdown({
           setOpen(!open);
           setOpenedAt(pathname);
         }}
-        className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
+        className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 whitespace-nowrap hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
       >
         {trigger ?? label}
         <span aria-hidden className="text-sm">

@@ -23,7 +23,8 @@ export type Viewer = {
   reviewsUrl: string;
 };
 
-export type NavGroup = { label: string; icon: string; items: NavItem[] };
+/** A top-bar section; `match`: the paths that mark it current (also the phone tab's), besides its items. */
+export type NavGroup = { label: string; icon: string; items: NavItem[]; match: string[] };
 export type SearchEntry = { href: string; label: string; hint: string };
 
 const enc = encodeURIComponent;
@@ -34,6 +35,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "practice",
       icon: "▶",
+      match: ["/daily", "/gitgud", "/ide", "/gifts"],
       items: [
         { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
@@ -45,6 +47,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "learn",
       icon: "📚",
+      match: ["/training"],
       items: [
         // Your own tracks and panels this semester first, then everything.
         ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
@@ -57,6 +60,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "compete",
       icon: "⚔",
+      match: ["/contests", "/live", "/duels", "/minidiv"],
       items: [
         { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
         { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
@@ -67,6 +71,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "community",
       icon: "▤",
+      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk"],
       items: [
         { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
         { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
@@ -77,7 +82,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     },
   ];
   // COACH: everyone signed in (getting a coach starts here), after LEARN.
-  if (v.signedIn) groups.splice(2, 0, { label: "coach", icon: "🧑‍🏫", items: coachItems(v) });
+  if (v.signedIn) groups.splice(2, 0, { label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] });
   return groups;
 }
 

@@ -18,7 +18,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: `components/nav/menu.ts` builds per user the five sections (PRACTICE, LEARN, COACH, COMPETE, COMMUNITY + account) and the search list (every page + every tab, access-filtered). Inline tab lists it needs are exported from their pages (gitgud, leaderboard, admin, coach, coach/manage, training). COACH: Coaching, My plan, one per trainee, Coaching manager.
   - Verify: unit test `src/lib/…` or `components/nav/menu.test.ts`: every menu item and tab id is in the search list; access filtering (plain member doesn't get admin sections).
   - Files: `src/components/nav/menu.ts` (+ test), `src/app/layout.tsx`, pages whose tab lists get exported
-- [ ] T4: Desktop top bar with five sections
+- [x] T4: Desktop top bar with five sections
   - Acceptance: COACH dropdown for every signed-in member; Coaching gone from LEARN; current section underlined.
   - Verify: desktop width, signed in and out.
   - Files: `src/app/layout.tsx`, `src/components/nav/Dropdown.tsx`
