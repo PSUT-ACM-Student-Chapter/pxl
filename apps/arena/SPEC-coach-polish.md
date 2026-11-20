@@ -1,7 +1,8 @@
-# Spec: Coaching polish (v3) — DRAFT, awaiting approval
+# Spec: Coaching polish (v3)
 
+Status: **built** (PRs #47–#52 and phase 7's `help-github`, 2026-11-20); approved 2026-11-20.
 Requests from 2026-11-20, split into modules that ship and test on their own (one PR each, like v1/v2).
-Answers to the first round of questions are folded in (2026-11-20). Nothing here is built yet.
+Answers to the first round of questions are folded in (2026-11-20).
 
 ## Capability map
 

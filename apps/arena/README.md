@@ -302,6 +302,7 @@ Names and purpose only — values live in Vercel and in the password manager of 
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client ("PXL Arena") |
 | `ADMIN_EMAILS` | yes | Comma-separated emails that become admins on sign-in (bootstrap admins) |
 | `DISCORD_BOT_TOKEN` | no | The PXL Discord bot's token (Developer Portal → app → Bot). Without it nothing is posted to Discord. Set it as **sensitive** in Vercel; never commit it |
+| `GITHUB_ISSUES_TOKEN` | no | Fine-grained GitHub token (Issues: write, this repo only) for OPEN AS GITHUB ISSUE in /admin → FEEDBACK. Without it the button is hidden. Set it as **sensitive** in Vercel; never commit it. Locally, `GITHUB_ISSUES_REPO=<owner>/<throwaway>` sends issues somewhere else |
 | `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` (Vercel Cron sends it automatically; GitHub Actions has it as a secret) |
 | `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` — used for OAuth redirects and absolute links |
 | `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com/`) |

@@ -14,6 +14,7 @@ import {
   createKind,
   deleteKind,
   deleteMember,
+  openFeedbackIssue,
   prepareIdeRunner,
   publishDiscordGuide,
   publishDiscordWelcome,
@@ -424,6 +425,17 @@ export function DiscordCommandsForm() {
       <FormResult state={guideState} />
       <FormResult state={welcomeState} />
     </div>
+  );
+}
+
+export function GithubIssueForm({ id }: { id: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(openFeedbackIssue, undefined);
+  return (
+    <form action={action} className="mt-2 space-y-2">
+      <input type="hidden" name="id" value={id} />
+      <SubmitButton className="chip" pendingText="OPENING…">OPEN AS GITHUB ISSUE ↗</SubmitButton>
+      <FormResult state={state} />
+    </form>
   );
 }
 
