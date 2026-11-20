@@ -138,15 +138,18 @@ top bar and in Mini Div lobbies. The shop isn't in the menus: it's the 🛒 SHOP
   developers (system tools and feedback only).
 
 ### Look and feel
-- **Top bar:** the logo, then five menus (▶ play, 📚 training, ⚔ compete, ▤ ranks, ⌨ code; a ☰ menu below 1280px), then search, colors, help and your account (profile, settings,
+- **Top bar** (`src/lib/nav.ts`): the logo, then five sections (▶ practice, 📚 learn, 🧑‍🏫 coach, ⚔ compete, ▤ community; one ☰ menu on tablets, 768–1279px), then search, colors, help and your account (profile, settings,
   admin, log out). Dots mark what needs you: today's Daily Gud, duel challenges, a live round, a reply to your Help report.
-  Phones get a bottom tab bar (home, play, ranks, code, me) and a ☰ menu with every page.
-- **Search:** Ctrl/⌘+K (or the search button) jumps to any page, member, problem or your IDE files.
+  COACH is there for everyone signed in: Coaching, your plan, each of your trainees, and the coaching manager.
+  Phones get a bottom tab bar (home, practice, coach, compete, more; learn instead of coach when signed out); MORE opens a
+  sheet with every page and your account.
+- **Search:** Ctrl/⌘+K (or the search button) jumps to any page or tab you can open (built with the menus in
+  `src/lib/nav.ts`, so nothing is missing), a member, a problem or your IDE files. Every word you type must match.
 - **PXL's tour** (`src/components/PxlTour.tsx`): for anyone who's lost, PXL walks through the real pages (home, Git gud,
   Daily Gud, Duels, Mini Div, Live, Contests, Coaching, Wrap-up, Scoreboards, Stalk, PXL IDE, profile, Settings, Help, then search
   and colors). Each step opens its page, scrolls to the part it explains (marked `data-tour="…"`, e.g. `Window`'s `tour` prop)
   and spotlights it. Signed-out visitors get only the public pages. Start it with **🗺 Tour with PXL** on the home page, Help,
-  the account or ☰ menu, or "tour" in Ctrl/⌘+K; first-time visitors to the home page get a one-time offer.
+  the account menu, MORE or the ☰ menu, or "tour" in Ctrl/⌘+K; first-time visitors to the home page get a one-time offer.
 - **Colors:** the site follows the device until a member presses the ☾ / ☀ button, which switches between light and dark (kept in a cookie, `src/lib/theme.ts`). Colors come from the
   semantic tokens in `globals.css`, so every page follows, charts included; the IDE editor has its own syntax colors.
 - **Style:** "refined retro": the pixel font for titles and numbers, a readable mono font for labels and chips, light

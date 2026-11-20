@@ -134,7 +134,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </nav>
             <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-4 font-term text-xl xl:flex 2xl:gap-x-6">
               {groups.map((g) => (
-                <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={g.label} />
+                <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
               ))}
               {live.length > 0 && (
                 <Link href="/live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">

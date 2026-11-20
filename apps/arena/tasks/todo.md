@@ -30,7 +30,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: Ctrl+K finds every page and tab by name or hint ("upsolve", "coach", "discord" for admins).
   - Verify: by hand as member / coach / admin.
   - Files: `src/components/nav/CommandPalette.tsx`, `src/app/layout.tsx`
-- [ ] T7: Tour and READMEs
+- [x] T7: Tour and READMEs
   - Acceptance: `data-tour` anchors exist in the new bar; tour steps mention COACH and More; READMEs describe the menu.
   - Verify: run the tour on desktop and phone.
   - Files: `src/components/PxlTour.tsx`, `src/app/README.md`, `src/components/README.md`
