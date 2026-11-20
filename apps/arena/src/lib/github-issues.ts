@@ -12,7 +12,8 @@ const noPings = (s: string) => s.replace(/@(?=\w)/g, "@​");
 /** The issue for a report: title, body, page and report id, labeled bug or idea. */
 export function issueFor(f: { id: string; kind: "idea" | "bug"; title: string; body: string; page: string | null }) {
   const lines = [noPings(f.body), "", "---"];
-  if (f.page) lines.push(`Page: \`${f.page}\``);
+  // Only the first part of the path: /coach/<handle> or ?handle=… would say who sent it.
+  if (f.page) lines.push(`Page: \`${f.page.replace(/^(\/[^/?#]*).*/, "$1")}\``);
   lines.push(`Arena help report \`${f.id}\` (opened from /admin → FEEDBACK).`);
   return { title: noPings(f.title), body: lines.join("\n"), labels: [f.kind] };
 }

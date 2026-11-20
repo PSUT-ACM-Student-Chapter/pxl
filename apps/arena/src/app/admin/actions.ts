@@ -555,17 +555,19 @@ export async function openFeedbackIssue(_: AdminState, form: FormData): Promise<
   if (!githubIssuesConfigured()) return { error: "GitHub issues aren't set up (GITHUB_ISSUES_TOKEN)." };
   const row = await claimFeedbackIssue(uuid.parse(form.get("id")));
   if (!row) return { error: "This report already has a GitHub issue." };
+  let url: string;
   try {
-    const url = await openIssue(issueFor(row));
-    await setFeedbackIssue(row.id, url);
-    await logAdmin(me, "feedback.github", row.title.slice(0, 80), url);
-    done();
-    return { ok: "Opened on GitHub." };
+    url = await openIssue(issueFor(row));
   } catch (e) {
     await setFeedbackIssue(row.id, null);
     console.error("GitHub issue failed:", (e as Error).message);
     return { error: "GitHub didn't take it. Try again in a minute." };
   }
+  // The issue exists now: never free the claim after this point, or a retry makes a second one.
+  await setFeedbackIssue(row.id, url);
+  await logAdmin(me, "feedback.github", row.title.slice(0, 80), url);
+  done();
+  return { ok: "Opened on GitHub." };
 }
 
 // ---------------------------------------------------------------------------
