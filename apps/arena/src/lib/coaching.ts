@@ -416,10 +416,10 @@ export async function myTrainees(coachId: string) {
     .orderBy(asc(coachings.startedAt));
 }
 
-/** For the menus and search: whether they have a coach, their trainees' handles, and whether they run coaching. */
-export async function coachingMenu(user: Who) {
-  const [coach, trainees, manager] = await Promise.all([myCoach(user.id), myTrainees(user.id), isManager(user)]);
-  return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])), manager };
+/** For the menus and search: whether they have a coach, and their trainees' handles (whether they run coaching comes from trainingMenu). */
+export async function coachingMenu(userId: string) {
+  const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
+  return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])) };
 }
 
 /** A public member by Codeforces handle (any case). */

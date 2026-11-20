@@ -73,7 +73,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
-    user ? coachingMenu(user) : null,
+    user ? coachingMenu(user.id) : null,
   ]);
   const dailyDot = dailyDone === 0;
 
@@ -85,7 +85,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     adminSections: user?.isAdmin ? ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id)) : user?.isDeveloper ? DEVELOPER_SECTIONS : [],
     adminLabel: user?.isAdmin ? "committee tools" : user?.isDeveloper ? "developer tools" : null,
     training,
-    coaching: coaching ?? { hasCoach: false, trainees: [], manager: false },
+    // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
+    coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
     gifts,
     live: live.map((c) => c.name),
     incoming,
