@@ -10,8 +10,9 @@ const GIVE_UP_MS = 10_000;
 
 /**
  * The amber bar under the header, with PXL walking on its tip, while a page or
- * form is loading. Starts on a same-site link click or a form submit; ends when
- * the URL changes, on `pxl:done` (a SubmitButton's action returned) or after 10 s.
+ * form is loading. Starts on a same-site link click, a page-loading form submit or
+ * `pxl:start` (a SubmitButton's action began); ends when the URL changes, on
+ * `pxl:done` (that action returned) or after 10 s.
  */
 export function LoadingBar() {
   const [state, setState] = useState<"off" | "on" | "done">("off");
@@ -38,18 +39,22 @@ export function LoadingBar() {
       if ((a.target && a.target !== "_self") || a.hasAttribute("download")) return;
       if (loadsPage(a.href, location.href)) start();
     };
+    // Runs after React's handlers: action forms (and cancelled confirms) are defaultPrevented,
+    // and their SubmitButton sends pxl:start instead. Only forms that load a page start here.
     const onSubmit = (e: SubmitEvent) => {
       const form = e.target as HTMLFormElement;
-      if (!form.target || form.target === "_self") start();
+      if (!e.defaultPrevented && (!form.target || form.target === "_self")) start();
     };
     document.addEventListener("click", onClick, true);
-    document.addEventListener("submit", onSubmit, true);
+    window.addEventListener("submit", onSubmit);
+    window.addEventListener("pxl:start", start);
     window.addEventListener("pxl:done", finish);
     window.addEventListener("pageshow", finish);
     return () => {
       clear();
       document.removeEventListener("click", onClick, true);
-      document.removeEventListener("submit", onSubmit, true);
+      window.removeEventListener("submit", onSubmit);
+      window.removeEventListener("pxl:start", start);
       window.removeEventListener("pxl:done", finish);
       window.removeEventListener("pageshow", finish);
     };

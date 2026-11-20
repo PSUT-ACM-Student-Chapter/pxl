@@ -18,10 +18,10 @@ export function SubmitButton({
 }) {
   const status = useFormStatus();
   const pending = pendingProp ?? status.pending;
-  // The action returned: the loading bar (nav/LoadingBar) stops, even when the page stays.
+  // Drives the loading bar (nav/LoadingBar): on while the action runs, off when it returns, even when the page stays.
   const was = useRef(false);
   useEffect(() => {
-    if (was.current && !pending) window.dispatchEvent(new Event("pxl:done"));
+    if (was.current !== pending) window.dispatchEvent(new Event(pending ? "pxl:start" : "pxl:done"));
     was.current = pending;
   }, [pending]);
   return (

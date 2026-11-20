@@ -86,4 +86,5 @@ test("loadsPage: only same-site links to another page or query start the loading
   assert.equal(loadsPage("https://arena.psutacm.com/coach/tourist?tab=next#sheet", here), false);
   assert.equal(loadsPage("https://reviews.psutacm.com/", here), false);
   assert.equal(loadsPage("mailto:acm@psut.edu.jo", here), false);
+  assert.equal(loadsPage("https://arena.psutacm.com/api/contests.ics?id=1", here), false);
 });
