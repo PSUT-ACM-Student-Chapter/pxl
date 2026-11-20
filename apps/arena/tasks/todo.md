@@ -26,7 +26,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: More opens a full-height sheet with every other section and hints, search on top; Escape/back closes; every old menu link reachable in ≤ 2 taps at 360 px.
   - Verify: 360 px, keyboard and screen-reader labels.
   - Files: `src/components/nav/MobileTabs.tsx`, new `src/components/nav/MoreSheet.tsx`, `src/app/globals.css`
-- [ ] T6: Search uses the per-user list
+- [x] T6: Search uses the per-user list
   - Acceptance: Ctrl+K finds every page and tab by name or hint ("upsolve", "coach", "discord" for admins).
   - Verify: by hand as member / coach / admin.
   - Files: `src/components/nav/CommandPalette.tsx`, `src/app/layout.tsx`

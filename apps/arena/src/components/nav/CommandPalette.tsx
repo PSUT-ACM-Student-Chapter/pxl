@@ -2,14 +2,15 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { matchPages, type SearchEntry } from "@/lib/nav";
 
-// Ctrl/⌘+K (or the search button): jump to any page, member, problem or your
-// IDE files by typing. Arrow keys move, Enter opens, Escape closes.
+// Ctrl/⌘+K (or the search button): jump to any page or tab you can open
+// (lib/nav.ts), member, problem or your IDE files by typing. Arrow keys move, Enter opens, Escape closes.
 
 type Result = { href: string; label: string; hint: string; group: string };
 type Found = { members: { handle: string; rating: number | null }[]; problems: { key: string; name: string; rating: number | null }[]; files: { id: string; title: string; language: string }[] };
 
-export function CommandPalette({ pages }: { pages: { href: string; label: string; hint: string }[] }) {
+export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -57,10 +58,7 @@ export function CommandPalette({ pages }: { pages: { href: string; label: string
 
   const results = useMemo<Result[]>(() => {
     const term = q.trim().toLowerCase();
-    const pageHits = pages
-      .filter((p) => !term || p.label.toLowerCase().includes(term) || p.hint.toLowerCase().includes(term))
-      .slice(0, term ? 6 : 10)
-      .map((p) => ({ ...p, group: "Pages" }));
+    const pageHits = matchPages(pages, term).map((p) => ({ ...p, group: "Pages" }));
     if (term.length < 2 || !found) return pageHits;
     return [
       ...pageHits,

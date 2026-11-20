@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
-import { accountItems, navGroups, searchEntries, type Viewer } from "./nav";
+import { accountItems, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
 
 const member: Viewer = {
   signedIn: true,
@@ -51,6 +51,7 @@ test("search only offers what the viewer can open", () => {
   const out = [...hrefs({ ...member, signedIn: false, handle: null, coaching: { hasCoach: false, trainees: [], manager: false } })];
   assert.ok(!out.some((h) => h.startsWith("/coach")), "signed out: no coaching");
   assert.ok(out.includes("/login"));
+  assert.ok(out.includes("#tour"), "anyone can start the tour from search");
 });
 
 test("COACH is a section for everyone signed in, with your plan and trainees", () => {
@@ -63,4 +64,16 @@ test("COACH is a section for everyone signed in, with your plan and trainees", (
 test("search has no duplicates", () => {
   const list = searchEntries(admin).map((e) => e.href);
   assert.equal(new Set(list).size, list.length);
+});
+
+test("matchPages: every word must match; name matches before hint matches; empty shows the first few", () => {
+  const list = searchEntries(admin);
+  assert.deepEqual(matchPages(list, "").map((e) => e.href), list.slice(0, 10).map((e) => e.href));
+  // NOTES by name, then NOTEBOOK (its hint mentions notes); no other trainee's tabs.
+  assert.deepEqual(matchPages(list, "petr notes").map((e) => e.href), ["/coach/petr?tab=notes", "/coach/petr?tab=notebook"]);
+  const upsolve = matchPages(list, "upsolve").map((e) => e.href);
+  assert.equal(upsolve[0], "/gitgud?tab=upsolve", "the tab named UPSOLVE comes before the Gitgud menu item that only mentions it");
+  assert.ok(upsolve.includes("/gitgud"));
+  assert.ok(matchPages(list, "coach").length > 6, "a broad word isn't cut to six");
+  assert.ok(matchPages(list, "coach").length <= 12);
 });

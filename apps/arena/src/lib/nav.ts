@@ -123,6 +123,7 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...(v.handle ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
     { href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" },
     { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
+    { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
     // Tabs.
     ...GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })),
     ...tab("/contests", "Contests", CONTEST_TABS),
@@ -149,4 +150,20 @@ function pairTabs(handle: string, who: string, self: boolean): SearchEntry[] {
   return PAIR_MENU.flatMap((g) =>
     g.items.filter((t) => !self || t.id !== "notes").map((t) => ({ href: `/coach/${enc(handle)}?tab=${t.id}`, label: `${who} · ${t.label}`, hint: t.hint })),
   );
+}
+
+/**
+ * The command palette's page hits for `q`: every word must be in the name or
+ * hint; name matches first, then menu order. Nothing typed: the first few.
+ */
+export function matchPages(list: SearchEntry[], q: string, limit = 12): SearchEntry[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return list.slice(0, 10);
+  const scored = list.flatMap((e) => {
+    const name = e.label.toLowerCase();
+    const all = `${name} ${e.hint.toLowerCase()}`;
+    if (!words.every((w) => all.includes(w))) return [];
+    return [{ e, inName: words.every((w) => name.includes(w)) }];
+  });
+  return [...scored.filter((s) => s.inName), ...scored.filter((s) => !s.inName)].slice(0, limit).map((s) => s.e);
 }
