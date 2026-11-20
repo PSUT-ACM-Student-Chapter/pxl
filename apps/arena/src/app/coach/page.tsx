@@ -93,7 +93,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                   <p className="font-term text-xl">
                     &gt; your coach: {coach.handle ? <Handle handle={coach.handle} rating={coach.rating} /> : "deleted member"}
                   </p>
-                  <Link href={`/coach/${encodeURIComponent(me.cfHandle!)}`} className="btn">YOUR PROBLEM SET ▶</Link>
+                  <Link href={`/coach/${encodeURIComponent(me.cfHandle!)}`} className="btn">MY PLAN ▶</Link>
                   <form action={endPairAction}>
                     <input type="hidden" name="pair" value={coach.id} />
                     <ConfirmSubmit message="Stop being coached? You go back to the pool.">END COACHING</ConfirmSubmit>
@@ -202,7 +202,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                   <span className="min-w-0 flex-1">
                     {t.handle ? <Handle handle={t.handle} rating={t.rating} /> : "deleted member"} <span className="text-ink/70">{t.rating ?? "unrated"}</span>
                   </span>
-                  {t.handle && <Link href={`/coach/${encodeURIComponent(t.handle)}`} className="chip">PROBLEM SET ▶</Link>}
+                  {t.handle && <Link href={`/coach/${encodeURIComponent(t.handle)}`} className="chip">MANAGE ▶</Link>}
                   <form action={endPairAction}>
                     <input type="hidden" name="pair" value={t.id} />
                     <ConfirmSubmit message={`Stop coaching ${t.handle ?? "them"}? They go back to the pool.`}>END</ConfirmSubmit>
