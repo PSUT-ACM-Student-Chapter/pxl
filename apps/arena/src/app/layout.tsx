@@ -9,6 +9,7 @@ import { HelpLink } from "@/components/HelpLink";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { Dropdown } from "@/components/nav/Dropdown";
 import { MobileTabs } from "@/components/nav/MobileTabs";
+import { MoreSheet } from "@/components/nav/MoreSheet";
 import { PxlTour } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
@@ -94,6 +95,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   };
   const groups = navGroups(viewer);
   const account = accountItems(viewer);
+  const section = (label: string) => groups.find((g) => g.label === label)?.match ?? [];
 
   return (
     <html
@@ -119,8 +121,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
-            {/* Below 1280px: every page in one menu (on phones the bottom tabs cover the main ones). */}
-            <nav aria-label="Site" className="font-term text-xl xl:hidden">
+            {/* Tablets (768–1279px): every page in one menu. Phones have the bottom tabs and MORE instead. */}
+            <nav aria-label="Site" className="hidden font-term text-xl md:block xl:hidden">
               <Dropdown
                 label="☰ menu"
                 tour="menu"
@@ -234,16 +236,17 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
           </p>
         </footer>
+        {/* Phones: four sections and MORE (every page, in <MoreSheet>); the tabs light up on the same paths as the top bar's sections. */}
         <MobileTabs
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
-            { href: "/daily", label: "Practice", icon: "▶", match: ["/daily", "/gitgud", "/ide", "/gifts"], dot: dailyDot },
-            { href: "/training", label: "Learn", icon: "📚", match: ["/training"] },
-            { href: "/contests", label: "Compete", icon: "⚔", match: ["/contests", "/live", "/duels", "/minidiv"], dot: incoming > 0 },
-            { href: "/leaderboard", label: "Ranks", icon: "▤", match: ["/leaderboard", "/wrapup", "/ratings", "/stalk"] },
-            { href: member ? `/u/${member.cfHandle}` : user ? "/me" : "/login", label: user ? "Me" : "Login", icon: "☺", match: ["/u", "/me", "/help"], dot: replies > 0 },
+            { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
+            user ? { href: "/coach", label: "Coach", icon: "🧑‍🏫", match: section("coach") } : { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
+            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 },
           ]}
+          moreDot={replies > 0}
         />
+        <MoreSheet groups={groups} account={account} />
         <CommandPalette pages={searchEntries(viewer)} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}

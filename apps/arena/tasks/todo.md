@@ -22,7 +22,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: COACH dropdown for every signed-in member; Coaching gone from LEARN; current section underlined.
   - Verify: desktop width, signed in and out.
   - Files: `src/app/layout.tsx`, `src/components/nav/Dropdown.tsx`
-- [ ] T5: Phone bar Home · Practice · Coach · Compete · More, with the More sheet
+- [x] T5: Phone bar Home · Practice · Coach · Compete · More, with the More sheet
   - Acceptance: More opens a full-height sheet with every other section and hints, search on top; Escape/back closes; every old menu link reachable in ≤ 2 taps at 360 px.
   - Verify: 360 px, keyboard and screen-reader labels.
   - Files: `src/components/nav/MobileTabs.tsx`, new `src/components/nav/MoreSheet.tsx`, `src/app/globals.css`
