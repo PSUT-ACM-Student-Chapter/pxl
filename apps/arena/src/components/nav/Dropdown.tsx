@@ -13,6 +13,52 @@ export const isCurrent = (pathname: string, href: string, match?: NavItem["match
 };
 
 /**
+ * One menu item (here and in the phone's MORE sheet): its label with a badge
+ * or dot and its hint; a button for an `event`, a plain link out, or a page
+ * link marked current. `onPick` runs on a click (to close the menu).
+ */
+export function MenuEntry({ item: i, className, onPick }: { item: NavItem; className: string; onPick: () => void }) {
+  const pathname = usePathname();
+  const here = !i.external && isCurrent(pathname, i.href, i.match);
+  const cls = `${className} ${here ? "bg-sky/70" : ""}`;
+  const body = (
+    <>
+      <span className="flex items-center gap-2 font-sans text-sm font-semibold">
+        {i.label}
+        {i.badge ? <span className="border border-line bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
+        {i.dot && !i.badge ? <span aria-hidden className="h-2 w-2 bg-signal" /> : null}
+      </span>
+      {i.hint && <span className="block font-sans text-xs text-ink/70">{i.hint}</span>}
+    </>
+  );
+  if (i.event)
+    return (
+      <button
+        type="button"
+        className={`${cls} w-full text-left`}
+        onClick={() => {
+          onPick();
+          document.dispatchEvent(new Event(i.event!));
+        }}
+      >
+        {body}
+      </button>
+    );
+  if (i.external)
+    return (
+      <a href={i.href} rel="noreferrer noopener" className={cls}>
+        {body}
+      </a>
+    );
+  // Also closes on the same page (e.g. a ?tab= link), where the pathname doesn't change.
+  return (
+    <Link href={i.href} aria-current={here ? "page" : undefined} className={cls} onClick={onPick}>
+      {body}
+    </Link>
+  );
+}
+
+/**
  * A top-bar menu: a button that opens a list of links. Closes on Escape, on a
  * click outside, and when the page changes. Marked current when you're on one
  * of its pages; a dot shows when something inside needs you.
@@ -24,6 +70,7 @@ export function Dropdown({
   trigger,
   footer,
   tour,
+  match = [],
 }: {
   label: string;
   items: NavItem[];
@@ -33,13 +80,15 @@ export function Dropdown({
   footer?: React.ReactNode;
   /** Marks the menu for PXL's tour (data-tour). */
   tour?: string;
+  /** More paths that mark the menu current (e.g. any /coach/… page, not only the ones it links to). */
+  match?: string[];
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState(pathname);
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
-  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match));
+  const current = items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
   const dot = items.some((i) => i.dot || i.badge);
   // Navigating closes the menu.
   if (open && openedAt !== pathname) {
@@ -74,7 +123,7 @@ export function Dropdown({
           setOpen(!open);
           setOpenedAt(pathname);
         }}
-        className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
+        className={`nav-link relative flex items-center gap-1 border-b-[3px] pb-0.5 whitespace-nowrap hover:text-phosphor ${current ? "border-phosphor text-phosphor" : "border-transparent"}`}
       >
         {trigger ?? label}
         <span aria-hidden className="text-sm">
@@ -92,44 +141,11 @@ export function Dropdown({
         className={`absolute top-full z-40 mt-2 w-64 border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)] ${align === "right" ? "right-0" : "left-0"}`}
       >
         <ul>
-          {items.map((i) => {
-            const here = !i.external && isCurrent(pathname, i.href, i.match);
-            const body = (
-              <>
-                <span className="flex items-center gap-2 font-sans text-sm font-semibold">
-                  {i.label}
-                  {i.badge ? <span className="border border-line bg-signal px-1 font-sans text-xs text-white">{i.badge}</span> : null}
-                  {i.dot && !i.badge ? <span aria-hidden className="h-2 w-2 bg-signal" /> : null}
-                </span>
-                {i.hint && <span className="block font-sans text-xs text-ink/70">{i.hint}</span>}
-              </>
-            );
-            const cls = `block px-3 py-2 hover:bg-sky/60 ${here ? "bg-sky/70" : ""}`;
-            return (
-              <li key={`${i.href}-${i.label}`}>
-                {i.event ? (
-                  <button
-                    type="button"
-                    className={`${cls} w-full text-left`}
-                    onClick={() => {
-                      setOpen(false);
-                      document.dispatchEvent(new Event(i.event!));
-                    }}
-                  >
-                    {body}
-                  </button>
-                ) : i.external ? (
-                  <a href={i.href} rel="noreferrer noopener" className={cls}>
-                    {body}
-                  </a>
-                ) : (
-                  <Link href={i.href} aria-current={here ? "page" : undefined} className={cls}>
-                    {body}
-                  </Link>
-                )}
-              </li>
-            );
-          })}
+          {items.map((i) => (
+            <li key={`${i.href}-${i.label}`}>
+              <MenuEntry item={i} className="block px-3 py-2 hover:bg-sky/60" onPick={() => setOpen(false)} />
+            </li>
+          ))}
         </ul>
         {footer}
       </div>

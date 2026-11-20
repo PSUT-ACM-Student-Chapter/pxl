@@ -14,23 +14,23 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
 - [ ] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge.
 
 ## Phase 2 — `nav-redesign`
-- [ ] T3: One nav data module
+- [x] T3: One nav data module
   - Acceptance: `components/nav/menu.ts` builds per user the five sections (PRACTICE, LEARN, COACH, COMPETE, COMMUNITY + account) and the search list (every page + every tab, access-filtered). Inline tab lists it needs are exported from their pages (gitgud, leaderboard, admin, coach, coach/manage, training). COACH: Coaching, My plan, one per trainee, Coaching manager.
   - Verify: unit test `src/lib/…` or `components/nav/menu.test.ts`: every menu item and tab id is in the search list; access filtering (plain member doesn't get admin sections).
   - Files: `src/components/nav/menu.ts` (+ test), `src/app/layout.tsx`, pages whose tab lists get exported
-- [ ] T4: Desktop top bar with five sections
+- [x] T4: Desktop top bar with five sections
   - Acceptance: COACH dropdown for every signed-in member; Coaching gone from LEARN; current section underlined.
   - Verify: desktop width, signed in and out.
   - Files: `src/app/layout.tsx`, `src/components/nav/Dropdown.tsx`
-- [ ] T5: Phone bar Home · Practice · Coach · Compete · More, with the More sheet
+- [x] T5: Phone bar Home · Practice · Coach · Compete · More, with the More sheet
   - Acceptance: More opens a full-height sheet with every other section and hints, search on top; Escape/back closes; every old menu link reachable in ≤ 2 taps at 360 px.
   - Verify: 360 px, keyboard and screen-reader labels.
   - Files: `src/components/nav/MobileTabs.tsx`, new `src/components/nav/MoreSheet.tsx`, `src/app/globals.css`
-- [ ] T6: Search uses the per-user list
+- [x] T6: Search uses the per-user list
   - Acceptance: Ctrl+K finds every page and tab by name or hint ("upsolve", "coach", "discord" for admins).
   - Verify: by hand as member / coach / admin.
   - Files: `src/components/nav/CommandPalette.tsx`, `src/app/layout.tsx`
-- [ ] T7: Tour and READMEs
+- [x] T7: Tour and READMEs
   - Acceptance: `data-tour` anchors exist in the new bar; tour steps mention COACH and More; READMEs describe the menu.
   - Verify: run the tour on desktop and phone.
   - Files: `src/components/PxlTour.tsx`, `src/app/README.md`, `src/components/README.md`

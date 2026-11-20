@@ -10,6 +10,7 @@ import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { contestsState } from "@/lib/live";
 import { dayMonthFmt } from "@/components/format";
+import { CONTEST_TABS as TABS } from "@/components/sections";
 
 export const metadata: Metadata = { title: "Contests · PXL Arena" };
 
@@ -17,11 +18,6 @@ const dayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "A
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
 
 // One tab per kind of contest (?tab=), so each list is short and easy to scan.
-const TABS = {
-  codeforces: { label: "CODEFORCES", icon: "▲" },
-  atcoder: { label: "ATCODER", icon: "◆" },
-  minidivs: { label: "MINI DIVS", icon: "◷" },
-} as const;
 type Tab = keyof typeof TABS;
 
 // AtCoder's own series colours: ABC blue, ARC orange, AGC red, AHC green.

@@ -416,6 +416,12 @@ export async function myTrainees(coachId: string) {
     .orderBy(asc(coachings.startedAt));
 }
 
+/** For the menus and search: whether they have a coach, and their trainees' handles (whether they run coaching comes from trainingMenu). */
+export async function coachingMenu(userId: string) {
+  const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
+  return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])) };
+}
+
 /** A public member by Codeforces handle (any case). */
 async function memberByHandle(tx: Tx, handle: string) {
   const [row] = await tx.select({ id: users.id }).from(users).where(and(eq(users.cfHandleLower, handle.trim().toLowerCase()), visibleMember));

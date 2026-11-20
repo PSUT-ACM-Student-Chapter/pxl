@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Handle } from "@/components/Handle";
+import { MANAGE_TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
@@ -91,8 +92,8 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
       <Tabs
         label="Coaching panel"
         tabs={[
-          { href: "/coach/manage", icon: "🌳", label: "TREE", current: tab === "tree" },
-          { href: "/coach/manage?tab=trainees", icon: "🚩", label: "TRAINEES", current: tab === "trainees", count: tree.filter((p) => p.traineeId).length },
+          { href: "/coach/manage", ...MANAGE_TABS.tree, current: tab === "tree" },
+          { href: "/coach/manage?tab=trainees", ...MANAGE_TABS.trainees, current: tab === "trainees", count: tree.filter((p) => p.traineeId).length },
         ]}
       />
 

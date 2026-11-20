@@ -17,6 +17,7 @@ database or network access and are safe to import from client components and uni
 | `level.ts` | Arena level from all-time GP (each level needs 100 GP more) and the next Codeforces rank, for the profile card and the home page |
 | `../workflows/round-reminder.ts` | A durable workflow per contest round: sleeps until 1 hour before, then posts the reminder (`remindRound` in `discord.ts`); follows moved rounds, drops cancelled ones |
 | `stalk.ts` | What someone has solved (members from the database, any other handle live from Codeforces) for `/stalk` and the bot's `/stalk` |
+| `nav.ts` | The top bar's sections, the account menu and the command palette's page list, built per viewer in one place so search finds every page and tab they can open (`nav.test.ts`) |
 | `search.ts` | The command palette's search: members, problems (by name, key or link) and your IDE files |
 | `today.ts` | The home page's "Today" for a member: Daily Gud, gitgud, week, streak, level, open duels, next round |
 | `feedback.ts` | Help: saving add-on ideas and bug reports (5 a day per member), the member's own list, the admin inbox and status/reply updates |

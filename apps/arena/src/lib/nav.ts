@@ -1,0 +1,169 @@
+import type { NavItem } from "@/components/nav/Dropdown";
+import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+
+// The site's menus and the command palette's list, built per viewer from one
+// place so the two can't drift: search finds every page and every tab the
+// viewer can open (nav.test.ts checks it). Pure: the layout fetches the facts.
+
+/** What the menus depend on, fetched by the layout. */
+export type Viewer = {
+  signedIn: boolean;
+  /** The verified Codeforces handle, if linked. */
+  handle: string | null;
+  /** The /admin sections they may open (none for most members). */
+  adminSections: readonly string[];
+  adminLabel: string | null;
+  training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
+  coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
+  gifts: { show: boolean; open: boolean; daysLeft: number };
+  live: string[];
+  incoming: number;
+  replies: number;
+  dailyDot: boolean;
+  reviewsUrl: string;
+};
+
+/** A top-bar section; `match`: the paths that mark it current (also the phone tab's), besides its items. */
+export type NavGroup = { label: string; icon: string; items: NavItem[]; match: string[] };
+export type SearchEntry = { href: string; label: string; hint: string };
+
+const enc = encodeURIComponent;
+
+/** The top bar's sections: what you came to do, each item saying in plain words what it is. */
+export function navGroups(v: Viewer): NavGroup[] {
+  const groups: NavGroup[] = [
+    {
+      label: "practice",
+      icon: "▶",
+      match: ["/daily", "/gitgud", "/ide", "/gifts"],
+      items: [
+        { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
+        { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
+        { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
+        // December's gift pile: in the menu for all of December and its last few days before (a countdown).
+        ...(v.handle && v.gifts.show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }] : []),
+      ],
+    },
+    {
+      label: "learn",
+      icon: "📚",
+      match: ["/training"],
+      items: [
+        // Your own tracks and panels this semester first, then everything.
+        ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
+        ...(v.training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
+        ...(v.training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
+        { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
+        { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
+      ],
+    },
+    {
+      label: "compete",
+      icon: "⚔",
+      match: ["/contests", "/live", "/duels", "/minidiv"],
+      items: [
+        { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
+        { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
+        { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming },
+        { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
+      ],
+    },
+    {
+      label: "community",
+      icon: "▤",
+      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk"],
+      items: [
+        { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
+        { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
+        { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
+        // Also opens anyone's solved list (the old "Stalk" page) from a handle search.
+        { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" },
+      ],
+    },
+  ];
+  // COACH: everyone signed in (getting a coach starts here), after LEARN.
+  if (v.signedIn) groups.splice(2, 0, { label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] });
+  return groups;
+}
+
+function coachItems(v: Viewer): NavItem[] {
+  const c = v.coaching;
+  return [
+    { href: "/coach", label: "Coaching", hint: c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a coach, or coach someone", match: "exact" },
+    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My plan", hint: "your problems, topics and goals from your coach" }] : []),
+    ...c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" })),
+    ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
+  ];
+}
+
+/** The account menu (signed in only). */
+export function accountItems(v: Viewer): NavItem[] {
+  if (!v.signedIn) return [];
+  return [
+    ...(v.handle ? [{ href: `/u/${v.handle}`, label: "Your profile", hint: v.handle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
+    { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
+    { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
+    { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
+    ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
+  ];
+}
+
+/** Every page and tab the viewer can open, for the command palette (menu items first). */
+export function searchEntries(v: Viewer): SearchEntry[] {
+  // Each tab by its own ?tab= (even the default one), so it's listed beside the page's own menu entry.
+  const tab = (base: string, label: string, list: Record<string, { label: string; hint: string }>) =>
+    Object.entries(list).map(([id, t]) => ({ href: `${base}?tab=${id}`, label: `${label} · ${t.label}`, hint: t.hint }));
+  const menu = [...navGroups(v).flatMap((g) => g.items), ...accountItems(v)]
+    .filter((i) => !i.external)
+    .map((i) => ({ href: i.href, label: i.label, hint: i.hint ?? "" }));
+  const list: SearchEntry[] = [
+    { href: "/", label: "Home", hint: "today in the arena" },
+    ...menu,
+    ...(v.signedIn ? [] : [{ href: "/login", label: "Log in", hint: "sign in with your university Google account" }]),
+    ...(v.handle ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
+    { href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" },
+    { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
+    { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
+    // Tabs.
+    ...GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })),
+    ...tab("/contests", "Contests", CONTEST_TABS),
+    ...tab("/minidiv", "Mini Div", MINIDIV_TABS),
+    ...Object.entries(LEADERBOARD_VIEWS).map(([id, b]) => ({ href: `/leaderboard?view=${id}`, label: `Scoreboards · ${b.label}`, hint: b.blurb })),
+    ...Object.entries(GP_PERIODS).map(([id, p]) => ({ href: `/leaderboard?view=gp&period=${id}`, label: `Scoreboards · GIT GUD POINTS · ${p.label}`, hint: "GIT GUD points over this time" })),
+    ...(v.handle ? PROFILE_TABS.map((t) => ({ href: `/u/${enc(v.handle!)}?tab=${t.id}`, label: `Your profile · ${t.label}`, hint: t.hint })) : []),
+    ...[...(v.training?.studies ?? []), ...(v.training?.trains ?? [])].map((t) => ({ href: `/training/${t.slug}?tab=resources`, label: `${t.name} · RESOURCES`, hint: "links and files for the track" })),
+    ...(v.signedIn ? tab("/coach", "Coaching", COACHING_TABS) : []),
+    ...(v.coaching.manager ? tab("/coach/manage", "Coaching manager", MANAGE_TABS) : []),
+    ...(v.coaching.hasCoach && v.handle ? pairTabs(v.handle, "My plan", true) : []),
+    ...v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)),
+    ...ADMIN_GROUPS.flatMap((g) => g.items)
+      .filter((s) => v.adminSections.includes(s.id))
+      .map((s) => ({ href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint })),
+  ];
+  // The same page can be in two places (e.g. a menu item and a tab); keep the first.
+  const seen = new Set<string>();
+  return list.filter((e) => !seen.has(e.href) && seen.add(e.href));
+}
+
+/** A coaching page's tabs; the trainee themselves (`self`) never gets the coach's NOTES. */
+function pairTabs(handle: string, who: string, self: boolean): SearchEntry[] {
+  return PAIR_MENU.flatMap((g) =>
+    g.items.filter((t) => !self || t.id !== "notes").map((t) => ({ href: `/coach/${enc(handle)}?tab=${t.id}`, label: `${who} · ${t.label}`, hint: t.hint })),
+  );
+}
+
+/**
+ * The command palette's page hits for `q`: every word must be in the name or
+ * hint; name matches first, then menu order. Nothing typed: the first few.
+ */
+export function matchPages(list: SearchEntry[], q: string, limit = 12): SearchEntry[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return list.slice(0, 10);
+  const scored = list.flatMap((e) => {
+    const name = e.label.toLowerCase();
+    const all = `${name} ${e.hint.toLowerCase()}`;
+    if (!words.every((w) => all.includes(w))) return [];
+    return [{ e, inName: words.every((w) => name.includes(w)) }];
+  });
+  return [...scored.filter((s) => s.inName), ...scored.filter((s) => !s.inName)].slice(0, limit).map((s) => s.e);
+}

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
+import { ADMIN_GROUPS as GROUPS } from "@/components/sections";
+import { SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
 import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus } from "@/lib/feedback";
 import { DEVELOPER_SECTIONS, requireDeveloper } from "@/lib/auth";
@@ -19,36 +20,6 @@ export const metadata: Metadata = { title: "Admin · PXL Arena" };
 export const maxDuration = 300;
 
 // The admin panel, one tool at a time: ?section= picks it (overview by default). Developers see only DEVELOPER_SECTIONS.
-const GROUPS: MenuGroup[] = [
-  {
-    title: "PEOPLE",
-    items: [
-      { id: "members", label: "MEMBERS", hint: "search, edit, ban, delete", icon: "☺", color: "bg-sky" },
-      { id: "access", label: "ALLOWLIST", hint: "let non-PSUT people sign in", icon: "✓", color: "bg-phosphor" },
-      { id: "kinds", label: "MEMBER TYPES", hint: "alumni, trainers, your own", icon: "#", color: "bg-amber" },
-      { id: "feedback", label: "FEEDBACK", hint: "add-on ideas and bug reports", icon: "?", color: "bg-phosphor" },
-    ],
-  },
-  {
-    title: "CLUB",
-    items: [
-      { id: "training", label: "TRAINING", hint: "tracks, trainers, channels", icon: "✎", color: "bg-phosphor" },
-      { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
-      { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
-      { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
-      { id: "discord", label: "DISCORD", hint: "the PXL bot and channels", icon: "◆", color: "bg-acm text-white" },
-    ],
-  },
-  {
-    title: "SYSTEM",
-    items: [
-      { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
-      { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
-      { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
-      { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-panel" },
-    ],
-  },
-];
 
 export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   const me = await requireDeveloper();
