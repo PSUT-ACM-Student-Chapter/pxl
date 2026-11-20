@@ -602,7 +602,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           </div>
         </Window>
       )}
-      {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} />}
+      {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} handle={trainee.handle} />}
 
       {tab === "dashboard" && (
         <Window title={`DASHBOARD (${saved.length})`}>{pair ? <Dashboard pairId={pair.id} list={saved} edit={edit} /> : noCoach}</Window>

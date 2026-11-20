@@ -1,4 +1,4 @@
-import { dateTimeFmt } from "@/components/format";
+import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
@@ -6,6 +6,7 @@ import type { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteFeedbackAction, deleteTraineeNoteAction } from "../actions";
 import { CheatSheetForm, NotebookForm } from "../forms";
+import { SheetExport } from "./sheet-export";
 
 // NOTEBOOK (SPEC-coaching-v2.md, phase 7): the member's notebook, and the coach's feedback.
 
@@ -14,8 +15,8 @@ type Feedback = NonNullable<Awaited<ReturnType<typeof feedbackFor>>>[number];
 
 const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt; {text}</p>;
 
-/** The cheat sheet, then the notes last edited first; `edit` (the owner only) gives the forms. */
-export function Notebook({ list, edit }: { list: Note[]; edit: boolean }) {
+/** The cheat sheet (with DOWNLOAD / SAVE AS PDF), then the notes last edited first; `edit` (the owner only) gives the forms. */
+export function Notebook({ list, edit, handle }: { list: Note[]; edit: boolean; handle: string }) {
   const sheet = list.find((n) => n.kind === "cheatsheet");
   const notes = list.filter((n) => n.kind !== "cheatsheet");
   return (
@@ -23,6 +24,7 @@ export function Notebook({ list, edit }: { list: Note[]; edit: boolean }) {
       <Window title="CHEAT_SHEET.TXT">
         {edit ? <CheatSheetForm body={sheet?.body ?? ""} /> : sheet ? <UserText className="whitespace-pre-wrap font-mono text-sm" text={sheet.body} /> : empty("no cheat sheet yet.")}
         {sheet && <p className="mt-2 text-xs text-ink/70">Saved {dateTimeFmt.format(sheet.updatedAt)}</p>}
+        {sheet && <SheetExport handle={handle} body={sheet.body} saved={fullDateFmt.format(sheet.updatedAt)} />}
       </Window>
       <Window title={`NOTEBOOK (${notes.length})`}>
         <div className="space-y-4">

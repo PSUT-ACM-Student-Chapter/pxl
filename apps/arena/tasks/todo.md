@@ -11,7 +11,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: `LABELS` gains a hint and color per tab; page uses `WithSideMenu`/`SideMenu` like /admin; `?tab=` URLs unchanged; phones get the 2-column grid. README row updated.
   - Verify: every tab as self / coach / manager / past coach (history only: no menu); 360 px and desktop.
   - Files: `src/app/coach/[handle]/page.tsx`, `src/app/README.md`
-- [ ] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge.
+- [x] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge. (PR #47)
 
 ## Phase 2 — `nav-redesign`
 - [x] T3: One nav data module
@@ -34,10 +34,10 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: `data-tour` anchors exist in the new bar; tour steps mention COACH and More; READMEs describe the menu.
   - Verify: run the tour on desktop and phone.
   - Files: `src/components/PxlTour.tsx`, `src/app/README.md`, `src/components/README.md`
-- [ ] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge.
+- [x] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge. (PR #48)
 
 ## Phase 3 — `cheatsheet-export`
-- [ ] T8: DOWNLOAD and SAVE AS PDF on the cheat sheet
+- [x] T8: DOWNLOAD and SAVE AS PDF on the cheat sheet
   - Acceptance: DOWNLOAD saves `cheatsheet-<handle>.txt`; SAVE AS PDF prints a view with only title (handle, date) and the sheet, black on white. For anyone who can see the sheet.
   - Verify: both buttons in Chrome and Safari; print preview has no nav/footer; Arabic text keeps its direction.
   - Files: `src/app/coach/[handle]/notebook.tsx`, new client component, `src/app/globals.css`

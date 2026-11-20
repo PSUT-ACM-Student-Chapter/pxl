@@ -708,3 +708,11 @@ summary.chip::-webkit-details-marker {
     animation: none;
   }
 }
+/* SAVE AS PDF on the cheat sheet (sheet-export.tsx): print only the sheet, black on white, each line in its own direction. */
+.print-sheet { display: none; }
+@media print {
+  html[data-print="sheet"] body > :not(.print-sheet) { display: none !important; }
+  html[data-print="sheet"], html[data-print="sheet"] body { background: #fff !important; }
+  html[data-print="sheet"] .print-sheet { display: block; color: #000; }
+  .print-sheet [dir="auto"] { unicode-bidi: plaintext; }
+}
