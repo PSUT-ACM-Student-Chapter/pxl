@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { useFormStatus } from "react-dom";
 
 /** A submit button that locks while its form is saving, so double-clicks can't create duplicates. */
@@ -17,6 +18,12 @@ export function SubmitButton({
 }) {
   const status = useFormStatus();
   const pending = pendingProp ?? status.pending;
+  // The action returned: the loading bar (nav/LoadingBar) stops, even when the page stays.
+  const was = useRef(false);
+  useEffect(() => {
+    if (was.current && !pending) window.dispatchEvent(new Event("pxl:done"));
+    was.current = pending;
+  }, [pending]);
   return (
     <button type="submit" className={className} disabled={pending} aria-busy={pending}>
       {pending ? pendingText : children}

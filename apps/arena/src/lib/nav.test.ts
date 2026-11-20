@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
-import { accountItems, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
+import { accountItems, loadsPage, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
 
 const member: Viewer = {
   signedIn: true,
@@ -76,4 +76,14 @@ test("matchPages: every word must match; name matches before hint matches; empty
   assert.ok(upsolve.includes("/gitgud"));
   assert.ok(matchPages(list, "coach").length > 6, "a broad word isn't cut to six");
   assert.ok(matchPages(list, "coach").length <= 12);
+});
+
+test("loadsPage: only same-site links to another page or query start the loading bar", () => {
+  const here = "https://arena.psutacm.com/coach/tourist?tab=next";
+  assert.equal(loadsPage("https://arena.psutacm.com/daily", here), true);
+  assert.equal(loadsPage("https://arena.psutacm.com/coach/tourist?tab=topics", here), true);
+  assert.equal(loadsPage("https://arena.psutacm.com/coach/tourist?tab=next", here), false);
+  assert.equal(loadsPage("https://arena.psutacm.com/coach/tourist?tab=next#sheet", here), false);
+  assert.equal(loadsPage("https://reviews.psutacm.com/", here), false);
+  assert.equal(loadsPage("mailto:acm@psut.edu.jo", here), false);
 });
