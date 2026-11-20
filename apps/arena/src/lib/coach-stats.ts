@@ -1,7 +1,7 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
-import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, weekStart } from "./scoring";
+import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -560,4 +560,48 @@ export function chartRows(count: ChartCount, by: ChartBy, data: { submissions: C
   });
   if (by === "verdict" || by === "tag") return rows.sort((a, b) => b.value - a.value || a.label.localeCompare(b.label)).slice(0, MAX_BARS);
   return rows.sort((a, b) => a.label.localeCompare(b.label, "en", { numeric: true })).slice(-MAX_BARS);
+}
+
+// ---------------------------------------------------------------------------
+// Study sessions (SPEC-coach-polish.md, phase 5)
+// ---------------------------------------------------------------------------
+
+/** A session asks "still there?" every 4 hours, and waits 1 hour for the answer. */
+export const SESSION_CHECK_MS = 4 * 3600_000;
+export const SESSION_ANSWER_MS = 3600_000;
+
+export type SessionCheck = { kind: "none" } | { kind: "dm"; round: number } | { kind: "stop"; at: Date; auto: boolean };
+
+/**
+ * What the cron does with a running session: nothing, DM round `round` of
+ * "still there?" (claimed once per round in kv), or stop it at `at`. A solve
+ * ends it at the solve; a DM unanswered for an hour ends it when the DM was
+ * sent; without Discord it ends at the 4-hour mark. Answering clears
+ * `checkSentAt`, and the next round comes at the next 4-hour mark.
+ */
+export function sessionCheck(s: { startedAt: Date; checkSentAt: Date | null }, now: Date, o: { discord: boolean; solvedAt: Date | null }): SessionCheck {
+  const start = s.startedAt.getTime();
+  if (o.solvedAt) return { kind: "stop", at: new Date(Math.max(start, o.solvedAt.getTime())), auto: false };
+  if (s.checkSentAt) return now.getTime() - s.checkSentAt.getTime() >= SESSION_ANSWER_MS ? { kind: "stop", at: s.checkSentAt, auto: true } : { kind: "none" };
+  const round = Math.floor((now.getTime() - start) / SESSION_CHECK_MS);
+  if (round < 1) return { kind: "none" };
+  return o.discord ? { kind: "dm", round } : { kind: "stop", at: new Date(start + round * SESSION_CHECK_MS), auto: true };
+}
+
+/** Time spent in these sessions, in ms; a running one counts up to `now`. */
+export function sessionTotal(list: { startedAt: Date; endedAt: Date | null }[], now: Date) {
+  return list.reduce((ms, s) => ms + (s.endedAt ?? now).getTime() - s.startedAt.getTime(), 0);
+}
+
+/** DASHBOARD's time to solve: the median study time (whole minutes) of solved problems per 100-rating band, lowest first. */
+export function solveTimeByRating(solved: { rating: number | null; ms: number }[]) {
+  const bands = new Map<number, number[]>();
+  for (const s of solved) {
+    if (!s.rating || s.ms <= 0) continue;
+    const band = Math.floor(s.rating / 100) * 100;
+    bands.set(band, [...(bands.get(band) ?? []), s.ms]);
+  }
+  return [...bands]
+    .sort((a, b) => a[0] - b[0])
+    .map(([band, list]) => ({ band, minutes: Math.round(median(list) / 60_000), n: list.length }));
 }

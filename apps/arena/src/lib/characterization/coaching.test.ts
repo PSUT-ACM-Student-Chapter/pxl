@@ -8,12 +8,14 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { and, eq, inArray, isNull } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coachCharts, coaches, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { coachAssignments, coachBlocks, coachCharts, coaches, coachSessions, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import * as dash from "../coach-charts";
 import * as notebook from "../coach-notebook";
+import * as sessions from "../coach-sessions";
+import { pressButton } from "../discord-play";
 import * as plan from "../coach-topics";
 import { markHelp } from "../progress";
 import { dayKey } from "../scoring";
@@ -1044,6 +1046,181 @@ describe("the profile badge", () => {
     const ids = [pro, waiting, gone, kid, admin].map((u) => u.id);
     await db.delete(coachings).where(inArray(coachings.traineeId, ids));
     await db.delete(coachPool).where(inArray(coachPool.userId, ids));
+    await db.delete(coaches).where(inArray(coaches.userId, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+  });
+});
+
+describe("study sessions", () => {
+  let coach: User, kid: User, boss: User, other: User;
+  let pair: string, problem: string, topic: string, foreign: string;
+
+  before(async () => {
+    [coach, kid, boss, other] = await Promise.all([member("sc"), member("sk"), member("sb", { isAdmin: true }), member("so")]);
+    await coaching.volunteer(coach, { capacity: 2, bio: "" });
+    await coaching.approveCoach(boss, coach.id);
+    await coaching.pairDirectly(boss, coach.cfHandle!, kid.cfHandle!);
+    await coaching.pairDirectly(boss, coach.cfHandle!, other.cfHandle!);
+    pair = (await coaching.myCoach(kid.id))!.id;
+    const otherPair = (await coaching.myCoach(other.id))!.id;
+    [{ id: problem }, { id: foreign }] = await db
+      .insert(coachAssignments)
+      .values([
+        { coachingId: pair, problemKey: "99997-A", name: "Mine" },
+        { coachingId: otherPair, problemKey: "99997-A", name: "Theirs" },
+      ])
+      .returning({ id: coachAssignments.id });
+    assert.ok("ok" in (await plan.saveTopic(coach, pair, { title: "Binary search", link: "", note: "" })));
+    topic = (await plan.topics(pair))[0].id;
+  });
+
+  const running = () => db.select().from(coachSessions).where(and(eq(coachSessions.coachingId, pair), isNull(coachSessions.endedAt)));
+
+  test("only the trainee starts one, on their own plan", async () => {
+    assert.ok("error" in (await sessions.startSession(coach, "assignment", problem)), "not the coach");
+    assert.ok("error" in (await sessions.startSession(kid, "assignment", foreign)), "not another pair's problem");
+    assert.deepEqual(await running(), []);
+  });
+
+  test("starting another stops the first; one runs at a time, even in the database", async () => {
+    assert.ok("ok" in (await sessions.startSession(kid, "assignment", problem)));
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    const now = await running();
+    assert.equal(now.length, 1);
+    assert.equal(now[0].topicId, topic);
+    assert.equal((await db.select().from(coachSessions).where(eq(coachSessions.coachingId, pair))).length, 2);
+    // The unique index is checked by its definition: a refused insert left the local PGlite server's next query
+    // reading the wrong answer now and then, so the test doesn't make one.
+    const [index] = await db.execute<{ indexdef: string }>(sql`select indexdef from pg_indexes where indexname = 'coach_sessions_one_running_idx'`);
+    assert.match(index.indexdef, /UNIQUE INDEX .* \(coaching_id\) WHERE \(ended_at IS NULL\)/);
+    // Two starts at once take turns on the pair's row lock; the local PGlite runs one transaction at a time, so that isn't tested here.
+  });
+
+  test("the running session comes with what it's on", async () => {
+    assert.ok("ok" in (await sessions.startSession(kid, "assignment", problem)));
+    const r = await sessions.runningSession(pair);
+    assert.equal(r?.assignmentId, problem);
+    assert.equal(r?.name, "99997A · Mine");
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    assert.equal((await sessions.runningSession(pair))?.name, "Binary search");
+  });
+
+  test("stopping ends it; nothing left to stop after", async () => {
+    assert.ok("ok" in (await sessions.stopSession(kid)));
+    assert.deepEqual(await running(), []);
+    assert.ok("error" in (await sessions.stopSession(kid)));
+    assert.equal(await sessions.runningSession(pair), null);
+  });
+
+  test("the pair's sessions, newest first, for the coach's totals", async () => {
+    const list = await sessions.pairSessions(pair);
+    assert.ok(list.length >= 4);
+    assert.ok(list.every((s, i) => i === 0 || list[i - 1].startedAt >= s.startedAt));
+    assert.ok(list.every((s) => s.endedAt), "all stopped by now");
+    assert.ok(list.some((s) => s.assignmentId === problem) && list.some((s) => s.topicId === topic));
+  });
+
+  // The still-there check (from the cron), with the fake Discord above.
+  const backdate = async (hours: number, checkHours: number | null = null) => {
+    const [s] = await running();
+    const now = Date.now();
+    const at = (h: number) => new Date(now - h * 3600_000);
+    const startedAt = at(hours);
+    const checkSentAt = checkHours === null ? null : at(checkHours);
+    await db.update(coachSessions).set({ startedAt, checkSentAt }).where(eq(coachSessions.id, s.id));
+    return { id: s.id, startedAt, checkSentAt };
+  };
+  const session = async (id: string) => (await db.select().from(coachSessions).where(eq(coachSessions.id, id)))[0];
+
+  test("4 h in: one DM with I'M STILL HERE; answering keeps it", async () => {
+    await db.update(users).set({ discordId: `${tag}-skid` }).where(eq(users.id, kid.id));
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    const s = await backdate(4.2);
+    dmsSent();
+    await sessions.sessionChecks();
+    const posted = calls.filter((c) => c.path.startsWith("/channels/"));
+    assert.deepEqual(dmsSent(), [`${tag}-skid`]);
+    assert.match(JSON.stringify(posted[0].body), new RegExp(`session:here:${s.id}`), "the button");
+    assert.match(posted[0].body.content ?? "", /Binary search/);
+    assert.ok((await session(s.id)).checkSentAt, "waiting for an answer");
+    await sessions.sessionChecks();
+    assert.deepEqual(dmsSent(), [], "once");
+    assert.deepEqual(await pressButton(`session:here:${s.id}`, `${tag}-nobody`), { whisper: "Use **/link** to connect your Discord to your PXL Arena account first." });
+    const pressed = await pressButton(`session:here:${s.id}`, `${tag}-skid`);
+    assert.ok(pressed.edit, "the DM says it's kept");
+    const kept = await session(s.id);
+    assert.equal(kept.checkSentAt, null);
+    assert.equal(kept.endedAt, null);
+    await sessions.sessionChecks();
+    assert.deepEqual(dmsSent(), [], "round 1 was asked already; round 2 comes at 8 h");
+  });
+
+  test("no answer within 1 h: stopped when the DM was sent, auto-stopped; the Arena answer works too", async () => {
+    const s = await backdate(5.5, 1.1);
+    await sessions.sessionChecks();
+    const stopped = await session(s.id);
+    assert.ok(stopped.autoStopped);
+    assert.equal(stopped.endedAt?.getTime(), s.checkSentAt?.getTime());
+    assert.ok("error" in (await sessions.answerStillHere(kid, s.id)), "too late");
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    const t = await backdate(4.5, 0.2);
+    assert.ok("error" in (await sessions.answerStillHere(other, t.id)), "only the trainee");
+    assert.ok("ok" in (await sessions.answerStillHere(kid, t.id)));
+    assert.equal((await session(t.id)).checkSentAt, null);
+    await sessions.stopSession(kid);
+  });
+
+  test("no Discord, or a DM that fails: stopped at 4 h", async () => {
+    await db.update(users).set({ discordId: null }).where(eq(users.id, kid.id));
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    const s = await backdate(4.4);
+    await sessions.sessionChecks();
+    let ended = await session(s.id);
+    assert.ok(ended.autoStopped);
+    assert.equal(ended.endedAt?.getTime(), s.startedAt.getTime() + 4 * 3600_000);
+    await db.update(users).set({ discordId: `${tag}-skid` }).where(eq(users.id, kid.id));
+    failFor = `${tag}-skid`;
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    const t = await backdate(4.4);
+    await sessions.sessionChecks();
+    failFor = null;
+    dmsSent();
+    ended = await session(t.id);
+    assert.ok(ended.autoStopped, "DMs closed counts as no Discord");
+    assert.equal(ended.endedAt?.getTime(), t.startedAt.getTime() + 4 * 3600_000);
+  });
+
+  test("solving the problem stops its session at the solve", async () => {
+    assert.ok("ok" in (await sessions.startSession(kid, "assignment", problem)));
+    const s = await backdate(2);
+    const solvedAt = new Date(Date.now() - 3600_000);
+    await db.insert(solves).values({ userId: kid.id, problemKey: "99997-A", contestId: 99997, problemIndex: "A", problemName: "x", submissionId: 1, solvedAt, points: 1 });
+    await sessions.sessionChecks();
+    const ended = await session(s.id);
+    assert.equal(ended.endedAt?.getTime(), solvedAt.getTime());
+    assert.equal(ended.autoStopped, false);
+    await db.delete(solves).where(eq(solves.userId, kid.id));
+  });
+
+  test("a pair that ends stops its session when it ended, with no DM", async () => {
+    assert.ok("ok" in (await sessions.startSession(other, "assignment", foreign)));
+    const otherPair = (await coaching.myCoach(other.id))!.id;
+    const [s] = await db.select().from(coachSessions).where(and(eq(coachSessions.coachingId, otherPair), isNull(coachSessions.endedAt)));
+    await db.update(coachSessions).set({ startedAt: new Date(Date.now() - 4.5 * 3600_000) }).where(eq(coachSessions.id, s.id));
+    await db.update(users).set({ discordId: `${tag}-sother` }).where(eq(users.id, other.id));
+    await coaching.endPair(coach, otherPair);
+    const [pairRow] = await db.select().from(coachings).where(eq(coachings.id, otherPair));
+    dmsSent();
+    await sessions.sessionChecks();
+    assert.deepEqual(dmsSent(), []);
+    const [ended] = await db.select().from(coachSessions).where(eq(coachSessions.id, s.id));
+    assert.equal(ended.endedAt?.getTime(), pairRow.endedAt?.getTime());
+    assert.equal(ended.autoStopped, false);
+  });
+
+  after(async () => {
+    const ids = [coach, kid, boss, other].map((u) => u.id);
+    await db.delete(coachings).where(inArray(coachings.traineeId, ids));
     await db.delete(coaches).where(inArray(coaches.userId, ids));
     await db.delete(users).where(inArray(users.id, ids));
   });

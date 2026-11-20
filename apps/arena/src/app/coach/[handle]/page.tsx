@@ -18,9 +18,10 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
+import { pairSessions, runningSession } from "@/lib/coach-sessions";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
@@ -31,7 +32,8 @@ import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, G
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
-import { TopicPlan } from "./topics";
+import { type Running, type Session, SessionClock, SessionControl, StillThere, StopButton } from "./sessions";
+import { SessionLog, TopicPlan } from "./topics";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
 
@@ -140,9 +142,11 @@ const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt
  * and on each solved problem its accepted submission and `feedback`; `edit`
  * gives the current coach REMOVE buttons, MOVE between the pair's blocks
  * (`move`) and plan items (`plan`), the hint form until the trainee starts,
- * and (with `pair`) the feedback form.
+ * and (with `pair`) the feedback form. Unsolved problems get the `running`
+ * session's clock, and START SESSION / STOP for the trainee; `sessions` (the
+ * coach's and managers' view) adds each problem's study time and sessions.
  */
-function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = [], pair, self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; feedback?: Feedback[]; pair?: string; self?: boolean; none?: string }) {
+function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = [], pair, self = false, running = null, sessions = [], none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; feedback?: Feedback[]; pair?: string; self?: boolean; running?: Running; sessions?: Session[]; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
@@ -163,6 +167,7 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
                 {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
               </span>
               {a.note && <UserText className="text-ink/80" text={a.note} />}
+              <SessionLog list={sessions.filter((s) => s.assignmentId === a.id)} now={now} />
               {edit && !a.solvedAt && !a.startedAt ? (
                 <details>
                   <summary className="cursor-pointer">Hints ({mine.length})</summary>
@@ -188,6 +193,7 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
                 </details>
               )}
             </div>
+            {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={self} serverNow={now.getTime()} />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />}
             {edit && (
@@ -285,7 +291,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const tab: Tab = tabs.includes(asked) ? asked : tabs[0];
   const past = access.pairs.filter((p) => p.endedAt);
   const [set, goalList, notes, history, tracker, blockList, topicList, noteBook, feedback, chartList, now] = await Promise.all([
-    pair && (tab === "set" || tab === "next") ? problemSet(pair.id, trainee.id) : [],
+    pair && (tab === "set" || tab === "next" || tab === "dashboard") ? problemSet(pair.id, trainee.id) : [],
     pair && tab === "goals" ? goals(pair.id, trainee.id) : [],
     pair && tab === "notes" ? notesFor(access, pair.id) : null,
     tab === "history"
@@ -306,6 +312,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const tries = pair && edit && tab === "set" ? await unsolvedTries(trainee.id, pair.id) : [];
   const sum = assignmentSummary(set, now);
   const road = pair && tab === "next" ? roadmap({ blocks: blockList, set, rules: ruleList }, now) : null;
+  const running = pair && (tab === "next" || tab === "set" || tab === "topics") ? await runningSession(pair.id) : null;
+  // Study time: per problem and topic item for the coach and managers; DASHBOARD's time to solve for everyone who sees it.
+  const sessionList = pair && ((access.role !== "self" && (tab === "set" || tab === "topics")) || tab === "dashboard") ? await pairSessions(pair.id) : [];
+  const shownSessions = access.role === "self" ? [] : sessionList;
+  const solveTimes = tab === "dashboard" ? solveTimeByRating(set.filter((a) => a.solvedAt).map((a) => ({ rating: a.rating, ms: sessionTotal(sessionList.filter((s) => s.assignmentId === a.id), now) }))) : [];
   // Blocks: each one's state today, the open ones new problems and goals can go into (the active one first picked).
   const today = dayKey(now);
   const states = new Map(blockList.map((b) => [b.id, blockState(b, today)]));
@@ -354,6 +365,17 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         <Window title="NEXT.EXE">
           {road ? (
             <div className="space-y-4">
+              {running && (
+                <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-amber/30 p-2 text-sm">
+                  <span className="label">Studying now</span>
+                  <span className="min-w-0 flex-1">
+                    <UserText as="span" text={running.name} />
+                  </span>
+                  <SessionClock startedAt={running.startedAt} serverNow={now.getTime()} />
+                  <StillThere running={running} self={access.role === "self"} />
+                  {access.role === "self" && <StopButton />}
+                </div>
+              )}
               {road.active && (
                 <div className="space-y-1">
                   <BlockHeading block={road.active.block} state="active" />
@@ -365,13 +387,13 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               {road.overdue.length > 0 && (
                 <div className="space-y-1">
                   <h2 className="label">Overdue</h2>
-                  <SetList set={road.overdue} now={now} edit={false} hints={hints} self={access.role === "self"} />
+                  <SetList set={road.overdue} now={now} edit={false} hints={hints} self={access.role === "self"} running={running} />
                 </div>
               )}
               {road.next && (
                 <div className="space-y-1">
                   <h2 className="label">Next problem</h2>
-                  <SetList set={[road.next]} now={now} edit={false} hints={hints} self={access.role === "self"} />
+                  <SetList set={[road.next]} now={now} edit={false} hints={hints} self={access.role === "self"} running={running} />
                 </div>
               )}
               {road.windows.length > 0 && (
@@ -482,7 +504,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
       {tab === "topics" && (
         <Window title={pair ? `LEARNING_PLAN (${topicList.length})` : "LEARNING_PLAN.EXE"}>
-          {pair ? <TopicPlan pairId={pair.id} list={topicList} status={access.role === "self" || edit} edit={edit} /> : noCoach}
+          {pair ? <TopicPlan pairId={pair.id} list={topicList} status={access.role === "self" || edit} edit={edit} self={access.role === "self"} running={running} sessions={shownSessions} now={now} /> : noCoach}
         </Window>
       )}
 
@@ -525,7 +547,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} feedback={feedback ?? []} pair={pair.id} self={access.role === "self"} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} feedback={feedback ?? []} pair={pair.id} self={access.role === "self"} running={running} sessions={shownSessions} none={none || undefined} />)}
             </div>
           ) : (
             noCoach
@@ -605,7 +627,22 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       {tab === "notebook" && noteBook && <Notebook list={noteBook} edit={access.role === "self"} handle={trainee.handle} />}
 
       {tab === "dashboard" && (
-        <Window title={`DASHBOARD (${saved.length})`}>{pair ? <Dashboard pairId={pair.id} list={saved} edit={edit} /> : noCoach}</Window>
+        <>
+          {pair && (
+            <Window title="TIME_TO_SOLVE.EXE">
+              {solveTimes.length ? (
+                <Bars
+                  label="Median study minutes per solved problem, by rating"
+                  items={solveTimes.map((r) => ({ label: String(r.band), value: r.minutes, title: `${r.band}: median ${r.minutes} min over ${r.n} solved problem${r.n === 1 ? "" : "s"}` }))}
+                />
+              ) : (
+                empty("no solved problems with study sessions yet.")
+              )}
+              <p className="mt-2 text-xs text-ink/70">Median minutes of study sessions per solved problem, in bands of 100 rating.</p>
+            </Window>
+          )}
+          <Window title={`DASHBOARD (${saved.length})`}>{pair ? <Dashboard pairId={pair.id} list={saved} edit={edit} /> : noCoach}</Window>
+        </>
       )}
 
       {tab === "notes" && (

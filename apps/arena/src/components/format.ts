@@ -11,6 +11,12 @@ export function hms(sec: number) {
   return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+/** A length of time as "1h 20m", "25m" or "<1m". */
+export function hm(ms: number) {
+  const m = Math.floor(ms / 60_000);
+  return m < 1 ? "<1m" : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
 /** How long ago `d` was, in the largest unit that fits ("just now", "7 min ago", "3h ago", "2d ago"). */
 export function agoShort(d: Date, now: Date) {
   const m = Math.max(0, Math.round((now.getTime() - d.getTime()) / 60000));

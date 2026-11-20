@@ -1104,3 +1104,27 @@ export const coachCharts = pgTable(
   },
   (t) => [index("coach_charts_coaching_idx").on(t.coachingId, t.position)],
 );
+
+// A trainee's study session on one assigned problem or one TOPICS item (SPEC-coach-polish.md, phase 5).
+export const coachSessions = pgTable(
+  "coach_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    coachingId: uuid("coaching_id")
+      .notNull()
+      .references(() => coachings.id, { onDelete: "cascade" }),
+    assignmentId: uuid("assignment_id").references(() => coachAssignments.id, { onDelete: "set null" }),
+    topicId: uuid("topic_id").references(() => coachTopics.id, { onDelete: "set null" }),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    // When the unanswered "still there?" DM went out; cleared when the trainee answers.
+    checkSentAt: timestamp("check_sent_at", { withTimezone: true }),
+    // Ended by the still-there rule, not by the trainee or a solve.
+    autoStopped: boolean("auto_stopped").notNull().default(false),
+  },
+  (t) => [
+    // One running session per pair, enforced here and not just in code.
+    uniqueIndex("coach_sessions_one_running_idx").on(t.coachingId).where(sql`${t.endedAt} is null`),
+    index("coach_sessions_coaching_idx").on(t.coachingId, t.startedAt),
+  ],
+);

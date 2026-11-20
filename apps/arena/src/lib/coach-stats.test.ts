@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -507,4 +507,51 @@ test("chartRows: at most 20 bars, the biggest or the latest", () => {
   assert.equal(chartRows("solves", "contest", { submissions: [], solves }).at(0)?.label, "6");
   assert.equal(chartRows("solves", "contest", { submissions: [], solves }).length, 20);
   assert.equal(chartRows("solves", "tag", { submissions: [], solves }).at(0)?.label, "t0");
+});
+
+test("sessionCheck: DM at 4 h, stop 1 h after an unanswered DM, no Discord stops at 4 h, a solve stops it", () => {
+  const start = new Date("2026-11-20T10:00:00Z");
+  const at = (h: number) => new Date(start.getTime() + h * 3600_000);
+  const running = { startedAt: start, checkSentAt: null };
+  const discord = { discord: true, solvedAt: null };
+  assert.deepEqual(sessionCheck(running, at(3.9), discord), { kind: "none" });
+  assert.deepEqual(sessionCheck(running, at(4.2), discord), { kind: "dm", round: 1 }, "4 h in: ask");
+  const asked = { startedAt: start, checkSentAt: at(4.2) };
+  assert.deepEqual(sessionCheck(asked, at(5), discord), { kind: "none" }, "under 1 h to answer");
+  assert.deepEqual(sessionCheck(asked, at(5.2), discord), { kind: "stop", at: at(4.2), auto: true }, "unanswered: ended when asked");
+  // Answering clears checkSentAt; round 1's kv claim keeps it from being asked twice, round 2 comes at 8 h.
+  assert.deepEqual(sessionCheck(running, at(5.2), discord), { kind: "dm", round: 1 });
+  assert.deepEqual(sessionCheck(running, at(8.1), discord), { kind: "dm", round: 2 });
+  const noDiscord = { discord: false, solvedAt: null };
+  assert.deepEqual(sessionCheck(running, at(3.9), noDiscord), { kind: "none" });
+  assert.deepEqual(sessionCheck(running, at(4.4), noDiscord), { kind: "stop", at: at(4), auto: true }, "no Discord: ended at 4 h");
+  assert.deepEqual(sessionCheck(running, at(2), { discord: true, solvedAt: at(1.5) }), { kind: "stop", at: at(1.5), auto: false }, "solved: ended at the solve");
+  assert.deepEqual(sessionCheck(asked, at(5.5), { discord: true, solvedAt: at(4.5) }), { kind: "stop", at: at(4.5), auto: false }, "a solve beats the unanswered DM");
+  assert.deepEqual(sessionCheck(running, at(2), { discord: true, solvedAt: at(-1) }), { kind: "stop", at: start, auto: false }, "solved before it started: no time");
+});
+
+test("sessionTotal: ended sessions plus the running one up to now", () => {
+  const t = (m: number) => new Date(Date.UTC(2026, 10, 20, 10, m));
+  assert.equal(sessionTotal([], t(0)), 0);
+  assert.equal(sessionTotal([{ startedAt: t(0), endedAt: t(30) }, { startedAt: t(40), endedAt: null }], t(50)), 40 * 60_000);
+});
+
+test("solveTimeByRating: median study minutes per 100-rating band, unrated and untimed left out", () => {
+  const m = (min: number) => min * 60_000;
+  assert.deepEqual(
+    solveTimeByRating([
+      { rating: 1450, ms: m(30) },
+      { rating: 1400, ms: m(10) },
+      { rating: 1499, ms: m(50) },
+      { rating: 800, ms: m(20) },
+      { rating: 800, ms: m(41) },
+      { rating: null, ms: m(99) },
+      { rating: 1200, ms: 0 },
+    ]),
+    [
+      { band: 800, minutes: 31, n: 2 },
+      { band: 1400, minutes: 30, n: 3 },
+    ],
+  );
+  assert.deepEqual(solveTimeByRating([]), []);
 });

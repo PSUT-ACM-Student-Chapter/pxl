@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db, duels, users } from "@/db";
 import { evaluateBadges } from "./badges";
+import { answerStillHere } from "./coach-sessions";
 import { COLOR, type Embed, linkButton, md, SITE, stamp } from "./discord";
 import { accept, createChallenge, respond } from "./duels";
 import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel, ratingLabel, ratingRange } from "./gitgud";
@@ -212,6 +213,11 @@ export async function pressButton(customId: string, discordId: string): Promise<
       const [from, to, topic, skip] = rest;
       return { edit: await gimmeView(presser, Number(from), Number(to), topic ?? "", skip) };
     }
+  }
+
+  if (kind === "session" && action === "here") {
+    const r = await answerStillHere(presser, id);
+    return "ok" in r ? { edit: { content: `👍 ${r.ok} I'll check in again later.`, components: [] } } : { whisper: r.error };
   }
 
   if (kind === "duel") {

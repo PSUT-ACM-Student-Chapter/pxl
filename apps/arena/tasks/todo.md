@@ -48,22 +48,22 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: bar + walking PXL after 100 ms on in-site link click or form submit; finishes on route change or action end (`pxl:done` from `SubmitButton`); 10 s safety; none for hash/external/new-tab; reduced motion = no walking.
   - Verify: throttled network (DevTools "Slow 4G") on a few pages and forms; no stuck bar after a failing action.
   - Files: new `src/components/nav/LoadingBar.tsx`, `src/components/SubmitButton.tsx`, `src/app/layout.tsx`, `src/app/globals.css`
-- [ ] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge.
+- [x] Checkpoint: checks, **wait for your ponytail review**, fixes, PR, merge. (PR #50)
 
 ## Phase 5 — `study-sessions` (migration 0035)
-- [ ] T10: Table and session logic
+- [x] T10: Table and session logic (migration approved 2026-11-20; the pure math is `sessionCheck`/`sessionTotal` in `coach-stats.ts`, DB tests in `characterization/coaching.test.ts`)
   - Acceptance: `coach_sessions` + partial unique index (one running per pair); `lib/coach-sessions.ts` with start (stops the running one), stop, totals, `nextCheck`.
   - Verify: `src/lib/coach-sessions.test.ts`: totals, DM at 4 h, stop at DM time after 1 h unanswered, keep after answer, no-Discord stop at 4 h, stop on solve, one running. Migration applies on local PGlite.
   - Files: `src/db/schema.ts`, `drizzle/0035_coach_sessions.sql` + journal, `src/lib/coach-sessions.ts` (+ test)
-- [ ] T11: Trainee controls
+- [x] T11: Trainee controls
   - Acceptance: START SESSION / STOP on unsolved problems (PROBLEM SET, NEXT) and topic items; live clock; running session on NEXT; only the trainee sees the buttons.
   - Verify: as trainee and coach; start one, start another (first stops).
   - Files: `src/app/coach/[handle]/page.tsx`, `topics.tsx`, `src/app/coach/actions.ts`, `forms.tsx`
-- [ ] T12: Coach view and dashboard
+- [x] T12: Coach view and dashboard
   - Acceptance: per problem/topic total, session count, session list; DASHBOARD "time to solve by rating" (median per 100 band).
   - Verify: seed sessions locally, check numbers by hand.
   - Files: `src/app/coach/[handle]/page.tsx`, `dashboard.tsx`, `src/lib/coach-stats.ts`
-- [ ] T13: Still-there DM and auto-stop
+- [x] T13: Still-there DM and auto-stop (solves are stopped by the cron's `sessionChecks`, not a hook in `sync.ts`)
   - Acceptance: cron DMs once at 4 h with I'M STILL HERE (`session:here:<id>`); press keeps it and re-asks 4 h later; no answer in 1 h → stopped at DM time, auto-stopped; no Discord → stop at 4 h; solve stops it; same question answerable on the Arena clock.
   - Verify: fake Discord server (`DISCORD_API_BASE=http://localhost:5999`), sessions with backdated `started_at`, run the cron route twice.
   - Files: `src/lib/coach-sessions.ts`, `src/lib/discord-play.ts`, `src/app/api/cron/sync/route.ts`, `src/lib/sync.ts` (solve hook)
