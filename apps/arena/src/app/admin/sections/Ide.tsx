@@ -44,7 +44,7 @@ export async function Ide() {
         </ul>
         <p className="mt-3 text-sm text-ink/75">
           By language (30 days): {langs.map((l) => `${l.language} ${l.n}`).join(" · ") || "none yet"}. Each member can run {LIMITS.runsPerHour} times an hour and{" "}
-          {LIMITS.runsPerDay} a day; the public IDE (ide.psutacm.com) has no run limits, so watch its numbers above. The free plan includes 5 hours of sandbox CPU and 5,000 sandbox starts a month; when they run out, the IDE pauses until next
+          {LIMITS.runsPerDay} a day; the public IDE (ide.psutacm.com) only stops a network past {LIMITS.publicRunsPerHour} runs an hour, so watch its numbers above. The free plan includes 5 hours of sandbox CPU and 5,000 sandbox starts a month; when they run out, the IDE pauses until next
           month (no charge), for members and the public IDE alike.
         </p>
       </Window>

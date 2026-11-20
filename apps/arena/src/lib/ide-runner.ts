@@ -17,6 +17,9 @@ import { getKv, setKv } from "./kv";
 const NAME = "pxl-ide-runner";
 const READY_KEY = "ide:runner";
 const IDLE_MS = 10 * 60_000; // keep the VM awake this long after the last run
+// No new input starts after this long, so a run (the last input takes at most 5 s) ends inside the routes' 60 s
+// maxDuration: a function cut off there never reaches the cleanup in `finally`.
+const BUDGET_MS = 45_000;
 
 type RunnerInfo = { readyAt: string; versions: string };
 
@@ -83,6 +86,7 @@ const SPLIT = "@@PXL-STDERR@@";
  * also compared to its expected output (accepted / wrong answer).
  */
 export async function runCode(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
+  const started = Date.now();
   if (!(await runnerStatus())) return { ok: false, error: "The IDE runner isn't set up yet. An admin can prepare it in /admin → IDE." };
   let sandbox: Sandbox;
   try {
@@ -113,6 +117,10 @@ export async function runCode(language: Language, code: string, inputs: { input:
 
     const runs: (RunOutput & { expected?: string })[] = [];
     for (const [n, t] of inputs.entries()) {
+      if (Date.now() - started > BUDGET_MS) {
+        runs.push({ stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected });
+        continue;
+      }
       const script = [
         `cd ${home}`,
         ULIMIT[language],
@@ -138,8 +146,8 @@ export async function runCode(language: Language, code: string, inputs: { input:
     }
     return { ok: true, compile: compileLog, runs };
   } finally {
-    // Remove the job's user, files and any process it left behind.
-    await sandbox.runCommand({ cmd: "bash", args: ["-c", `pkill -KILL -u ${user}; userdel -r ${user} 2>/dev/null; true`], sudo: true }).catch(() => {});
+    // Remove the job's user, files (its home and anything it left in the shared temp folders) and any process it left behind.
+    await sandbox.runCommand({ cmd: "bash", args: ["-c", `pkill -KILL -u ${user}; find /tmp /var/tmp /dev/shm -user ${user} -delete 2>/dev/null; userdel -r ${user} 2>/dev/null; true`], sudo: true }).catch(() => {});
   }
 }
 

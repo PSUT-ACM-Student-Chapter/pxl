@@ -13,6 +13,7 @@ safe on both sides.
 | `password.ts` | scrypt hashing, `NewPassword` rules, `verifyLogin` (same timing for known and unknown emails) |
 | `crypto.ts` | `hmac` (keyed with `APP_SECRET`), constant-time `safeEqual`, random lecture codes and ids |
 | `cookie-options.ts` | The settings every cookie uses (httpOnly, secure in production, SameSite=Lax) |
+| `db-errors.ts` | `isUniqueViolation(e, index)`: was this a unique-index clash (read from the driver error Drizzle wraps)? |
 | `rate-limit.ts` | Per-network limits for reviews, wrong codes and failed logins, stored as hashed fixed-window counters |
 | `audit.ts` | `audit()` writes one activity-log entry (never for student reviews, never comment text) |
 | `activity.ts` | Reads the activity log: plain-language descriptions, categories, filters, pagination |

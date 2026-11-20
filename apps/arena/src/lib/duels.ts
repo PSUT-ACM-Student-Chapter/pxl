@@ -186,20 +186,32 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
 
   const startsAt = new Date(Date.now() + COUNTDOWN_SEC * 1000);
   const endsAt = new Date(startsAt.getTime() + duel.durationMin * 60_000);
-  const updated = await db
-    .update(duels)
-    .set({
-      status: "active",
-      problemKey: problem.key,
-      problemName: problem.name,
-      problemRating: problem.rating,
-      startsAt,
-      endsAt,
-    })
-    .where(and(eq(duels.id, duelId), eq(duels.status, "pending")))
-    .returning({ id: duels.id });
-  if (!updated.length) return { ok: false, error: "This challenge is no longer open." };
-  return { ok: true };
+  const picked = problem;
+  return db.transaction(async (tx) => {
+    // The check above was seconds ago (Codeforces calls): lock both players, in a fixed order, and check again, so
+    // two challenges accepted at once can't both start.
+    for (const id of [duel.challengerId, duel.opponentId].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
+    const [busy] = await tx
+      .select({ id: duels.id })
+      .from(duels)
+      .where(and(eq(duels.status, "active"), or(involves(duel.challengerId), involves(duel.opponentId))))
+      .limit(1);
+    if (busy) return { ok: false as const, error: "One of you is already in a duel." };
+    const updated = await tx
+      .update(duels)
+      .set({
+        status: "active",
+        problemKey: picked.key,
+        problemName: picked.name,
+        problemRating: picked.rating,
+        startsAt,
+        endsAt,
+      })
+      .where(and(eq(duels.id, duelId), eq(duels.status, "pending")))
+      .returning({ id: duels.id });
+    if (!updated.length) return { ok: false as const, error: "This challenge is no longer open." };
+    return { ok: true as const };
+  });
 }
 
 // ---------------------------------------------------------------------------

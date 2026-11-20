@@ -1,4 +1,4 @@
-import { lt } from "drizzle-orm";
+import { and, count, eq, gte, lt } from "drizzle-orm";
 import { db, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { LIMITS } from "@/lib/ide";
@@ -8,9 +8,10 @@ import { dayKey } from "@/lib/scoring";
 // POST /api/ide/public-run — the public online IDE (ide.psutacm.com, its own
 // repo pxl-ide) runs code here, on the Arena's runner, without a login:
 // { language, code, inputs: [{ input, expected? }] }. Only allowed origins can
-// call it (CORS). There are no run limits (only the sandbox's own size and time
-// limits): each run is recorded anonymously so admins can watch the usage in
-// /admin → IDE. No IP address is stored.
+// call it (CORS), but scripts can fake an Origin, so each network also gets
+// LIMITS.publicRunsPerHour runs an hour. Each run is recorded anonymously (a
+// daily hash of the network address, never the address) so admins can watch
+// the usage in /admin → IDE.
 
 export const maxDuration = 60;
 
@@ -48,6 +49,9 @@ export async function POST(request: Request) {
   const ip = (request.headers.get("x-forwarded-for")?.split(",")[0] ?? request.headers.get("x-real-ip") ?? "unknown").trim();
   const today = dayKey(new Date());
   const visitor = hmac(`public-ide:${today}:${ip}`);
+
+  const [{ n }] = await db.select({ n: count() }).from(publicRuns).where(and(eq(publicRuns.visitor, visitor), gte(publicRuns.at, new Date(Date.now() - 3600_000))));
+  if (n >= LIMITS.publicRunsPerHour) return reply({ ok: false, error: "Too many runs from this network in the last hour. Try again in a bit." }, 429);
 
   const { language, code, inputs } = parsed.data;
   const { result, ok, ms } = await timedRun(language, code, inputs);

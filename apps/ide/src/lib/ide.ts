@@ -58,6 +58,8 @@ export const LIMITS = {
   tests: 20,
   runsPerHour: 60,
   runsPerDay: 300,
+  /** The public IDE's runs an hour per network: only stops scripts, since a whole lab shares one address. */
+  publicRunsPerHour: 400,
 };
 
 

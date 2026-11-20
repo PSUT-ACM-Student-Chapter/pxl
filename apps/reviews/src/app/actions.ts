@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
 import { getOrCreateAnonId, hasReviewed, submissionKey } from "@/lib/anon";
 import { acceptingReviews, COMMENT_MAX, COMMENT_MIN } from "@/lib/criteria";
+import { isUniqueViolation } from "@/lib/db-errors";
 import { grantPass, hasPass, lectureForLiveCode, normalizeCode } from "@/lib/live-code";
 import { isOffensive } from "@/lib/moderation";
 import { hit, isLimited } from "@/lib/rate-limit";
@@ -112,9 +113,11 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
       });
       return "ok";
     });
-  } catch {
-    // Unique index race: two tabs submitting at once.
-    return DUPLICATE;
+  } catch (e) {
+    // Unique index race: two tabs submitting at once. Anything else is a real failure, never "already reviewed".
+    if (isUniqueViolation(e, "reviews_submission_idx")) return DUPLICATE;
+    console.error("[review] saving failed", e);
+    return { error: "Your review couldn't be saved. Press submit again in a moment." };
   }
 
   if (outcome === "full") {
