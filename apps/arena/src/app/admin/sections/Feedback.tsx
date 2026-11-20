@@ -1,13 +1,16 @@
 import Link from "next/link";
 import { Window } from "@/components/Window";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, type FeedbackKind, type FeedbackStatus, feedbackInbox } from "@/lib/feedback";
+import { githubIssuesConfigured } from "@/lib/github-issues";
 import { saveFeedback } from "../actions";
+import { GithubIssueForm } from "../forms";
 import { dateTimeFmt } from "@/components/format";
 
 
 /** Ideas and bug reports from /help: read them, set a status, reply to the sender. Developers don't see senders' emails. */
 export async function Feedback({ admin, status, kind }: { admin: boolean; status?: FeedbackStatus; kind?: FeedbackKind }) {
   const items = await feedbackInbox({ status, kind });
+  const github = admin && githubIssuesConfigured();
   const filter = (s?: string, k?: string) => `/admin?section=feedback${s ? `&status=${s}` : ""}${k ? `&kind=${k}` : ""}`;
   return (
     <div className="space-y-6">
@@ -57,6 +60,15 @@ export async function Feedback({ admin, status, kind }: { admin: boolean; status
                 </p>
                 <h3 className="mt-1 font-semibold">{f.title}</h3>
                 <p className="mt-1 text-sm whitespace-pre-wrap">{f.body}</p>
+                {f.githubIssue === "pending" ? (
+                  <p className="mt-2 font-term text-base text-ink/70">&gt; opening on GitHub…</p>
+                ) : f.githubIssue ? (
+                  <a href={f.githubIssue} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm underline">
+                    GitHub issue ↗
+                  </a>
+                ) : (
+                  github && <GithubIssueForm id={f.id} />
+                )}
                 <form action={saveFeedback} className="mt-3 flex flex-wrap items-end gap-2">
                   <input type="hidden" name="id" value={f.id} />
                   <div>

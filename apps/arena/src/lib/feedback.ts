@@ -1,5 +1,5 @@
 import "server-only";
-import { and, count, desc, eq, gt, gte, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, isNotNull, isNull } from "drizzle-orm";
 import { db, feedback, users } from "@/db";
 
 // Help: members suggest add-ons or report bugs from /help; admins read them
@@ -47,6 +47,21 @@ export async function newFeedbackCount() {
 export async function updateFeedback(id: string, status: FeedbackStatus, reply: string | null) {
   const [row] = await db.update(feedback).set({ status, reply, updatedAt: new Date() }).where(eq(feedback.id, id)).returning({ title: feedback.title });
   return row ?? null;
+}
+
+/** Mark a report "pending" for GitHub. Returns null if it already has (or is getting) an issue, so a double press makes one. */
+export async function claimFeedbackIssue(id: string) {
+  const [row] = await db
+    .update(feedback)
+    .set({ githubIssue: "pending" })
+    .where(and(eq(feedback.id, id), isNull(feedback.githubIssue)))
+    .returning();
+  return row ?? null;
+}
+
+/** The issue's URL once created, or null to free the claim after a failure. */
+export async function setFeedbackIssue(id: string, url: string | null) {
+  await db.update(feedback).set({ githubIssue: url }).where(eq(feedback.id, id));
 }
 
 /** Replies the member hasn't seen yet (for the dot on "help"). */

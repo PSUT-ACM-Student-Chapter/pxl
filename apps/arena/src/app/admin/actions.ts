@@ -7,7 +7,8 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
-import { FEEDBACK_LIMITS, isFeedbackStatus, updateFeedback } from "@/lib/feedback";
+import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
+import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
@@ -546,6 +547,25 @@ export async function saveFeedback(form: FormData) {
   const row = await updateFeedback(id, status, reply);
   if (row) await logAdmin(me, "feedback.update", row.title.slice(0, 80), `${status}${reply ? `: ${reply.slice(0, 120)}` : ""}`);
   done();
+}
+
+/** Open a help report as a GitHub issue (admins only). Claims the report first so a double press makes one issue. */
+export async function openFeedbackIssue(_: AdminState, form: FormData): Promise<AdminState> {
+  const me = await requireAdmin();
+  if (!githubIssuesConfigured()) return { error: "GitHub issues aren't set up (GITHUB_ISSUES_TOKEN)." };
+  const row = await claimFeedbackIssue(uuid.parse(form.get("id")));
+  if (!row) return { error: "This report already has a GitHub issue." };
+  try {
+    const url = await openIssue(issueFor(row));
+    await setFeedbackIssue(row.id, url);
+    await logAdmin(me, "feedback.github", row.title.slice(0, 80), url);
+    done();
+    return { ok: "Opened on GitHub." };
+  } catch (e) {
+    await setFeedbackIssue(row.id, null);
+    console.error("GitHub issue failed:", (e as Error).message);
+    return { error: "GitHub didn't take it. Try again in a minute." };
+  }
 }
 
 // ---------------------------------------------------------------------------

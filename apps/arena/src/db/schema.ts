@@ -315,6 +315,8 @@ export const feedback = pgTable(
     status: text("status").$type<"new" | "planned" | "done" | "declined">().notNull().default("new"),
     // A note from the committee, shown to the sender.
     reply: text("reply"),
+    // The GitHub issue an admin opened from it: "pending" while it's being created, then its URL.
+    githubIssue: text("github_issue"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

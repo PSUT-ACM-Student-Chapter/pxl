@@ -77,7 +77,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
 - [ ] Checkpoint: checks in both apps, **wait for your ponytail review**, fixes, PR, merge.
 
 ## Phase 7 — `help-github` (migration 0036)
-- [ ] T15: OPEN AS GITHUB ISSUE in /admin → FEEDBACK
+- [x] T15: OPEN AS GITHUB ISSUE in /admin → FEEDBACK (migration 0036 approved 2026-11-20; the issue text is `issueFor` in `lib/github-issues.ts`)
   - Acceptance: nullable `feedback.github_issue`; admin-only action claims the row then creates the issue (title, body, kind label, page, report id; no name/email/handle); report links the issue; button hidden without `GITHUB_ISSUES_TOKEN`; failure shows a fixed message and frees the claim.
   - Verify: unit test for the issue body (no personal fields); locally with a token on a throwaway repo, never the real one; double press = one issue.
   - Files: `src/db/schema.ts`, `drizzle/0036_feedback_github_issue.sql` + journal, `src/lib/feedback.ts`, `src/app/admin/actions.ts`, `src/app/admin/sections/Feedback.tsx`
