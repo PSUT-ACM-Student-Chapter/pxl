@@ -10,7 +10,7 @@ import { monthLabel } from "@/components/MonthNav";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
 import { RatingChart } from "@/components/RatingChart";
-import { Tabs } from "@/components/Tabs";
+import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -42,6 +42,34 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
 
 const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "dashboard", "history"] as const;
 type Tab = (typeof TABS)[number];
+
+const MENU: { title: string; items: (MenuGroup["items"][number] & { id: Tab })[] }[] = [
+  {
+    title: "TRAINING",
+    items: [
+      { id: "next", label: "NEXT", hint: "what to solve now", icon: "▶", color: "bg-signal text-white" },
+      { id: "set", label: "PROBLEM SET", hint: "every problem, by block", icon: "#", color: "bg-sky" },
+      { id: "topics", label: "TOPICS", hint: "the learning plan", icon: "◆", color: "bg-phosphor" },
+      { id: "goals", label: "GOALS", hint: "rating, solves and more", icon: "★", color: "bg-amber" },
+      { id: "rules", label: "RULES", hint: "stretch and minimum rating rules", icon: "!", color: "bg-beige" },
+    ],
+  },
+  {
+    title: "PROGRESS",
+    items: [
+      { id: "overview", label: "OVERVIEW", hint: "rating, activity, difficulty", icon: "↗", color: "bg-acm text-white" },
+      { id: "dashboard", label: "DASHBOARD", hint: "the coach's charts", icon: "▤", color: "bg-navy text-paper" },
+      { id: "history", label: "HISTORY", hint: "past coaches and problems", icon: "↻", color: "bg-panel" },
+    ],
+  },
+  {
+    title: "NOTES",
+    items: [
+      { id: "notebook", label: "NOTEBOOK", hint: "cheat sheet, notes, feedback", icon: "✎", color: "bg-grape text-white" },
+      { id: "notes", label: "NOTES", hint: "the coach's private notes", icon: "≡", color: "bg-crt text-phosphor" },
+    ],
+  },
+];
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
 // The coach's and managers' hints have their text; the trainee's only once opened.
@@ -337,44 +365,15 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       </div>
     ));
   const href = (t: Tab) => `/coach/${encodeURIComponent(trainee.handle)}?tab=${t}`;
-  const LABELS: Record<Tab, { icon: string; label: string }> = {
-    next: { icon: "⏭️", label: "NEXT" },
-    overview: { icon: "📈", label: "OVERVIEW" },
-    set: { icon: "📋", label: "PROBLEM SET" },
-    goals: { icon: "🎯", label: "GOALS" },
-    rules: { icon: "📏", label: "RULES" },
-    topics: { icon: "🧩", label: "TOPICS" },
-    notebook: { icon: "📓", label: "NOTEBOOK" },
-    notes: { icon: "🔒", label: "NOTES" },
-    dashboard: { icon: "📊", label: "DASHBOARD" },
-    history: { icon: "🕘", label: "HISTORY" },
-  };
+  // The tabs as a SideMenu (like /admin), grouped; only the ones this viewer has.
+  const menu: MenuGroup[] = MENU.map((g) => ({ title: g.title, items: g.items.filter((s) => tabs.includes(s.id)) })).filter((g) => g.items.length);
   // Fresh Codeforces data for whoever works with the trainee (a hidden trainee's data only refreshes for themselves).
   const fresh = access.role === "self" || (access.role !== "past" && !trainee.hidden);
   const stale = !trainee.syncedAt || now.getTime() - trainee.syncedAt.getTime() > 5 * 60_000;
   const noCoach = empty(`no coach right now${access.role === "self" ? ": join the pool on the coaching page." : "."}`);
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood="happy" size={56} />
-          <div>
-            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
-              COACHING <Handle handle={trainee.handle} rating={trainee.rating} />
-            </h1>
-            <p className="font-term text-xl text-acm-dark">
-              &gt; {access.role === "self" ? "your problem set from your coach." : access.role === "coach" ? "your trainee: pick their problems and watch them tick off." : access.role === "past" ? "you coached them before: your time together, read-only." : "their coaching, as the head of training sees it."}
-            </p>
-          </div>
-        </div>
-        <Link href="/coach" className="btn btn-ghost">◀ COACHING</Link>
-      </div>
-
-      {fresh && <ProfileRefresher handle={trainee.handle} stale={stale} />}
-
-      {tabs.length > 1 && <Tabs label="Coaching" tabs={tabs.map((t) => ({ href: href(t), ...LABELS[t], current: t === tab }))} />}
-
+  const body = (
+    <>
       {tab === "next" && (
         <Window title="NEXT.EXE">
           {road ? (
@@ -672,6 +671,29 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             </Window>
           ))
         ))}
+    </>
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex items-end gap-4">
+          <Pxl mood="happy" size={56} />
+          <div>
+            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
+              COACHING <Handle handle={trainee.handle} rating={trainee.rating} />
+            </h1>
+            <p className="font-term text-xl text-acm-dark">
+              &gt; {access.role === "self" ? "your problem set from your coach." : access.role === "coach" ? "your trainee: pick their problems and watch them tick off." : access.role === "past" ? "you coached them before: your time together, read-only." : "their coaching, as the head of training sees it."}
+            </p>
+          </div>
+        </div>
+        <Link href="/coach" className="btn btn-ghost">◀ COACHING</Link>
+      </div>
+
+      {fresh && <ProfileRefresher handle={trainee.handle} stale={stale} />}
+
+      {tabs.length > 1 ? <WithSideMenu menu={<SideMenu label="Coaching" groups={menu} current={tab} href={(id) => href(id as Tab)} />}>{body}</WithSideMenu> : body}
     </div>
   );
 }

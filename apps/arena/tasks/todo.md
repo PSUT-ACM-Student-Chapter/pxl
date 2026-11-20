@@ -7,7 +7,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: trainee side "MY PLAN ▶" (was "YOUR PROBLEM SET ▶"); coach side per trainee "MANAGE ▶" (was "PROBLEM SET ▶"). PROBLEM SET tab unchanged.
   - Verify: /coach as trainee and as coach.
   - Files: `src/app/coach/page.tsx`
-- [ ] T2: `/coach/<handle>` tabs as a SideMenu
+- [x] T2: `/coach/<handle>` tabs as a SideMenu
   - Acceptance: `LABELS` gains a hint and color per tab; page uses `WithSideMenu`/`SideMenu` like /admin; `?tab=` URLs unchanged; phones get the 2-column grid. README row updated.
   - Verify: every tab as self / coach / manager / past coach (history only: no menu); 360 px and desktop.
   - Files: `src/app/coach/[handle]/page.tsx`, `src/app/README.md`
