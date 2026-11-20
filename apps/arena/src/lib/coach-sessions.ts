@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { coachAssignments, coachings, coachSessions, coachTopics, db } from "@/db";
 import type { Result, Who } from "./coaching";
 
@@ -60,4 +60,13 @@ export async function runningSession(pairId: string) {
   if (!row) return null;
   const { problemKey, problemName, topic, ...s } = row;
   return { ...s, name: problemKey ? `${problemKey.replace("-", "")} · ${problemName}` : (topic ?? "a deleted item") };
+}
+
+/** Every session of the pair, newest first (the coach's and managers' totals and lists). */
+export async function pairSessions(pairId: string) {
+  return db
+    .select({ id: coachSessions.id, assignmentId: coachSessions.assignmentId, topicId: coachSessions.topicId, startedAt: coachSessions.startedAt, endedAt: coachSessions.endedAt, autoStopped: coachSessions.autoStopped })
+    .from(coachSessions)
+    .where(eq(coachSessions.coachingId, pairId))
+    .orderBy(desc(coachSessions.startedAt));
 }

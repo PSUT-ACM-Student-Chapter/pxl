@@ -1273,6 +1273,14 @@ describe("study sessions", () => {
     assert.equal(await sessions.runningSession(pair), null);
   });
 
+  test("the pair's sessions, newest first, for the coach's totals", async () => {
+    const list = await sessions.pairSessions(pair);
+    assert.ok(list.length >= 4);
+    assert.ok(list.every((s, i) => i === 0 || list[i - 1].startedAt >= s.startedAt));
+    assert.ok(list.every((s) => s.endedAt), "all stopped by now");
+    assert.ok(list.some((s) => s.assignmentId === problem) && list.some((s) => s.topicId === topic));
+  });
+
   after(async () => {
     const ids = [coach, kid, boss, other].map((u) => u.id);
     await db.delete(coachings).where(inArray(coachings.traineeId, ids));

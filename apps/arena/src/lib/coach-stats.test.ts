@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -534,4 +534,24 @@ test("sessionTotal: ended sessions plus the running one up to now", () => {
   const t = (m: number) => new Date(Date.UTC(2026, 10, 20, 10, m));
   assert.equal(sessionTotal([], t(0)), 0);
   assert.equal(sessionTotal([{ startedAt: t(0), endedAt: t(30) }, { startedAt: t(40), endedAt: null }], t(50)), 40 * 60_000);
+});
+
+test("solveTimeByRating: median study minutes per 100-rating band, unrated and untimed left out", () => {
+  const m = (min: number) => min * 60_000;
+  assert.deepEqual(
+    solveTimeByRating([
+      { rating: 1450, ms: m(30) },
+      { rating: 1400, ms: m(10) },
+      { rating: 1499, ms: m(50) },
+      { rating: 800, ms: m(20) },
+      { rating: 800, ms: m(41) },
+      { rating: null, ms: m(99) },
+      { rating: 1200, ms: 0 },
+    ]),
+    [
+      { band: 800, minutes: 31, n: 2 },
+      { band: 1400, minutes: 30, n: 3 },
+    ],
+  );
+  assert.deepEqual(solveTimeByRating([]), []);
 });

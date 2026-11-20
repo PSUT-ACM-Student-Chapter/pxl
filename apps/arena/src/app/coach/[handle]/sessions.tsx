@@ -3,13 +3,14 @@
 import { useEffect, useState } from "react";
 import { hms } from "@/components/format";
 import { SubmitButton } from "@/components/SubmitButton";
-import type { runningSession } from "@/lib/coach-sessions";
+import type { pairSessions, runningSession } from "@/lib/coach-sessions";
 import { startSessionAction, stopSessionAction } from "../actions";
 
 // Study sessions (SPEC-coach-polish.md, phase 5): the trainee's START SESSION /
 // STOP buttons and the running session's clock.
 
 export type Running = Awaited<ReturnType<typeof runningSession>>;
+export type Session = Awaited<ReturnType<typeof pairSessions>>[number];
 
 /** How long the session has run, ticking every second (`serverNow` keeps it off the device's clock). */
 export function SessionClock({ startedAt, serverNow }: { startedAt: Date; serverNow: number }) {

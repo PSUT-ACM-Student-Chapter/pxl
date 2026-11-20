@@ -340,7 +340,7 @@ export type TrendVerdict = "improving" | "faster" | "steady" | "slower" | "easin
 export type TrendWindow = { n: number; avgRating: number; medianHours: number; perWeek: number };
 export type GitGudTrend = { verdict: TrendVerdict; recent: TrendWindow | null; before: TrendWindow | null };
 
-function median(xs: number[]) {
+export function median(xs: number[]) {
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;

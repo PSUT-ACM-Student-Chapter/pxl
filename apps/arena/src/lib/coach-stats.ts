@@ -1,7 +1,7 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
-import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, weekStart } from "./scoring";
+import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -591,4 +591,17 @@ export function sessionCheck(s: { startedAt: Date; checkSentAt: Date | null }, n
 /** Time spent in these sessions, in ms; a running one counts up to `now`. */
 export function sessionTotal(list: { startedAt: Date; endedAt: Date | null }[], now: Date) {
   return list.reduce((ms, s) => ms + (s.endedAt ?? now).getTime() - s.startedAt.getTime(), 0);
+}
+
+/** DASHBOARD's time to solve: the median study time (whole minutes) of solved problems per 100-rating band, lowest first. */
+export function solveTimeByRating(solved: { rating: number | null; ms: number }[]) {
+  const bands = new Map<number, number[]>();
+  for (const s of solved) {
+    if (!s.rating || s.ms <= 0) continue;
+    const band = Math.floor(s.rating / 100) * 100;
+    bands.set(band, [...(bands.get(band) ?? []), s.ms]);
+  }
+  return [...bands]
+    .sort((a, b) => a[0] - b[0])
+    .map(([band, list]) => ({ band, minutes: Math.round(median(list) / 60_000), n: list.length }));
 }

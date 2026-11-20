@@ -59,7 +59,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: START SESSION / STOP on unsolved problems (PROBLEM SET, NEXT) and topic items; live clock; running session on NEXT; only the trainee sees the buttons.
   - Verify: as trainee and coach; start one, start another (first stops).
   - Files: `src/app/coach/[handle]/page.tsx`, `topics.tsx`, `src/app/coach/actions.ts`, `forms.tsx`
-- [ ] T12: Coach view and dashboard
+- [x] T12: Coach view and dashboard
   - Acceptance: per problem/topic total, session count, session list; DASHBOARD "time to solve by rating" (median per 100 band).
   - Verify: seed sessions locally, check numbers by hand.
   - Files: `src/app/coach/[handle]/page.tsx`, `dashboard.tsx`, `src/lib/coach-stats.ts`
