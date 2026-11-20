@@ -10,6 +10,10 @@ import { discordConfigured, md, sendDm } from "./discord";
 // (a unique index). The math (when to ask "still there?", when to stop, totals)
 // is pure, in coach-stats.ts.
 
+/** What a session is on, for the Arena and the DM: "1234A · Name" or the topic item's title. */
+const sessionName = (s: { problemKey: string | null; problemName: string | null; topic: string | null }) =>
+  s.problemKey ? `${s.problemKey.replace("-", "")} · ${s.problemName}` : (s.topic ?? "a deleted item");
+
 /** The trainee starts a session on one of their problems or topic items; a running one stops first. */
 export async function startSession(trainee: Who, what: "assignment" | "topic", id: string): Promise<Result> {
   return db.transaction(async (tx) => {
@@ -60,8 +64,7 @@ export async function runningSession(pairId: string) {
     .leftJoin(coachTopics, eq(coachTopics.id, coachSessions.topicId))
     .where(and(eq(coachSessions.coachingId, pairId), isNull(coachSessions.endedAt)));
   if (!row) return null;
-  const { problemKey, problemName, topic, ...s } = row;
-  return { ...s, name: problemKey ? `${problemKey.replace("-", "")} · ${problemName}` : (topic ?? "a deleted item") };
+  return { ...row, name: sessionName(row) };
 }
 
 /** Every session of the pair, newest first (the coach's and managers' totals and lists). */
@@ -89,7 +92,8 @@ export async function answerStillHere(trainee: Who, sessionId: string): Promise<
  * stops it at the solve; 4 hours in, the trainee gets one "still there?" DM
  * per 4-hour round (claimed in kv, an approved DM: SPEC-coach-polish.md),
  * and no answer in an hour stops it when the DM went out. No Discord, or a
- * DM that fails, stops it at the 4-hour mark.
+ * DM that fails, stops it at the 4-hour mark. A pair that ended (or lost its
+ * trainee) stops its session when it ended.
  */
 export async function sessionChecks() {
   const list = await db
@@ -97,6 +101,7 @@ export async function sessionChecks() {
       id: coachSessions.id,
       startedAt: coachSessions.startedAt,
       checkSentAt: coachSessions.checkSentAt,
+      pairEndedAt: coachings.endedAt,
       discordId: users.discordId,
       solvedAt: solves.solvedAt,
       problemKey: coachAssignments.problemKey,
@@ -105,7 +110,7 @@ export async function sessionChecks() {
     })
     .from(coachSessions)
     .innerJoin(coachings, eq(coachings.id, coachSessions.coachingId))
-    .innerJoin(users, eq(users.id, coachings.traineeId))
+    .leftJoin(users, eq(users.id, coachings.traineeId))
     .leftJoin(coachAssignments, eq(coachAssignments.id, coachSessions.assignmentId))
     .leftJoin(solves, and(eq(solves.userId, coachings.traineeId), eq(solves.problemKey, coachAssignments.problemKey)))
     .leftJoin(coachTopics, eq(coachTopics.id, coachSessions.topicId))
@@ -114,11 +119,14 @@ export async function sessionChecks() {
   const stop = (id: string, at: Date, auto: boolean) =>
     db.update(coachSessions).set({ endedAt: at, autoStopped: auto, checkSentAt: null }).where(and(eq(coachSessions.id, id), isNull(coachSessions.endedAt)));
   for (const s of list) {
+    if (s.pairEndedAt) {
+      await stop(s.id, new Date(Math.max(s.startedAt.getTime(), s.pairEndedAt.getTime())), false);
+      continue;
+    }
     const check = sessionCheck(s, now, { discord: Boolean(s.discordId && discordConfigured()), solvedAt: s.solvedAt });
     if (check.kind === "stop") await stop(s.id, check.at, check.auto);
     if (check.kind !== "dm" || !(await claimOnce(`coach:session-check:${s.id}:${check.round}`))) continue;
-    const name = s.problemKey ? `${s.problemKey.replace("-", "")} · ${s.problemName}` : (s.topic ?? "a deleted item");
-    const sent = await sendDm(s.discordId!, `Your study session on **${md(name)}** has been running for ${check.round * 4} hours. Still on it? If you don't answer within an hour, it stops at the time of this message.`, [
+    const sent = await sendDm(s.discordId!, `Your study session on **${md(sessionName(s))}** has been running for ${check.round * 4} hours. Still on it? If you don't answer within an hour, it stops at the time of this message.`, [
       { type: 1, components: [{ type: 2, style: 3, label: "I'M STILL HERE", custom_id: `session:here:${s.id}` }] },
     ]);
     if (sent) await db.update(coachSessions).set({ checkSentAt: sql`now()` }).where(and(eq(coachSessions.id, s.id), isNull(coachSessions.endedAt)));

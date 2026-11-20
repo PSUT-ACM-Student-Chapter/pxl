@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { coachAssignments, coachBlocks, coachCharts, coaches, coachSessions, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
@@ -1089,7 +1089,10 @@ describe("study sessions", () => {
     assert.equal(now.length, 1);
     assert.equal(now[0].topicId, topic);
     assert.equal((await db.select().from(coachSessions).where(eq(coachSessions.coachingId, pair))).length, 2);
-    await assert.rejects(db.insert(coachSessions).values({ coachingId: pair, topicId: topic }), "the unique index refuses a second running one");
+    // The unique index is checked by its definition: a refused insert left the local PGlite server's next query
+    // reading the wrong answer now and then, so the test doesn't make one.
+    const [index] = await db.execute<{ indexdef: string }>(sql`select indexdef from pg_indexes where indexname = 'coach_sessions_one_running_idx'`);
+    assert.match(index.indexdef, /UNIQUE INDEX .* \(coaching_id\) WHERE \(ended_at IS NULL\)/);
     // Two starts at once take turns on the pair's row lock; the local PGlite runs one transaction at a time, so that isn't tested here.
   });
 
@@ -1197,6 +1200,22 @@ describe("study sessions", () => {
     assert.equal(ended.endedAt?.getTime(), solvedAt.getTime());
     assert.equal(ended.autoStopped, false);
     await db.delete(solves).where(eq(solves.userId, kid.id));
+  });
+
+  test("a pair that ends stops its session when it ended, with no DM", async () => {
+    assert.ok("ok" in (await sessions.startSession(other, "assignment", foreign)));
+    const otherPair = (await coaching.myCoach(other.id))!.id;
+    const [s] = await db.select().from(coachSessions).where(and(eq(coachSessions.coachingId, otherPair), isNull(coachSessions.endedAt)));
+    await db.update(coachSessions).set({ startedAt: new Date(Date.now() - 4.5 * 3600_000) }).where(eq(coachSessions.id, s.id));
+    await db.update(users).set({ discordId: `${tag}-sother` }).where(eq(users.id, other.id));
+    await coaching.endPair(coach, otherPair);
+    const [pairRow] = await db.select().from(coachings).where(eq(coachings.id, otherPair));
+    dmsSent();
+    await sessions.sessionChecks();
+    assert.deepEqual(dmsSent(), []);
+    const [ended] = await db.select().from(coachSessions).where(eq(coachSessions.id, s.id));
+    assert.equal(ended.endedAt?.getTime(), pairRow.endedAt?.getTime());
+    assert.equal(ended.autoStopped, false);
   });
 
   after(async () => {
