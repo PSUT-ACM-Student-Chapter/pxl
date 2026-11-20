@@ -54,8 +54,10 @@ export async function POST(request: Request) {
   if (n >= LIMITS.publicRunsPerHour) return reply({ ok: false, error: "Too many runs from this network in the last hour. Try again in a bit." }, 429);
 
   const { language, code, inputs } = parsed.data;
+  // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
+  const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
   const { result, ok, ms } = await timedRun(language, code, inputs);
-  await db.insert(publicRuns).values({ visitor, language, ok, ms });
+  await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id));
   // The admin usage counts look back 30 days; drop older rows now and then.
   if (Math.random() < 0.02) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
   return reply(result);
