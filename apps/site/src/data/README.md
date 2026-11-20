@@ -33,7 +33,7 @@ type Year = { year: number; moments: Moment[] };
 
 - `TIMELINE` is **newest year first**, and the first year is the one open by default. Moments in a year are newest first.
 - `star: true` marks a highlight: ★ on the card, and the year tab shows up to three stars.
-- `photo` is a path in `public/` (e.g. `/photos/bigtech-qa.jpg`), shown beside the text.
+- `photo` is a path in `public/` (e.g. `/photos/bigtech-qa.webp`), shown beside the text.
 - `HIGH_SCORES` rows are `{ rank, who, what, year }`. Row 0 is highlighted in amber.
 
 The timeline currently stops at 2022 (the last year on the old site). Add newer years at the top.
@@ -52,7 +52,7 @@ The timeline currently stops at 2022 (the last year on the old site). Add newer 
 - `photo` and `linkedin` are optional. Without a photo the card shows the member's initials.
 - Photos: 320 × 320 JPG in `public/committee/`, named `{year}-{first}-{last}.jpg`.
 - Members show in the order listed, so put the president first.
-- The current committee's group photo is read from `public/photos/committee-{year}.jpg`, so add that file too.
+- The current committee's group photo is read from `public/photos/committee-{year}.webp`, so add that file (and its `.jpg` original) too.
 
 The type for this data is `Committee` in `src/components/Committees.tsx`.
 

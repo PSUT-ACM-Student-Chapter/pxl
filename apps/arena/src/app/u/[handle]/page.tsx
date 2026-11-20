@@ -58,6 +58,20 @@ const PROFILE_TABS = [
 ] as const;
 type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
 
+/** Wins, losses and draws between the viewer and this member. */
+async function headToHead(viewerId: string, memberId: string) {
+  const games = await db
+    .select({ winnerId: duels.winnerId })
+    .from(duels)
+    .where(
+      and(
+        eq(duels.status, "finished"),
+        or(and(eq(duels.challengerId, viewerId), eq(duels.opponentId, memberId)), and(eq(duels.challengerId, memberId), eq(duels.opponentId, viewerId))),
+      ),
+    );
+  return { w: games.filter((g) => g.winnerId === viewerId).length, l: games.filter((g) => g.winnerId === memberId).length, d: games.filter((g) => !g.winnerId).length };
+}
+
 export default async function ProfilePage({ params, searchParams }: PageProps<"/u/[handle]">) {
   const { handle } = await params;
   const asked = (await searchParams).tab;
@@ -67,46 +81,31 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   if (!p) notFound();
   const { member } = p;
   const isMe = viewer?.id === member.id;
-  // Their Discord username, so members can message them (signed-in viewers only).
-  const discord = viewer && member.discordId ? await discordName(member.discordId) : null;
-  // Head of training / trainer / student this semester, so members know who to ask.
-  const semester = await currentSemester();
-  const [roles, trainees] = await Promise.all([trainingRoles(member.id, semester.id), coachBadge(member.id)]);
-  // Shop: what they wear, what they own (for the collection), and your wallet on your own profile.
-  const [shop, owned] = await Promise.all([isMe ? wallet(member.id) : null, ownedItems(member.id)]);
+  // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
+  const [discord, [semester, roles, trainees], shop, owned, prog, toMark, h2h, [measured, earnedRows], rar, clubs, doneQuests] = await Promise.all([
+    // Their Discord username, so members can message them (signed-in viewers only).
+    viewer && member.discordId ? discordName(member.discordId) : null,
+    // Head of training / trainer / student this semester, so members know who to ask.
+    currentSemester().then((semester) => Promise.all([semester, trainingRoles(member.id, semester.id), coachBadge(member.id)])),
+    // Shop: your wallet on your own profile, and what they own (for the collection).
+    isMe ? wallet(member.id) : null,
+    ownedItems(member.id),
+    tab === "progress" ? memberProgress(member.id) : null,
+    tab === "progress" && isMe ? recentForMarking(member.id) : null,
+    // Head-to-head record between the viewer and this member.
+    viewer && !isMe ? headToHead(viewer.id, member.id) : null,
+    // Badges: re-measure on view (idempotent) so progress is always current, then read what's stored.
+    evaluateBadges([member.id], { recent: true }).then(async (m) => [m.get(member.id), await earnedBadges(member.id)] as const),
+    rarity(),
+    clubCatalog(),
+    tab === "history" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
+  ]);
   const paint = equippedItem(member.equipped, "name");
   const glow = equippedItem(member.equipped, "effect");
   const icon = equippedItem(member.equipped, "icon");
   const badge = equippedItem(member.equipped, "badge");
   const banner = equippedItem(member.equipped, "banner");
   const collection = SHOP_ITEMS.filter((i): i is BadgeItem => i.slot === "badge" && owned.has(i.id));
-  const [prog, toMark] = await Promise.all([memberProgress(member.id), isMe ? recentForMarking(member.id) : null]);
-
-  // Head-to-head record between the viewer and this member.
-  let h2h: { w: number; l: number; d: number } | null = null;
-  if (viewer && !isMe) {
-    const games = await db
-      .select({ winnerId: duels.winnerId })
-      .from(duels)
-      .where(
-        and(
-          eq(duels.status, "finished"),
-          or(
-            and(eq(duels.challengerId, viewer.id), eq(duels.opponentId, member.id)),
-            and(eq(duels.challengerId, member.id), eq(duels.opponentId, viewer.id)),
-          ),
-        ),
-      );
-    h2h = {
-      w: games.filter((g) => g.winnerId === viewer.id).length,
-      l: games.filter((g) => g.winnerId === member.id).length,
-      d: games.filter((g) => !g.winnerId).length,
-    };
-  }
-
-  // Badges: re-measure on view (idempotent) so progress is always current.
-  const measured = (await evaluateBadges([member.id])).get(member.id);
-  const [earnedRows, rar, clubs] = await Promise.all([earnedBadges(member.id), rarity(), clubCatalog()]);
   const earnedSet = new Set(earnedRows.map((b) => b.badgeId));
   const badgeData: BadgeData = {
     values: measured?.values ?? {},
@@ -118,10 +117,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     showcase: member.showcase.filter((b) => earnedSet.has(b)).slice(0, SHOWCASE_MAX),
   };
   const earned = earnedSet.size;
-  const doneQuests = await db
-    .select()
-    .from(quests)
-    .where(and(eq(quests.userId, member.id), eq(quests.status, "solved")));
   const lvl = levelFor(p.gp.all);
   const next = nextCfRank(member.cfRating);
   const history = p.history.map((h) => ({
@@ -360,9 +355,13 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
                       </span>
                       <span className="min-w-0 flex-1 truncate">
                         vs{" "}
-                        <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankInk(d.opponentRating) }}>
-                          {d.opponent}
-                        </Link>{" "}
+                        {d.opponent === "?" ? (
+                          <span className="font-semibold">?</span>
+                        ) : (
+                          <Link href={`/u/${d.opponent}`} className="font-semibold hover:underline" style={{ color: rankInk(d.opponentRating) }}>
+                            {d.opponent}
+                          </Link>
+                        )}{" "}
                         · {d.problemRating}
                       </span>
                       {d.rated && d.delta != null && (
@@ -381,7 +380,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         </>
       )}
 
-      {tab === "progress" && (
+      {tab === "progress" && prog && (
         <>
           <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
             <Window title="PROGRESS.EXE" tour="profile-progress">

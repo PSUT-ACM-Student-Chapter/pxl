@@ -71,6 +71,22 @@ async function sharedContext() {
 
 type Ctx = Awaited<ReturnType<typeof sharedContext>>;
 
+// The last sharedContext() this server instance loaded: club-wide, so profile views reuse it for a few minutes
+// instead of reading every member's rating changes and round solves on each view.
+const CTX_FRESH_MS = 5 * 60_000;
+let lastCtx: { at: number; ctx: Promise<Ctx> } | null = null;
+
+function recentContext() {
+  if (!lastCtx || Date.now() - lastCtx.at > CTX_FRESH_MS) {
+    const ctx = sharedContext();
+    lastCtx = { at: Date.now(), ctx };
+    ctx.catch(() => {
+      if (lastCtx?.ctx === ctx) lastCtx = null;
+    });
+  }
+  return lastCtx.ctx;
+}
+
 /**
  * Measure every badge family for one member: values[familyId] is the number its
  * tiers are compared against (see badge-catalog.ts), details[familyId] is an
@@ -279,10 +295,18 @@ function earnedIds(values: Values) {
   return out;
 }
 
-/** Measure members and store new unlocks. Returns each member's values. */
-export async function evaluateBadges(userIds: string[]) {
+/**
+ * Measure members and store new unlocks. Returns each member's values. `recent`
+ * (profile views) may use club-wide data up to 5 minutes old; syncs load it fresh.
+ */
+export async function evaluateBadges(userIds: string[], { recent = false } = {}) {
   if (!userIds.length) return new Map<string, { values: Values; details: Details }>();
-  const ctx = await sharedContext();
+  let ctx: Ctx;
+  if (recent) ctx = await recentContext();
+  else {
+    ctx = await sharedContext();
+    lastCtx = { at: Date.now(), ctx: Promise.resolve(ctx) };
+  }
   const result = new Map<string, { values: Values; details: Details }>();
   for (const id of userIds) {
     const m = await measure(id, ctx);

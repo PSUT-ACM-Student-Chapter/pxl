@@ -1,15 +1,10 @@
+import { Suspense } from "react";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
-import { JoinForm } from "./JoinForm";
+import { JoinForm, JoinFormFromUrl } from "./JoinForm";
 
-const ERRORS: Record<string, string> = {
-  expired: "That QR code has expired. Scan the one on screen now, or type the current code.",
-  limited: "Too many wrong codes from this network. Wait a few minutes.",
-};
-
-export default async function Home({ searchParams }: PageProps<"/">) {
-  const { e } = await searchParams;
-  const initialError = typeof e === "string" ? ERRORS[e] : undefined;
+// Static (served from the CDN): the ?e= error from /j/<token> is read in the browser.
+export default function Home() {
   return (
     <div className="grid items-center gap-10 md:grid-cols-[1fr_auto]">
       <div className="space-y-6">
@@ -23,7 +18,9 @@ export default async function Home({ searchParams }: PageProps<"/">) {
         </p>
 
         <Window title="JOIN.EXE" className="max-w-md">
-          <JoinForm initialError={initialError} />
+          <Suspense fallback={<JoinForm />}>
+            <JoinFormFromUrl />
+          </Suspense>
         </Window>
       </div>
 

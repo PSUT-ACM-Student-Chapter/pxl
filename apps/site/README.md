@@ -222,7 +222,8 @@ component to update it. Make the change on a branch, check it with `npm run dev`
    with dashes, e.g. `public/committee/2026-sara-haddad.jpg`. Crop to the face; keep each file small (under ~60 KB).
    On a Mac: `sips -Z 320 photo.jpg` after cropping square.
 2. **Group photo:** a wide JPG, about **1368 × 600 px**, saved as `public/photos/committee-{year}.jpg`
-   (e.g. `committee-2026.jpg`). The Team section picks it by year automatically.
+   (e.g. `committee-2026.jpg`), plus a WebP copy next to it, which is what the page shows (about half the size):
+   `cwebp -q 80 committee-2026.jpg -o committee-2026.webp` (`brew install webp`). The Team section picks it by year.
 3. **`src/data/committees.json`:** add a new object **at the end** of the list. The last entry is always shown as
    the current committee; all earlier ones move to PAST_COMMITTEES.LOG automatically.
 
@@ -249,12 +250,13 @@ first:
   year: 2026,
   moments: [
     { month: "October", star: true, title: "JCPC champions", text: "Team “X” won the JCPC.", list: ["1st: Team X", "5th: Team Y"] },
-    { month: "May", title: "Coding Marathon XIII", text: "…", photo: "/photos/marathon-2026.jpg" },
+    { month: "May", title: "Coding Marathon XIII", text: "…", photo: "/photos/marathon-2026.webp" },
   ],
 },
 ```
 
-`star: true` marks a highlight (★). `list` and `photo` are optional. Photos go in `public/photos/`.
+`star: true` marks a highlight (★). `list` and `photo` are optional. Photos go in `public/photos/` as WebP (about
+1368 × 600; `cwebp -q 80 photo.jpg -o photo.webp`).
 
 ### Hall of fame
 

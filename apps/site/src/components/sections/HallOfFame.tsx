@@ -3,10 +3,10 @@ import { HIGH_SCORES } from "@/data/timeline";
 
 // The first photo is shown wide across the top; the rest sit in a row of three under it.
 const GALLERY = [
-  { src: "/photos/img4.jpg", caption: "ACPC 2019: first and second place" },
-  { src: "/photos/img1.jpg", caption: "ACPC 2018: first place" },
-  { src: "/photos/img3.jpg", caption: "In the contest hall" },
-  { src: "/photos/img2.jpg", caption: "ACPC medals" },
+  { src: "/photos/img4.webp", caption: "ACPC 2019: first and second place" },
+  { src: "/photos/img1.webp", caption: "ACPC 2018: first place" },
+  { src: "/photos/img3.webp", caption: "In the contest hall" },
+  { src: "/photos/img2.webp", caption: "ACPC medals" },
 ];
 
 /** The arcade "HIGH SCORES" table of the chapter's best results, next to a photo gallery. */
