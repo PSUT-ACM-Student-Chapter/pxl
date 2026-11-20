@@ -55,7 +55,7 @@ Spec: `SPEC-coach-polish.md`. Plan: `tasks/plan.md`. One PR per phase.
   - Acceptance: `coach_sessions` + partial unique index (one running per pair); `lib/coach-sessions.ts` with start (stops the running one), stop, totals, `nextCheck`.
   - Verify: `src/lib/coach-sessions.test.ts`: totals, DM at 4 h, stop at DM time after 1 h unanswered, keep after answer, no-Discord stop at 4 h, stop on solve, one running. Migration applies on local PGlite.
   - Files: `src/db/schema.ts`, `drizzle/0035_coach_sessions.sql` + journal, `src/lib/coach-sessions.ts` (+ test)
-- [ ] T11: Trainee controls
+- [x] T11: Trainee controls
   - Acceptance: START SESSION / STOP on unsolved problems (PROBLEM SET, NEXT) and topic items; live clock; running session on NEXT; only the trainee sees the buttons.
   - Verify: as trainee and coach; start one, start another (first stops).
   - Files: `src/app/coach/[handle]/page.tsx`, `topics.tsx`, `src/app/coach/actions.ts`, `forms.tsx`

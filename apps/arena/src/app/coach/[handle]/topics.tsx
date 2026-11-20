@@ -5,6 +5,7 @@ import { quoteText } from "@/lib/user-text";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteTopicAction, moveTopicAction, topicStatusAction } from "../actions";
 import { TopicForm } from "../forms";
+import { type Running, SessionControl } from "./sessions";
 
 // The learning plan on TOPICS (SPEC-coaching-v2.md, phase 6b).
 
@@ -20,9 +21,10 @@ const STATUS: Record<TopicStatus, { label: string; word: string; className: stri
 /**
  * A pair's plan in order. `status` lets the trainee and their current coach
  * set each item's status; `edit` gives the coach the forms to add, edit,
- * reorder and delete items.
+ * reorder and delete items. Each item gets the `running` session's clock, and
+ * START SESSION / STOP for the trainee (`self`).
  */
-export function TopicPlan({ pairId, list, status, edit }: { pairId: string; list: Topic[]; status: boolean; edit: boolean }) {
+export function TopicPlan({ pairId, list, status, edit, self = false, running = null, now }: { pairId: string; list: Topic[]; status: boolean; edit: boolean; self?: boolean; running?: Running; now?: Date }) {
   return (
     <div className="space-y-4">
       {list.length === 0 && <p className="font-term text-xl text-ink/70">&gt; no topics yet{edit ? ": add the first one." : "."}</p>}
@@ -48,6 +50,7 @@ export function TopicPlan({ pairId, list, status, edit }: { pairId: string; list
                     </p>
                   )}
                 </div>
+                {now && <SessionControl what="topic" id={t.id} running={running} self={self} serverNow={now.getTime()} />}
                 {status && (
                   <form action={topicStatusAction} className="flex flex-wrap gap-1">
                     <input type="hidden" name="topic" value={t.id} />

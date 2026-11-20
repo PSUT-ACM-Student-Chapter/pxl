@@ -21,6 +21,7 @@ import { serverNow } from "@/lib/clock";
 import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
+import { runningSession } from "@/lib/coach-sessions";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
@@ -31,6 +32,7 @@ import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, G
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
+import { type Running, SessionClock, SessionControl, StopButton } from "./sessions";
 import { TopicPlan } from "./topics";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -140,9 +142,10 @@ const empty = (text: string) => <p className="font-term text-xl text-ink/70">&gt
  * and on each solved problem its accepted submission and `feedback`; `edit`
  * gives the current coach REMOVE buttons, MOVE between the pair's blocks
  * (`move`) and plan items (`plan`), the hint form until the trainee starts,
- * and (with `pair`) the feedback form.
+ * and (with `pair`) the feedback form. Unsolved problems get the `running`
+ * session's clock, and START SESSION / STOP for the trainee.
  */
-function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = [], pair, self = false, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; feedback?: Feedback[]; pair?: string; self?: boolean; none?: string }) {
+function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = [], pair, self = false, running = null, none = "nothing assigned yet." }: { set: Assignment[]; now: Date; edit: boolean; move?: Block[]; plan?: Topic[]; hints?: Hint[]; feedback?: Feedback[]; pair?: string; self?: boolean; running?: Running; none?: string }) {
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
@@ -188,6 +191,7 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
                 </details>
               )}
             </div>
+            {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={self} serverNow={now.getTime()} />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />}
             {edit && (
@@ -306,6 +310,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const tries = pair && edit && tab === "set" ? await unsolvedTries(trainee.id, pair.id) : [];
   const sum = assignmentSummary(set, now);
   const road = pair && tab === "next" ? roadmap({ blocks: blockList, set, rules: ruleList }, now) : null;
+  const running = pair && (tab === "next" || tab === "set" || tab === "topics") ? await runningSession(pair.id) : null;
   // Blocks: each one's state today, the open ones new problems and goals can go into (the active one first picked).
   const today = dayKey(now);
   const states = new Map(blockList.map((b) => [b.id, blockState(b, today)]));
@@ -354,6 +359,16 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         <Window title="NEXT.EXE">
           {road ? (
             <div className="space-y-4">
+              {running && (
+                <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-amber/30 p-2 text-sm">
+                  <span className="label">Studying now</span>
+                  <span className="min-w-0 flex-1">
+                    <UserText as="span" text={running.name} />
+                  </span>
+                  <SessionClock startedAt={running.startedAt} serverNow={now.getTime()} />
+                  {access.role === "self" && <StopButton />}
+                </div>
+              )}
               {road.active && (
                 <div className="space-y-1">
                   <BlockHeading block={road.active.block} state="active" />
@@ -365,13 +380,13 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               {road.overdue.length > 0 && (
                 <div className="space-y-1">
                   <h2 className="label">Overdue</h2>
-                  <SetList set={road.overdue} now={now} edit={false} hints={hints} self={access.role === "self"} />
+                  <SetList set={road.overdue} now={now} edit={false} hints={hints} self={access.role === "self"} running={running} />
                 </div>
               )}
               {road.next && (
                 <div className="space-y-1">
                   <h2 className="label">Next problem</h2>
-                  <SetList set={[road.next]} now={now} edit={false} hints={hints} self={access.role === "self"} />
+                  <SetList set={[road.next]} now={now} edit={false} hints={hints} self={access.role === "self"} running={running} />
                 </div>
               )}
               {road.windows.length > 0 && (
@@ -482,7 +497,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
       {tab === "topics" && (
         <Window title={pair ? `LEARNING_PLAN (${topicList.length})` : "LEARNING_PLAN.EXE"}>
-          {pair ? <TopicPlan pairId={pair.id} list={topicList} status={access.role === "self" || edit} edit={edit} /> : noCoach}
+          {pair ? <TopicPlan pairId={pair.id} list={topicList} status={access.role === "self" || edit} edit={edit} self={access.role === "self"} running={running} now={now} /> : noCoach}
         </Window>
       )}
 
@@ -525,7 +540,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} feedback={feedback ?? []} pair={pair.id} self={access.role === "self"} none={none || undefined} />)}
+              {grouped(set, (items, none) => <SetList set={items} now={now} edit={edit} move={blockList} plan={topicList} hints={hints} feedback={feedback ?? []} pair={pair.id} self={access.role === "self"} running={running} none={none || undefined} />)}
             </div>
           ) : (
             noCoach

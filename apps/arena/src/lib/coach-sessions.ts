@@ -39,3 +39,25 @@ export async function stopSession(trainee: Who): Promise<Result> {
     .returning({ id: coachSessions.id });
   return done.length ? { ok: "Session stopped." } : { error: "No session is running." };
 }
+
+/** The pair's running session, if any, with what it's on ("1234A · Name" or the topic's title). */
+export async function runningSession(pairId: string) {
+  const [row] = await db
+    .select({
+      id: coachSessions.id,
+      assignmentId: coachSessions.assignmentId,
+      topicId: coachSessions.topicId,
+      startedAt: coachSessions.startedAt,
+      checkSentAt: coachSessions.checkSentAt,
+      problemKey: coachAssignments.problemKey,
+      problemName: coachAssignments.name,
+      topic: coachTopics.title,
+    })
+    .from(coachSessions)
+    .leftJoin(coachAssignments, eq(coachAssignments.id, coachSessions.assignmentId))
+    .leftJoin(coachTopics, eq(coachTopics.id, coachSessions.topicId))
+    .where(and(eq(coachSessions.coachingId, pairId), isNull(coachSessions.endedAt)));
+  if (!row) return null;
+  const { problemKey, problemName, topic, ...s } = row;
+  return { ...s, name: problemKey ? `${problemKey.replace("-", "")} · ${problemName}` : (topic ?? "a deleted item") };
+}

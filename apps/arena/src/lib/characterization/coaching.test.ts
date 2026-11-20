@@ -1257,10 +1257,20 @@ describe("study sessions", () => {
     assert.equal((await running()).length, 1, "two quick starts take turns");
   });
 
+  test("the running session comes with what it's on", async () => {
+    assert.ok("ok" in (await sessions.startSession(kid, "assignment", problem)));
+    const r = await sessions.runningSession(pair);
+    assert.equal(r?.assignmentId, problem);
+    assert.equal(r?.name, "99997A · Mine");
+    assert.ok("ok" in (await sessions.startSession(kid, "topic", topic)));
+    assert.equal((await sessions.runningSession(pair))?.name, "Binary search");
+  });
+
   test("stopping ends it; nothing left to stop after", async () => {
     assert.ok("ok" in (await sessions.stopSession(kid)));
     assert.deepEqual(await running(), []);
     assert.ok("error" in (await sessions.stopSession(kid)));
+    assert.equal(await sessions.runningSession(pair), null);
   });
 
   after(async () => {
