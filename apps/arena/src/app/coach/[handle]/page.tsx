@@ -10,7 +10,9 @@ import { monthLabel } from "@/components/MonthNav";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
 import { RatingChart } from "@/components/RatingChart";
+import { type SubItem } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
+import { Tabs } from "@/components/Tabs";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -40,10 +42,8 @@ const STATE_BADGE: Record<AssignmentState, { label: string; className: string }>
   overdue: { label: "OVERDUE", className: "bg-signal text-white" },
 };
 
-const TABS = ["next", "overview", "set", "goals", "rules", "topics", "notebook", "notes", "dashboard", "history"] as const;
-type Tab = (typeof TABS)[number];
-
-const MENU: { title: string; items: (MenuGroup["items"][number] & { id: Tab })[] }[] = [
+// The pair page's tabs, grouped for the menu; the first opens by default. The only list of tabs, so none can miss the menu.
+const MENU = [
   {
     title: "TRAINING",
     items: [
@@ -69,7 +69,9 @@ const MENU: { title: string; items: (MenuGroup["items"][number] & { id: Tab })[]
       { id: "notes", label: "NOTES", hint: "the coach's private notes", icon: "≡", color: "bg-crt text-phosphor" },
     ],
   },
-];
+] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
+type Tab = (typeof MENU)[number]["items"][number]["id"];
+const TABS: Tab[] = MENU.flatMap((g) => g.items.map((i) => i.id));
 
 type Assignment = Awaited<ReturnType<typeof problemSet>>[number];
 // The coach's and managers' hints have their text; the trainee's only once opened.
@@ -367,6 +369,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const href = (t: Tab) => `/coach/${encodeURIComponent(trainee.handle)}?tab=${t}`;
   // The tabs as a SideMenu (like /admin), grouped; only the ones this viewer has.
   const menu: MenuGroup[] = MENU.map((g) => ({ title: g.title, items: g.items.filter((s) => tabs.includes(s.id)) })).filter((g) => g.items.length);
+  const items = menu.flatMap((g) => g.items);
   // Fresh Codeforces data for whoever works with the trainee (a hidden trainee's data only refreshes for themselves).
   const fresh = access.role === "self" || (access.role !== "past" && !trainee.hidden);
   const stale = !trainee.syncedAt || now.getTime() - trainee.syncedAt.getTime() > 5 * 60_000;
@@ -693,7 +696,23 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
       {fresh && <ProfileRefresher handle={trainee.handle} stale={stale} />}
 
-      {tabs.length > 1 ? <WithSideMenu menu={<SideMenu label="Coaching" groups={menu} current={tab} href={(id) => href(id as Tab)} />}>{body}</WithSideMenu> : body}
+      {tabs.length > 1 ? (
+        // Wide screens: the SideMenu. Phones: one sideways row of tabs, so the content isn't pushed under ten buttons.
+        <WithSideMenu
+          menu={
+            <div className="hidden lg:block">
+              <SideMenu label="Coaching" groups={menu} current={tab} href={(id) => href(id as Tab)} />
+            </div>
+          }
+        >
+          <div className="lg:hidden">
+            <Tabs label="Coaching" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
+          </div>
+          {body}
+        </WithSideMenu>
+      ) : (
+        body
+      )}
     </div>
   );
 }
