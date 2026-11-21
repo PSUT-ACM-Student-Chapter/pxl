@@ -215,7 +215,7 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
           <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
         </label>
         <label className="block">
-          <span className="label">Name (gym problems only)</span>
+          <span className="label">Name (gym problems: optional, defaults to the ID)</span>
           <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
         </label>
       </div>
