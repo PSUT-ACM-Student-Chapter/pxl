@@ -372,10 +372,10 @@ describe("the pair's workspace", () => {
     assert.ok("error" in (await add(coach, "99997Y")), "unknown problemset problem");
     assert.ok("ok" in (await add(coach, "https://codeforces.com/problemset/problem/99998/Z")));
     assert.ok("error" in (await add(coach, "99998-Z")), "duplicate");
-    assert.ok("error" in (await add(coach, "https://codeforces.com/gym/104114/problem/K")), "gym needs a name");
-    assert.ok("ok" in (await add(coach, "https://codeforces.com/gym/104114/problem/K", "104114-K")));
+    assert.ok("ok" in (await add(coach, "https://codeforces.com/gym/104114/problem/K")), "a gym problem with no name is named by its ID");
+    assert.ok("ok" in (await add(coach, "https://codeforces.com/gym/104114/problem/J", "Jumps")));
     const set = await coaching.problemSet(pair, kid.id);
-    assert.deepEqual(set.map((a) => [a.problemKey, a.name, a.rating]), [["104114-K", "Kingdom", null], ["99998-Z", "Test Problem", 1400]]);
+    assert.deepEqual(set.map((a) => [a.problemKey, a.name, a.rating]), [["104114-J", "Jumps", null], ["104114-K", "104114-K", null], ["99998-Z", "Test Problem", 1400]]);
   });
 
   test("a solve before or after assigning ticks it off; removing hides it and allows assigning again", async () => {
