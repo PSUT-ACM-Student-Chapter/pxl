@@ -363,7 +363,7 @@ describe("the pair's workspace", () => {
     assert.deepEqual((await as(kid))?.pairs.map((p) => p.id), [pair, oldPair], "newest first");
   });
 
-  test("only the current coach assigns, problemset IDs must exist, gym problems need a name, no duplicates", async () => {
+  test("only the current coach assigns, problemset IDs must exist, gym problems name optional defaults to contest ID, no duplicates", async () => {
     const add = (u: User, problem: string, name = "") => coaching.assign(u, pair, { problem, name, note: "", dueAt: null });
     assert.ok("error" in (await add(kid, "99998Z")), "not the trainee");
     assert.ok("error" in (await add(old, "99998Z")), "not a past coach");
@@ -373,7 +373,7 @@ describe("the pair's workspace", () => {
     assert.ok("ok" in (await add(coach, "https://codeforces.com/problemset/problem/99998/Z")));
     assert.ok("error" in (await add(coach, "99998-Z")), "duplicate");
     assert.ok("error" in (await add(coach, "https://codeforces.com/gym/104114/problem/K")), "gym needs a name");
-    assert.ok("ok" in (await add(coach, "https://codeforces.com/gym/104114/problem/K", "Kingdom")));
+    assert.ok("ok" in (await add(coach, "https://codeforces.com/gym/104114/problem/K", "104114-K")));
     const set = await coaching.problemSet(pair, kid.id);
     assert.deepEqual(set.map((a) => [a.problemKey, a.name, a.rating]), [["104114-K", "Kingdom", null], ["99998-Z", "Test Problem", 1400]]);
   });
