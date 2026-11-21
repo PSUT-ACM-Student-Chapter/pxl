@@ -722,7 +722,7 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
   if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
   const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
   if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
-  if (p.gym && !input.name) return { error: "Gym problems need a name." };
+  if (p.gym && !input.name) input.name = p.key;
   const [dup] = await db
     .select({ id: coachAssignments.id })
     .from(coachAssignments)
