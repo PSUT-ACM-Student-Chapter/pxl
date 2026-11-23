@@ -2,6 +2,7 @@
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
+import { parseProblemUrl } from "./track-input";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -39,13 +40,13 @@ export function treeRoots(pairs: { coachId: string; traineeId: string }[]) {
  */
 export function parseProblem(input: string) {
   const s = input.trim();
-  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:group\/([\w-]+)\/contest|problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s);
-  const id = link ?? /^()(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
-  if (!id) return null;
-  const contestId = Number(id[2]);
-  const index = id[3].toUpperCase();
   // Group contests have gym-sized ids but only open under /group/<code>/, so the code is kept.
-  return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000, group: id[1] || null };
+  const problem = (contestId: number, index: string, group: string | null) => ({ key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000, group });
+  // Links are read as training reads them, so both take the same ones (a link may come without https://).
+  const link = parseProblemUrl(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+  if (link?.problemKey) return problem(link.contestId!, link.index!, link.groupCode);
+  const id = /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
+  return id ? problem(Number(id[1]), id[2].toUpperCase(), null) : null;
 }
 
 /** An assigned problem's page: group problems only open under their group, others as cf.problemUrl builds them. */
