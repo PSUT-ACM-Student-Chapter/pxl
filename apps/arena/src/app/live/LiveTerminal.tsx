@@ -38,6 +38,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
   useEffect(() => {
     let stopped = false;
     const poll = async () => {
+      if (document.hidden) return;
       try {
         const res = await fetch("/api/live", { cache: "no-store" });
         if (!res.ok || stopped) return;
@@ -51,10 +52,15 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
         // offline for a moment
       }
     };
+    const onVisible = () => {
+      if (!document.hidden) void poll();
+    };
     const t = setInterval(poll, view.isLive ? 5000 : 60_000);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
       clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [view.isLive]);
 

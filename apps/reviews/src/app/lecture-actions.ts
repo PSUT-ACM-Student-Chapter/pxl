@@ -12,6 +12,7 @@ import { db, lectures, reviews } from "@/db";
 import { parsePortal, portalBase, requireLectureScope, requireTrainerScope, type Portal } from "@/lib/access";
 import { audit } from "@/lib/audit";
 import { baseUrl } from "@/lib/base-url";
+import { bustTag } from "@/lib/cache";
 import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { isUniqueViolation } from "@/lib/db-errors";
@@ -114,6 +115,7 @@ export async function setAttendance(_prev: AttendanceState, formData: FormData):
     });
   }
   revalidatePath(`${portalBase(portal)}/lectures/${lecture.id}`);
+  bustTag("archive");
   return {};
 }
 
@@ -141,6 +143,7 @@ export async function deleteLecture(formData: FormData) {
   await audit(lecture.actor, "lecture.delete", { type: "lecture", id: lecture.id, label: lecture.title, trainerId: lecture.trainerId }, {
     reviewsDeleted: reviewCount,
   });
+  bustTag("archive");
   redirect(portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer");
 }
 
