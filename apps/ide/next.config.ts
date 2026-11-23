@@ -6,13 +6,16 @@ import type { NextConfig } from "next";
 // party controls is ever rendered as HTML (code and output are plain text).
 const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run").origin;
 
+const PYODIDE_ORIGIN = "https://cdn.jsdelivr.net";
+
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ${PYODIDE_ORIGIN}${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
+  "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  `connect-src 'self' ${RUN_ORIGIN}`,
+  `connect-src 'self' ${RUN_ORIGIN} ${PYODIDE_ORIGIN}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",

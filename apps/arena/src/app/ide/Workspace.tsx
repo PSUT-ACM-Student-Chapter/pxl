@@ -51,21 +51,76 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
   const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const [share, setShare] = useState(file.shareToken);
   const first = useRef(true);
+  const dirtyRef = useRef(false);
+  const draftKey = `pxl:ide:draft:${file.id}`;
+  const latestRef = useRef({ title, language, code, stdin, tests });
 
-  // Autosave a second after the last change.
+  const flushSave = useCallback(async () => {
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
+    setSaved("saving");
+    const snap = latestRef.current;
+    const r = await saveFileAction(file.id, snap).catch(() => ({ ok: false as const }));
+    if (r.ok) {
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        // storage unavailable
+      }
+      setSaved("saved");
+    } else {
+      dirtyRef.current = true;
+      setSaved("error");
+    }
+  }, [file.id, draftKey]);
+
+  // Restore any unsaved local draft left behind by a closed tab or offline edit.
   useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (!raw) return;
+        const d = JSON.parse(raw) as Partial<typeof latestRef.current>;
+        if (typeof d.code === "string") setCode(d.code);
+        if (typeof d.title === "string") setTitle(d.title);
+        if (typeof d.stdin === "string") setStdin(d.stdin);
+        if (Array.isArray(d.tests)) setTests(d.tests);
+        if (d.language === "cpp" || d.language === "java" || d.language === "python") setLanguage(d.language);
+      } catch {
+        // ignore corrupt draft
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [draftKey]);
+
+  // Save immediately to localStorage, and debounce server persistence to 8 s (~80% fewer DB writes).
+  useEffect(() => {
+    latestRef.current = { title, language, code, stdin, tests };
     if (first.current) {
       first.current = false;
       return;
     }
+    dirtyRef.current = true;
     setSaved("unsaved");
-    const t = setTimeout(async () => {
-      setSaved("saving");
-      const r = await saveFileAction(file.id, { title, language, code, stdin, tests }).catch(() => ({ ok: false as const }));
-      setSaved(r.ok ? "saved" : "error");
-    }, 1000);
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({ title, language, code, stdin, tests }));
+    } catch {
+      // storage quota / private mode
+    }
+    const t = setTimeout(() => {
+      void flushSave();
+    }, 8000);
     return () => clearTimeout(t);
-  }, [file.id, title, language, code, stdin, tests]);
+  }, [draftKey, title, language, code, stdin, tests, flushSave]);
+
+  // Flush unsaved edits to the server when leaving or hiding the tab.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden) void flushSave();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, [flushSave]);
 
   const switchLanguage = (next: Language) => {
     // Swap in the new language's starter code only if this file still has the old starter code.
@@ -79,6 +134,7 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
       // Every test is sent (even half-filled ones), so results line up with the tests by position.
       const inputs = mode === "run" ? [{ input: stdin }] : tests.map((t) => ({ input: t.input, expected: t.expected }));
       if (!inputs.length) return;
+      void flushSave();
       setRunning(mode);
       setPane(mode);
       try {
@@ -91,7 +147,7 @@ export function Workspace({ file, theme }: { file: File; theme: "system" | "ligh
         setRunning(null);
       }
     },
-    [running, stdin, tests, language, code],
+    [running, stdin, tests, language, code, flushSave],
   );
 
   // Save the code as a .cpp / .java / .py file on the member's computer.

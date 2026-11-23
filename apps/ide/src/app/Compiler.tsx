@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Editor, type Jump } from "@/components/Editor";
 import { OutputDiff } from "@/components/OutputDiff";
 import { FileMenu } from "@/components/FileMenu";
 import { IdeTimer } from "@/components/IdeTimer";
 import { Pxl } from "@/components/Pxl";
-import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
+import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
+import { runPythonInBrowser } from "@/lib/pyodide-runner";
 import { decodeShare, encodeShare } from "@/lib/share";
 
 // PXL IDE, the standalone online compiler: files live in this browser
@@ -154,17 +155,39 @@ export function Compiler() {
     setResult(null);
   };
 
+  const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
+
   const run = useCallback(async () => {
     if (running) return;
+    const expected = showExpected && file.expected.trim() ? file.expected : undefined;
+    const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
+    const cachedRun = lastRunRef.current;
+    if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
+      const r0 = cachedRun.data.runs[0];
+      const baseVerdict = r0.verdict === "accepted" || r0.verdict === "wrong-answer" ? "ok" : r0.verdict;
+      const verdict = baseVerdict === "ok" && expected !== undefined ? (sameOutput(r0.stdout, expected) ? "accepted" : "wrong-answer") : baseVerdict;
+      setResult({ language: file.language, data: { ...cachedRun.data, runs: [{ ...r0, verdict, expected }] } });
+      return;
+    }
+
     setRunning(true);
     setNote(null);
     try {
+      if (file.language === "python") {
+        const local = await runPythonInBrowser(file.code, file.input, expected);
+        if (local) {
+          lastRunRef.current = { key: cacheKey, data: local };
+          setResult({ language: file.language, data: local });
+          return;
+        }
+      }
       const res = await fetch(RUN_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(showExpected && file.expected.trim() ? { expected: file.expected } : {}) }] }),
+        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
+      if (data.ok) lastRunRef.current = { key: cacheKey, data };
       setResult({ language: file.language, data });
     } catch {
       setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });

@@ -27,11 +27,27 @@ function tokenFor(lectureId: string, window: number) {
   return Array.from(digest.subarray(0, LENGTH), (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
 
+export type LiveCodeSlot = { code: string; endsAt: number };
+
 /** The code to show on the projector now, and how many seconds until it changes. */
 export function currentLiveCode(lectureId: string, now = Date.now()) {
   const w = windowAt(now);
   const nextAt = (w + 1) * ROTATE_SECONDS * 1000;
   return { code: tokenFor(lectureId, w), secondsLeft: Math.ceil((nextAt - now) / 1000) };
+}
+
+/**
+ * The next `count` rotating codes (default 30 = 15 minutes at 30 s) so the
+ * browser can step through them and render QR codes locally without polling
+ * the server every 30 seconds.
+ */
+export function liveCodeBatch(lectureId: string, count = 30, now = Date.now()) {
+  const w = windowAt(now);
+  const codes: LiveCodeSlot[] = Array.from({ length: count }, (_, i) => ({
+    code: tokenFor(lectureId, w + i),
+    endsAt: (w + i + 1) * ROTATE_SECONDS * 1000,
+  }));
+  return { serverNow: now, codes };
 }
 
 /** " k7q-2mx " → "K7Q2MX": forgiving about case, spaces and dashes when students type a code. */

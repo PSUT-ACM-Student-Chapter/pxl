@@ -8,9 +8,10 @@ import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
+import { baseUrl } from "@/lib/base-url";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ammanDateTime } from "@/lib/dates";
-import { ROTATE_SECONDS } from "@/lib/live-code";
+import { liveCodeBatch, ROTATE_SECONDS } from "@/lib/live-code";
 import { fmt, heldCommentCount, lectureComments, overAttendance, responseRate, singleLectureStats } from "@/lib/stats";
 import { AttendanceForm } from "./AttendanceForm";
 import { CommentCard } from "./CommentCard";
@@ -19,20 +20,22 @@ import { LiveCode } from "./LiveCode";
 /** Call only after the caller's access to `lecture` has been checked. */
 export async function LectureDetail({ lecture, portal }: { lecture: Lecture; portal: Portal }) {
   const base = portalBase(portal);
-  const [[trainer], statsRow, [semester], comments, heldCount] = await Promise.all([
+  const open = acceptingReviews(lecture);
+  const [[trainer], statsRow, [semester], comments, heldCount, origin] = await Promise.all([
     db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId)),
     singleLectureStats(lecture.id),
     db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId)),
     lectureComments(lecture.id, { includeHidden: portal === "admin" }),
     // Admins see held comments in the list itself; trainers just get a count.
     portal === "trainer" ? heldCommentCount(lecture.id) : Promise.resolve(0),
+    open && lecture.attendance != null ? baseUrl() : Promise.resolve(""),
   ]);
   const stats = statsRow!;
-  const open = acceptingReviews(lecture);
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;
   // Back to the lecture list of its own semester (an archived one keeps its ?semester=).
   const back = `${portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer"}${semesterQuery(semester)}`;
+  const initialBatch = open && lecture.attendance != null ? { origin, ...liveCodeBatch(lecture.id) } : undefined;
 
   return (
     <div className="space-y-6">
@@ -58,7 +61,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
             </p>
           ) : open ? (
             <>
-              <LiveCode portal={portal} lectureId={lecture.id} rotateSeconds={ROTATE_SECONDS} />
+              <LiveCode portal={portal} lectureId={lecture.id} rotateSeconds={ROTATE_SECONDS} initial={initialBatch} />
               <Link href={`${base}/lectures/${lecture.id}/present`} className="btn w-full">▶ PRESENT</Link>
             </>
           ) : (

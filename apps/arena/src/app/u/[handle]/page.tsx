@@ -9,11 +9,13 @@ import { agoShort } from "@/components/format";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
+import { ProfileCharts } from "@/components/ProfileCharts";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
+import { serverNow } from "@/lib/clock";
 import { currentUser } from "@/lib/auth";
 import { coachBadge } from "@/lib/coaching";
 import { discordName } from "@/lib/discord";
@@ -409,23 +411,16 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
           </Window>
 
           <Window title="MORE_CHARTS.EXE">
-            {/* The /graph pictures (the TLE bot's ;plot). Each loads only when opened. */}
-            <div className="space-y-2">
-              {MORE_CHARTS.map((c) => (
-                <details key={c.id} className="border-2 border-line bg-surface">
-                  <summary className="cursor-pointer px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige">{c.label.toUpperCase()}</summary>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={`/api/graph/${c.id}?handle=${encodeURIComponent(member.cfHandle!)}`}
-                    alt={`${member.cfHandle}: ${c.label}`}
-                    loading="lazy"
-                    width={1000}
-                    height={520}
-                    className="h-auto w-full border-t-2 border-line"
-                  />
-                </details>
-              ))}
-            </div>
+            <ProfileCharts
+              charts={MORE_CHARTS}
+              handle={member.cfHandle!}
+              history={history}
+              solvePoints={p.solvePoints}
+              tags={p.tags}
+              perDay={[...p.perDay.entries()]}
+              doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
+              nowMs={await serverNow()}
+            />
           </Window>
         </>
       )}

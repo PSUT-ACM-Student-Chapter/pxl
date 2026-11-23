@@ -315,10 +315,16 @@ export async function rankMoves(id: BoardId, filters: { batch?: number } = {}) {
   return { ranks: new Map(rows.map((r, i) => [r.id, i + 1])), since: id === "gg-week" ? "this morning" : "a week ago" };
 }
 
+const loadArenaMembers = cached(
+  async () => db.select(base).from(users).where(visibleMember).orderBy(asc(users.cfHandleLower)),
+  ["arena:members"],
+  { revalidate: 600, tags: ["boards", "sync"] },
+);
+
 /** Everyone visible in the arena (optionally one batch), for "not on this board yet" lists. */
 export async function arenaMembers(filters: { batch?: number } = {}) {
-  const rows = await db.select(base).from(users).where(visibleMember).orderBy(asc(users.cfHandleLower));
-  return rows.filter((r) => matches({ ...r, value: 0 }, filters));
+  const rows = await loadArenaMembers();
+  return filters.batch ? rows.filter((r) => matches({ ...r, value: 0 }, filters)) : rows;
 }
 
 /**
@@ -471,6 +477,7 @@ export async function profile(handle: string, viewerId?: string) {
     totalSolved: all.length,
     gymSolved: all.filter((s) => s.contestId >= 100000).length,
     privateSolved: all.filter((s) => s.private).length,
+    solvePoints: all.map((s) => [s.solvedAt.getTime(), s.problemRating] as [number, number | null]),
     gp,
     streak: currentStreak(days),
     bestStreak: longestStreak(days),
