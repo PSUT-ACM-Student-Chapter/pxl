@@ -20,6 +20,7 @@ export type Viewer = {
   incoming: number;
   replies: number;
   dailyDot: boolean;
+  hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
   reviewsUrl: string;
 };
 
@@ -35,9 +36,19 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "practice",
       icon: "▶",
-      match: ["/daily", "/gitgud", "/ide", "/gifts"],
+      match: ["/daily", "/hiit", "/gitgud", "/ide", "/gifts"],
       items: [
         { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
+        {
+          href: "/hiit",
+          label: "🌙 HIIT",
+          hint: v.hiit
+            ? v.hiit.dayNumber > 0
+              ? `Day ${v.hiit.dayNumber}${v.hiit.title ? `: ${v.hiit.title}` : ""} · ${v.hiit.name}`
+              : `${v.hiit.name} starts ${v.hiit.startsOn}`
+            : "a question a day keeps the moon away",
+          dot: Boolean(v.hiit?.dot),
+        },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
         { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).

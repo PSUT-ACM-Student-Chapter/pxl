@@ -139,6 +139,17 @@ export const problems = pgTable(
 );
 
 /**
+ * Shared coach-estimated ratings for CF Gym and Private Group problems
+ * (display & filtering only; official Arena GP stays tied to official CF ratings).
+ */
+export const problemRatings = pgTable("problem_ratings", {
+  problemKey: text("problem_key").primaryKey(),
+  rating: integer("rating").notNull(),
+  setBy: uuid("set_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * One row per problem a member has solved (first accepted submission only).
  * Points are fixed when the solve is first seen, from the member's rating then.
  */
@@ -731,6 +742,8 @@ export const tracks = pgTable("tracks", {
   // Display order (Beginner first); the level shown is position − 1.
   position: integer("position").notNull().default(0),
   description: text("description"),
+  // How lectures & resources are ordered on this track: "manual" (position) or "date".
+  sortMode: text("sort_mode").$type<"manual" | "date">().notNull().default("manual"),
   // Where PXL posts this track's new lectures (null = not posted).
   discordChannelId: text("discord_channel_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -771,6 +784,17 @@ export const trackStudents = pgTable(
 export const trackItemKindEnum = pgEnum("track_item_kind", ["lecture", "resource", "announcement"]);
 
 export type TrackLink = { label: string; url: string };
+export type TrackItemStatus = "draft" | "scheduled" | "live" | "published";
+export type ResourceCategory = "slides" | "video" | "article" | "sheet" | "template" | "book" | "other";
+export type TrackProblemRole = "in_class" | "homework" | "bonus";
+export type ReviewSummary = {
+  responses: number;
+  overall: number | null;
+  clarity: number | null;
+  pace: number | null;
+  interactivity: number | null;
+  takeaways?: string;
+};
 
 export const trackItems = pgTable(
   "track_items",
@@ -781,19 +805,119 @@ export const trackItems = pgTable(
       .notNull()
       .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
     kind: trackItemKindEnum("kind").notNull(),
+    // Lifecycle for lectures/items: drafts stay hidden from students until published.
+    status: text("status").$type<TrackItemStatus>().notNull().default("published"),
+    // Optional manual order (null falls back to happensAt / createdAt).
+    position: integer("position"),
     title: text("title").notNull(),
     body: text("body"),
+    // Topic tags (e.g. "binary search", "dp") for filtering and curriculum badges.
+    topics: text("topics").array().notNull().default([]),
+    // Resource category (slides, video, sheet, template…); null for lectures/announcements.
+    category: text("category").$type<ResourceCategory>(),
+    // Evergreen resources appear on the track across every semester.
+    evergreen: boolean("evergreen").notNull().default(false),
+    // Optional: attach a resource directly to a specific lecture.
+    lectureId: uuid("lecture_id"),
+    // Private trainer/coach planning notes (never shown to students).
+    prepNotes: text("prep_notes"),
+    // Optional PXL IDE share link or template for live follow-along sessions.
+    liveCodeUrl: text("live_code_url"),
+    // Optional link to reviews.psutacm.com for post-lecture anonymous feedback.
+    reviewUrl: text("review_url"),
+    // Optional cached/saved anonymous review summary for trainers.
+    reviewSummary: jsonb("review_summary").$type<ReviewSummary>(),
     // Slides, recording, problem set… (http/https only).
     links: jsonb("links").$type<TrackLink[]>().notNull().default([]),
     // When a lecture happens (or happened); null for resources and announcements.
     happensAt: timestamp("happens_at", { withTimezone: true }),
+    // Set when posted to the track's Discord channel, so drafts aren't announced early.
+    announcedAt: timestamp("announced_at", { withTimezone: true }),
     pinned: boolean("pinned").notNull().default(false),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt)],
+  (t) => [
+    index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt),
+    index("track_items_lecture_idx").on(t.lectureId),
+  ],
 );
+
+/** Students' personal "I finished this lecture" checkmarks. */
+export const trackLectureDone = pgTable(
+  "track_lecture_done",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => trackItems.id, { onDelete: "cascade" }),
+    doneAt: timestamp("done_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.itemId] })],
+);
+
+/**
+ * Problems attached to a lecture (in-class examples, homework, bonus).
+ * Supports public CF, CF Gym, CF Private Group, and external judge links,
+ * plus progressive click-to-reveal hints.
+ */
+export const trackProblems = pgTable(
+  "track_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => trackItems.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    role: text("role").$type<TrackProblemRole>().notNull().default("homework"),
+    url: text("url").notNull(),
+    // Parsed `${contestId}-${index}` for CF / Gym / Group problems; null for external judges.
+    problemKey: text("problem_key"),
+    contestId: integer("contest_id"),
+    groupCode: text("group_code"),
+    title: text("title").notNull(),
+    rating: integer("rating"),
+    note: text("note"),
+    // Progressive hints shown one click at a time.
+    hints: jsonb("hints").$type<string[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("track_problems_item_idx").on(t.itemId, t.position),
+    index("track_problems_key_idx").on(t.problemKey),
+  ],
+);
+
+/** Manual solved checkmarks for external or unsynced private-group lecture problems. */
+export const trackProblemChecks = pgTable(
+  "track_problem_checks",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    trackProblemId: uuid("track_problem_id")
+      .notNull()
+      .references(() => trackProblems.id, { onDelete: "cascade" }),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.trackProblemId] })],
+);
+
+/** Reusable Markdown note templates created by trainers (personal or shared across all trainers). */
+export const trackTemplates = pgTable("track_templates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
+  body: text("body").notNull(),
+  shared: boolean("shared").notNull().default(true),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 
 
 // ---------------------------------------------------------------------------
@@ -1151,4 +1275,70 @@ export const coachSessions = pgTable(
     uniqueIndex("coach_sessions_one_running_idx").on(t.coachingId).where(sql`${t.endedAt} is null`),
     index("coach_sessions_coaching_idx").on(t.coachingId, t.startedAt),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// HIIT ("A question a day keeps the moon away"): curated seasonal daily
+// problem campaigns hosted each semester, with public promo pages, streaks,
+// progressive hints, and next-day editorials.
+// ---------------------------------------------------------------------------
+
+export type HiitEditionStatus = "draft" | "active" | "finished";
+
+export const hiitEditions = pgTable("hiit_editions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
+  description: text("description"),
+  // Amman dates ("YYYY-MM-DD"), inclusive.
+  startsOn: text("starts_on").notNull(),
+  endsOn: text("ends_on").notNull(),
+  status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
+  discordChannelId: text("discord_channel_id"),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hiitDays = pgTable(
+  "hiit_days",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    dayNumber: integer("day_number").notNull(),
+    // Amman release date ("YYYY-MM-DD"): unlocks at 00:00 Amman.
+    day: text("day").notNull(),
+    title: text("title").notNull(),
+    topic: text("topic"),
+    url: text("url").notNull(),
+    problemKey: text("problem_key"),
+    contestId: integer("contest_id"),
+    groupCode: text("group_code"),
+    rating: integer("rating"),
+    note: text("note"),
+    hints: jsonb("hints").$type<string[]>().notNull().default([]),
+    editorial: text("editorial"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber),
+    index("hiit_days_edition_day_idx").on(t.editionId, t.day),
+  ],
+);
+
+/** Manual solved checkmarks for external or unsynced private-group HIIT problems. */
+export const hiitChecks = pgTable(
+  "hiit_checks",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    hiitDayId: uuid("hiit_day_id")
+      .notNull()
+      .references(() => hiitDays.id, { onDelete: "cascade" }),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.hiitDayId] })],
 );

@@ -264,8 +264,22 @@
     {
       "idx": 37,
       "version": "7",
-      "when": 1795459140814,
-      "tag": "0037_perf_indexes_and_last_solved",
+      "when": 1795396048386,
+      "tag": "0037_training_v2_and_hiit",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1795397785410,
+      "tag": "0038_track_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1795462399785,
+      "tag": "0039_perf_indexes_and_last_solved",
       "breakpoints": true
     }
   ]

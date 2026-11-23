@@ -26,6 +26,7 @@ import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
 import { trainingMenu } from "@/lib/tracks";
+import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
@@ -65,7 +66,7 @@ const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching] = await Promise.all([
+  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching, hiit] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -76,8 +77,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
+    hiitSpotlight(user?.id),
   ]);
   const dailyDot = dailyDone === 0;
+  const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
@@ -94,6 +97,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     incoming,
     replies,
     dailyDot,
+    hiit: hiit
+      ? {
+          name: hiit.name,
+          dayNumber: hiit.dayNumber,
+          title: hiit.title,
+          startsOn: hiit.startsOn,
+          dot: hiitDot,
+        }
+      : null,
     reviewsUrl: REVIEWS_URL,
   };
   const groups = navGroups(viewer);
