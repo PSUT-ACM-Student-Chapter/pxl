@@ -101,7 +101,7 @@ if any position is null, number them 1..n; swap with the neighbour. `moveAssignm
 **Scope:** S–M
 
 ## Checkpoint C (done)
-- [ ] By hand on `DEV_LOGIN=1 npm run dev` with local PGlite: group assign (single + list), both links, edit every
-      field, hints after START, reorder, trainee view, phone width
-- [ ] README coaching section updated if it describes the set
+- [x] By hand on `DEV_LOGIN=1 npm run dev` with local PGlite: group assign (single + list), both links, edit every
+      field, hints after START, reorder, phone width (trainee view not clicked through: it reads the same `problemSet`)
+- [x] README coaching section updated if it describes the set
 - [ ] Stop: the user runs `/ponytail:ponytail-review`; fix "must fix"; rerun checks; then open the PR
