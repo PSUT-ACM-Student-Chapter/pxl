@@ -1,6 +1,6 @@
 # Spec: Coaching problem set: group problems, editing, order
 
-Status: **approved** (2026-11-23); opened hints stay locked. Plan: `tasks/plan.md`.
+Status: **built** on branch `coach-problems` (2026-11-23); approved 2026-11-23.
 Builds on PR #56 (`fix/gymbulk`, merged: gym problems without a name default to their ID).
 
 ## Capability map
@@ -140,5 +140,10 @@ export async function editAssignment(coach: Who, assignmentId: string, input: { 
 ## Out of scope
 Checking group membership through Codeforces (not possible), drag-and-drop, reordering goals or blocks.
 
-## Plan
-See `tasks/plan.md` and `tasks/todo.md`.
+## After review (2026-11-23)
+- Once the trainee opened a hint, the problem's link can't change (name, note and due still can): "needed help" is
+  found through the assignment's problem.
+- MOVE to another block clears the position: the problem joins that list's never-moved problems (newest first, on
+  top of the moved ones).
+- Coaching reads links with training's `parseProblemUrl` (`track-input.ts`), so both accept the same links; IDs like
+  "1950A" are still read by coaching itself.
