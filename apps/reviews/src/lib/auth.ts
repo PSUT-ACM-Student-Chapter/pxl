@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { count, eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -56,12 +57,12 @@ function stillValid<T extends { active: boolean; passwordHash: string | null; se
 // ---------------------------------------------------------------------------
 
 /** The logged-in admin, or null. */
-export async function currentAdmin() {
+export const currentAdmin = cache(async function currentAdmin() {
   const session = await readSession("admin");
   if (!session) return null;
   const [admin] = await db.select().from(admins).where(eq(admins.id, session.id));
   return stillValid(admin, session.version) ? admin : null;
-}
+});
 
 // Call at the top of every admin page AND every admin server action:
 // actions are reachable by direct POST, so the layout check alone is not enough.
@@ -98,12 +99,12 @@ export async function endAdminSession() {
 // ---------------------------------------------------------------------------
 
 /** The logged-in trainer, or null. */
-export async function currentTrainer() {
+export const currentTrainer = cache(async function currentTrainer() {
   const session = await readSession("trainer");
   if (!session) return null;
   const [trainer] = await db.select().from(trainers).where(eq(trainers.id, session.id));
   return stillValid(trainer, session.version) ? trainer : null;
-}
+});
 
 /** Like requireAdmin, for trainer portal pages and actions. */
 export async function requireTrainer() {

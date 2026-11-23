@@ -23,7 +23,7 @@ function client() {
   // `prepare: false` keeps us compatible with transaction poolers (Neon, Supabase).
   // The local PGlite stand-in mixes up replies across connections, so dev uses 1.
   const max = Number(process.env.DATABASE_POOL_MAX ?? (process.env.NODE_ENV === "production" ? 5 : 1));
-  return postgres(url, { prepare: false, max });
+  return postgres(url, { prepare: false, max, idle_timeout: 20, max_lifetime: 60 * 30, connect_timeout: 10 });
 }
 
 const sql = globalForDb.sql ?? client();
