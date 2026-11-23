@@ -8,6 +8,7 @@ import { admins, db, lectures, reviews, trainers } from "@/db";
 import { asActor, audit } from "@/lib/audit";
 import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import { bustTag } from "@/lib/cache";
 import { hmac, randomId } from "@/lib/crypto";
 import { hashPassword, NewPassword, verifyLogin } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
@@ -276,6 +277,7 @@ export async function moderateComment(formData: FormData) {
   await audit(asActor("admin", me), action, { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
+  bustTag("archive");
 }
 
 /**
@@ -296,6 +298,7 @@ export async function deleteReview(formData: FormData) {
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath(`/trainer/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
+  bustTag("archive");
 }
 
 // ---------------------------------------------------------------------------

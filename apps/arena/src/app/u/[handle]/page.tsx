@@ -19,7 +19,7 @@ import { coachBadge } from "@/lib/coaching";
 import { discordName } from "@/lib/discord";
 import { currentSemester } from "@/lib/semesters";
 import { trainingRoles } from "@/lib/tracks";
-import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
+import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
@@ -89,8 +89,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "progress" && isMe ? recentForMarking(member.id) : null,
     // Head-to-head record between the viewer and this member.
     viewer && !isMe ? headToHead(viewer.id, member.id) : null,
-    // Badges: re-measure on view (idempotent) so progress is always current, then read what's stored.
-    evaluateBadges([member.id], { recent: true }).then(async (m) => [m.get(member.id), await earnedBadges(member.id)] as const),
+    // Badges: cached read-only progress + stored unlocks (writes happen in afterSync / post-action hooks).
+    Promise.all([measureBadges(member.id), earnedBadges(member.id)]),
     rarity(),
     clubCatalog(),
     tab === "history" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
