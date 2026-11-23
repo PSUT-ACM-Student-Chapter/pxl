@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
@@ -719,32 +719,49 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
   if (!pair) return { error: "Only their current coach can assign problems." };
   if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
   if (!(await inPlan(pairId, input.topicId))) return { error: "That topic isn't in their learning plan." };
-  const p = parseProblem(input.problem);
-  if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
-  const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
-  if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
-  const name = known?.name ?? (input.name || (p.gym ? p.key : ""));
-  const [dup] = await db
-    .select({ id: coachAssignments.id })
-    .from(coachAssignments)
-    .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt)));
-  if (dup) return { error: "That problem is already in their set." };
+  const p = await problemFor(pairId, input);
+  if (p.error !== undefined) return { error: p.error };
   await db.insert(coachAssignments).values({
     coachingId: pairId,
-    problemKey: p.key,
-    name: name,
-    rating: known?.rating ?? null,
-    tags: known?.tags ?? [],
+    ...p.row,
     note: input.note || null,
     dueAt: input.dueAt,
     blockId: input.blockId ?? null,
     topicId: input.topicId ?? null,
-    groupCode: p.group,
   });
   // At most one "new problems" DM per pair per Amman day, however many are assigned (claimed before sending).
   if (discordConfigured() && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
     await dm(pair.traineeId, pair.coachId, (who) => `${who} added problems to your coaching set on PXL Arena: ${SITE}/coach`);
   return { ok: `Assigned ${p.contestId}${p.index}.` };
+}
+
+/**
+ * What a typed problem link or ID stores on an assignment, or why it can't be
+ * in the pair's set (unreadable, not in the problemset, or already in the set;
+ * `except` is the assignment being edited, which doesn't count).
+ */
+async function problemFor(pairId: string, input: { problem: string; name: string }, except?: string) {
+  const p = parseProblem(input.problem);
+  if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
+  const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
+  if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
+  const [dup] = await db
+    .select({ id: coachAssignments.id })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt), except ? ne(coachAssignments.id, except) : undefined));
+  if (dup) return { error: "That problem is already in their set." };
+  const row = { problemKey: p.key, name: known?.name ?? (input.name || p.key), rating: known?.rating ?? null, tags: known?.tags ?? [], groupCode: p.group };
+  return { ...p, row };
+}
+
+/** The current coach changes an assigned problem: its link or ID (same checks as `assign`), name, note and due date. */
+export async function editAssignment(coach: Who, assignmentId: string, input: { problem: string; name: string; note: string; dueAt: Date | null }): Promise<Result> {
+  const [a] = await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can edit problems." };
+  const p = await problemFor(a.coachingId, input, assignmentId);
+  if (p.error !== undefined) return { error: p.error };
+  await db.update(coachAssignments).set({ ...p.row, note: input.note || null, dueAt: input.dueAt }).where(eq(coachAssignments.id, assignmentId));
+  return { ok: `Saved ${p.contestId}${p.index}.` };
 }
 
 /**

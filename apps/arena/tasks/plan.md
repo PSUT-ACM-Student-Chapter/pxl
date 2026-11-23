@@ -39,7 +39,7 @@ migration (group_code, position)
 - [x] 2. Store the group code, show group link + join hint (migration lands here, both columns)
 ### Checkpoint A: a group problem assigns via ASSIGN and ASSIGN ALL; links open; all tests green
 ### Phase 2: Editing
-- [ ] 3. EDIT link, name, note, due date
+- [x] 3. EDIT link, name, note, due date
 - [ ] 4. Hints editable after START, opened ones locked
 ### Checkpoint B: edits work for coach only; existing hint tests updated on purpose; all green
 ### Phase 3: Order

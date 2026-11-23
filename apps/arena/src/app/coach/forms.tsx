@@ -7,7 +7,7 @@ import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -232,6 +232,39 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
         <TopicPicker topics={topics} />
       </div>
       <SubmitButton pending={pending}>ASSIGN</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach changes an assigned problem: its link or ID, name, note and due date (empty clears it). */
+export function EditAssignmentForm({ assignment }: { assignment: { id: string; link: string; name: string; note: string | null; due: string } }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(editAssignmentAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state, true);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="assignment" value={assignment.id} />
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Problem (link or ID)</span>
+          <input name="problem" required maxLength={200} defaultValue={assignment.link} className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Name (gym and group problems)</span>
+          <input name="name" dir="auto" maxLength={200} defaultValue={assignment.name} className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Note (optional)</span>
+          <input name="note" dir="auto" maxLength={300} defaultValue={assignment.note ?? ""} className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" defaultValue={assignment.due} className="field mt-1 w-auto" />
+        </label>
+        <SubmitButton pending={pending}>SAVE</SubmitButton>
+      </div>
       <FormResult state={state} />
     </form>
   );

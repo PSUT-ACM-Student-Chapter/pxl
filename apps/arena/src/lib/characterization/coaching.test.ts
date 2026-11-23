@@ -640,6 +640,36 @@ describe("the pair's workspace", () => {
     await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["599990-A", "599990-B"]));
   });
 
+  test("edit: only the current coach changes a problem's link, name, note and due date, with assign's checks; hints stay", async () => {
+    await db.insert(problems).values({ ...known, key: "99979-A", contestId: 99979, index: "A", name: "Edit Me", rating: 1500, tags: ["math"] }).onConflictDoNothing();
+    await coaching.assign(coach, pair, { problem: "99998Z", name: "", note: "", dueAt: null });
+    const due = new Date("2030-01-01T10:00:00Z");
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "https://codeforces.com/group/MWSDmqGsZm/contest/599991/problem/A", name: "Arrays", note: "old note", dueAt: due })));
+    const row = async () => (await coaching.problemSet(pair, kid.id)).find((a) => a.id === id)!;
+    const id = (await coaching.problemSet(pair, kid.id)).find((a) => a.problemKey === "599991-A")!.id;
+    await coaching.saveHints(coach, id, [{ body: "think", afterMin: 5 }]);
+    const edit = (u: User, problem: string, name = "", note = "", dueAt: Date | null = null) => coaching.editAssignment(u, id, { problem, name, note, dueAt });
+    assert.ok("error" in (await edit(kid, "99979A")), "not the trainee");
+    assert.ok("error" in (await edit(boss, "99979A")), "not a manager");
+    assert.ok("error" in (await edit(old, "99979A")), "not a past coach");
+    assert.ok("error" in (await edit(coach, "not a problem")));
+    assert.ok("error" in (await edit(coach, "99978Q")), "unknown problemset problem");
+    assert.ok("error" in (await edit(coach, "99998-Z")), "another problem already in the set");
+    assert.ok("ok" in (await edit(coach, "https://codeforces.com/group/MWSDmqGsZm/contest/599991/problem/A", "Arrays 2", "new note", due)), "itself is no duplicate");
+    assert.deepEqual([(await row()).name, (await row()).note], ["Arrays 2", "new note"]);
+    assert.ok("ok" in (await edit(coach, "https://codeforces.com/problemset/problem/99979/A")));
+    let r = await row();
+    assert.deepEqual([r.problemKey, r.name, r.rating, r.tags, r.groupCode, r.note, r.dueAt], ["99979-A", "Edit Me", 1500, ["math"], null, null, null], "problemset: its name, rating and tags; empty note and due clear");
+    assert.ok("ok" in (await edit(coach, "https://codeforces.com/group/a_b-C9/contest/599992/problem/B", "", "", due)));
+    r = await row();
+    assert.deepEqual([r.problemKey, r.name, r.rating, r.tags, r.groupCode, r.dueAt?.getTime()], ["599992-B", "599992-B", null, [], "a_b-C9", due.getTime()], "group: named by its ID");
+    assert.deepEqual((await coaching.hintsFor([id])).map((h) => h.body), ["think"], "hints stay with it");
+    await coaching.unassign(coach, id);
+    assert.ok("error" in (await edit(coach, "99979A")), "not a removed problem");
+    await db.delete(coachAssignments).where(eq(coachAssignments.id, id));
+    await db.delete(problems).where(eq(problems.contestId, 99979));
+  });
+
   test("unsolved tries: problems they tried and never solved, not gym, not already in the set, newest first", async () => {
     const keys = ["99993-A", "99993-B", "99993-C", "99993-D"];
     await db.insert(problems).values(keys.map((key) => ({ ...known, key, contestId: 99993, index: key.slice(-1) }))).onConflictDoNothing();

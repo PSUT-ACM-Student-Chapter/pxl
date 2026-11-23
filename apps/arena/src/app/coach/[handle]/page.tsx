@@ -27,8 +27,9 @@ import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
+import { toAmmanInput } from "@/lib/track-input";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, EditAssignmentForm, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
@@ -187,6 +188,14 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
               )}
               {a.note && <UserText className="text-ink/80" text={a.note} />}
               <SessionLog list={sessions.filter((s) => s.assignmentId === a.id)} now={now} />
+              {edit && (
+                <details>
+                  <summary className="cursor-pointer">Edit</summary>
+                  <div className="mt-2">
+                    <EditAssignmentForm assignment={{ id: a.id, link: assignmentUrl(a), name: a.name, note: a.note, due: a.dueAt ? toAmmanInput(a.dueAt) : "" }} />
+                  </div>
+                </details>
+              )}
               {edit && !a.solvedAt && !a.startedAt ? (
                 <details>
                   <summary className="cursor-pointer">Hints ({mine.length})</summary>

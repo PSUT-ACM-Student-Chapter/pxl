@@ -43,16 +43,16 @@ ASSIGN ALL placeholder mention group links.
 - [x] All tests green, lint and typecheck clean
 - [x] Group problem assigns via ASSIGN and ASSIGN ALL; problem and join links open the right pages
 
-## Task 3: EDIT link, name, note, due date
+## Task 3: EDIT link, name, note, due date ✅
 **Description:** Pull `assign`'s parse / problemset lookup / duplicate / name-fallback check into one helper.
 `editAssignment(coach, id, { problem, name, note, dueAt })` uses it (duplicate check excludes the problem itself) and
 updates key, name, rating, tags, group code, note, due. `editAssignmentAction` (zod like `assignAction`) and an
 `EditAssignmentForm` behind an EDIT `<details>` in `SetList`, prefilled; empty due clears it.
 
 **Acceptance criteria:**
-- [ ] Only the current coach can edit; removed problems can't be edited
-- [ ] Unreadable link, unknown problemset problem, and a duplicate of another problem in the set are refused
-- [ ] Problemset → group → problemset updates key, name, rating, tags, group code; empty name falls back; note and
+- [x] Only the current coach can edit; removed problems can't be edited
+- [x] Unreadable link, unknown problemset problem, and a duplicate of another problem in the set are refused
+- [x] Problemset → group → problemset updates key, name, rating, tags, group code; empty name falls back; note and
       due change and clear; hints, sessions, feedback stay attached; existing assign tests still pass
 
 **Verification:** both test commands; by hand: edit each field, trainee view updates

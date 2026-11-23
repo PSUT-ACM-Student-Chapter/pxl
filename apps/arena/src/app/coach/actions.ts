@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
@@ -158,6 +158,26 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
   const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt, blockId: parsed.data.block, topicId: parsed.data.topic });
+  refresh();
+  return r;
+}
+
+/** Change an assigned problem's link, name, note or due date (an empty due date clears it). */
+export async function editAssignmentAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({
+      assignment: uuid,
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(200),
+      name: text.max(200),
+      note: text.max(300, "Keep the note under 300 characters."),
+      due: z.string().trim(),
+    })
+    .safeParse({ assignment: form.get("assignment"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
+  if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
+  const r = await editAssignment(me, parsed.data.assignment, { ...parsed.data, dueAt });
   refresh();
   return r;
 }
