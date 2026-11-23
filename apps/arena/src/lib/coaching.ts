@@ -704,7 +704,9 @@ export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: s
   const [row] = await db.select({ coachingId: table.coachingId }).from(table).where(eq(table.id, id));
   if (!row || !(await pairOfCoach(coach, row.coachingId))) return { error: "Only their current coach can move it." };
   if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in their plan." };
-  await db.update(table).set({ blockId }).where(eq(table.id, id));
+  // Its position was for the old list: it joins the new list's never-moved problems, which sort first.
+  if (what === "assignment") await db.update(coachAssignments).set({ blockId, position: null }).where(eq(coachAssignments.id, id));
+  else await db.update(coachGoals).set({ blockId }).where(eq(coachGoals.id, id));
   return { ok: "Moved." };
 }
 
@@ -754,12 +756,19 @@ async function problemFor(pairId: string, input: { problem: string; name: string
   return { ...p, row };
 }
 
-/** The current coach changes an assigned problem: its link or ID (same checks as `assign`), name, note and due date. */
+/**
+ * The current coach changes an assigned problem: its link or ID (same checks
+ * as `assign`, and not once the trainee opened one of its hints), name, note
+ * and due date.
+ */
 export async function editAssignment(coach: Who, assignmentId: string, input: { problem: string; name: string; note: string; dueAt: Date | null }): Promise<Result> {
-  const [a] = await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  const [a] = await db.select({ coachingId: coachAssignments.coachingId, problemKey: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
   if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can edit problems." };
   const p = await problemFor(a.coachingId, input, assignmentId);
   if (p.error !== undefined) return { error: p.error };
+  // An opened hint marks this problem's solve "needed help" (progress.ts hintsOpened), so the problem stays.
+  const [opened] = p.key === a.problemKey ? [] : await db.select({ id: coachHints.id }).from(coachHints).where(and(eq(coachHints.assignmentId, assignmentId), isNotNull(coachHints.openedAt))).limit(1);
+  if (opened) return { error: "They've opened a hint on this problem, so its link can't change." };
   await db.update(coachAssignments).set({ ...p.row, note: input.note || null, dueAt: input.dueAt }).where(eq(coachAssignments.id, assignmentId));
   return { ok: `Saved ${p.contestId}${p.index}.` };
 }

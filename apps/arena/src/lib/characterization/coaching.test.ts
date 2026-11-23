@@ -664,6 +664,11 @@ describe("the pair's workspace", () => {
     r = await row();
     assert.deepEqual([r.problemKey, r.name, r.rating, r.tags, r.groupCode, r.dueAt?.getTime()], ["599992-B", "599992-B", null, [], "a_b-C9", due.getTime()], "group: named by its ID");
     assert.deepEqual((await coaching.hintsFor([id])).map((h) => h.body), ["think"], "hints stay with it");
+    await db.update(coachAssignments).set({ startedAt: new Date(Date.now() - 10 * 60_000) }).where(eq(coachAssignments.id, id));
+    assert.ok("ok" in (await coaching.openHint(kid, (await coaching.hintsFor([id]))[0].id)));
+    assert.ok("error" in (await edit(coach, "99979A")), "a hint was opened: \"needed help\" belongs to this problem, so the link stays");
+    assert.ok("ok" in (await edit(coach, "https://codeforces.com/group/a_b-C9/contest/599992/problem/B", "Renamed", "a note", null)), "name, note and due still change");
+    assert.deepEqual([(await row()).problemKey, (await row()).name], ["599992-B", "Renamed"]);
     await coaching.unassign(coach, id);
     assert.ok("error" in (await edit(coach, "99979A")), "not a removed problem");
     await db.delete(coachAssignments).where(eq(coachAssignments.id, id));
@@ -690,9 +695,14 @@ describe("the pair's workspace", () => {
     assert.ok(loose.includes(other), "the problem outside the block didn't move into it");
     const d = await add("599980-D", blk.id, 0);
     assert.equal(await order(), "DACB", "a new problem lands on top");
+    await coaching.moveAssignment(coach, other, 1);
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "assignment", b, null)));
+    assert.equal((await coaching.problemSet(pair, kid.id)).filter((x) => x.blockId === null)[0].id, b, "moved to another list: on top there, like a new problem");
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "assignment", b, blk.id)));
+    assert.equal(await order(), "DBAC", "coming back: with the problems never moved (newest first), above the moved ones");
     await coaching.unassign(coach, a);
-    assert.ok("ok" in (await coaching.moveAssignment(coach, b, -1)), "removing one doesn't break moving");
-    assert.equal(await order(), "DBC");
+    assert.ok("ok" in (await coaching.moveAssignment(coach, c, -1)), "removing one doesn't break moving");
+    assert.equal(await order(), "DCB");
     assert.ok("error" in (await coaching.moveAssignment(coach, a, -1)), "not a removed problem");
     await db.delete(coachAssignments).where(inArray(coachAssignments.id, [a, b, c, d, other]));
     await db.delete(coachBlocks).where(eq(coachBlocks.id, blk.id));
