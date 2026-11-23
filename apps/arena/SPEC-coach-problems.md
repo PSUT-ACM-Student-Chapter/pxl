@@ -48,7 +48,8 @@ what they assigned, and put the set in the order the trainee should solve it.
 - What hangs off the assignment stays with it: block, topic, hints, study sessions, feedback.
 - **Hints after START** (today they lock at START, `saveHints`): the HINTS form stays open after START and after a
   solve, with one rule: a hint the trainee **already opened** can't be changed or removed (they've read it, and it
-  marks the solve "needed help"). Unopened hints can be reworded, re-timed or removed, and new ones added (still at
+  marks the solve "needed help"). The waits up to an opened hint can't change either: they decided when it unlocked, and a
+  longer one would lock it again. Unopened hints can be reworded, re-timed or removed, and new ones added (still at
   most 3). Hints are updated in place instead of deleted and re-inserted, so `openedAt` is never lost. Unlock times
   still count from START, so a shorter wait can unlock a hint at once; the form says so.
 

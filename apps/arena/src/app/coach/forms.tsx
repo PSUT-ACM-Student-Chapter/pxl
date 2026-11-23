@@ -454,26 +454,34 @@ export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string;
   );
 }
 
-/** The coach writes up to 3 hints on an assignment, each unlocking some minutes after the one before (the first after START). */
-export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number }[] }) {
+/**
+ * The coach writes up to 3 hints on an assignment, each unlocking some minutes
+ * after the one before (the first after START). An opened hint is read-only,
+ * and so are the waits up to it (they decided when it unlocked).
+ */
+export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number; openedAt?: Date | null }[] }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveHintsAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const lastOpened = hints.findLastIndex((h) => h.openedAt);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="assignment" value={assignment} />
       {Array.from({ length: MAX_HINTS }, (_, i) => (
         <div key={i} className="flex flex-wrap items-end gap-2">
           <label className="block min-w-48 flex-1">
-            <span className="label">Hint {i + 1} (optional)</span>
-            <textarea name={`body${i}`} dir="auto" maxLength={1000} rows={2} defaultValue={hints[i]?.body ?? ""} className="field mt-1" />
+            <span className="label">Hint {i + 1} {hints[i]?.openedAt ? "(opened: can't change)" : "(optional)"}</span>
+            <textarea name={`body${i}`} dir="auto" maxLength={1000} rows={2} defaultValue={hints[i]?.body ?? ""} readOnly={Boolean(hints[i]?.openedAt)} className="field mt-1" />
           </label>
           <label className="block">
             <span className="label">Unlocks after (min, from {i ? `hint ${i}` : "START"})</span>
-            <input name={`after${i}`} type="number" required min={1} max={1440} defaultValue={hints[i]?.afterMin ?? 15} className="field mt-1 w-auto" />
+            <input name={`after${i}`} type="number" required min={1} max={1440} defaultValue={hints[i]?.afterMin ?? 15} readOnly={i <= lastOpened} className="field mt-1 w-auto" />
           </label>
         </div>
       ))}
-      <p className="text-xs text-ink/75">The trainee sees each hint only once it unlocks. You can change them until they press START.</p>
+      <p className="text-xs text-ink/75">
+        The trainee sees each hint only once it unlocks. You can change them after they press START too, except what they already opened. Waits count
+        from START, so a shorter one can unlock a hint at once.
+      </p>
       <SubmitButton pending={pending}>SAVE HINTS</SubmitButton>
       <FormResult state={state} />
     </form>

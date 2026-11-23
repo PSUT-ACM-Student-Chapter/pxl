@@ -40,7 +40,7 @@ migration (group_code, position)
 ### Checkpoint A: a group problem assigns via ASSIGN and ASSIGN ALL; links open; all tests green
 ### Phase 2: Editing
 - [x] 3. EDIT link, name, note, due date
-- [ ] 4. Hints editable after START, opened ones locked
+- [x] 4. Hints editable after START, opened ones locked
 ### Checkpoint B: edits work for coach only; existing hint tests updated on purpose; all green
 ### Phase 3: Order
 - [ ] 5. ↑/↓ reorder

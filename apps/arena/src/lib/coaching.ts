@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
@@ -851,30 +851,41 @@ export async function unsolvedTries(traineeId: string, pairId: string) {
 
 /**
  * The current coach writes an assignment's hints, replacing the ones before,
- * until the trainee presses START (the assignment's row is locked, so a START
- * at the same moment waits for this save or makes it fail). Body length and
- * `afterMin` (1–1440) are only checked in actions.ts.
+ * also after START (SPEC-coach-problems.md): a hint the trainee opened can't
+ * change, nor the waits up to it. Its hint rows are locked, so an OPEN at the
+ * same moment waits for this save. Body length and `afterMin` (1–1440) are
+ * only checked in actions.ts.
  */
 export async function saveHints(coach: Who, assignmentId: string, list: { body: string; afterMin: number }[]): Promise<Result> {
   if (list.length > MAX_HINTS) return { error: `At most ${MAX_HINTS} hints.` };
   return db.transaction(async (tx) => {
     // pairOfCoach's check, inside the transaction (a second connection would wait on this one locally).
     const [a] = await tx
-      .select({ startedAt: coachAssignments.startedAt })
+      .select({ id: coachAssignments.id })
       .from(coachAssignments)
       .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
       .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt), eq(coachings.coachId, coach.id), isNull(coachings.endedAt)))
       .for("update", { of: coachAssignments });
     if (!a) return { error: "Only their current coach can write hints." };
-    if (a.startedAt) return { error: "They've started it, so its hints can't change now." };
-    await tx.delete(coachHints).where(eq(coachHints.assignmentId, assignmentId));
-    if (list.length) await tx.insert(coachHints).values(list.map((h, i) => ({ assignmentId, position: i + 1, ...h })));
+    const before = await tx.select().from(coachHints).where(eq(coachHints.assignmentId, assignmentId)).orderBy(asc(coachHints.position)).for("update");
+    // What they opened stays as they read it, and the waits before it decide when it unlocked, so those stay too.
+    const lastOpened = before.findLastIndex((h) => h.openedAt);
+    for (const [i, h] of before.slice(0, lastOpened + 1).entries()) {
+      if (list[i]?.afterMin !== h.afterMin) return { error: `Hint ${i + 1}'s wait can't change: they've opened ${i === lastOpened ? "it" : `hint ${lastOpened + 1}`}.` };
+      if (h.openedAt && list[i].body !== h.body) return { error: `Hint ${i + 1} can't change: they've opened it.` };
+    }
+    // Updated in place, never deleted and re-added, so an opened hint keeps its id and when it was opened.
+    for (const [i, h] of list.entries()) {
+      if (before[i]) await tx.update(coachHints).set(h).where(eq(coachHints.id, before[i].id));
+      else await tx.insert(coachHints).values({ assignmentId, position: i + 1, ...h });
+    }
+    await tx.delete(coachHints).where(and(eq(coachHints.assignmentId, assignmentId), gt(coachHints.position, list.length)));
     return { ok: list.length ? "Hints saved." : "Hints removed." };
   });
 }
 
 
-/** The trainee starts one of their current assignments (once): its hints start unlocking, and the coach can't change them. */
+/** The trainee starts one of their current assignments (once): its hints start unlocking. */
 export async function startAssignment(trainee: Who, assignmentId: string): Promise<Result> {
   const mine = db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
   const done = await db

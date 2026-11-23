@@ -196,15 +196,14 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
                   </div>
                 </details>
               )}
-              {edit && !a.solvedAt && !a.startedAt ? (
+              {mine.length > 0 && (a.startedAt || !edit) && <HintList a={a} hints={mine} self={self} />}
+              {edit && (
                 <details>
-                  <summary className="cursor-pointer">Hints ({mine.length})</summary>
+                  <summary className="cursor-pointer">{a.startedAt ? "Edit hints" : `Hints (${mine.length})`}</summary>
                   <div className="mt-2">
                     <HintForm assignment={a.id} hints={mine} />
                   </div>
                 </details>
-              ) : (
-                mine.length > 0 && <HintList a={a} hints={mine} self={self} />
               )}
               {sub && (
                 <a href={sub} target="_blank" rel="noreferrer" className="block text-ink/80 hover:underline">

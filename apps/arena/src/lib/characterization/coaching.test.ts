@@ -684,7 +684,7 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.contestId, 99993));
   });
 
-  test("hints: only the current coach writes up to 3, until the trainee starts", async () => {
+  test("hints: only the current coach writes up to 3, also after the trainee starts", async () => {
     const add = async (p: string) => (await db.insert(coachAssignments).values({ coachingId: p, problemKey: "99992-H", name: "Hinted" }).returning())[0].id;
     const [a, oldA] = [await add(pair), await add(oldPair)];
     const two = [{ body: "Think DP", afterMin: 10 }, { body: "dp[i][j]", afterMin: 20 }];
@@ -698,8 +698,8 @@ describe("the pair's workspace", () => {
     assert.ok("ok" in (await coaching.saveHints(coach, a, [{ body: "Only this", afterMin: 5 }])));
     assert.deepEqual(await list(), [[1, "Only this", 5]], "saving replaces them");
     await db.update(coachAssignments).set({ startedAt: new Date() }).where(eq(coachAssignments.id, a));
-    assert.ok("error" in (await coaching.saveHints(coach, a, two)), "started: they can't change");
-    assert.deepEqual(await list(), [[1, "Only this", 5]]);
+    assert.ok("ok" in (await coaching.saveHints(coach, a, two)), "started, nothing opened: they can change");
+    assert.deepEqual(await list(), [[1, "Think DP", 10], [2, "dp[i][j]", 20]]);
     await db.update(coachAssignments).set({ startedAt: null, removedAt: new Date() }).where(eq(coachAssignments.id, a));
     assert.ok("error" in (await coaching.saveHints(coach, a, two)), "not on a removed problem");
     await db.delete(coachAssignments).where(inArray(coachAssignments.id, [a, oldA]));
@@ -715,7 +715,6 @@ describe("the pair's workspace", () => {
     for (const u of [coach, boss, nosy]) assert.ok("error" in (await coaching.startAssignment(u, a)), "only the trainee starts");
     assert.ok("ok" in (await coaching.startAssignment(kid, a)));
     assert.ok("error" in (await coaching.startAssignment(kid, a)), "once");
-    assert.ok("error" in (await coaching.saveHints(coach, a, [{ body: "too late", afterMin: 1 }])), "the coach can't change them now");
     // Started 2 minutes ago: the first is unlocked, the second isn't.
     await db.update(coachAssignments).set({ startedAt: new Date(Date.now() - 2 * 60_000) }).where(eq(coachAssignments.id, a));
     v = await view();
@@ -731,6 +730,34 @@ describe("the pair's workspace", () => {
     assert.ok("ok" in (await coaching.openHint(kid, v[0].id)));
     assert.deepEqual((await view())[0].openedAt, opened, "opening again keeps the first time");
     assert.deepEqual((await coaching.hintsFor([a])).map((h) => Boolean(h.openedAt)), [true, false], "the coach sees which were opened");
+    await db.delete(coachAssignments).where(eq(coachAssignments.id, a));
+  });
+
+  test("hints after START: an opened hint never changes, and hints before it keep their wait; the rest can change", async () => {
+    const [{ id: a }] = await db.insert(coachAssignments).values({ coachingId: pair, problemKey: "99992-E", name: "Edited" }).returning();
+    const h = (body: string, afterMin: number) => ({ body, afterMin });
+    await coaching.saveHints(coach, a, [h("one", 1), h("two", 60), h("three", 60)]);
+    await db.update(coachAssignments).set({ startedAt: new Date(Date.now() - 2 * 60_000) }).where(eq(coachAssignments.id, a));
+    const first = (await coaching.hintsFor([a]))[0];
+    assert.ok("ok" in (await coaching.openHint(kid, first.id)));
+    const openedAt = (await coaching.hintsFor([a]))[0].openedAt;
+    assert.ok(openedAt);
+    const list = async () => (await coaching.hintsFor([a])).map((x) => [x.position, x.body, x.afterMin]);
+    assert.ok("error" in (await coaching.saveHints(coach, a, [h("ONE", 1), h("two", 60)])), "an opened hint's text");
+    assert.ok("error" in (await coaching.saveHints(coach, a, [h("one", 5), h("two", 60)])), "an opened hint's wait");
+    assert.ok("error" in (await coaching.saveHints(coach, a, [h("two", 60)])), "removing an opened hint");
+    assert.ok("ok" in (await coaching.saveHints(coach, a, [h("one", 1), h("two, reworded", 30)])), "unopened ones change; the third goes");
+    assert.deepEqual(await list(), [[1, "one", 1], [2, "two, reworded", 30]]);
+    const kept = (await coaching.hintsFor([a]))[0];
+    assert.deepEqual([kept.id, kept.openedAt], [first.id, openedAt], "the same hint, still opened at the same time");
+    assert.equal((await coaching.traineeHints([a]))[0].body, "one", "the trainee still reads it");
+    assert.ok("ok" in (await coaching.saveHints(coach, a, [h("one", 1), h("two, reworded", 30), h("new third", 10)])), "adding one");
+    // Everything unlocked; they open hint 3 only: hints 1 and 2 decide when it unlocks, so their waits stay.
+    await db.update(coachAssignments).set({ startedAt: new Date(Date.now() - 3 * 3600_000) }).where(eq(coachAssignments.id, a));
+    assert.ok("ok" in (await coaching.openHint(kid, (await coaching.hintsFor([a]))[2].id)));
+    assert.ok("error" in (await coaching.saveHints(coach, a, [h("one", 1), h("two, reworded", 300), h("new third", 10)])), "a wait before an opened hint");
+    assert.ok("ok" in (await coaching.saveHints(coach, a, [h("one", 1), h("two, again", 30), h("new third", 10)])), "an unopened hint's text before it");
+    assert.deepEqual(await list(), [[1, "one", 1], [2, "two, again", 30], [3, "new third", 10]]);
     await db.delete(coachAssignments).where(eq(coachAssignments.id, a));
   });
 

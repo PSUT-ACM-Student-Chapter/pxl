@@ -61,17 +61,18 @@ updates key, name, rating, tags, group code, note, due. `editAssignmentAction` (
 `src/lib/characterization/coaching.test.ts`
 **Scope:** M
 
-## Task 4: Hints editable after START, opened ones locked
+## Task 4: Hints editable after START, opened ones locked ✅
 **Description:** `saveHints` updates rows by position, inserts new ones, deletes those past the new length (≤ 3).
-After START it refuses a save that changes, moves or removes an opened hint. `SetList` shows `HintForm` after START
+After START it refuses a save that changes, moves or removes an opened hint, or changes a wait
+before an opened hint (those decided when it unlocked). `SetList` shows `HintForm` after START
 and after a solve; opened hints are read-only in the form (hidden inputs carry them). The form says a shorter wait
 can unlock a hint at once.
 
 **Acceptance criteria:**
-- [ ] Not started: behaves as today (old tests pass unchanged)
-- [ ] Started: unopened hints can be reworded, re-timed, removed, added; an opened hint's body and `openedAt` survive
+- [x] Not started: behaves as today (old tests pass unchanged)
+- [x] Started: unopened hints can be reworded, re-timed, removed, added; an opened hint's body and `openedAt` survive
       every save; changing or removing it is refused with a plain message
-- [ ] The two existing "started: can't change" assertions (`coaching.test.ts` ~660, ~677) are rewritten for the new rule
+- [x] The two existing "started: can't change" assertions (`coaching.test.ts` ~660, ~677) are rewritten for the new rule
 
 **Verification:** both test commands; by hand: start as trainee, open hint 1, edit hint 2 as coach
 **Dependencies:** none (after 3 to keep `SetList` edits sequential)
@@ -80,7 +81,7 @@ can unlock a hint at once.
 **Scope:** M
 
 ## Checkpoint B
-- [ ] All tests green; only the coach can edit; trainee can still open hints
+- [x] All tests green; only the coach can edit; trainee can still open hints
 
 ## Task 5: Reorder with ↑ / ↓
 **Description:** `problemSet` sorts by `position` asc nulls first, then `assignedAt` desc. `moveAssignment(coach, id,
