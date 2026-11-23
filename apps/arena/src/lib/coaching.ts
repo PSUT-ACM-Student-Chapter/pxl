@@ -710,8 +710,9 @@ export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: s
 
 /**
  * The coach assigns a problem by ID or link. Problemset and contest problems
- * must be ones we know (name, rating and tags come from `problems`); gym
- * problems aren't in the problemset, so the coach names them.
+ * must be ones we know (name, rating and tags come from `problems`); gym and
+ * group problems aren't in the problemset, so the coach names them (a group
+ * problem also keeps its group code, for its link).
  */
 export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null }): Promise<Result> {
   const pair = await pairOfCoach(coach, pairId);
@@ -738,6 +739,7 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     dueAt: input.dueAt,
     blockId: input.blockId ?? null,
     topicId: input.topicId ?? null,
+    groupCode: p.group,
   });
   // At most one "new problems" DM per pair per Amman day, however many are assigned (claimed before sending).
   if (discordConfigured() && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
@@ -794,6 +796,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       blockId: coachAssignments.blockId,
       topicId: coachAssignments.topicId,
       startedAt: coachAssignments.startedAt,
+      groupCode: coachAssignments.groupCode,
       solvedAt: solves.solvedAt,
       submissionId: solves.submissionId,
     })

@@ -88,7 +88,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --cond
   `src/lib/coach-stats.test.ts`.
 - `src/lib/coaching.ts`: `assign` (group code), new `editAssignment`, new `moveAssignment`, `problemSet` (order,
   `groupCode` selected).
-- `src/db/schema.ts` + one migration `drizzle/0037_coach_assignment_group_position.sql` (both nullable columns).
+- `src/db/schema.ts` + one migration `drizzle/0039_coach_assignment_group_position.sql` (both nullable columns).
 - `src/app/coach/actions.ts`: `editAssignmentAction`, `moveAssignmentAction` (zod-validated like the others).
 - `src/app/coach/forms.tsx`: `EditAssignmentForm`; ASSIGN ALL placeholder.
 - `src/app/coach/[handle]/page.tsx` (`SetList`): group link + join hint, EDIT, ↑/↓, hints after START.

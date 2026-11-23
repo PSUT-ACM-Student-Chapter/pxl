@@ -629,6 +629,17 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.contestId, 99995));
   });
 
+  test("group problems: assigned one at a time or in a pasted list, keeping the group code", async () => {
+    const link = (i: string) => `https://codeforces.com/group/MWSDmqGsZm/contest/599990/problem/${i}`;
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: link("A"), name: "Arrays", note: "", dueAt: null })));
+    const r = await coaching.assignMany(coach, pair, `${link("B")}, ${link("A")}`, null);
+    assert.ok("ok" in r && /Added 599990B\./.test(r.ok) && /599990A \(that problem is already in their set\)/.test(r.ok), JSON.stringify(r));
+    const set = (await coaching.problemSet(pair, kid.id)).filter((a) => a.problemKey.startsWith("599990-"));
+    assert.deepEqual(set.map((a) => [a.problemKey, a.name, a.groupCode]).sort(), [["599990-A", "Arrays", "MWSDmqGsZm"], ["599990-B", "599990-B", "MWSDmqGsZm"]]);
+    assert.ok((await coaching.problemSet(pair, kid.id)).filter((a) => !a.problemKey.startsWith("599990-")).every((a) => a.groupCode === null), "other problems have no group");
+    await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["599990-A", "599990-B"]));
+  });
+
   test("unsolved tries: problems they tried and never solved, not gym, not already in the set, newest first", async () => {
     const keys = ["99993-A", "99993-B", "99993-C", "99993-D"];
     await db.insert(problems).values(keys.map((key) => ({ ...known, key, contestId: 99993, index: key.slice(-1) }))).onConflictDoNothing();

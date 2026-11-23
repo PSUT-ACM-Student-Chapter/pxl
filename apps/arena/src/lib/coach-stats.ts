@@ -39,13 +39,20 @@ export function treeRoots(pairs: { coachId: string; traineeId: string }[]) {
  */
 export function parseProblem(input: string) {
   const s = input.trim();
-  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:group\/([A-Za-z0-9]+)\/contest|problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s);
+  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:group\/([\w-]+)\/contest|problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s);
   const id = link ?? /^()(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
   if (!id) return null;
   const contestId = Number(id[2]);
   const index = id[3].toUpperCase();
   // Group contests have gym-sized ids but only open under /group/<code>/, so the code is kept.
   return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000, group: id[1] || null };
+}
+
+/** An assigned problem's page: group problems only open under their group, others as cf.problemUrl builds them. */
+export function assignmentUrl(a: { problemKey: string; groupCode: string | null }) {
+  const [contestId, index] = a.problemKey.split("-");
+  if (a.groupCode) return `https://codeforces.com/group/${a.groupCode}/contest/${contestId}/problem/${index}`;
+  return Number(contestId) >= 100000 ? `https://codeforces.com/gym/${contestId}/problem/${index}` : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
 }
 
 /** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms); null without an id. */

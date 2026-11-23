@@ -36,7 +36,7 @@ migration (group_code, position)
 ## Task list (details in `tasks/todo.md`)
 ### Phase 1: Group problems (the bug)
 - [x] 1. Parse group links (unit tests)
-- [ ] 2. Store the group code, show group link + join hint (migration lands here, both columns)
+- [x] 2. Store the group code, show group link + join hint (migration lands here, both columns)
 ### Checkpoint A: a group problem assigns via ASSIGN and ASSIGN ALL; links open; all tests green
 ### Phase 2: Editing
 - [ ] 3. EDIT link, name, note, due date

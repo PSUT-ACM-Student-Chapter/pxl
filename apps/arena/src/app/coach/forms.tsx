@@ -212,10 +212,10 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-48 flex-1">
           <span className="label">Problem (link or ID)</span>
-          <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
+          <input name="problem" required placeholder="1950A or a problemset, contest, gym or group link" className="field mt-1" />
         </label>
         <label className="block">
-          <span className="label">Name (gym problems: optional, defaults to the ID)</span>
+          <span className="label">Name (gym and group problems: optional, defaults to the ID)</span>
           <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
         </label>
       </div>
@@ -246,7 +246,7 @@ export function AssignListForm({ pair, choice, topics }: { pair: string; choice:
       <input type="hidden" name="pair" value={pair} />
       <label className="block">
         <span className="label">Problems (one per line, or separated by commas or spaces)</span>
-        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E"} className="field mt-1" />
+        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E\nhttps://codeforces.com/group/<code>/contest/<id>/problem/A"} className="field mt-1" />
       </label>
       <div className="flex flex-wrap items-end gap-2">
         <BlockPicker {...choice} />

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -69,8 +69,15 @@ test("parseProblem: group links keep the group code (any scheme, mirror, query o
   assert.equal(parseProblem("codeforces.com/group/MWSDmqGsZm/contest/512345/problem/c2")?.key, "512345-C2");
   assert.equal(parseProblem("https://m1.codeforces.com/group/MWSDmqGsZm/contest/512345/problem/B?locale=en")?.group, "MWSDmqGsZm");
   assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/B#statement")?.key, "512345-B");
+  assert.equal(parseProblem("https://codeforces.com/group/a_b-C9/contest/512345/problem/D")?.group, "a_b-C9");
   assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345"), null);
   assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm"), null);
+});
+
+test("assignmentUrl: group problems open under their group, others like cf.problemUrl", () => {
+  assert.equal(assignmentUrl({ problemKey: "512345-A", groupCode: "MWSDmqGsZm" }), "https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A");
+  assert.equal(assignmentUrl({ problemKey: "104114-K", groupCode: null }), "https://codeforces.com/gym/104114/problem/K");
+  assert.equal(assignmentUrl({ problemKey: "1950-C2", groupCode: null }), "https://codeforces.com/problemset/problem/1950/C2");
 });
 
 test("parseProblemList: a group link mixed with an ID and a gym link", () => {

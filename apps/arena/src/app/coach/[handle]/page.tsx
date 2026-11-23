@@ -18,7 +18,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
@@ -159,13 +159,32 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
           <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
             <span className={`${badge} ${state.className}`}>{state.label}</span>
             <div className="min-w-0 flex-1">
-              <a href={problemUrl(a.problemKey)} target="_blank" rel="noreferrer" className="hover:underline">
+              <a href={assignmentUrl(a)} target="_blank" rel="noreferrer" className="hover:underline">
                 {a.problemKey.replace("-", "")} · <UserText as="span" text={a.name} />
               </a>
+              {a.groupCode && (
+                <>
+                  {" "}
+                  (
+                  <a href={`https://codeforces.com/group/${a.groupCode}`} target="_blank" rel="noreferrer" className="underline">
+                    join group ↗
+                  </a>
+                  )
+                </>
+              )}
               <span className="text-ink/70">
                 {a.rating && ` · ${a.rating}`}
                 {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
               </span>
+              {a.groupCode && (
+                <p className="text-xs text-ink/70">
+                  Join the group first, or the problem won&apos;t open. Link your Codeforces API key in{" "}
+                  <Link href="/me" className="underline">
+                    Settings
+                  </Link>{" "}
+                  so it ticks off when you solve it.
+                </p>
+              )}
               {a.note && <UserText className="text-ink/80" text={a.note} />}
               <SessionLog list={sessions.filter((s) => s.assignmentId === a.id)} now={now} />
               {edit && !a.solvedAt && !a.startedAt ? (

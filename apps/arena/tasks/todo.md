@@ -20,7 +20,7 @@ Every task's verification includes, in `apps/arena`:
 **Files:** `src/lib/coach-stats.ts`, `src/lib/coach-stats.test.ts`
 **Scope:** S
 
-## Task 2: Store the group code and show the group
+## Task 2: Store the group code and show the group ✅
 **Description:** Migration adds `group_code` and `position` (nullable) to `coach_assignments`. `assign` stores the
 group code (ASSIGN ALL goes through `assign`). `assignmentUrl` builds the group problem link. `SetList` uses it and,
 for group problems, adds "(join group ↗)" → `https://codeforces.com/group/<code>` and the line "Join the group first,
@@ -28,20 +28,20 @@ or the problem won't open. Link your Codeforces API key so it ticks off when you
 ASSIGN ALL placeholder mention group links.
 
 **Acceptance criteria:**
-- [ ] `assign` and `assignMany` accept group links (single, and mixed in a list) and store `groupCode`
-- [ ] `problemSet` returns `groupCode`; `assignmentUrl` gives group / gym / problemset links correctly (unit test)
-- [ ] Set shows the group link, join link and hint only for group problems
+- [x] `assign` and `assignMany` accept group links (single, and mixed in a list) and store `groupCode`
+- [x] `problemSet` returns `groupCode`; `assignmentUrl` gives group / gym / problemset links correctly (unit test)
+- [x] Set shows the group link, join link and hint only for group problems
 
 **Verification:** both test commands; migrate local PGlite; by hand: assign a group problem both ways, open both links
 **Dependencies:** 1
-**Files:** `src/db/schema.ts`, `drizzle/0037_coach_assignment_group_position.sql` + `drizzle/meta`, `src/lib/coaching.ts`,
+**Files:** `src/db/schema.ts`, `drizzle/0039_coach_assignment_group_position.sql` + `drizzle/meta`, `src/lib/coaching.ts`,
 `src/lib/coach-stats.ts` (+ test), `src/app/coach/[handle]/page.tsx`, `src/app/coach/forms.tsx`,
 `src/lib/characterization/coaching.test.ts`
 **Scope:** M (the migration is generated)
 
 ## Checkpoint A
-- [ ] All tests green, lint and typecheck clean
-- [ ] Group problem assigns via ASSIGN and ASSIGN ALL; problem and join links open the right pages
+- [x] All tests green, lint and typecheck clean
+- [x] Group problem assigns via ASSIGN and ASSIGN ALL; problem and join links open the right pages
 
 ## Task 3: EDIT link, name, note, due date
 **Description:** Pull `assign`'s parse / problemset lookup / duplicate / name-fallback check into one helper.
