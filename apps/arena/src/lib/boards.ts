@@ -146,16 +146,25 @@ export function sleepTier(days: number) {
 async function belowPace(): Promise<Row[]> {
   const now = Date.now();
   const since = new Date(now - 11 * 7 * 86400_000);
-  const recent = await db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since));
-  const members = await db.select(base).from(users).where(visibleMember);
+  const [recent, members] = await Promise.all([
+    db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since)),
+    db.select(base).from(users).where(visibleMember),
+  ]);
+  const byUser = new Map<string, number[]>();
+  for (const r of recent) {
+    const w = Math.floor((now - r.at.getTime()) / (7 * 86400_000));
+    if (w < 0 || w >= 11) continue;
+    let weeks = byUser.get(r.userId);
+    if (!weeks) {
+      weeks = Array.from({ length: 11 }, () => 0);
+      byUser.set(r.userId, weeks);
+    }
+    weeks[w]++;
+  }
   const out: { row: Row; z: number }[] = [];
   for (const m of members) {
-    const weeks = Array.from({ length: 11 }, () => 0);
-    for (const r of recent) {
-      if (r.userId !== m.id) continue;
-      const w = Math.floor((now - r.at.getTime()) / (7 * 86400_000));
-      if (w >= 0 && w < 11) weeks[w]++;
-    }
+    const weeks = byUser.get(m.id);
+    if (!weeks) continue;
     const history = weeks.slice(1);
     if (!history.some((x) => x > 0)) continue; // no recent history: that's the ZZZ board's job
     const pace = paceCheck(history, weeks[0]);
@@ -168,11 +177,9 @@ async function belowPace(): Promise<Row[]> {
 /** The ZZZ board: members with no solve (or no solve since joining) for SLEEP_AFTER_DAYS+ days. */
 async function sleeping(): Promise<Row[]> {
   const rows = await db
-    .select({ ...base, last: sql<Date | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
+    .select({ ...base, last: users.lastSolvedAt, joined: users.cfVerifiedAt })
     .from(users)
-    .leftJoin(solves, eq(solves.userId, users.id))
-    .where(visibleMember)
-    .groupBy(users.id);
+    .where(visibleMember);
   const now = Date.now();
   return rows
     .map(({ last, joined, ...r }) => {
@@ -279,11 +286,9 @@ async function sleepDaysByUser(ids: string[]) {
   const out = new Map<string, number>();
   if (!ids.length) return out;
   const rows = await db
-    .select({ id: users.id, last: sql<string | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
+    .select({ id: users.id, last: users.lastSolvedAt, joined: users.cfVerifiedAt })
     .from(users)
-    .leftJoin(solves, eq(solves.userId, users.id))
-    .where(inArray(users.id, ids))
-    .groupBy(users.id);
+    .where(inArray(users.id, ids));
   const now = Date.now();
   for (const r of rows) {
     const days = daysAsleep(r.last, r.joined, now);

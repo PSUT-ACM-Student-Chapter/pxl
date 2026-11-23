@@ -115,6 +115,31 @@ export async function lectureStats(trainerId: string, semesterId: string, { arch
   }));
 }
 
+/** Stats for a single lecture by ID (avoids aggregating the trainer's entire semester). */
+export async function singleLectureStats(lectureId: string) {
+  const [row] = await db
+    .select({
+      id: lectures.id,
+      title: lectures.title,
+      level: lectures.level,
+      heldOn: lectures.heldOn,
+      code: lectures.code,
+      isOpen: lectures.isOpen,
+      closesAt: lectures.closesAt,
+      attendance: lectures.attendance,
+      reviews: count(reviews.id),
+      tooEasy: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_easy')`.mapWith(Number),
+      justRight: sql<number>`count(*) filter (where ${reviews.difficulty} = 'just_right')`.mapWith(Number),
+      tooHard: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_hard')`.mapWith(Number),
+      ...avgColumns,
+    })
+    .from(lectures)
+    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .where(eq(lectures.id, lectureId))
+    .groupBy(lectures.id);
+  return row ? { ...row, averages: toAverages(row) } : null;
+}
+
 // Reviews with at least one written comment (ratings-only reviews have nothing to moderate).
 const hasComment = sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`;
 

@@ -184,7 +184,7 @@ export async function updateMember(form: FormData) {
     await db.transaction(async (tx) => {
       await tx
         .update(users)
-        .set({ cfHandle: null, cfHandleLower: null, cfVerifiedAt: null, cfRating: null, cfMaxRating: null, cfRank: null, cfAvatar: null, cfLastSubmissionId: null, cfSyncedAt: null })
+        .set({ cfHandle: null, cfHandleLower: null, cfVerifiedAt: null, cfRating: null, cfMaxRating: null, cfRank: null, cfAvatar: null, cfLastSubmissionId: null, cfSyncedAt: null, lastSolvedAt: null })
         .where(eq(users.id, id));
       await tx.delete(solves).where(eq(solves.userId, id));
       await tx.delete(ratingChanges).where(eq(ratingChanges.userId, id));

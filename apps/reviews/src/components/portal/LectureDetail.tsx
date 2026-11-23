@@ -11,7 +11,7 @@ import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ammanDateTime } from "@/lib/dates";
 import { ROTATE_SECONDS } from "@/lib/live-code";
-import { fmt, heldCommentCount, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
+import { fmt, heldCommentCount, lectureComments, overAttendance, responseRate, singleLectureStats } from "@/lib/stats";
 import { AttendanceForm } from "./AttendanceForm";
 import { CommentCard } from "./CommentCard";
 import { LiveCode } from "./LiveCode";
@@ -19,12 +19,15 @@ import { LiveCode } from "./LiveCode";
 /** Call only after the caller's access to `lecture` has been checked. */
 export async function LectureDetail({ lecture, portal }: { lecture: Lecture; portal: Portal }) {
   const base = portalBase(portal);
-  const [trainer] = await db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId));
-  const stats = (await lectureStats(lecture.trainerId, lecture.semesterId)).find((l) => l.id === lecture.id)!;
-  const [semester] = await db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId));
-  const comments = await lectureComments(lecture.id, { includeHidden: portal === "admin" });
-  // Admins see held comments in the list itself; trainers just get a count.
-  const heldCount = portal === "trainer" ? await heldCommentCount(lecture.id) : 0;
+  const [[trainer], statsRow, [semester], comments, heldCount] = await Promise.all([
+    db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId)),
+    singleLectureStats(lecture.id),
+    db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId)),
+    lectureComments(lecture.id, { includeHidden: portal === "admin" }),
+    // Admins see held comments in the list itself; trainers just get a count.
+    portal === "trainer" ? heldCommentCount(lecture.id) : Promise.resolve(0),
+  ]);
+  const stats = statsRow!;
   const open = acceptingReviews(lecture);
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;

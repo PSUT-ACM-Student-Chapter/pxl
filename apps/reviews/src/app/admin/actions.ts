@@ -293,7 +293,15 @@ export async function deleteReview(formData: FormData) {
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
     .where(eq(reviews.id, id));
   if (!before) return;
-  await db.delete(reviews).where(eq(reviews.id, id));
+  await db.transaction(async (tx) => {
+    const deleted = await tx.delete(reviews).where(eq(reviews.id, id)).returning({ id: reviews.id });
+    if (deleted.length) {
+      await tx
+        .update(lectures)
+        .set({ reviewCount: sql`greatest(0, ${lectures.reviewCount} - 1)` })
+        .where(eq(lectures.id, before.lectureId));
+    }
+  });
   await audit(asActor("admin", me), "review.delete", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath(`/trainer/lectures/${before.lectureId}`);
