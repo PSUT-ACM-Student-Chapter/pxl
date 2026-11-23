@@ -18,7 +18,7 @@ export function Team() {
       </SectionHead>
       <figure className="pixel-frame mb-8 overflow-hidden">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={`/photos/committee-${current.year}.webp`} alt={`The ${current.year}–${current.year + 1} committee`} loading="lazy" className="aspect-[16/7] w-full object-cover" />
+        <img src={`/photos/committee-${current.year}.webp`} alt={`The ${current.year}–${current.year + 1} committee`} loading="lazy" decoding="async" className="aspect-[16/7] w-full object-cover" />
       </figure>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {current.members.map((m) => (

@@ -1,11 +1,14 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Editor, type Jump } from "@/components/Editor";
+import type { Jump } from "@/components/Editor";
 import { OutputDiff } from "@/components/OutputDiff";
 import { FileMenu } from "@/components/FileMenu";
 import { IdeTimer } from "@/components/IdeTimer";
 import { Pxl } from "@/components/Pxl";
+
+const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), { ssr: false });
 import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
@@ -371,7 +374,7 @@ export function Compiler() {
             <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
           </div>
           <div className="min-h-0 flex-1">
-            <Editor key={file.id} value={file.code} language={file.language} onChange={(code) => update({ code })} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} />
+            <Editor docId={file.id} value={file.code} language={file.language} onChange={(code) => update({ code })} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} />
           </div>
         </section>
 

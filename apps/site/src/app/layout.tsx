@@ -86,10 +86,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <div className="space-y-4">
               <div className="flex items-center gap-5">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/brand/acm-psut-white.svg" alt="ACM PSUT Student Chapter" className="h-12 w-auto" />
+                <img src="/brand/acm-psut-white.svg" alt="ACM PSUT Student Chapter" loading="lazy" decoding="async" width={144} height={48} className="h-12 w-auto" />
                 <a href="https://www.psut.edu.jo/" aria-label="Princess Sumaya University for Technology">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src="/brand/psut.svg" alt="" loading="lazy" width={48} height={48} className="h-12 w-auto brightness-0 invert" />
+                  <img src="/brand/psut.webp" alt="" loading="lazy" decoding="async" width={48} height={48} className="h-12 w-auto brightness-0 invert" />
                 </a>
               </div>
               <p className="max-w-sm text-sm text-paper/80">

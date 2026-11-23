@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { OutputDiff } from "@/components/OutputDiff";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -7,9 +8,11 @@ import { downloadName, type Language, LANGUAGES, LIMITS, type RunResult, TEMPLAT
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { bookmarklet, IMPORT_MARK, isCodeforces, parseSamples, readSamplesMessage, SAMPLES_HASH } from "@/lib/ide-samples";
 import { saveFileAction, shareAction, shareSamplesAction } from "./actions";
-import { Editor, type Jump } from "./Editor";
+import type { Jump } from "./Editor";
 import { IdeTimer } from "./IdeTimer";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+
+const Editor = dynamic(() => import("./Editor").then((m) => m.Editor), { ssr: false });
 
 type Test = { input: string; expected: string };
 type File = { id: string; title: string; language: Language; code: string; stdin: string; tests: Test[]; problemKey: string | null; shareToken: string | null };
