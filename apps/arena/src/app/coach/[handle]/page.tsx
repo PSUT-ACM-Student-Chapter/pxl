@@ -154,7 +154,7 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
         const state = STATE_BADGE[assignmentState(a, now)];
         const mine = hints.filter((h) => h.assignmentId === a.id);
         const said = feedback.filter((f) => f.assignmentId === a.id);
-        const sub = submissionUrl(a.problemKey, a.submissionId);
+        const sub = submissionUrl(a.problemKey, a.submissionId, a.groupCode);
         return (
           <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
             <span className={`${badge} ${state.className}`}>{state.label}</span>

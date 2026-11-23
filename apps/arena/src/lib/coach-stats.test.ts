@@ -212,9 +212,10 @@ test("blockReport: an active block compares its days so far; no rating yet means
   assert.deepEqual(r.before, { solves: 1, avg: 1000, ratingChange: null }, "the 4 days before");
 });
 
-test("submissionUrl: contest and gym submissions; none without an id", () => {
+test("submissionUrl: contest, gym and group submissions; none without an id", () => {
   assert.equal(submissionUrl("1950-B", 255000000), "https://codeforces.com/contest/1950/submission/255000000");
   assert.equal(submissionUrl("104000-C", 7), "https://codeforces.com/gym/104000/submission/7");
+  assert.equal(submissionUrl("599990-A", 7, "MWSDmqGsZm"), "https://codeforces.com/group/MWSDmqGsZm/contest/599990/submission/7");
   assert.equal(submissionUrl("1950-B", null), null);
   assert.equal(submissionUrl("1950-B", 0), null);
 });

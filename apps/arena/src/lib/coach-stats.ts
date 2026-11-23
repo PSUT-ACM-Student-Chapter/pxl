@@ -55,11 +55,12 @@ export function assignmentUrl(a: { problemKey: string; groupCode: string | null 
   return Number(contestId) >= 100000 ? `https://codeforces.com/gym/${contestId}/problem/${index}` : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
 }
 
-/** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms); null without an id. */
-export function submissionUrl(problemKey: string, submissionId: number | null) {
+/** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms, or a group's with its code); null without an id. */
+export function submissionUrl(problemKey: string, submissionId: number | null, groupCode: string | null = null) {
   if (!submissionId) return null;
   const contestId = Number(problemKey.split("-")[0]);
-  return `https://codeforces.com/${contestId >= 100000 ? "gym" : "contest"}/${contestId}/submission/${submissionId}`;
+  const where = groupCode ? `group/${groupCode}/contest` : contestId >= 100000 ? "gym" : "contest";
+  return `https://codeforces.com/${where}/${contestId}/submission/${submissionId}`;
 }
 
 /**
