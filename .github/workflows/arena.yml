@@ -72,4 +72,7 @@ jobs:
         run: npx --yes vercel@64 build --prod --token "$VERCEL_TOKEN"
       - name: Deploy to production
         if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
-        run: npx --yes vercel@64 deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"
+        run: |
+          mv ../../.git /tmp/pxl-git-bak
+          trap 'mv /tmp/pxl-git-bak ../../.git' EXIT
+          npx --yes vercel@64 deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"
