@@ -240,7 +240,8 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
 /** The coach changes an assigned problem: its link or ID, name, note and due date (empty clears it). */
 export function EditAssignmentForm({ assignment }: { assignment: { id: string; link: string; name: string; note: string | null; due: string } }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(editAssignmentAction, undefined);
-  const { ref, onSubmit } = useKeptForm(action, state, true);
+  // Reset (not kept) after a save: the refreshed defaults are what was saved, e.g. a problemset problem's own name.
+  const { ref, onSubmit } = useKeptForm(action, state);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="assignment" value={assignment.id} />
