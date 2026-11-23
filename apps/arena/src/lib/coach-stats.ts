@@ -35,16 +35,17 @@ export function treeRoots(pairs: { coachId: string; traineeId: string }[]) {
 
 /**
  * A Codeforces problem from what a coach typed: an ID ("1950A", "1950 C2",
- * "1950-B") or a problemset, contest or gym link. Null when it isn't one.
+ * "1950-B") or a problemset, contest, gym or group link. Null when it isn't one.
  */
 export function parseProblem(input: string) {
   const s = input.trim();
-  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s);
-  const id = link ?? /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
+  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:group\/([A-Za-z0-9]+)\/contest|problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s);
+  const id = link ?? /^()(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
   if (!id) return null;
-  const contestId = Number(id[1]);
-  const index = id[2].toUpperCase();
-  return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000 };
+  const contestId = Number(id[2]);
+  const index = id[3].toUpperCase();
+  // Group contests have gym-sized ids but only open under /group/<code>/, so the code is kept.
+  return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000, group: id[1] || null };
 }
 
 /** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms); null without an id. */

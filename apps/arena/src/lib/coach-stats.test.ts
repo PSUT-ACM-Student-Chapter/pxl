@@ -50,18 +50,32 @@ test("treeRoots: coaches nobody coaches, with their trainees below", () => {
 });
 
 test("parseProblem: IDs and problemset, contest and gym links", () => {
-  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false });
+  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false, group: null });
   assert.equal(parseProblem(" 1950 c2 ")?.key, "1950-C2");
   assert.equal(parseProblem("1950-B")?.key, "1950-B");
   assert.equal(parseProblem("1950/B")?.key, "1950-B");
   assert.equal(parseProblem("https://codeforces.com/problemset/problem/1950/D")?.key, "1950-D");
   assert.equal(parseProblem("codeforces.com/contest/1950/problem/E?locale=en")?.key, "1950-E");
   assert.equal(parseProblem("https://m1.codeforces.com/contest/1950/problem/F1")?.key, "1950-F1");
-  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true });
+  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true, group: null });
   assert.equal(parseProblem("https://codeforces.com/contest/1950"), null);
   assert.equal(parseProblem("https://example.com/problemset/problem/1950/A"), null);
   assert.equal(parseProblem("hello"), null);
   assert.equal(parseProblem(""), null);
+});
+
+test("parseProblem: group links keep the group code (any scheme, mirror, query or hash)", () => {
+  assert.deepEqual(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A"), { key: "512345-A", contestId: 512345, index: "A", gym: true, group: "MWSDmqGsZm" });
+  assert.equal(parseProblem("codeforces.com/group/MWSDmqGsZm/contest/512345/problem/c2")?.key, "512345-C2");
+  assert.equal(parseProblem("https://m1.codeforces.com/group/MWSDmqGsZm/contest/512345/problem/B?locale=en")?.group, "MWSDmqGsZm");
+  assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/B#statement")?.key, "512345-B");
+  assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345"), null);
+  assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm"), null);
+});
+
+test("parseProblemList: a group link mixed with an ID and a gym link", () => {
+  const list = parseProblemList("1950A, https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A\nhttps://codeforces.com/gym/104114/problem/K");
+  assert.deepEqual(list.map((x) => [x.problem?.key, x.problem?.group]), [["1950-A", null], ["512345-A", "MWSDmqGsZm"], ["104114-K", null]]);
 });
 
 test("assignmentState: done once solved (even before it was assigned), else overdue past the due time", () => {
