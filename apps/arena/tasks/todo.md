@@ -83,16 +83,16 @@ can unlock a hint at once.
 ## Checkpoint B
 - [x] All tests green; only the coach can edit; trainee can still open hints
 
-## Task 5: Reorder with ↑ / ↓
+## Task 5: Reorder with ↑ / ↓ ✅
 **Description:** `problemSet` sorts by `position` asc nulls first, then `assignedAt` desc. `moveAssignment(coach, id,
 "up" | "down")`: in one transaction, load the pair's live problems in the same block in shown order (`for update`);
 if any position is null, number them 1..n; swap with the neighbour. `moveAssignmentAction` and ↑/↓ buttons in
 `SetList` (current coach only; first has no ↑, last no ↓).
 
 **Acceptance criteria:**
-- [ ] Only the current coach can move; top can't go up, bottom can't go down (no-op, no error shown)
-- [ ] Order survives reload for trainee and coach; a newly assigned problem still lands on top
-- [ ] Moves stay inside a block; removing a problem doesn't break the order
+- [x] Only the current coach can move; top can't go up, bottom can't go down (no-op, no error shown)
+- [x] Order survives reload for trainee and coach; a newly assigned problem still lands on top
+- [x] Moves stay inside a block; removing a problem doesn't break the order
 
 **Verification:** both test commands; by hand: reorder, reload, check trainee view
 **Dependencies:** 2 (migration)

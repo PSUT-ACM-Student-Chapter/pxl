@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
@@ -199,6 +199,15 @@ export async function unassignAction(form: FormData) {
   const id = uuid.safeParse(form.get("assignment"));
   if (!id.success) return;
   await unassign(me, id.data);
+  refresh();
+}
+
+/** Move a problem up or down its list in the set. */
+export async function moveAssignmentAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ assignment: uuid, by: z.enum(["-1", "1"]) }).safeParse({ assignment: form.get("assignment"), by: form.get("by") });
+  if (!parsed.success) return;
+  await moveAssignment(me, parsed.data.assignment, parsed.data.by === "1" ? 1 : -1);
   refresh();
 }
 

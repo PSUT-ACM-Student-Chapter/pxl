@@ -670,6 +670,34 @@ describe("the pair's workspace", () => {
     await db.delete(problems).where(eq(problems.contestId, 99979));
   });
 
+  test("order: only the current coach moves a problem up or down its block's list; new ones still land on top", async () => {
+    const [blk] = await db.insert(coachBlocks).values({ coachingId: pair, name: "Order", startsOn: "2031-01-01", endsOn: "2031-01-20" }).returning();
+    const add = async (key: string, blockId: string | null, daysAgo: number) =>
+      (await db.insert(coachAssignments).values({ coachingId: pair, problemKey: key, name: key, blockId, assignedAt: new Date(Date.now() - daysAgo * 86400_000) }).returning())[0].id;
+    const [a, b, c, other] = [await add("599980-A", blk.id, 3), await add("599980-B", blk.id, 2), await add("599980-C", blk.id, 1), await add("599980-X", null, 0)];
+    const order = async () => (await coaching.problemSet(pair, kid.id)).filter((x) => x.blockId === blk.id).map((x) => x.problemKey.slice(-1)).join("");
+    assert.equal(await order(), "CBA", "newest first before any move");
+    assert.ok("error" in (await coaching.moveAssignment(kid, a, -1)), "not the trainee");
+    assert.ok("error" in (await coaching.moveAssignment(boss, a, -1)), "not a manager");
+    assert.ok("ok" in (await coaching.moveAssignment(coach, a, -1)));
+    assert.equal(await order(), "CAB");
+    assert.ok("ok" in (await coaching.moveAssignment(coach, c, -1)), "the top can't go up: nothing happens");
+    assert.ok("ok" in (await coaching.moveAssignment(coach, b, 1)), "the bottom can't go down: nothing happens");
+    assert.equal(await order(), "CAB");
+    assert.ok("ok" in (await coaching.moveAssignment(coach, c, 1)));
+    assert.equal(await order(), "ACB", "kept across reads");
+    const loose = (await coaching.problemSet(pair, kid.id)).filter((x) => x.blockId === null).map((x) => x.id);
+    assert.ok(loose.includes(other), "the problem outside the block didn't move into it");
+    const d = await add("599980-D", blk.id, 0);
+    assert.equal(await order(), "DACB", "a new problem lands on top");
+    await coaching.unassign(coach, a);
+    assert.ok("ok" in (await coaching.moveAssignment(coach, b, -1)), "removing one doesn't break moving");
+    assert.equal(await order(), "DBC");
+    assert.ok("error" in (await coaching.moveAssignment(coach, a, -1)), "not a removed problem");
+    await db.delete(coachAssignments).where(inArray(coachAssignments.id, [a, b, c, d, other]));
+    await db.delete(coachBlocks).where(eq(coachBlocks.id, blk.id));
+  });
+
   test("unsolved tries: problems they tried and never solved, not gym, not already in the set, newest first", async () => {
     const keys = ["99993-A", "99993-B", "99993-C", "99993-D"];
     await db.insert(problems).values(keys.map((key) => ({ ...known, key, contestId: 99993, index: key.slice(-1) }))).onConflictDoNothing();

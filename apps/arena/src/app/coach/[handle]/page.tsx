@@ -28,7 +28,7 @@ import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, probl
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { toAmmanInput } from "@/lib/track-input";
-import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
+import { deleteGoalAction, deleteNoteAction, moveAssignmentAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, EditAssignmentForm, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 import { Bars, Dashboard } from "./dashboard";
@@ -151,7 +151,7 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
-      {set.map((a) => {
+      {set.map((a, i) => {
         const state = STATE_BADGE[assignmentState(a, now)];
         const mine = hints.filter((h) => h.assignmentId === a.id);
         const said = feedback.filter((f) => f.assignmentId === a.id);
@@ -221,6 +221,8 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
               )}
             </div>
             {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={self} serverNow={now.getTime()} />}
+            {edit && i > 0 && <OrderButton assignment={a.id} by="-1" label="↑" title="Move up" />}
+            {edit && i < set.length - 1 && <OrderButton assignment={a.id} by="1" label="↓" title="Move down" />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />}
             {edit && (
@@ -233,6 +235,19 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
         );
       })}
     </ul>
+  );
+}
+
+/** ↑ or ↓ on a problem in the current coach's set. */
+function OrderButton({ assignment, by, label, title }: { assignment: string; by: "-1" | "1"; label: string; title: string }) {
+  return (
+    <form action={moveAssignmentAction}>
+      <input type="hidden" name="assignment" value={assignment} />
+      <input type="hidden" name="by" value={by} />
+      <button className="chip" title={title} aria-label={title}>
+        {label}
+      </button>
+    </form>
   );
 }
 

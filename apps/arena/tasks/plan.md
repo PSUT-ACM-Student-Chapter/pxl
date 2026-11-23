@@ -43,7 +43,7 @@ migration (group_code, position)
 - [x] 4. Hints editable after START, opened ones locked
 ### Checkpoint B: edits work for coach only; existing hint tests updated on purpose; all green
 ### Phase 3: Order
-- [ ] 5. ↑/↓ reorder
+- [x] 5. ↑/↓ reorder
 ### Checkpoint C: by-hand run on local PGlite; stop for the user's `/ponytail:ponytail-review`; then PR
 
 ## Risks and mitigations

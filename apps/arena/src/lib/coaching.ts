@@ -798,7 +798,10 @@ export async function unassign(coach: Who, assignmentId: string): Promise<Result
   return { ok: "Removed." };
 }
 
-/** A pair's problem set, newest first, each with when the trainee solved it (any time, even before it was assigned). */
+// The coach's order (moveAssignment), with problems never moved on top, newest first.
+const setOrder = [sql`${coachAssignments.position} asc nulls first`, desc(coachAssignments.assignedAt)];
+
+/** A pair's problem set in the coach's order, each with when the trainee solved it (any time, even before it was assigned). */
 export async function problemSet(pairId: string, traineeId: string | null) {
   return db
     .select({
@@ -820,7 +823,25 @@ export async function problemSet(pairId: string, traineeId: string | null) {
     .from(coachAssignments)
     .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), traineeId ? eq(solves.userId, traineeId) : sql`false`))
     .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)))
-    .orderBy(desc(coachAssignments.assignedAt));
+    .orderBy(...setOrder);
+}
+
+/** The current coach moves a problem up (-1) or down (1) the list it's shown in: its block's, or the one outside any block. */
+export async function moveAssignment(coach: Who, assignmentId: string, by: -1 | 1): Promise<Result> {
+  const [a] = await db.select({ coachingId: coachAssignments.coachingId, blockId: coachAssignments.blockId }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can reorder problems." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const inList = a.blockId ? eq(coachAssignments.blockId, a.blockId) : isNull(coachAssignments.blockId);
+    const list = await tx.select({ id: coachAssignments.id }).from(coachAssignments).where(and(eq(coachAssignments.coachingId, a.coachingId), isNull(coachAssignments.removedAt), inList)).orderBy(...setOrder);
+    const i = list.findIndex((x) => x.id === assignmentId);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= list.length) return { ok: "Moved." };
+    [list[i], list[j]] = [list[j], list[i]];
+    // Renumber the whole list, as moveChart does: problems never moved have no position yet.
+    for (const [n, x] of list.entries()) await tx.update(coachAssignments).set({ position: n + 1 }).where(eq(coachAssignments.id, x.id));
+    return { ok: "Moved." };
+  });
 }
 
 /**
