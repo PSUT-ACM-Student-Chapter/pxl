@@ -44,6 +44,21 @@ function sortAssignments(list: Assignment[], sortBy: ProbSort, now: Date): Assig
   });
 }
 
+/** Wraps coaching problem lists with a HIDE RATINGS / SHOW RATINGS button (same style as training ProblemSet). */
+export function HideRatingsScope({ children }: { children: React.ReactNode }) {
+  const [hideRatings, setHideRatings] = useState(false);
+  return (
+    <div className="group/ratings space-y-4" data-hide-ratings={hideRatings ? "1" : undefined}>
+      <div className="flex justify-end">
+        <button type="button" onClick={() => setHideRatings((v) => !v)} className="chip cursor-pointer">
+          {hideRatings ? "👁 SHOW RATINGS" : "🙈 HIDE RATINGS"}
+        </button>
+      </div>
+      {children}
+    </div>
+  );
+}
+
 /**
  * Spacious, drag-and-drop coaching problem set manager (unified with LectureProblemsEditor):
  * - Drag rows (⋮⋮) or click ↑/↓ to reorder
@@ -255,7 +270,7 @@ export function CoachProblemsEditor({
                   {a.dueAt && <span className="text-ink/70"> · due {dateTimeFmt.format(a.dueAt)}</span>}
                 </div>
 
-                {a.rating && <span className="font-term text-base">*{a.rating}</span>}
+                {a.rating && <span className="font-term text-base group-data-[hide-ratings=1]/ratings:hidden">*{a.rating}</span>}
                 {mine.length > 0 && (
                   <span className="font-term text-base text-ink/70">
                     💡 {mine.length} hint{mine.length === 1 ? "" : "s"}

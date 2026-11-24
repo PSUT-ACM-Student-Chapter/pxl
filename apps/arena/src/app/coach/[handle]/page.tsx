@@ -30,7 +30,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
-import { CoachProblemsEditor } from "./CoachProblemsEditor";
+import { CoachProblemsEditor, HideRatingsScope } from "./CoachProblemsEditor";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
 import { type Running, type Session, SessionClock, SessionControl, StillThere, StopButton } from "./sessions";
@@ -168,10 +168,8 @@ function SetList({ set, now, hints = [], feedback = [], self = false, running = 
                   )
                 </>
               )}
-              <span className="text-ink/70">
-                {a.rating && ` · ${a.rating}`}
-                {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
-              </span>
+              {a.rating && <span className="text-ink/70 group-data-[hide-ratings=1]/ratings:hidden"> · {a.rating}</span>}
+              {a.dueAt && <span className="text-ink/70"> · due {dateTimeFmt.format(a.dueAt)}</span>}
               {a.groupCode && (
                 <p className="text-xs text-ink/70">
                   Join the group first, or the problem won&apos;t open. Link your Codeforces API key in{" "}
@@ -374,17 +372,21 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </Meter>
                 </div>
               )}
-              {road.overdue.length > 0 && (
-                <div className="space-y-1">
-                  <h2 className="label">Overdue</h2>
-                  <SetList set={road.overdue} now={now} hints={hints} self={access.role === "self"} running={running} />
-                </div>
-              )}
-              {road.next && (
-                <div className="space-y-1">
-                  <h2 className="label">Next problem</h2>
-                  <SetList set={[road.next]} now={now} hints={hints} self={access.role === "self"} running={running} />
-                </div>
+              {(road.overdue.length > 0 || road.next) && (
+                <HideRatingsScope>
+                  {road.overdue.length > 0 && (
+                    <div className="space-y-1">
+                      <h2 className="label">Overdue</h2>
+                      <SetList set={road.overdue} now={now} hints={hints} self={access.role === "self"} running={running} />
+                    </div>
+                  )}
+                  {road.next && (
+                    <div className="space-y-1">
+                      <h2 className="label">Next problem</h2>
+                      <SetList set={[road.next]} now={now} hints={hints} self={access.role === "self"} running={running} />
+                    </div>
+                  )}
+                </HideRatingsScope>
               )}
               {road.windows.length > 0 && (
                 <div className="space-y-1">
@@ -537,25 +539,27 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   </ul>
                 </details>
               )}
-              {grouped(set, (items, none, blockId) =>
-                edit ? (
-                  <CoachProblemsEditor
-                    pairId={pair.id}
-                    blockId={blockId}
-                    set={items}
-                    nowMs={now.getTime()}
-                    move={blockList}
-                    plan={topicList}
-                    hints={hints}
-                    feedback={feedback ?? []}
-                    running={running}
-                    sessions={shownSessions}
-                    none={none || undefined}
-                  />
-                ) : (
-                  <SetList set={items} now={now} hints={hints} feedback={feedback ?? []} self={access.role === "self"} running={running} sessions={shownSessions} none={none || undefined} />
-                ),
-              )}
+              <HideRatingsScope>
+                {grouped(set, (items, none, blockId) =>
+                  edit ? (
+                    <CoachProblemsEditor
+                      pairId={pair.id}
+                      blockId={blockId}
+                      set={items}
+                      nowMs={now.getTime()}
+                      move={blockList}
+                      plan={topicList}
+                      hints={hints}
+                      feedback={feedback ?? []}
+                      running={running}
+                      sessions={shownSessions}
+                      none={none || undefined}
+                    />
+                  ) : (
+                    <SetList set={items} now={now} hints={hints} feedback={feedback ?? []} self={access.role === "self"} running={running} sessions={shownSessions} none={none || undefined} />
+                  ),
+                )}
+              </HideRatingsScope>
             </div>
           ) : (
             noCoach
