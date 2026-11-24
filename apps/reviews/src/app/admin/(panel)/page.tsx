@@ -17,12 +17,13 @@ const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: 
 export default async function Dashboard({ searchParams }: PageProps<"/admin">) {
   const semester = await semesterFor((await searchParams).semester);
   const ids = await semesterTrainerIds(semester);
+  const archived = !semester.isCurrent;
   const [rows, flagged, pending, trends, weeks, list, totals, active] = await Promise.all([
-    trainerOverview(semester.id, ids),
+    trainerOverview(semester.id, ids, { archived }),
     flaggedLectures(semester.id),
     moderationCount(),
-    overallByLecture(semester.id),
-    attendanceByWeek(semester.id),
+    overallByLecture(semester.id, { archived }),
+    attendanceByWeek(semester.id, { archived }),
     allSemesters(),
     semesterTotals(),
     db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(eq(trainers.active, true)).orderBy(asc(trainers.name)),

@@ -222,6 +222,31 @@ export async function postLecture(channelId: string, lecture: { track: string; t
   }
 }
 
+/** A track announcement, posted to that track's Discord channel when the trainer opts in. */
+export async function postTrackAnnouncement(
+  channelId: string,
+  announcement: { track: string; title: string; body: string | null; links: { label: string; url: string }[]; url: string },
+) {
+  if (!discordConfigured()) return false;
+  const embed: Embed = {
+    title: `📣 ${announcement.track} · ${announcement.title}`.slice(0, 256),
+    url: announcement.url,
+    color: COLOR.amber,
+    description: announcement.body ? announcement.body.slice(0, 1500) : undefined,
+    fields: announcement.links.length
+      ? [{ name: "Links", value: announcement.links.map((l) => `[${md(l.label)}](${l.url})`).join("\n").slice(0, 1024) }]
+      : undefined,
+    footer: { text: "Posted from Arena → Training." },
+  };
+  try {
+    await api(`/channels/${channelId}/messages`, { method: "POST", body: withArenaButton({ embeds: [embed], allowed_mentions: { parse: [] } }) });
+    return true;
+  } catch (e) {
+    console.error("[discord] track announcement post failed", (e as Error).message);
+    return false;
+  }
+}
+
 /**
  * Create (or repair) the @Arena role and the PXL ARENA category with
  * #arena-announcements, #contest-announcements, #arena and #arena-commands,
