@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull,
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { discordConfigured, md, sendDm, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { addDaysKey, dayKey } from "./scoring";
@@ -722,7 +722,8 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
   if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
   const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
   if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
-  const name = known?.name ?? (input.name || (p.gym ? p.key : ""));
+  const customName = cleanText(input.name || p.name || "").slice(0, 200);
+  const name = customName || known?.name || (p.gym ? p.key : "");
   const [dup] = await db
     .select({ id: coachAssignments.id })
     .from(coachAssignments)
@@ -746,15 +747,15 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
 }
 
 /**
- * The coach pastes a list of IDs or links (up to 30): each is assigned as by
- * `assign`, and the answer says what was added and what was skipped and why.
- * Nothing added is an error.
+ * The coach pastes a list of IDs or links (up to MAX_PROBLEM_LIST): each is
+ * assigned as by `assign`, and the answer says what was added and what was
+ * skipped and why. Nothing added is an error.
  */
 export async function assignMany(coach: Who, pairId: string, text: string, blockId: string | null, topicId: string | null = null): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
   const list = parseProblemList(text);
   if (!list.length) return { error: "Paste problem links or IDs." };
-  if (list.length > 30) return { error: "Paste up to 30 at a time." };
+  if (list.length > MAX_PROBLEM_LIST) return { error: `Paste up to ${MAX_PROBLEM_LIST} at a time.` };
   const added: string[] = [];
   const skipped: string[] = [];
   for (const { input, problem } of list) {
@@ -762,7 +763,7 @@ export async function assignMany(coach: Who, pairId: string, text: string, block
       skipped.push(`${input} (not a problem link or ID)`);
       continue;
     }
-    const r = await assign(coach, pairId, { problem: input, name: "", note: "", dueAt: null, blockId, topicId });
+    const r = await assign(coach, pairId, { problem: input, name: problem.name ?? "", note: "", dueAt: null, blockId, topicId });
     const id = `${problem.contestId}${problem.index}`;
     if ("ok" in r) added.push(id);
     else skipped.push(`${id} (${r.error[0].toLowerCase()}${r.error.slice(1).replace(/\.$/, "")})`);

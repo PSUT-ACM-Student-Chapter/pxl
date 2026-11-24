@@ -5,7 +5,7 @@ import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
-import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
 import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
@@ -211,11 +211,11 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
       <input type="hidden" name="pair" value={pair} />
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-48 flex-1">
-          <span className="label">Problem (link or ID)</span>
-          <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
+          <span className="label">Problem (link, ID, or &quot;Name | link&quot;)</span>
+          <input name="problem" required maxLength={300} placeholder="1950A, a link, or Problem name | https://codeforces.com/contest/2287/problem/C" className="field mt-1" />
         </label>
         <label className="block">
-          <span className="label">Name (gym problems: optional, defaults to the ID)</span>
+          <span className="label">Name (optional)</span>
           <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
         </label>
       </div>
@@ -237,17 +237,28 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
   );
 }
 
-/** The coach pastes a list of problems (IDs or links, up to 30) into the set at once. */
+/** The coach pastes a list of problems (IDs or links, up to MAX_PROBLEM_LIST) into the set at once. */
 export function AssignListForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
-      <label className="block">
-        <span className="label">Problems (one per line, or separated by commas or spaces)</span>
-        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E"} className="field mt-1" />
-      </label>
+      <div>
+        <label className="label block" htmlFor="assign-list">
+          Problems <span className="font-normal normal-case text-ink/70">(one per line, up to {MAX_PROBLEM_LIST})</span>
+        </label>
+        <textarea
+          id="assign-list"
+          name="list"
+          required
+          rows={3}
+          maxLength={5000}
+          placeholder={"Problem name | https://codeforces.com/contest/2287/problem/C\nhttps://codeforces.com/problemset/problem/2000/E\n1950A"}
+          className="field mt-1 font-mono text-sm"
+        />
+        <p className="mt-1 text-xs text-ink/70">&quot;Name | link or ID&quot;, or just the link or ID. Problemset, contest and gym links all work.</p>
+      </div>
       <div className="flex flex-wrap items-end gap-2">
         <BlockPicker {...choice} />
         <TopicPicker topics={topics} />
@@ -364,8 +375,8 @@ export function NotebookForm({ note }: { note?: { id: string; problemKey: string
       <input type="hidden" name="kind" value="note" />
       {note && <input type="hidden" name="note" value={note.id} />}
       <label className="block">
-        <span className="label">Problem (optional: an ID or link)</span>
-        <input name="problem" maxLength={200} defaultValue={note?.problemKey ?? ""} placeholder="1950B" className="field mt-1" />
+        <span className="label">Problem (optional: ID, link, or &quot;Name | link&quot;)</span>
+        <input name="problem" maxLength={300} defaultValue={note?.problemKey ?? ""} placeholder="1950B" className="field mt-1" />
       </label>
       <label className="block">
         <span className="label">Note</span>

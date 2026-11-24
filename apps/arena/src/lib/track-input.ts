@@ -20,6 +20,13 @@ export function safeUrl(raw: string) {
   }
 }
 
+/** Split `"Label | value"` on the last `|`, or return `{ label: "", value: line.trim() }`. */
+export function splitLabelled(line: string) {
+  const s = line.trim();
+  const bar = s.lastIndexOf("|");
+  return bar >= 0 ? { label: s.slice(0, bar).trim(), value: s.slice(bar + 1).trim() } : { label: "", value: s };
+}
+
 /**
  * One link per line, "Slides | https://…" or just the URL (labelled with its
  * site). Returns the links, or the first line that isn't a valid link.
@@ -27,9 +34,8 @@ export function safeUrl(raw: string) {
 export function parseLinks(text: string): { links: TrackLink[] } | { error: string } {
   const links: TrackLink[] = [];
   for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
-    const bar = line.lastIndexOf("|");
-    const label = bar >= 0 ? line.slice(0, bar).trim() : "";
-    const url = safeUrl(bar >= 0 ? line.slice(bar + 1) : line);
+    const { label, value } = splitLabelled(line);
+    const url = safeUrl(value);
     if (!url) return { error: `Not a link: "${line.slice(0, 60)}". Use "Label | https://…" or just the https:// link.` };
     links.push({ label: (label || new URL(url).hostname.replace(/^www\./, "")).slice(0, 60), url });
   }

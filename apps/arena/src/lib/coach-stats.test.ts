@@ -49,15 +49,24 @@ test("treeRoots: coaches nobody coaches, with their trainees below", () => {
   assert.equal(trainees.get("c"), undefined);
 });
 
-test("parseProblem: IDs and problemset, contest and gym links", () => {
-  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false });
+test("parseProblem: IDs, problemset, contest, gym links, and 'Name | link or ID'", () => {
+  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false, name: null });
   assert.equal(parseProblem(" 1950 c2 ")?.key, "1950-C2");
   assert.equal(parseProblem("1950-B")?.key, "1950-B");
   assert.equal(parseProblem("1950/B")?.key, "1950-B");
   assert.equal(parseProblem("https://codeforces.com/problemset/problem/1950/D")?.key, "1950-D");
   assert.equal(parseProblem("codeforces.com/contest/1950/problem/E?locale=en")?.key, "1950-E");
   assert.equal(parseProblem("https://m1.codeforces.com/contest/1950/problem/F1")?.key, "1950-F1");
-  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true });
+  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true, name: null });
+  assert.deepEqual(parseProblem("Problem name | https://codeforces.com/contest/2287/problem/C"), {
+    key: "2287-C",
+    contestId: 2287,
+    index: "C",
+    gym: false,
+    name: "Problem name",
+  });
+  assert.deepEqual(parseProblem("A | B | 104114K"), { key: "104114-K", contestId: 104114, index: "K", gym: true, name: "A | B" });
+  assert.equal(parseProblem("Problem name | not-a-link"), null);
   assert.equal(parseProblem("https://codeforces.com/contest/1950"), null);
   assert.equal(parseProblem("https://example.com/problemset/problem/1950/A"), null);
   assert.equal(parseProblem("hello"), null);
@@ -201,6 +210,25 @@ test("submissionUrl: contest and gym submissions; none without an id", () => {
 test("parseProblemList: IDs or links by line, comma or space; says which didn't parse; no repeats", () => {
   const r = parseProblemList("1950A, 1950 B\nhttps://codeforces.com/contest/1950/problem/C 1950A nonsense\n\n2000/E");
   assert.deepEqual(r.map((x) => x.problem?.key ?? `bad:${x.input}`), ["1950-A", "1950-B", "1950-C", "bad:nonsense", "2000-E"]);
+});
+
+test("parseProblemList: 'Name | link or ID' lines keep spaces, commas and earlier pipes in the name", () => {
+  const r = parseProblemList([
+    "Problem name | https://codeforces.com/contest/2287/problem/C",
+    "A, B, and C | https://codeforces.com/gym/104114/problem/K",
+    "Left | Right | 1950A",
+    "Duplicate | 2287C",
+    "Broken | not-a-link",
+  ].join("\n"));
+  assert.deepEqual(
+    r.map((x) => (x.problem ? [x.problem.key, x.problem.name] : [`bad:${x.input}`, null])),
+    [
+      ["2287-C", "Problem name"],
+      ["104114-K", "A, B, and C"],
+      ["1950-A", "Left | Right"],
+      ["bad:Broken | not-a-link", null],
+    ],
+  );
 });
 
 test("byBlock: the active block first, then upcoming ones, then past ones newest first, then no block", () => {

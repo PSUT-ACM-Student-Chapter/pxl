@@ -19,7 +19,11 @@ test("problem keys from Codeforces links", async () => {
   assert.equal(problemFromLink("https://codeforces.com/problemset/problem/1754/A"), "1754-A");
   assert.equal(problemFromLink("codeforces.com/contest/2275/problem/d"), "2275-D");
   assert.equal(problemFromLink("https://m1.codeforces.com/contest/1900/problem/F2?locale=en"), "1900-F2");
+  assert.equal(problemFromLink("https://codeforces.com/gym/104114/problem/K"), "104114-K");
+  assert.equal(problemFromLink("Problem name | https://codeforces.com/contest/2287/problem/C"), "2287-C");
+  assert.equal(problemFromLink("Problem name | 2287C"), "2287-C");
   assert.equal(problemFromLink(" 1754A "), "1754-A");
+  assert.equal(problemFromLink("1754/A"), "1754-A");
   assert.equal(problemFromLink("https://codeforces.com/contest/1754"), null);
   assert.equal(problemFromLink("https://example.com/problem/1/A"), null);
   assert.equal(problemFromLink(""), null);
