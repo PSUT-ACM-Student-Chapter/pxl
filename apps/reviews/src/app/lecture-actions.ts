@@ -12,7 +12,7 @@ import { db, lectures, reviews } from "@/db";
 import { parsePortal, portalBase, requireLectureScope, requireTrainerScope, type Portal } from "@/lib/access";
 import { audit } from "@/lib/audit";
 import { baseUrl } from "@/lib/base-url";
-import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
+import { acceptingReviews, LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { isUniqueViolation } from "@/lib/db-errors";
 import { currentLiveCode } from "@/lib/live-code";
@@ -120,8 +120,9 @@ export async function setAttendance(_prev: AttendanceState, formData: FormData):
 export type LiveCode = { code: string; secondsLeft: number; url: string; qr: string };
 
 /** Polled by the LiveCode component on the lecture page and the projector view. */
-export async function getLiveCode(portal: Portal, lectureId: string): Promise<LiveCode> {
+export async function getLiveCode(portal: Portal, lectureId: string): Promise<LiveCode | null> {
   const lecture = await requireLectureScope(parsePortal(portal), lectureId);
+  if (!acceptingReviews(lecture)) return null;
   if (lecture.attendance == null) throw new Error("Enter the attendance before showing the code.");
   const { code, secondsLeft } = currentLiveCode(lecture.id);
   const url = `${await baseUrl()}/j/${code}`;

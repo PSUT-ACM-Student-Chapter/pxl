@@ -16,16 +16,27 @@ import { getKv, setKv } from "./kv";
 
 const NAME = "pxl-ide-runner";
 const READY_KEY = "ide:runner";
-const IDLE_MS = 10 * 60_000; // keep the VM awake this long after the last run
+const IDLE_MS = 3 * 60_000; // keep the VM awake 3 min after the last run (resuming from snapshot is fast)
 // No new input starts after this long, so a run (the last input takes at most 5 s) ends inside the routes' 60 s
 // maxDuration: a function cut off there never reaches the cleanup in `finally`.
 const BUDGET_MS = 45_000;
+const MAX_CONCURRENT_RUNS = 5;
 
 type RunnerInfo = { readyAt: string; versions: string };
 
+let cachedRunner: { at: number; info: RunnerInfo } | null = null;
+let activeRuns = 0;
+
 export async function runnerStatus(): Promise<RunnerInfo | null> {
+  if (cachedRunner && Date.now() - cachedRunner.at < 60_000) return cachedRunner.info;
   const raw = await getKv(READY_KEY);
-  return raw ? (JSON.parse(raw) as RunnerInfo) : null;
+  if (!raw) {
+    cachedRunner = null;
+    return null;
+  }
+  const info = JSON.parse(raw) as RunnerInfo;
+  cachedRunner = { at: Date.now(), info };
+  return info;
 }
 
 /** One-time setup (admin): create the runner and install g++, Java and Python. Takes a minute or two. */
@@ -51,6 +62,7 @@ export async function prepareRunner(): Promise<RunnerInfo> {
   const v = await sandbox.runCommand("bash", ["-c", "g++ --version | head -1; javac -version 2>&1; python3 --version"]);
   const info = { readyAt: new Date().toISOString(), versions: (await v.stdout()).trim() };
   await setKv(READY_KEY, JSON.stringify(info));
+  cachedRunner = { at: Date.now(), info };
   return info;
 }
 
@@ -79,75 +91,118 @@ const ULIMIT: Record<Language, string> = {
 };
 
 const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-const SPLIT = "@@PXL-STDERR@@";
 
 /**
  * Compile `code` once, then run it on each input. With `expected`, each run is
  * also compared to its expected output (accepted / wrong answer).
  */
 export async function runCode(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
-  const started = Date.now();
-  if (!(await runnerStatus())) return { ok: false, error: "The IDE runner isn't set up yet. An admin can prepare it in /admin → IDE." };
-  let sandbox: Sandbox;
-  try {
-    sandbox = await runner();
-  } catch (e) {
-    console.error("[ide] runner unavailable", (e as Error).message);
-    return { ok: false, error: "The code runner is busy or out of this month's free runs. Try again in a bit." };
+  if (activeRuns >= MAX_CONCURRENT_RUNS) {
+    return { ok: false, error: "The code runner is busy right now. Try again in a few seconds." };
   }
-
-  const user = `j${randomBytes(5).toString("hex")}`;
-  const job = await sandbox.createUser(user);
-  const home = job.homeDir;
+  activeRuns++;
   try {
-    // Written into the job user's private home (and owned by it).
-    await job.writeFiles([
-      { path: LANGUAGES[language].file, content: Buffer.from(code) },
-      ...inputs.map((t, n) => ({ path: `in${n}.txt`, content: Buffer.from(t.input) })),
-    ]);
-
-    let compileLog = "";
-    const compile = COMPILE[language];
-    if (compile) {
-      const c = await job.runCommand({ cmd: "bash", args: ["-c", `cd ${home} && timeout ${LIMITS.compileSeconds}s ${compile} 2>&1 | head -c 20000`] });
-      compileLog = await c.stdout();
-      const built = await job.runCommand({ cmd: "bash", args: ["-c", `test -e ${home}/${language === "java" ? "Main.class" : "main"} && echo yes || echo no`] });
-      if ((await built.stdout()).trim() !== "yes") return { ok: true, compile: compileLog || "Compilation failed.", runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }] };
+    const started = Date.now();
+    if (!(await runnerStatus())) return { ok: false, error: "The IDE runner isn't set up yet. An admin can prepare it in /admin → IDE." };
+    let sandbox: Sandbox;
+    try {
+      sandbox = await runner();
+    } catch (e) {
+      cachedRunner = null;
+      console.error("[ide] runner unavailable", (e as Error).message);
+      return { ok: false, error: "The code runner is busy or out of this month's free runs. Try again in a bit." };
     }
 
-    const runs: (RunOutput & { expected?: string })[] = [];
-    for (const [n, t] of inputs.entries()) {
-      if (Date.now() - started > BUDGET_MS) {
-        runs.push({ stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected });
-        continue;
+    const user = `j${randomBytes(5).toString("hex")}`;
+    const tok = randomBytes(6).toString("hex");
+    const BUILT_MARK = `@@PXL-BUILT-${tok}@@`;
+    const CASE_MARK = `@@PXL-CASE-${tok}@@`;
+    const ERR_MARK = `@@PXL-ERR-${tok}@@`;
+    const job = await sandbox.createUser(user);
+    const home = job.homeDir;
+    try {
+      // Written into the job user's private home (and owned by it).
+      await job.writeFiles([
+        { path: LANGUAGES[language].file, content: Buffer.from(code) },
+        ...inputs.map((t, n) => ({ path: `in${n}.txt`, content: Buffer.from(t.input) })),
+      ]);
+
+      let compileLog = "";
+      const compile = COMPILE[language];
+      if (compile) {
+        const artifact = language === "java" ? "Main.class" : "main";
+        const c = await job.runCommand({
+          cmd: "bash",
+          args: [
+            "-c",
+            `cd ${home} && timeout -k 1s ${LIMITS.compileSeconds}s ${compile} > compile.log 2>&1; RC=$?; head -c 20000 compile.log; printf '%s' ${q(BUILT_MARK)}; if [ "$RC" -eq 0 ] && [ -e ${artifact} ]; then echo yes; else echo no; fi`,
+          ],
+        });
+        const out = await c.stdout();
+        const idx = out.lastIndexOf(BUILT_MARK);
+        compileLog = idx >= 0 ? out.slice(0, idx) : out;
+        const built = idx >= 0 ? out.slice(idx + BUILT_MARK.length).trim() : "no";
+        if (built !== "yes") {
+          return {
+            ok: true,
+            compile: compileLog || "Compilation failed.",
+            runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }],
+          };
+        }
       }
+
+      // Run all test inputs in one RPC round-trip, enforcing ULIMIT inside a per-test subshell.
+      const remainingBudgetMs = Math.max(0, BUDGET_MS - (Date.now() - started));
       const script = [
         `cd ${home}`,
-        ULIMIT[language],
-        `S=$(date +%s%N)`,
-        `timeout ${LIMITS.runSeconds}s ${RUN[language]} < in${n}.txt > out${n}.txt 2> err${n}.txt`,
-        `C=$?`,
-        `E=$(date +%s%N)`,
-        `echo "$C $(( (E - S) / 1000000 )) $(stat -c %s out${n}.txt)"`,
-        `head -c ${LIMITS.outputChars} out${n}.txt`,
-        `printf '%s' ${q(SPLIT)}`,
-        `head -c 8000 err${n}.txt`,
-      ].join("; ");
+        `START_NS=$(date +%s%N)`,
+        `BUDGET_MS=${remainingBudgetMs}`,
+        `for n in $(seq 0 ${inputs.length - 1}); do`,
+        `  printf '%s' ${q(CASE_MARK)}`,
+        `  ELAPSED_MS=$(( ($(date +%s%N) - START_NS) / 1000000 ))`,
+        `  if [ "$ELAPSED_MS" -gt "$BUDGET_MS" ]; then`,
+        `    echo "BUDGET"`,
+        `    continue`,
+        `  fi`,
+        `  S=$(date +%s%N)`,
+        `  ( ${ULIMIT[language]}; exec timeout -k 1s ${LIMITS.runSeconds}s ${RUN[language]} < "in$n.txt" > "out$n.txt" 2> "err$n.txt" )`,
+        `  C=$?`,
+        `  E=$(date +%s%N)`,
+        `  echo "$C $(( (E - S) / 1000000 )) $(stat -c %s "out$n.txt")"`,
+        `  head -c ${LIMITS.outputChars} "out$n.txt"`,
+        `  printf '%s' ${q(ERR_MARK)}`,
+        `  head -c 8000 "err$n.txt"`,
+        `done`,
+      ].join("\n");
+
       const r = await job.runCommand({ cmd: "bash", args: ["-c", script] });
-      const raw = await r.stdout();
-      const nl = raw.indexOf("\n");
-      const [codeStr, msStr, sizeStr] = raw.slice(0, nl).trim().split(" ");
-      const [stdout, stderr = ""] = raw.slice(nl + 1).split(SPLIT);
-      const exitCode = Number(codeStr);
-      const ms = Number(msStr) || 0;
-      let verdict: RunOutput["verdict"] = exitCode === 124 ? "time-limit" : exitCode !== 0 ? "runtime-error" : "ok";
-      if (verdict === "ok" && t.expected !== undefined) verdict = sameOutput(stdout, t.expected) ? "accepted" : "wrong-answer";
-      runs.push({ stdout, stderr, exitCode, ms: exitCode === 124 ? LIMITS.runSeconds * 1000 : ms, verdict, truncated: Number(sizeStr) > LIMITS.outputChars, expected: t.expected });
+      const rawAll = await r.stdout();
+      const chunks = rawAll.split(CASE_MARK).slice(1);
+
+      const runs: (RunOutput & { expected?: string })[] = inputs.map((t, n) => {
+        const chunk = chunks[n];
+        if (!chunk || chunk.startsWith("BUDGET")) {
+          return { stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected };
+        }
+        const nl = chunk.indexOf("\n");
+        const [codeStr, msStr, sizeStr] = (nl >= 0 ? chunk.slice(0, nl) : chunk).trim().split(" ");
+        const body = nl >= 0 ? chunk.slice(nl + 1) : "";
+        const errIdx = body.lastIndexOf(ERR_MARK);
+        const stdout = errIdx >= 0 ? body.slice(0, errIdx) : body;
+        const stderr = errIdx >= 0 ? body.slice(errIdx + ERR_MARK.length) : "";
+        const exitCode = /^\d+$/.test(codeStr ?? "") ? Number(codeStr) : 1;
+        const ms = Number(msStr) || 0;
+        let verdict: RunOutput["verdict"] = exitCode === 124 ? "time-limit" : exitCode !== 0 ? "runtime-error" : "ok";
+        if (verdict === "ok" && t.expected !== undefined) verdict = sameOutput(stdout, t.expected) ? "accepted" : "wrong-answer";
+        return { stdout, stderr, exitCode, ms: exitCode === 124 ? LIMITS.runSeconds * 1000 : ms, verdict, truncated: Number(sizeStr) > LIMITS.outputChars, expected: t.expected };
+      });
+      return { ok: true, compile: compileLog, runs };
+    } finally {
+      // Remove the job's user, files (its home and anything it left in the shared temp folders) and any process it left behind.
+      await sandbox.runCommand({ cmd: "bash", args: ["-c", `pkill -KILL -u ${user}; find /tmp /var/tmp /dev/shm -user ${user} -delete 2>/dev/null; userdel -r ${user} 2>/dev/null; true`], sudo: true }).catch(() => {});
     }
-    return { ok: true, compile: compileLog, runs };
   } finally {
-    // Remove the job's user, files (its home and anything it left in the shared temp folders) and any process it left behind.
-    await sandbox.runCommand({ cmd: "bash", args: ["-c", `pkill -KILL -u ${user}; find /tmp /var/tmp /dev/shm -user ${user} -delete 2>/dev/null; userdel -r ${user} 2>/dev/null; true`], sudo: true }).catch(() => {});
+    activeRuns--;
   }
 }
 

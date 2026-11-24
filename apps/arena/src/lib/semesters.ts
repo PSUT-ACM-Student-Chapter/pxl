@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db, kv, semesterHeads, semesters, trackTrainers, users } from "@/db";
 import type { User } from "./auth";
@@ -11,25 +12,25 @@ import { semesterSlug } from "./track-input";
 
 export type Semester = typeof semesters.$inferSelect;
 
-export async function currentSemester() {
+export const currentSemester = cache(async () => {
   const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
   if (!s) throw new Error("No current semester (migration 0018 creates one).");
   return s;
-}
+});
 
 /** Every semester, newest first. */
-export async function allSemesters() {
+export const allSemesters = cache(async () => {
   return db.select().from(semesters).orderBy(desc(semesters.startsAt));
-}
+});
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
-export async function semesterFor(slug: unknown) {
+export const semesterFor = cache(async (slug: unknown) => {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
     const [s] = await db.select().from(semesters).where(eq(semesters.slug, slug));
     if (s) return s;
   }
   return currentSemester();
-}
+});
 
 export async function getSemester(id: string) {
   const [s] = await db.select().from(semesters).where(eq(semesters.id, id));

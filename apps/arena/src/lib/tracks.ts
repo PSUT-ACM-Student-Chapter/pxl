@@ -1,8 +1,10 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, semesterHeads, semesters, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
+import { db, semesterHeads, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
 import type { User } from "./auth";
 import { SITE } from "./discord";
+import { currentSemester } from "./semesters";
 import { type TrackKind } from "./track-input";
 
 // Training tracks (Beginner, Intermediate, Skillful): what members read on
@@ -167,7 +169,7 @@ export function itemUrl(slug: string, id: string) {
  * A member's training roles this semester, for their profile: head of
  * training, the tracks they train, the tracks they're a student in.
  */
-export async function trainingRoles(userId: string, semesterId: string) {
+export const trainingRoles = cache(async (userId: string, semesterId: string) => {
   const [head, trains, studies] = await Promise.all([
     db
       .select({ u: semesterHeads.userId })
@@ -187,7 +189,7 @@ export async function trainingRoles(userId: string, semesterId: string) {
       .orderBy(asc(tracks.position)),
   ]);
   return { head: head.length > 0, trains, studies };
-}
+});
 
 /** The next upcoming lecture of each track this semester (for /training and the home page). */
 export async function nextLectures(semesterId: string, now: number) {
@@ -203,7 +205,7 @@ export async function nextLectures(semesterId: string, now: number) {
 
 /** The header's training menu for a member: their tracks and panels this semester, and whether they're head of training. */
 export async function trainingMenu(userId: string) {
-  const [semester] = await db.select({ id: semesters.id, name: semesters.name }).from(semesters).where(eq(semesters.isCurrent, true));
+  const semester = await currentSemester().catch(() => null);
   if (!semester) return null;
   return { semester: semester.name, ...(await trainingRoles(userId, semester.id)) };
 }

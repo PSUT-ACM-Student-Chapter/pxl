@@ -10,9 +10,9 @@ import { Story } from "@/components/sections/Story";
 import { Team } from "@/components/sections/Team";
 import { upcomingContests } from "@/lib/upcoming";
 
-// The page is static, but rebuilt in the background at most every 15 minutes
+// The page is static, but rebuilt in the background at most every hour
 // so the "NEXT ROUNDS" list (read from the Arena) stays fresh.
-export const revalidate = 900;
+export const revalidate = 3600;
 
 /** The whole site is this one page; each section lives in src/components/sections/. */
 export default async function Home() {

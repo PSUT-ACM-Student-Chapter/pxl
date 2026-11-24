@@ -9,52 +9,101 @@ export function LiveCode({
   lectureId,
   big = false,
   rotateSeconds,
+  initial = null,
+  closesInMs = null,
 }: {
   portal: Portal;
   lectureId: string;
   big?: boolean;
   rotateSeconds: number;
+  initial?: Live | null;
+  /** Milliseconds until the review window closes (server-computed to avoid client clock skew). */
+  closesInMs?: number | null;
 }) {
-  const [live, setLive] = useState<Live | null>(null);
+  const [live, setLive] = useState<Live | null>(initial);
+  const [closed, setClosed] = useState(() => closesInMs !== null && closesInMs <= 0);
   const [lost, setLost] = useState(false);
-  const [flipsAt, setFlipsAt] = useState(0);
+  const [flipsAt, setFlipsAt] = useState(() => (initial ? Date.now() + initial.secondsLeft * 1000 : 0));
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    if (closed) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
+    const deadline = closesInMs !== null ? Date.now() + closesInMs : null;
+
+    const isPastClose = () => deadline !== null && Date.now() >= deadline;
+
+    const schedule = (ms: number) => {
+      clearTimeout(timer);
+      if (cancelled || document.visibilityState !== "visible") return;
+      if (isPastClose()) {
+        timer = setTimeout(() => setClosed(true), 0);
+        return;
+      }
+      timer = setTimeout(load, ms);
+    };
+
     const load = async () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      if (isPastClose()) {
+        setClosed(true);
+        return;
+      }
       try {
         const next = await getLiveCode(portal, lectureId);
         if (cancelled) return;
+        if (!next) {
+          setClosed(true);
+          return;
+        }
         failures = 0;
         setLive(next);
         setFlipsAt(Date.now() + next.secondsLeft * 1000);
         // Refetch right after the code flips.
-        timer = setTimeout(load, next.secondsLeft * 1000 + 300);
+        schedule(next.secondsLeft * 1000 + 300);
       } catch {
         if (cancelled) return;
         // Lecture deleted, access revoked, or offline: stop after a few tries
         // instead of polling forever.
         if (++failures >= 3) setLost(true);
-        else timer = setTimeout(load, 5000);
+        else schedule(5000);
       }
     };
-    load();
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        if (isPastClose()) setClosed(true);
+        else load();
+      } else {
+        clearTimeout(timer);
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    if (initial && initial.secondsLeft > 2) schedule(initial.secondsLeft * 1000 + 300);
+    else load();
+
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [portal, lectureId]);
+  }, [portal, lectureId, initial, closesInMs, closed]);
 
   useEffect(() => {
+    if (closed || lost) return;
     // Count down to an absolute deadline: background tabs throttle timers.
     const t = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(t);
-  }, []);
+  }, [closed, lost]);
 
   const left = Math.min(rotateSeconds, Math.max(0, Math.ceil((flipsAt - now) / 1000)));
+
+  if (closed) {
+    return <p className={`crt px-4 py-3 ${big ? "text-4xl" : "text-2xl"}`}>REVIEWS CLOSED</p>;
+  }
 
   if (lost) {
     return (

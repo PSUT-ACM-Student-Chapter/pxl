@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Editor, type Jump } from "@/components/Editor";
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Jump } from "@/components/Editor";
 import { OutputDiff } from "@/components/OutputDiff";
 import { FileMenu } from "@/components/FileMenu";
 import { IdeTimer } from "@/components/IdeTimer";
@@ -9,6 +10,11 @@ import { Pxl } from "@/components/Pxl";
 import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
+
+const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
+  ssr: false,
+  loading: () => <div className="h-full min-h-[420px] border-2 border-line bg-surface" />,
+});
 
 // PXL IDE, the standalone online compiler: files live in this browser
 // (localStorage), code runs on PXL Arena's sandboxed runner (no login, no
@@ -61,7 +67,15 @@ export function Compiler() {
   const [renaming, setRenaming] = useState(false);
   // The input/output panel's width in px (desktop), dragged with the separator and remembered.
   const [panel, setPanel] = useState(420);
+  const panelRef = useRef<HTMLElement>(null);
+  const runAbortRef = useRef<AbortController | null>(null);
   const file = files.find((f) => f.id === activeId) ?? files[0];
+  const fileRef = useRef(file);
+  const showExpectedRef = useRef(showExpected);
+  useEffect(() => {
+    fileRef.current = file;
+    showExpectedRef.current = showExpected;
+  }, [file, showExpected]);
 
   // Load saved files, then a shared one from the link (as a new file), after mount.
   useEffect(() => {
@@ -85,21 +99,20 @@ export function Compiler() {
       } catch {}
       setReady(true);
     }, 0);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      runAbortRef.current?.abort();
+    };
   }, []);
 
-  // Save after changes (after loading, so the defaults never overwrite saved files): a moment after typing or
-  // dragging stops rather than on every key, and at once if the tab is closed or hidden first.
+  // Save files a moment after typing stops (and immediately on pagehide/hidden).
   useEffect(() => {
     if (!ready) return;
     const save = () => {
       try {
         localStorage.setItem(STORE, JSON.stringify(files));
-        localStorage.setItem(ACTIVE, activeId);
-        localStorage.setItem(PANEL, String(Math.round(panel)));
       } catch {}
     };
-    // Phones often background a tab without a pagehide, so going hidden saves too.
     const hidden = () => document.visibilityState === "hidden" && save();
     const t = setTimeout(save, 300);
     window.addEventListener("pagehide", save);
@@ -109,15 +122,35 @@ export function Compiler() {
       window.removeEventListener("pagehide", save);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [files, activeId, panel, ready]);
+  }, [files, ready]);
+
+  // Save active tab & panel width independently without re-serializing all files.
+  useEffect(() => {
+    if (!ready) return;
+    try {
+      localStorage.setItem(ACTIVE, activeId);
+    } catch {}
+  }, [activeId, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    try {
+      localStorage.setItem(PANEL, String(Math.round(panel)));
+    } catch {}
+  }, [panel, ready]);
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
-    const move = (ev: PointerEvent) => setPanel(clampPanel(window.innerWidth - ev.clientX));
+    let latest = panel;
+    const move = (ev: PointerEvent) => {
+      latest = clampPanel(window.innerWidth - ev.clientX);
+      panelRef.current?.style.setProperty("--panel", `${latest}px`);
+    };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       document.body.style.cursor = "";
+      setPanel(latest);
     };
     document.body.style.cursor = "col-resize";
     window.addEventListener("pointermove", move);
@@ -125,8 +158,10 @@ export function Compiler() {
   };
 
   const update = useCallback((patch: Partial<File>) => setFiles((fs) => fs.map((f) => (f.id === activeId ? { ...f, ...patch } : f))), [activeId]);
+  const onCodeChange = useCallback((code: string) => update({ code }), [update]);
 
   const switchTo = (id: string) => {
+    runAbortRef.current?.abort();
     setActiveId(id);
     setResult(null);
     setConfirm(null);
@@ -155,23 +190,40 @@ export function Compiler() {
   };
 
   const run = useCallback(async () => {
-    if (running) return;
+    if (runAbortRef.current) return;
+    const target = fileRef.current;
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+    const timer = setTimeout(() => controller.abort(), 20_000);
     setRunning(true);
     setNote(null);
     try {
       const res = await fetch(RUN_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(showExpected && file.expected.trim() ? { expected: file.expected } : {}) }] }),
+        signal: controller.signal,
+        body: JSON.stringify({
+          language: target.language,
+          code: target.code,
+          inputs: [{ input: target.input, ...(showExpectedRef.current && target.expected.trim() ? { expected: target.expected } : {}) }],
+        }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
-      setResult({ language: file.language, data });
+      if (!controller.signal.aborted && fileRef.current.id === target.id) {
+        setResult({ language: target.language, data });
+      }
     } catch {
-      setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
+      if (!controller.signal.aborted && fileRef.current.id === target.id) {
+        setResult({ language: target.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
+      }
     } finally {
-      setRunning(false);
+      clearTimeout(timer);
+      if (runAbortRef.current === controller) {
+        runAbortRef.current = null;
+        setRunning(false);
+      }
     }
-  }, [running, file, showExpected]);
+  }, []);
 
   const share = async () => {
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
@@ -348,7 +400,7 @@ export function Compiler() {
             <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
           </div>
           <div className="min-h-0 flex-1">
-            <Editor key={file.id} value={file.code} language={file.language} onChange={(code) => update({ code })} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} />
+            <Editor docKey={file.id} value={file.code} language={file.language} onChange={onCodeChange} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} />
           </div>
         </section>
 
@@ -368,7 +420,7 @@ export function Compiler() {
         />
 
         {/* Input and output */}
-        <section aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0" style={{ "--panel": `${panel}px` } as React.CSSProperties}>
+        <section ref={panelRef} aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0" style={{ "--panel": `${panel}px` } as React.CSSProperties}>
           <div className="flex shrink-0 flex-col gap-1 border-b-2 border-line/30 p-2">
             <div className="flex items-center justify-between">
               <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>

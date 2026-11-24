@@ -1,5 +1,5 @@
 import "server-only";
-import { and, count, desc, eq, like, or, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, like, type SQL } from "drizzle-orm";
 import { auditLog, db, type AuditEntry } from "@/db";
 
 // Filter groups for the activity log; an action belongs to the group named
@@ -73,11 +73,15 @@ export async function activity(opts: { trainerId?: string; actorId?: string; cat
   return { rows, total, page, pages: Math.max(1, Math.ceil(total / pageSize)) };
 }
 
-/** Everyone who appears in the log, for the "who" filter. */
+/** Everyone who appears in the log (including removed accounts), for the "who" filter. */
 export async function logActors() {
-  return db
-    .selectDistinct({ id: auditLog.actorId, name: auditLog.actorName, type: auditLog.actorType })
+  const rows = await db
+    .selectDistinctOn([auditLog.actorId, auditLog.actorType], {
+      id: auditLog.actorId,
+      name: auditLog.actorName,
+      type: auditLog.actorType,
+    })
     .from(auditLog)
-    .where(or(eq(auditLog.actorType, "admin"), eq(auditLog.actorType, "trainer")))
-    .orderBy(auditLog.actorType, auditLog.actorName);
+    .orderBy(auditLog.actorId, auditLog.actorType, desc(auditLog.at));
+  return rows.sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
 }

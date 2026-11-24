@@ -61,11 +61,11 @@ export function parseIcs(ics: string): Upcoming[] {
 
 /**
  * The next `limit` contests that haven't started yet. Returns [] if the Arena
- * is slow (5 s timeout) or down; the response is cached for 15 minutes.
+ * is slow (5 s timeout) or down; the response is cached for 1 hour.
  */
 export async function upcomingContests(limit = 5): Promise<Upcoming[]> {
   try {
-    const res = await fetch(`${ARENA_URL}/api/contests.ics`, { next: { revalidate: 900 }, signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${ARENA_URL}/api/contests.ics`, { next: { revalidate: 3600 }, signal: AbortSignal.timeout(5000) });
     if (!res.ok) return [];
     const now = Date.now();
     return parseIcs(await res.text())

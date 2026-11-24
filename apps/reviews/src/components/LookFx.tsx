@@ -2,7 +2,6 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { startLookFx } from "@/lib/look-fx";
 
 /**
  * The seasonal and holiday effects (look-fx.ts, shared with Arena):
@@ -10,11 +9,19 @@ import { startLookFx } from "@/lib/look-fx";
  * music and sound dock. Choices are kept in this browser only.
  */
 export function LookFx() {
-  const fx = useRef<ReturnType<typeof startLookFx> | null>(null);
+  const fx = useRef<{ stop(): void; ghost(): void } | null>(null);
   const path = usePathname();
   useEffect(() => {
-    fx.current = startLookFx();
-    return () => fx.current?.stop();
+    let cancelled = false;
+    import("@/lib/look-fx").then(({ startLookFx }) => {
+      if (cancelled) return;
+      fx.current = startLookFx();
+    });
+    return () => {
+      cancelled = true;
+      fx.current?.stop();
+      fx.current = null;
+    };
   }, []);
   useEffect(() => {
     fx.current?.ghost();

@@ -1,6 +1,7 @@
 import "server-only";
+import { cache } from "react";
 import { desc, eq, sql } from "drizzle-orm";
-import { db, lectures, semesters, trainers } from "@/db";
+import { db, lectures, reviews, semesters, trainers } from "@/db";
 import { semesterSlug } from "./semester-slug";
 
 // Semesters: the site is an archive. Exactly one is current; new lectures go
@@ -9,25 +10,25 @@ import { semesterSlug } from "./semester-slug";
 
 export type { Semester } from "@/db";
 
-export async function currentSemester() {
+export const currentSemester = cache(async () => {
   const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
   if (!s) throw new Error("No current semester (migration 0012 creates one).");
   return s;
-}
+});
 
 /** Every semester, newest first. */
-export async function allSemesters() {
+export const allSemesters = cache(async () => {
   return db.select().from(semesters).orderBy(desc(semesters.startsAt));
-}
+});
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
-export async function semesterFor(slug: unknown) {
+export const semesterFor = cache(async (slug: unknown) => {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
     const [s] = await db.select().from(semesters).where(eq(semesters.slug, slug));
     if (s) return s;
   }
   return currentSemester();
-}
+});
 
 /** "?semester=<slug>" for links to an archived semester ("" for the current one). */
 export function semesterQuery(s: { slug: string; isCurrent: boolean }, prefix: "?" | "&" = "?") {
@@ -70,6 +71,28 @@ export async function renameSemester(id: string, name: string) {
 
 /** One row per semester for the archive table: lectures, reviews, students counted, average overall. */
 export async function semesterTotals() {
+  const lecAgg = db
+    .select({
+      semesterId: lectures.semesterId,
+      lectures: sql<number>`count(*)`.mapWith(Number).as("lectures"),
+      attendance: sql<number>`coalesce(sum(${lectures.attendance}), 0)`.mapWith(Number).as("attendance"),
+      trainers: sql<number>`count(distinct ${lectures.trainerId})`.mapWith(Number).as("trainers"),
+    })
+    .from(lectures)
+    .groupBy(lectures.semesterId)
+    .as("lec_agg");
+
+  const revAgg = db
+    .select({
+      semesterId: lectures.semesterId,
+      reviews: sql<number>`count(*)`.mapWith(Number).as("reviews"),
+      overall: sql<string | null>`round(avg(${reviews.overall}), 2)`.as("overall"),
+    })
+    .from(reviews)
+    .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
+    .groupBy(lectures.semesterId)
+    .as("rev_agg");
+
   const rows = await db
     .select({
       id: semesters.id,
@@ -78,30 +101,37 @@ export async function semesterTotals() {
       isCurrent: semesters.isCurrent,
       startsAt: semesters.startsAt,
       endsAt: semesters.endsAt,
-      // Spelled out: drizzle leaves column names unqualified in a one-table select.
-      lectures: sql<number>`(select count(*) from lectures l where l.semester_id = semesters.id)`.mapWith(Number),
-      attendance: sql<number>`(select coalesce(sum(l.attendance), 0) from lectures l where l.semester_id = semesters.id)`.mapWith(Number),
-      trainers: sql<number>`(select count(distinct l.trainer_id) from lectures l where l.semester_id = semesters.id)`.mapWith(Number),
-      reviews: sql<number>`(select count(*) from reviews r join lectures l on l.id = r.lecture_id where l.semester_id = semesters.id)`.mapWith(Number),
-      overall: sql<string | null>`(select round(avg(r.overall), 2) from reviews r join lectures l on l.id = r.lecture_id where l.semester_id = semesters.id)`,
+      createdAt: semesters.createdAt,
+      lectures: sql<number>`coalesce(${lecAgg.lectures}, 0)`.mapWith(Number),
+      attendance: sql<number>`coalesce(${lecAgg.attendance}, 0)`.mapWith(Number),
+      trainers: sql<number>`coalesce(${lecAgg.trainers}, 0)`.mapWith(Number),
+      reviews: sql<number>`coalesce(${revAgg.reviews}, 0)`.mapWith(Number),
+      overall: revAgg.overall,
     })
     .from(semesters)
+    .leftJoin(lecAgg, eq(lecAgg.semesterId, semesters.id))
+    .leftJoin(revAgg, eq(revAgg.semesterId, semesters.id))
     .orderBy(semesters.startsAt);
   return rows.map((r) => ({ ...r, overall: r.overall == null ? null : Number(r.overall) }));
 }
 
 /** The trainers a semester shows: everyone with a lecture in it, plus (for the current one) every active trainer. */
 export async function semesterTrainerIds(s: { id: string; isCurrent: boolean }) {
-  const taught = await db.selectDistinct({ id: lectures.trainerId }).from(lectures).where(eq(lectures.semesterId, s.id));
+  const [taught, active] = await Promise.all([
+    db.selectDistinct({ id: lectures.trainerId }).from(lectures).where(eq(lectures.semesterId, s.id)),
+    s.isCurrent ? db.select({ id: trainers.id }).from(trainers).where(eq(trainers.active, true)) : Promise.resolve([]),
+  ]);
   const ids = new Set(taught.map((t) => t.id));
-  if (s.isCurrent) for (const t of await db.select({ id: trainers.id }).from(trainers).where(eq(trainers.active, true))) ids.add(t.id);
+  for (const t of active) ids.add(t.id);
   return [...ids];
 }
 
-
 /** The semesters a trainer taught in, plus the current one, newest first. */
 export async function trainerSemesters(trainerId: string) {
-  const rows = await db.select().from(semesters).orderBy(desc(semesters.startsAt));
-  const taught = new Set((await db.selectDistinct({ id: lectures.semesterId }).from(lectures).where(eq(lectures.trainerId, trainerId))).map((r) => r.id));
+  const [rows, taughtRows] = await Promise.all([
+    allSemesters(),
+    db.selectDistinct({ id: lectures.semesterId }).from(lectures).where(eq(lectures.trainerId, trainerId)),
+  ]);
+  const taught = new Set(taughtRows.map((r) => r.id));
   return rows.filter((s) => s.isCurrent || taught.has(s.id));
 }

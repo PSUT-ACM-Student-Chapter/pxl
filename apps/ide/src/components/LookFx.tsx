@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import { isLook, lookOf, outfitCss } from "@/lib/look-fx";
 
 /**
  * Today's seasonal or holiday look (look-fx.ts, shared with the Arena), shown
@@ -10,15 +9,21 @@ import { isLook, lookOf, outfitCss } from "@/lib/look-fx";
  */
 export function LookFx() {
   useEffect(() => {
-    const preview = new URLSearchParams(location.search).get("look");
-    const look = isLook(preview) ? preview : lookOf(Date.now());
+    let cancelled = false;
+    let style: HTMLStyleElement | null = null;
     const root = document.documentElement;
-    const style = document.createElement("style");
-    style.textContent = outfitCss(look);
-    document.head.append(style);
-    root.dataset.look = look;
+    import("@/lib/look-fx").then(({ isLook, lookOf, outfitCss }) => {
+      if (cancelled) return;
+      const preview = new URLSearchParams(location.search).get("look");
+      const look = isLook(preview) ? preview : lookOf(Date.now());
+      style = document.createElement("style");
+      style.textContent = outfitCss(look);
+      document.head.append(style);
+      root.dataset.look = look;
+    });
     return () => {
-      style.remove();
+      cancelled = true;
+      style?.remove();
       delete root.dataset.look;
     };
   }, []);

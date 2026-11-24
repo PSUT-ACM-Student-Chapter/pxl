@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
+import QRCode from "qrcode";
 import { db, semesters, trainers, type Lecture } from "@/db";
 import { semesterQuery } from "@/lib/semesters";
 import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
@@ -8,24 +9,40 @@ import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { portalBase, type Portal } from "@/lib/access";
+import { baseUrl } from "@/lib/base-url";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ammanDateTime } from "@/lib/dates";
-import { ROTATE_SECONDS } from "@/lib/live-code";
-import { fmt, heldCommentCount, lectureComments, lectureStats, overAttendance, responseRate } from "@/lib/stats";
+import { currentLiveCode, ROTATE_SECONDS } from "@/lib/live-code";
+import { fmt, lectureComments, overAttendance, responseRate, singleLectureStats } from "@/lib/stats";
 import { AttendanceForm } from "./AttendanceForm";
 import { CommentCard } from "./CommentCard";
 import { LiveCode } from "./LiveCode";
 
+const msUntil = (d: Date | null) => (d ? Math.max(0, d.getTime() - Date.now()) : null);
+
 /** Call only after the caller's access to `lecture` has been checked. */
 export async function LectureDetail({ lecture, portal }: { lecture: Lecture; portal: Portal }) {
   const base = portalBase(portal);
-  const [trainer] = await db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId));
-  const stats = (await lectureStats(lecture.trainerId, lecture.semesterId)).find((l) => l.id === lecture.id)!;
-  const [semester] = await db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId));
-  const comments = await lectureComments(lecture.id, { includeHidden: portal === "admin" });
-  // Admins see held comments in the list itself; trainers just get a count.
-  const heldCount = portal === "trainer" ? await heldCommentCount(lecture.id) : 0;
   const open = acceptingReviews(lecture);
+  const showCode = open && lecture.attendance != null;
+
+  const [[trainer], rawStats, [semester], comments, initialLive] = await Promise.all([
+    db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId)),
+    singleLectureStats(lecture.id),
+    db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId)),
+    lectureComments(lecture.id, { includeHidden: portal === "admin" }),
+    showCode
+      ? (async () => {
+          const { code, secondsLeft } = currentLiveCode(lecture.id);
+          const url = `${await baseUrl()}/j/${code}`;
+          const qr = await QRCode.toString(url, { type: "svg", margin: 1, color: { dark: "#13162b", light: "#f5f0e3" } });
+          return { live: { code, secondsLeft, url, qr }, closesInMs: msUntil(lecture.closesAt) };
+        })()
+      : Promise.resolve(null),
+  ]);
+  const stats = rawStats!;
+  // Admins see held comments in the list itself; trainers just get a count.
+  const heldCount = portal === "trainer" ? stats.heldCount : 0;
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;
   // Back to the lecture list of its own semester (an archived one keeps its ?semester=).
@@ -55,7 +72,14 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
             </p>
           ) : open ? (
             <>
-              <LiveCode portal={portal} lectureId={lecture.id} rotateSeconds={ROTATE_SECONDS} />
+              <LiveCode
+                key={lecture.closesAt?.toISOString() ?? "open"}
+                portal={portal}
+                lectureId={lecture.id}
+                rotateSeconds={ROTATE_SECONDS}
+                initial={initialLive?.live ?? null}
+                closesInMs={initialLive?.closesInMs ?? null}
+              />
               <Link href={`${base}/lectures/${lecture.id}/present`} className="btn w-full">▶ PRESENT</Link>
             </>
           ) : (

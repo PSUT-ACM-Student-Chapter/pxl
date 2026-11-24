@@ -89,8 +89,10 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "progress" && isMe ? recentForMarking(member.id) : null,
     // Head-to-head record between the viewer and this member.
     viewer && !isMe ? headToHead(viewer.id, member.id) : null,
-    // Badges: re-measure on view (idempotent) so progress is always current, then read what's stored.
-    evaluateBadges([member.id], { recent: true }).then(async (m) => [m.get(member.id), await earnedBadges(member.id)] as const),
+    // Badges: evaluate on overview (where the full Badge Cabinet with progress bars is shown); skip on other tabs.
+    tab === "overview"
+      ? evaluateBadges([member.id], { recent: true }).then(async (m) => [m.get(member.id), await earnedBadges(member.id)] as const)
+      : earnedBadges(member.id).then((rows) => [undefined, rows] as const),
     rarity(),
     clubCatalog(),
     tab === "history" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],

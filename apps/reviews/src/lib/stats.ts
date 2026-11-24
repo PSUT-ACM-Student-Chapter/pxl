@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, lectures, reviews, trainers } from "@/db";
 import { CRITERIA, type CriterionKey } from "./criteria";
@@ -90,6 +91,32 @@ export async function lectureStats(trainerId: string, semesterId: string) {
 // Reviews with at least one written comment (ratings-only reviews have nothing to moderate).
 const hasComment = sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`;
 
+/** Review counts, difficulty split, averages, and held comment count for a single lecture. */
+export async function singleLectureStats(lectureId: string) {
+  const [row] = await db
+    .select({
+      id: lectures.id,
+      title: lectures.title,
+      level: lectures.level,
+      heldOn: lectures.heldOn,
+      code: lectures.code,
+      isOpen: lectures.isOpen,
+      closesAt: lectures.closesAt,
+      attendance: lectures.attendance,
+      reviews: count(reviews.id),
+      tooEasy: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_easy')`.mapWith(Number),
+      justRight: sql<number>`count(*) filter (where ${reviews.difficulty} = 'just_right')`.mapWith(Number),
+      tooHard: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_hard')`.mapWith(Number),
+      heldCount: sql<number>`count(*) filter (where ${reviews.commentStatus} = 'held' and ${hasComment})`.mapWith(Number),
+      ...avgColumns,
+    })
+    .from(lectures)
+    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
+    .where(eq(lectures.id, lectureId))
+    .groupBy(lectures.id);
+  return row ? { ...row, averages: toAverages(row) } : null;
+}
+
 /** Admins see every comment with its status; trainers only see visible ones. */
 export async function lectureComments(lectureId: string, { includeHidden }: { includeHidden: boolean }) {
   return db
@@ -140,10 +167,10 @@ export async function moderationQueue() {
 }
 
 /** Size of the moderation inbox, for the red badge in the admin nav. */
-export async function moderationCount() {
+export const moderationCount = cache(async () => {
   const [{ n }] = await db.select({ n: count() }).from(reviews).where(and(hasComment, eq(reviews.commentStatus, "held")));
   return n;
-}
+});
 
 /** More reviews than people in the room means someone is stuffing the ballot. */
 export function overAttendance(l: { reviews: number; attendance: number | null }) {

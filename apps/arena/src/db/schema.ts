@@ -132,7 +132,7 @@ export const problems = pgTable(
     rating: integer("rating"),
     tags: text("tags").array().notNull().default([]),
   },
-  (t) => [index("problems_rating_idx").on(t.rating)],
+  (t) => [index("problems_rating_idx").on(t.rating), index("problems_contest_idx").on(t.contestId)],
 );
 
 /**
@@ -161,7 +161,12 @@ export const solves = pgTable(
     // false = they confirmed it was solo, null = not marked (counts as solo).
     help: boolean("help"),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("solves_time_idx").on(t.solvedAt)],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.problemKey] }),
+    index("solves_time_idx").on(t.solvedAt),
+    index("solves_user_solved_at_idx").on(t.userId, t.solvedAt),
+    index("solves_user_contest_idx").on(t.userId, t.contestId),
+  ],
 );
 
 /**
@@ -196,7 +201,12 @@ export const ratingChanges = pgTable(
     newRating: integer("new_rating").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.contestId] }), index("rating_changes_time_idx").on(t.at)],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.contestId] }),
+    index("rating_changes_time_idx").on(t.at),
+    index("rating_changes_user_at_idx").on(t.userId, t.at),
+    index("rating_changes_contest_idx").on(t.contestId),
+  ],
 );
 
 // pending: waiting for the opponent · active: problem revealed (or about to be)
@@ -244,6 +254,8 @@ export const duels = pgTable(
     index("duels_challenger_idx").on(t.challengerId),
     index("duels_opponent_idx").on(t.opponentId),
     index("duels_status_idx").on(t.status),
+    index("duels_status_finished_idx").on(t.status, t.finishedAt),
+    index("duels_opponent_pending_idx").on(t.opponentId, t.createdAt).where(sql`${t.status} = 'pending'`),
   ],
 );
 
@@ -337,7 +349,7 @@ export const codeRuns = pgTable(
     ms: integer("ms").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at)],
+  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at), index("code_runs_at_idx").on(t.at)],
 );
 
 /**
@@ -514,6 +526,8 @@ export const quests = pgTable(
   (t) => [
     uniqueIndex("quests_one_active_idx").on(t.userId).where(sql`${t.status} = 'active'`),
     index("quests_user_idx").on(t.userId, t.endedAt),
+    index("quests_solved_at_idx").on(t.solvedAt).where(sql`${t.status} = 'solved'`),
+    index("quests_user_solved_idx").on(t.userId, t.solvedAt).where(sql`${t.status} = 'solved'`),
   ],
 );
 
@@ -542,7 +556,11 @@ export const dailySolves = pgTable(
     // Seconds after the release.
     seconds: integer("seconds").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.day, t.tier, t.userId] }), index("daily_solves_user_idx").on(t.userId)],
+  (t) => [
+    primaryKey({ columns: [t.day, t.tier, t.userId] }),
+    index("daily_solves_user_idx").on(t.userId),
+    index("daily_solves_user_day_idx").on(t.userId, t.day),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -551,26 +569,30 @@ export const dailySolves = pgTable(
 
 export const minidivStatusEnum = pgEnum("minidiv_status", ["lobby", "running", "finished", "cancelled"]);
 
-export const minidivs = pgTable("minidivs", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  hostId: uuid("host_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  title: text("title").notNull(),
-  status: minidivStatusEnum("status").notNull().default("lobby"),
-  problemCount: integer("problem_count").notNull(),
-  durationMin: integer("duration_min").notNull(),
-  // Problems are picked around the players' average rating + this offset.
-  ratingOffset: integer("rating_offset").notNull().default(100),
-  tag: text("tag"),
-  startsAt: timestamp("starts_at", { withTimezone: true }),
-  endsAt: timestamp("ends_at", { withTimezone: true }),
-  polledAt: timestamp("polled_at", { withTimezone: true }),
-  // Set when it finishes; ties go to the earlier last accepted submission.
-  winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
-  playerCount: integer("player_count"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const minidivs = pgTable(
+  "minidivs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    status: minidivStatusEnum("status").notNull().default("lobby"),
+    problemCount: integer("problem_count").notNull(),
+    durationMin: integer("duration_min").notNull(),
+    // Problems are picked around the players' average rating + this offset.
+    ratingOffset: integer("rating_offset").notNull().default(100),
+    tag: text("tag"),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    polledAt: timestamp("polled_at", { withTimezone: true }),
+    // Set when it finishes; ties go to the earlier last accepted submission.
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    playerCount: integer("player_count"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("minidivs_status_ends_idx").on(t.status, t.endsAt)],
+);
 
 export const minidivPlayers = pgTable(
   "minidiv_players",
@@ -585,7 +607,7 @@ export const minidivPlayers = pgTable(
     polledAt: timestamp("polled_at", { withTimezone: true }),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.minidivId, t.userId] })],
+  (t) => [primaryKey({ columns: [t.minidivId, t.userId] }), index("minidiv_players_user_idx").on(t.userId)],
 );
 
 export const minidivProblems = pgTable(
@@ -655,6 +677,7 @@ export const trainings = pgTable(
   (t) => [
     uniqueIndex("trainings_one_active_idx").on(t.userId).where(sql`${t.active}`),
     index("trainings_mode_score_idx").on(t.mode, t.score),
+    index("trainings_user_mode_idx").on(t.userId, t.mode, t.score),
   ],
 );
 

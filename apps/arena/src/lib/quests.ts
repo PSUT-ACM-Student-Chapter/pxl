@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { and, between, desc, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { contests, db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
@@ -235,16 +236,13 @@ export async function checkQuest(user: { id: string; cfHandle: string }): Promis
 /** Called after syncs: finish active quests whose problem now shows up in `solves`. */
 export async function completeQuestsFromSolves(userIds: string[]) {
   if (!userIds.length) return;
-  const active = await db
-    .select()
+  const rows = await db
+    .select({ quest: quests, solvedAt: solves.solvedAt, submissionId: solves.submissionId })
     .from(quests)
+    .leftJoin(solves, and(eq(solves.userId, quests.userId), eq(solves.problemKey, quests.problemKey)))
     .where(and(eq(quests.status, "active"), inArray(quests.userId, userIds)));
-  for (const q of active) {
-    const [s] = await db
-      .select()
-      .from(solves)
-      .where(and(eq(solves.userId, q.userId), eq(solves.problemKey, q.problemKey)));
-    if (s) await completeQuest(q, s.solvedAt, s.submissionId);
+  for (const { quest: q, solvedAt, submissionId } of rows) {
+    if (solvedAt) await completeQuest(q, solvedAt, submissionId);
     else if (Date.now() - q.rolledAt.getTime() > QUEST_EXPIRY_DAYS * 86400_000) await endQuest(q, "expired");
   }
 }
@@ -269,14 +267,14 @@ export async function recentQuests(userId: string, limit = 5) {
 }
 
 /** GP and quests solved this week (Amman), for the quest card. */
-/** All-time GIT GUD points (what levels and the all-time board count). */
-export async function allTimeGp(userId: string) {
+/** All-time GIT GUD points (what levels and the all-time board count). Deduplicated per request. */
+export const allTimeGp = cache(async (userId: string) => {
   const [r] = await db
     .select({ gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int` })
     .from(quests)
     .where(and(eq(quests.userId, userId), eq(quests.status, "solved")));
   return r.gp;
-}
+});
 
 export async function weekGp(userId: string) {
   const [r] = await db

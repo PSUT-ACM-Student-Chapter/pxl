@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, liveEvents, users } from "@/db";
 import * as cf from "./cf";
@@ -56,16 +57,24 @@ export async function contestsState(): Promise<ContestsState> {
   }
 }
 
-/** Cheap check for the nav/home banner: uses only the cached state. */
-export async function cachedLiveContests() {
-  const raw = await getKv("live:contests");
-  if (!raw) return [];
-  const state = JSON.parse(raw) as ContestsState;
+let liveContestsCache: { at: number; state: ContestsState | null } | null = null;
+
+/** Cheap check for the nav/home banner: uses only the cached state (30s in-memory + per-request React.cache). */
+export const cachedLiveContests = cache(async () => {
   const now = Date.now();
+  let state: ContestsState | null;
+  if (liveContestsCache && now - liveContestsCache.at < 30_000) {
+    state = liveContestsCache.state;
+  } else {
+    const raw = await getKv("live:contests");
+    state = raw ? (JSON.parse(raw) as ContestsState) : null;
+    liveContestsCache = { at: now, state };
+  }
+  if (!state) return [];
   const running = (c: ContestInfo) => c.start <= now && now < c.start + c.durationSec * 1000 + 3 * 3600_000;
   // Also count "upcoming" rounds whose start time has passed since the cache was written.
   return [...state.live, ...state.upcoming].filter(running);
-}
+});
 
 type Member = { id: string; handle: string };
 
