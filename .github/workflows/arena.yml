@@ -76,6 +76,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
         run: npx drizzle-kit migrate
+      # Build here and upload the result, with .git hidden: Vercel then can't see who made the commit, so merges by
+      # people outside the Vercel team still deploy (the Hobby plan blocks those), and its remote build can't time out.
       - name: Pull Vercel settings
         if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
         run: npx --yes vercel@64 pull --yes --environment=production --token "$VERCEL_TOKEN"
