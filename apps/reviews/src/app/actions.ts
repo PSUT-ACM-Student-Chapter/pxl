@@ -1,10 +1,10 @@
 "use server";
 
-import { count, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
-import { getOrCreateAnonId, hasReviewed, submissionKey } from "@/lib/anon";
+import { getOrCreateAnonId, submissionKey } from "@/lib/anon";
 import { acceptingReviews, COMMENT_MAX, COMMENT_MIN } from "@/lib/criteria";
 import { isUniqueViolation } from "@/lib/db-errors";
 import { grantPass, hasPass, lectureForLiveCode, normalizeCode } from "@/lib/live-code";
@@ -48,6 +48,8 @@ export type ReviewState = { error?: string; duplicate?: boolean; needsCode?: boo
 
 const DUPLICATE: ReviewState = { duplicate: true };
 
+class LectureFullError extends Error {}
+
 export async function submitReview(_prev: ReviewState, formData: FormData): Promise<ReviewState> {
   const parsed = ReviewInput.safeParse(Object.fromEntries(formData));
   if (!parsed.success) {
@@ -67,7 +69,6 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
   if (await hit("review")) return { error: "Too many reviews from this network right now. Try again in a few minutes." };
 
   const anonId = await getOrCreateAnonId();
-  if (await hasReviewed(lecture.id, anonId)) return DUPLICATE;
 
   // Offensive comments are held for an admin instead of reaching the trainer.
   // The student isn't told, and their ratings still count.
@@ -76,27 +77,11 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
 
-  // Hard cap: never more reviews than students in the room. The lecture row is
-  // locked for the check, so two simultaneous submits can't both take the last
-  // seat. Turned-away reviews are counted so admins can spot a fake-low count.
-  let outcome: "ok" | "full";
+  // Hard cap: never more reviews than students in the room. Insert first so
+  // duplicate submissions fail on `reviews_submission_idx` without touching the
+  // lecture row, then atomically claim a seat on `lectures.review_count`.
   try {
-    outcome = await db.transaction(async (tx) => {
-      const [row] = await tx
-        .select({ attendance: lectures.attendance })
-        .from(lectures)
-        .where(eq(lectures.id, lecture.id))
-        .for("update");
-      if (row?.attendance != null) {
-        const [{ n }] = await tx.select({ n: count() }).from(reviews).where(eq(reviews.lectureId, lecture.id));
-        if (n >= row.attendance) {
-          await tx
-            .update(lectures)
-            .set({ blockedReviews: sql`${lectures.blockedReviews} + 1` })
-            .where(eq(lectures.id, lecture.id));
-          return "full";
-        }
-      }
+    await db.transaction(async (tx) => {
       await tx.insert(reviews).values({
         lectureId: lecture.id,
         clarity: input.clarity,
@@ -111,20 +96,33 @@ export async function submitReview(_prev: ReviewState, formData: FormData): Prom
         submissionKey: submissionKey(anonId, lecture.id),
         createdOn: today,
       });
-      return "ok";
+      const [claimed] = await tx
+        .update(lectures)
+        .set({ reviewCount: sql`${lectures.reviewCount} + 1` })
+        .where(
+          and(
+            eq(lectures.id, lecture.id),
+            sql`(${lectures.attendance} is null or ${lectures.reviewCount} < ${lectures.attendance})`,
+          ),
+        )
+        .returning({ id: lectures.id });
+      if (!claimed) throw new LectureFullError();
     });
   } catch (e) {
+    if (e instanceof LectureFullError) {
+      await db
+        .update(lectures)
+        .set({ blockedReviews: sql`${lectures.blockedReviews} + 1` })
+        .where(eq(lectures.id, lecture.id));
+      return {
+        error:
+          "This lecture already has as many reviews as there were students present, so no more can be added. If you attended and couldn't review, tell the committee.",
+      };
+    }
     // Unique index race: two tabs submitting at once. Anything else is a real failure, never "already reviewed".
     if (isUniqueViolation(e, "reviews_submission_idx")) return DUPLICATE;
     console.error("[review] saving failed", e);
     return { error: "Your review couldn't be saved. Press submit again in a moment." };
-  }
-
-  if (outcome === "full") {
-    return {
-      error:
-        "This lecture already has as many reviews as there were students present, so no more can be added. If you attended and couldn't review, tell the committee.",
-    };
   }
 
   redirect("/thanks");

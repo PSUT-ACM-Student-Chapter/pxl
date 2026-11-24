@@ -75,6 +75,10 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
     });
   }
   let added = 0;
+  let maxSolvedAt: Date | null = null;
+  for (const r of rows) {
+    if (!maxSolvedAt || r.solvedAt.getTime() > maxSolvedAt.getTime()) maxSolvedAt = r.solvedAt;
+  }
   for (let i = 0; i < rows.length; i += 500) {
     const res = await db
       .insert(solves)
@@ -82,6 +86,13 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
       .onConflictDoNothing()
       .returning({ k: solves.problemKey });
     added += res.length;
+  }
+  if (maxSolvedAt) {
+    const iso = maxSolvedAt.toISOString();
+    await db
+      .update(users)
+      .set({ lastSolvedAt: sql`greatest(coalesce(${users.lastSolvedAt}, '-infinity'::timestamptz), ${iso}::timestamptz)` })
+      .where(eq(users.id, member.id));
   }
   return added;
 }
@@ -96,6 +107,7 @@ async function recordTries(userId: string, subs: cf.CfSubmission[]) {
   const keys = [...new Set(judged.map((s) => cf.problemKey(s.problem)))];
   for (let i = 0; i < keys.length; i += 500) {
     const chunk = keys.slice(i, i + 500);
+    const chunkSet = new Set(chunk);
     const [solved, known] = await Promise.all([
       db.select({ k: solves.problemKey }).from(solves).where(and(eq(solves.userId, userId), inArray(solves.problemKey, chunk))),
       db.select().from(problemTries).where(and(eq(problemTries.userId, userId), inArray(problemTries.problemKey, chunk))),
@@ -105,7 +117,7 @@ async function recordTries(userId: string, subs: cf.CfSubmission[]) {
     const touched = new Set<string>();
     for (const s of judged) {
       const key = cf.problemKey(s.problem);
-      if (!chunk.includes(key) || done.has(key)) continue;
+      if (!chunkSet.has(key) || done.has(key)) continue;
       const row = rows.get(key) ?? { userId, problemKey: key, wrong: 0, firstAt: new Date(s.creationTimeSeconds * 1000), lastSubmissionId: 0 };
       if (s.id <= row.lastSubmissionId) continue;
       if (s.verdict !== "OK" && !isFreeVerdict(s.verdict)) row.wrong++;
@@ -185,24 +197,31 @@ export async function backfillCoachSubmissions({ traineeId, limit = 2, until = I
  */
 export async function recordLiveEvents(userId: string, subs: cf.CfSubmission[], contestIds?: Set<number>) {
   const since = Date.now() - LIVE_KEEP_DAYS * 86400_000;
+  const byId = new Map<number, typeof liveEvents.$inferInsert>();
   for (const s of subs) {
     if (!s.contestId || s.contestId >= 100000 || !LIVE.has(s.author.participantType)) continue;
     if (contestIds ? !contestIds.has(s.contestId) : s.creationTimeSeconds * 1000 < since) continue;
-    const verdict = s.verdict ?? "TESTING";
+    byId.set(s.id, {
+      submissionId: s.id,
+      contestId: s.contestId,
+      userId,
+      problemIndex: s.problem.index,
+      problemName: s.problem.name.slice(0, 200),
+      verdict: s.verdict ?? "TESTING",
+      passedTests: s.passedTestCount,
+      relativeSec: Math.max(0, s.relativeTimeSeconds),
+      at: new Date(s.creationTimeSeconds * 1000),
+    });
+  }
+  const rows = [...byId.values()];
+  for (let i = 0; i < rows.length; i += 500) {
     await db
       .insert(liveEvents)
-      .values({
-        submissionId: s.id,
-        contestId: s.contestId,
-        userId,
-        problemIndex: s.problem.index,
-        problemName: s.problem.name.slice(0, 200),
-        verdict,
-        passedTests: s.passedTestCount,
-        relativeSec: Math.max(0, s.relativeTimeSeconds),
-        at: new Date(s.creationTimeSeconds * 1000),
-      })
-      .onConflictDoUpdate({ target: liveEvents.submissionId, set: { verdict, passedTests: s.passedTestCount } });
+      .values(rows.slice(i, i + 500))
+      .onConflictDoUpdate({
+        target: liveEvents.submissionId,
+        set: { verdict: sql`excluded.verdict`, passedTests: sql`excluded.passed_tests` },
+      });
   }
 }
 

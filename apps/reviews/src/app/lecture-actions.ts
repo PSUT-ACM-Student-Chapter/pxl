@@ -6,7 +6,6 @@
 import { and, count, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
-import QRCode from "qrcode";
 import { z } from "zod";
 import { db, lectures, reviews } from "@/db";
 import { parsePortal, portalBase, requireLectureScope, requireTrainerScope, type Portal } from "@/lib/access";
@@ -16,7 +15,7 @@ import { bustTag } from "@/lib/cache";
 import { LEVELS, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { lectureCode } from "@/lib/crypto";
 import { isUniqueViolation } from "@/lib/db-errors";
-import { currentLiveCode } from "@/lib/live-code";
+import { liveCodeBatch, type LiveCodeSlot } from "@/lib/live-code";
 
 /** When a lecture created (or reopened) now stops accepting reviews. */
 const reviewDeadline = () => new Date(Date.now() + REVIEW_WINDOW_MINUTES * 60 * 1000);
@@ -119,16 +118,13 @@ export async function setAttendance(_prev: AttendanceState, formData: FormData):
   return {};
 }
 
-export type LiveCode = { code: string; secondsLeft: number; url: string; qr: string };
+export type LiveCodeBatch = { origin: string; serverNow: number; codes: LiveCodeSlot[] };
 
-/** Polled by the LiveCode component on the lecture page and the projector view. */
-export async function getLiveCode(portal: Portal, lectureId: string): Promise<LiveCode> {
+/** Refetched by LiveCode only when its 15-minute batch of rotating codes runs out. */
+export async function getLiveCodeBatch(portal: Portal, lectureId: string): Promise<LiveCodeBatch> {
   const lecture = await requireLectureScope(parsePortal(portal), lectureId);
   if (lecture.attendance == null) throw new Error("Enter the attendance before showing the code.");
-  const { code, secondsLeft } = currentLiveCode(lecture.id);
-  const url = `${await baseUrl()}/j/${code}`;
-  const qr = await QRCode.toString(url, { type: "svg", margin: 1, color: { dark: "#13162b", light: "#f5f0e3" } });
-  return { code, secondsLeft, url, qr };
+  return { origin: await baseUrl(), ...liveCodeBatch(lecture.id) };
 }
 
 export async function deleteLecture(formData: FormData) {
