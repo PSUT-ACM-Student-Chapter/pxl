@@ -1,7 +1,8 @@
 import "server-only";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { cache } from "react";
+import { and, asc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { coachings, coachSubmissions, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachings, coachSubmissions, codeRuns, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
@@ -19,8 +20,10 @@ import { isFreeVerdict, solvePoints } from "./scoring";
 
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
 const LIVE_KEEP_DAYS = 60;
-// Refresh members at least this often, even if Codeforces says they were offline.
+// Refresh recently active members at least every 6 h, and long-inactive members (>7 d offline) every 48 h.
 const STALE_AFTER_MS = 6 * 3600_000;
+const INACTIVE_STALE_AFTER_MS = 48 * 3600_000;
+const INACTIVE_ONLINE_MS = 7 * 86400_000;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
 
@@ -284,15 +287,30 @@ export async function importMember(userId: string) {
 }
 
 async function applyInfo(member: Member, info: cf.CfUser) {
+  const cfRating = info.rating ?? null;
+  const cfMaxRating = info.maxRating ?? null;
+  const cfRank = info.rank ?? null;
+  const cfAvatar = info.titlePhoto ?? info.avatar ?? null;
+  const cfLastOnlineMs = info.lastOnlineTimeSeconds * 1000;
+  if (
+    member.cfHandle === info.handle &&
+    member.cfRating === cfRating &&
+    member.cfMaxRating === cfMaxRating &&
+    member.cfRank === cfRank &&
+    member.cfAvatar === cfAvatar &&
+    member.cfLastOnline?.getTime() === cfLastOnlineMs
+  ) {
+    return;
+  }
   await db
     .update(users)
     .set({
       cfHandle: info.handle, // picks up capitalisation changes
-      cfRating: info.rating ?? null,
-      cfMaxRating: info.maxRating ?? null,
-      cfRank: info.rank ?? null,
-      cfAvatar: info.titlePhoto ?? info.avatar ?? null,
-      cfLastOnline: new Date(info.lastOnlineTimeSeconds * 1000),
+      cfRating,
+      cfMaxRating,
+      cfRank,
+      cfAvatar,
+      cfLastOnline: new Date(cfLastOnlineMs),
     })
     .where(eq(users.id, member.id));
 }
@@ -341,6 +359,7 @@ export async function syncProblems() {
       .onConflictDoUpdate({
         target: problems.key,
         set: { name: sql`excluded.name`, rating: sql`excluded.rating`, tags: sql`excluded.tags` },
+        setWhere: sql`${problems.name} is distinct from excluded.name or ${problems.rating} is distinct from excluded.rating or ${problems.tags} is distinct from excluded.tags`,
       });
   }
   // Problems from recent rounds get their rating a day or two after the contest:
@@ -365,7 +384,11 @@ export async function syncProblems() {
     await db
       .insert(contests)
       .values(contestRows.slice(i, i + 1000))
-      .onConflictDoUpdate({ target: contests.id, set: { name: sql`excluded.name`, startsAt: sql`excluded.starts_at`, durationSec: sql`excluded.duration_sec` } });
+      .onConflictDoUpdate({
+        target: contests.id,
+        set: { name: sql`excluded.name`, startsAt: sql`excluded.starts_at`, durationSec: sql`excluded.duration_sec` },
+        setWhere: sql`${contests.name} is distinct from excluded.name or ${contests.startsAt} is distinct from excluded.starts_at or ${contests.durationSec} is distinct from excluded.duration_sec`,
+      });
   }
   await setKv("sync:problems", String(Date.now()));
   return rows.length;
@@ -388,8 +411,20 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
       report.problems = await syncProblems();
     }
     if (daily) {
-      // The /live feed only needs recent rounds; older submissions are dropped.
-      await db.delete(liveEvents).where(lt(liveEvents.at, new Date(Date.now() - LIVE_KEEP_DAYS * 86400_000)));
+      // Drop expired transient rows (live feed >60 d, IDE code_runs >31 d, old retry caches and released refresh locks).
+      const now = Date.now();
+      await Promise.all([
+        db.delete(liveEvents).where(lt(liveEvents.at, new Date(now - LIVE_KEEP_DAYS * 86400_000))),
+        db.delete(codeRuns).where(lt(codeRuns.at, new Date(now - 31 * 86400_000))),
+        db
+          .delete(kv)
+          .where(
+            and(
+              lt(kv.updatedAt, new Date(now - 86400_000)),
+              or(like(kv.key, "retry:%"), and(like(kv.key, "lock:refresh:%"), eq(kv.value, "0"))),
+            ),
+          ),
+      ]);
     }
 
     const members = (await db.select().from(users).where(isNotNull(users.cfHandle))) as Member[];
@@ -406,17 +441,20 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
     const storedRating = new Map(latest.map((r) => [r.userId, r.rating]));
 
     const due: { member: Member; ratingChanged: boolean }[] = [];
+    const now = Date.now();
     for (const info of infos) {
       const member = byHandle.get(info.handle.toLowerCase());
       if (!member) continue;
       const lastOnline = info.lastOnlineTimeSeconds * 1000;
       const ratingChanged = (info.rating ?? null) !== (storedRating.get(member.id) ?? null);
       // Codeforces' last-online time can lag by hours (members who stay logged in),
-      // so anyone not synced for STALE_AFTER_MS is refreshed regardless.
+      // so anyone not synced for staleAfter is refreshed regardless; long-inactive
+      // members (>7 d offline) are polled every 48 h instead of every 6 h.
+      const staleAfter = now - lastOnline > INACTIVE_ONLINE_MS ? INACTIVE_STALE_AFTER_MS : STALE_AFTER_MS;
       const active =
         !member.cfSyncedAt ||
         lastOnline > member.cfSyncedAt.getTime() - 60_000 ||
-        Date.now() - member.cfSyncedAt.getTime() > STALE_AFTER_MS;
+        now - member.cfSyncedAt.getTime() > staleAfter;
       await applyInfo(member, info);
       if (active || ratingChanged) due.push({ member: { ...member, cfHandle: info.handle }, ratingChanged });
     }
@@ -464,10 +502,10 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
 }
 
 /** When the last finished sync ended, or null if it never ran. */
-export async function lastSyncAt() {
+export const lastSyncAt = cache(async () => {
   const v = await getKv("sync:last");
   return v ? new Date(Number(v)) : null;
-}
+});
 
 /** Called from pages: if data is stale, refresh in the background after responding. */
 export async function syncIfStale() {

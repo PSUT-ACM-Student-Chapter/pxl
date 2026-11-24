@@ -1,7 +1,7 @@
 import "server-only";
 import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { dailySolves, db, duels, quests, solves, users } from "@/db";
-import { board } from "./boards";
+import { gitGudBoard } from "./boards";
 import { dailyView } from "./daily";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
@@ -10,7 +10,7 @@ import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentSemester } from "./semesters";
 import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
 import { hiitSpotlight } from "./hiit";
-import { currentStreak } from "./scoring";
+import { currentStreak, weekStart } from "./scoring";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
@@ -60,7 +60,7 @@ export async function todayFor(userId: string) {
     solveDays(userId),
     openDuels(userId),
     contestsState().catch(() => null),
-    board("gg-week"),
+    gitGudBoard(weekStart()),
     firstSteps(userId),
     hiitSpotlight(userId),
     allTracks(),

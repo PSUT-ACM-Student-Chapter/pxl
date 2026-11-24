@@ -19,7 +19,7 @@ type Scope = keyof typeof LIMITS;
 // HMAC below, never stored.
 async function network() {
   const h = await headers();
-  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "local";
+  return h.get("x-real-ip") || h.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
 }
 
 async function bucket(scope: Scope) {

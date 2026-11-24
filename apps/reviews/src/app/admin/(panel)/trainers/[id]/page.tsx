@@ -19,12 +19,12 @@ export default async function AdminTrainerPage({
   if (!z.uuid().safeParse(id).success) notFound();
   const [trainer] = await db.select().from(trainers).where(eq(trainers.id, id));
   if (!trainer) notFound();
-  const [{ lectureCount }] = await db
-    .select({ lectureCount: count() })
-    .from(lectures)
-    .where(eq(lectures.trainerId, id));
-  const recent = await activity({ trainerId: id, pageSize: 10 });
-  const [semester, semesters] = await Promise.all([semesterFor((await searchParams).semester), trainerSemesters(id)]);
+  const [[{ lectureCount }], recent, semester, semesters] = await Promise.all([
+    db.select({ lectureCount: count() }).from(lectures).where(eq(lectures.trainerId, id)),
+    activity({ trainerId: id, pageSize: 10 }),
+    semesterFor((await searchParams).semester),
+    trainerSemesters(id),
+  ]);
 
   return (
     <div className="space-y-6">

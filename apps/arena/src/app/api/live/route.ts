@@ -8,9 +8,12 @@ export async function GET() {
   } catch (e) {
     console.error("[live] tick failed", e);
   }
-  // Same data for everyone: let Vercel's CDN answer repeat requests for 3 s, so a
-  // flood of requests reaches the database a few times a second at most.
-  return Response.json(await liveView(), {
-    headers: { "cache-control": "public, max-age=0, s-maxage=3, stale-while-revalidate=10" },
+  const view = await liveView();
+  // Same data for everyone: cache briefly when live, longer when idle so CDN absorbs repeat polls.
+  const cacheControl = view.isLive
+    ? "public, max-age=0, s-maxage=3, stale-while-revalidate=10"
+    : "public, max-age=0, s-maxage=60, stale-while-revalidate=120";
+  return Response.json(view, {
+    headers: { "cache-control": cacheControl },
   });
 }

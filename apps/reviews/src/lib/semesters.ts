@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { desc, eq, sql } from "drizzle-orm";
 import { db, lectures, semesters, trainers } from "@/db";
 import { bustTag, cached } from "./cache";
@@ -49,13 +50,13 @@ export async function allSemesters(): Promise<SemesterRow[]> {
 }
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
-export async function semesterFor(slug: unknown) {
+export const semesterFor = cache(async (slug: unknown) => {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
     const match = (await allSemesters()).find((s) => s.slug === slug);
     if (match) return match;
   }
   return currentSemester();
-}
+});
 
 /** "?semester=<slug>" for links to an archived semester ("" for the current one). */
 export function semesterQuery(s: { slug: string; isCurrent: boolean }, prefix: "?" | "&" = "?") {
@@ -165,16 +166,21 @@ export async function semesterTotals() {
 
 /** The trainers a semester shows: everyone with a lecture in it, plus (for the current one) every active trainer. */
 export async function semesterTrainerIds(s: { id: string; isCurrent: boolean }) {
-  const taught = await db.selectDistinct({ id: lectures.trainerId }).from(lectures).where(eq(lectures.semesterId, s.id));
+  const [taught, active] = await Promise.all([
+    db.selectDistinct({ id: lectures.trainerId }).from(lectures).where(eq(lectures.semesterId, s.id)),
+    s.isCurrent ? db.select({ id: trainers.id }).from(trainers).where(eq(trainers.active, true)) : Promise.resolve([]),
+  ]);
   const ids = new Set(taught.map((t) => t.id));
-  if (s.isCurrent) for (const t of await db.select({ id: trainers.id }).from(trainers).where(eq(trainers.active, true))) ids.add(t.id);
+  for (const t of active) ids.add(t.id);
   return [...ids];
 }
 
-
 /** The semesters a trainer taught in, plus the current one, newest first. */
 export async function trainerSemesters(trainerId: string) {
-  const rows = await db.select().from(semesters).orderBy(desc(semesters.startsAt));
-  const taught = new Set((await db.selectDistinct({ id: lectures.semesterId }).from(lectures).where(eq(lectures.trainerId, trainerId))).map((r) => r.id));
+  const [rows, taughtRows] = await Promise.all([
+    allSemesters(),
+    db.selectDistinct({ id: lectures.semesterId }).from(lectures).where(eq(lectures.trainerId, trainerId)),
+  ]);
+  const taught = new Set(taughtRows.map((r) => r.id));
   return rows.filter((s) => s.isCurrent || taught.has(s.id));
 }

@@ -138,7 +138,7 @@ export const problems = pgTable(
     rating: integer("rating"),
     tags: text("tags").array().notNull().default([]),
   },
-  (t) => [index("problems_rating_idx").on(t.rating)],
+  (t) => [index("problems_rating_idx").on(t.rating), index("problems_contest_idx").on(t.contestId)],
 );
 
 /**
@@ -367,7 +367,7 @@ export const codeRuns = pgTable(
     ms: integer("ms").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at)],
+  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at), index("code_runs_at_idx").on(t.at)],
 );
 
 /**
@@ -574,7 +574,11 @@ export const dailySolves = pgTable(
     // Seconds after the release.
     seconds: integer("seconds").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.day, t.tier, t.userId] }), index("daily_solves_user_idx").on(t.userId)],
+  (t) => [
+    primaryKey({ columns: [t.day, t.tier, t.userId] }),
+    index("daily_solves_user_idx").on(t.userId),
+    index("daily_solves_user_day_idx").on(t.userId, t.day),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -691,6 +695,7 @@ export const trainings = pgTable(
   (t) => [
     uniqueIndex("trainings_one_active_idx").on(t.userId).where(sql`${t.active}`),
     index("trainings_mode_score_idx").on(t.mode, t.score),
+    index("trainings_user_mode_idx").on(t.userId, t.mode, t.score),
   ],
 );
 

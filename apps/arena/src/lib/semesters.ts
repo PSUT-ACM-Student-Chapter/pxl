@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db, kv, semesterHeads, semesters, trackTrainers, users } from "@/db";
 import type { User } from "./auth";
@@ -53,13 +54,13 @@ export async function allSemesters(): Promise<Semester[]> {
 }
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
-export async function semesterFor(slug: unknown) {
+export const semesterFor = cache(async (slug: unknown) => {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
     const match = (await allSemesters()).find((s) => s.slug === slug);
     if (match) return match;
   }
   return currentSemester();
-}
+});
 
 export async function getSemester(id: string) {
   const [s] = await db.select().from(semesters).where(eq(semesters.id, id));

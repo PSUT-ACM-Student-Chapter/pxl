@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { admins, db, lectures, reviews, trainers } from "@/db";
-import { asActor, audit } from "@/lib/audit";
+import { asActor, audit, auditMany } from "@/lib/audit";
 import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { bustTag } from "@/lib/cache";
@@ -328,8 +328,20 @@ export async function startNextSemester(_prev: FormState, formData: FormData): P
   const res = await startSemester({ name, startsAt: new Date(`${startsOn.data}T00:00:00+03:00`), keep });
   if (!res.ok) return { error: res.error };
   const actor = asActor("admin", me);
-  await audit(actor, "semester.start", { type: "semester", id: res.semester.id, label: name }, { previous: res.previous.name, kept: keep.length, deactivated: res.leaving.length });
-  for (const t of res.leaving) await audit(actor, "trainer.deactivate", { type: "trainer", id: t.id, label: t.name, trainerId: t.id }, { reason: `new semester (${name})` });
+  await auditMany([
+    {
+      actor,
+      action: "semester.start",
+      target: { type: "semester", id: res.semester.id, label: name },
+      details: { previous: res.previous.name, kept: keep.length, deactivated: res.leaving.length },
+    },
+    ...res.leaving.map((t) => ({
+      actor,
+      action: "trainer.deactivate",
+      target: { type: "trainer", id: t.id, label: t.name, trainerId: t.id },
+      details: { reason: `new semester (${name})` },
+    })),
+  ]);
   revalidatePath("/admin");
   return { ok: `${name} has started. ${res.previous.name} is in the archive${res.leaving.length ? `; ${res.leaving.length} trainer(s) deactivated` : ""}.` };
 }

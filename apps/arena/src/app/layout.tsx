@@ -270,7 +270,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <CommandPalette pages={searchEntries(viewer)} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
-        {member && <FallingGifts on={look.on} />}
+        {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
         <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
       </body>
     </html>
