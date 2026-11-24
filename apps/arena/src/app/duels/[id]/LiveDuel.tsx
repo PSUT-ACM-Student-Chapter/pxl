@@ -82,7 +82,7 @@ export function LiveDuel({
     if (!live) return;
     let stopped = false;
     const poll = async () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.hidden) return;
       try {
         const res = await fetch(`/api/duels/${view.id}`, { cache: "no-store" });
         if (res.ok && !stopped) {
@@ -94,15 +94,15 @@ export function LiveDuel({
         // offline for a moment; try again next tick
       }
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") poll();
+    const onVisible = () => {
+      if (!document.hidden) void poll();
     };
     const t = setInterval(poll, view.status === "pending" ? 4000 : 5000);
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
       clearInterval(t);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [live, view.id, view.status]);
 

@@ -47,13 +47,11 @@ export function MinidivRoom({
     return () => clearInterval(t);
   }, [live, skew]);
 
-  const distantLobby = view.status === "lobby" && view.startsAt != null && view.startsAt - now > 10 * 60_000;
-
   useEffect(() => {
     if (!live) return;
     let stopped = false;
     const tick = async () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.hidden) return;
       const res = await fetch(`/api/minidiv/${view.id}`, { cache: "no-store" }).catch(() => null);
       if (res?.ok && !stopped) {
         const next = (await res.json()) as MinidivView;
@@ -61,18 +59,17 @@ export function MinidivRoom({
         setView(next);
       }
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") tick();
+    const onVisible = () => {
+      if (!document.hidden) void tick();
     };
-    const interval = view.status === "running" ? 6000 : distantLobby ? 30_000 : 10_000;
-    const t = setInterval(tick, interval);
-    document.addEventListener("visibilitychange", onVisibility);
+    const t = setInterval(tick, view.status === "running" ? 6000 : 10000);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
       clearInterval(t);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [live, view.id, view.status, distantLobby]);
+  }, [live, view.id, view.status]);
 
   const hidden = <input type="hidden" name="id" value={view.id} />;
   const letters = view.problems.map((p) => p.letter);

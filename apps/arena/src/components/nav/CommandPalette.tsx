@@ -8,19 +8,53 @@ import { matchPages, type SearchEntry } from "@/lib/nav";
 // (lib/nav.ts), member, problem or your IDE files by typing. Arrow keys move, Enter opens, Escape closes.
 
 type Result = { href: string; label: string; hint: string; group: string };
+type DirectoryEntry = { handle: string; name: string; rating: number | null; batch: number | null };
 type Found = { members: { handle: string; rating: number | null }[]; problems: { key: string; name: string; rating: number | null }[]; files: { id: string; title: string; language: string }[] };
+
+const DIR_KEY = "pxl:directory:v1";
+const DIR_TTL_MS = 5 * 60_000;
 
 export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState("");
+  const [directory, setDirectory] = useState<DirectoryEntry[] | null>(null);
   const [found, setFound] = useState<Found | null>(null);
   const [active, setActive] = useState(0);
+
+  const loadDirectory = () => {
+    if (directory) return;
+    try {
+      const raw = localStorage.getItem(DIR_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { at: number; rows: DirectoryEntry[] };
+        if (Date.now() - parsed.at < DIR_TTL_MS && Array.isArray(parsed.rows)) {
+          setDirectory(parsed.rows);
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    fetch("/api/directory")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rows: DirectoryEntry[] | null) => {
+        if (!rows) return;
+        setDirectory(rows);
+        try {
+          localStorage.setItem(DIR_KEY, JSON.stringify({ at: Date.now(), rows }));
+        } catch {
+          // ignore storage quota
+        }
+      })
+      .catch(() => {});
+  };
 
   const open = () => {
     dialog.current?.showModal();
     input.current?.select();
+    loadDirectory();
   };
 
   useEffect(() => {
@@ -38,35 +72,43 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pxl:search", onOpen);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [directory]);
 
-  // Ask the server once typing pauses.
+  // Ask the server for problems & IDE files once typing pauses (members are filtered locally).
   useEffect(() => {
     if (q.trim().length < 2) return;
     const ctl = new AbortController();
+    const membersParam = directory ? "&members=0" : "";
     const t = setTimeout(() => {
-      fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
+      fetch(`/api/search?q=${encodeURIComponent(q)}${membersParam}`, { signal: ctl.signal })
         .then((r) => r.json())
         .then((d: Found) => setFound(d))
         .catch(() => {});
-    }, 150);
+    }, 350);
     return () => {
       clearTimeout(t);
       ctl.abort();
     };
-  }, [q]);
+  }, [q, directory]);
 
   const results = useMemo<Result[]>(() => {
     const term = q.trim().toLowerCase();
     const pageHits = matchPages(pages, term).map((p) => ({ ...p, group: "Pages" }));
-    if (term.length < 2 || !found) return pageHits;
+    if (term.length < 2) return pageHits;
+    const memberHits = directory
+      ? directory
+          .filter((m) => m.handle.toLowerCase().includes(term) || m.name.toLowerCase().includes(term))
+          .sort((a, b) => a.handle.length - b.handle.length || (b.rating ?? -1) - (a.rating ?? -1))
+          .slice(0, 6)
+      : (found?.members ?? []);
     return [
       ...pageHits,
-      ...found.files.map((f) => ({ href: `/ide/${f.id}`, label: f.title, hint: `your ${f.language} file`, group: "Your IDE files" })),
-      ...found.members.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
-      ...found.problems.map((p) => ({ href: `/ide/open?problem=${p.key}`, label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open in PXL IDE`, group: "Problems" })),
+      ...(found?.files ?? []).map((f) => ({ href: `/ide/${f.id}`, label: f.title, hint: `your ${f.language} file`, group: "Your IDE files" })),
+      ...memberHits.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
+      ...(found?.problems ?? []).map((p) => ({ href: `/ide/open?problem=${p.key}`, label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open in PXL IDE`, group: "Problems" })),
     ];
-  }, [q, found, pages]);
+  }, [q, found, pages, directory]);
 
   const go = (r: Result | undefined) => {
     if (!r) return;

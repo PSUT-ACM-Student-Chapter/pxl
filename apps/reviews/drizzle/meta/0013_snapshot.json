@@ -1,5 +1,5 @@
 {
-  "id": "0bb8dc5b-051c-4ada-872d-0fefe9db40c0",
+  "id": "c8b50fb1-1438-4e66-8917-0522e1273552",
   "prevId": "481c51b1-5fcc-45f4-ac5a-ba4497105d50",
   "version": "7",
   "dialect": "postgresql",
@@ -200,28 +200,7 @@
             {
               "expression": "at",
               "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "audit_log_actor_at_idx": {
-          "name": "audit_log_actor_at_idx",
-          "columns": [
-            {
-              "expression": "actor_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "at",
-              "isExpression": false,
-              "asc": true,
+              "asc": false,
               "nulls": "last"
             }
           ],
@@ -315,6 +294,13 @@
           "notNull": true,
           "default": 0
         },
+        "review_count": {
+          "name": "review_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -369,6 +355,33 @@
           "method": "btree",
           "with": {}
         },
+        "lectures_semester_trainer_held_idx": {
+          "name": "lectures_semester_trainer_held_idx",
+          "columns": [
+            {
+              "expression": "semester_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "trainer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "held_on",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "lectures_open_idx": {
           "name": "lectures_open_idx",
           "columns": [
@@ -380,34 +393,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"lectures\".\"is_open\" = true and \"lectures\".\"attendance\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "lectures_trainer_sem_held_idx": {
-          "name": "lectures_trainer_sem_held_idx",
-          "columns": [
-            {
-              "expression": "trainer_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "semester_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "held_on",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
+          "where": "\"lectures\".\"is_open\" and \"lectures\".\"attendance\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -601,21 +587,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "reviews_lecture_idx": {
-          "name": "reviews_lecture_idx",
-          "columns": [
-            {
-              "expression": "lecture_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

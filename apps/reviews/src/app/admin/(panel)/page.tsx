@@ -4,7 +4,7 @@ import { Window } from "@/components/Window";
 import { Sparkline } from "@/components/portal/Sparkline";
 import { SemesterAttendance, WeeklyAttendance } from "@/components/AttendanceChart";
 import { SemesterNav } from "@/components/SemesterNav";
-import { semesterFor, semesterQuery, semesterTotals, semesterTrainerIds } from "@/lib/semesters";
+import { allSemesters, semesterFor, semesterQuery, semesterTotals, semesterTrainerIds } from "@/lib/semesters";
 import { attendanceByWeek, flaggedLectures, fmt, moderationCount, overallByLecture, trainerOverview } from "@/lib/stats";
 import { db, trainers } from "@/db";
 import { asc, eq } from "drizzle-orm";
@@ -17,16 +17,17 @@ const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: 
 export default async function Dashboard({ searchParams }: PageProps<"/admin">) {
   const semester = await semesterFor((await searchParams).semester);
   const ids = await semesterTrainerIds(semester);
-  const [rows, flagged, pending, trends, weeks, totals, active] = await Promise.all([
-    trainerOverview(semester.id, ids),
+  const archived = !semester.isCurrent;
+  const [rows, flagged, pending, trends, weeks, list, totals, active] = await Promise.all([
+    trainerOverview(semester.id, ids, { archived }),
     flaggedLectures(semester.id),
     moderationCount(),
-    overallByLecture(semester.id),
-    attendanceByWeek(semester.id),
+    overallByLecture(semester.id, { archived }),
+    attendanceByWeek(semester.id, { archived }),
+    allSemesters(),
     semesterTotals(),
     db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(eq(trainers.active, true)).orderBy(asc(trainers.name)),
   ]);
-  const list = [...totals].reverse();
   const totalReviews = rows.reduce((s, r) => s + r.reviews, 0);
   const totalLectures = rows.reduce((s, r) => s + r.lectures, 0);
   const students = weeks.reduce((s, w) => s + w.attendance, 0);

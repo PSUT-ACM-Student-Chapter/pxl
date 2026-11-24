@@ -1,7 +1,7 @@
 import { OUTFITS } from "@/lib/look-fx";
 
 // PXL — the PSUT ACM mascot: a beige retro computer with a green CRT face.
-// Drawn as pixel art on a 16×18 grid so it stays crisp at any size.
+// Drawn as pixel art on a 16×18 grid merged into per-color SVG paths for minimal DOM size.
 
 type Mood = "idle" | "happy" | "think" | "wow" | "sleep";
 
@@ -53,6 +53,34 @@ const COLORS: Record<string, string> = {
   S: "#0f2a1a",
 };
 
+const unitPath = (pts: readonly (readonly [number, number])[]) => pts.map(([x, y]) => `M${x} ${y}h1v1h-1z`).join("");
+
+function groupByFill(pixels: readonly (readonly [number, number, string])[]) {
+  const byFill = new Map<string, string[]>();
+  for (const [x, y, fill] of pixels) {
+    const cmds = byFill.get(fill) ?? [];
+    cmds.push(`M${x} ${y}h1v1h-1z`);
+    byFill.set(fill, cmds);
+  }
+  return [...byFill.entries()].map(([fill, cmds]) => ({ fill, d: cmds.join("") }));
+}
+
+const BODY_PATHS = groupByFill(
+  BODY.flatMap((row, y) =>
+    [...row].flatMap((c, x) => (COLORS[c] ? ([[x, y, COLORS[c]]] as const) : [])),
+  ),
+);
+const EYES_PATH = unitPath(EYES);
+const SLEEPY_EYES_PATH = unitPath(SLEEPY_EYES);
+const MOUTH_PATHS: Record<Mood, string> = {
+  idle: unitPath(MOUTHS.idle),
+  happy: unitPath(MOUTHS.happy),
+  think: unitPath(MOUTHS.think),
+  wow: unitPath(MOUTHS.wow),
+  sleep: unitPath(MOUTHS.sleep),
+};
+const OUTFIT_PATHS = OUTFITS.map((o) => ({ look: o.look, paths: groupByFill(o.pixels) }));
+
 export function Pxl({
   mood = "idle",
   size = 128,
@@ -76,25 +104,15 @@ export function Pxl({
       style={{ "--pxl-size": size } as React.CSSProperties}
       className={`pxl ${animate ? "pxl-bob" : ""} ${className}`}
     >
-      {BODY.flatMap((row, y) =>
-        [...row].map((c, x) =>
-          COLORS[c] ? <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={COLORS[c]} /> : null,
-        ),
-      )}
-      <g className={animate && mood !== "sleep" ? "pxl-eyes" : ""} fill="#3ddc5f">
-        {(mood === "sleep" ? SLEEPY_EYES : EYES).map(([x, y]) => (
-          <rect key={`e${x}-${y}`} x={x} y={y} width={1} height={1} />
-        ))}
-      </g>
-      <g fill="#3ddc5f">
-        {MOUTHS[mood].map(([x, y]) => (
-          <rect key={`m${x}-${y}`} x={x} y={y} width={1} height={1} />
-        ))}
-      </g>
-      {OUTFITS.map((o) => (
+      {BODY_PATHS.map((p) => (
+        <path key={p.fill} d={p.d} fill={p.fill} />
+      ))}
+      <path className={animate && mood !== "sleep" ? "pxl-eyes" : ""} d={mood === "sleep" ? SLEEPY_EYES_PATH : EYES_PATH} fill="#3ddc5f" />
+      <path d={MOUTH_PATHS[mood]} fill="#3ddc5f" />
+      {OUTFIT_PATHS.map((o) => (
         <g key={o.look} className={`pxl-outfit pxl-outfit-${o.look}`}>
-          {o.pixels.map(([x, y, fill], i) => (
-            <rect key={i} x={x} y={y} width={1} height={1} fill={fill} />
+          {o.paths.map((p) => (
+            <path key={p.fill} d={p.d} fill={p.fill} />
           ))}
         </g>
       ))}

@@ -66,7 +66,7 @@ export function Storyline({ years }: { years: Year[] }) {
               {m.photo && (
                 // width/height: the usual 1368 × 600 photo, so the space is kept before it loads.
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={m.photo} alt="" loading="lazy" width={1368} height={600} className="h-full max-h-56 w-full border-t-[3px] border-ink object-cover sm:border-t-0 sm:border-l-[3px]" />
+                <img src={m.photo} alt="" loading="lazy" decoding="async" width={1368} height={600} className="h-full max-h-56 w-full border-t-[3px] border-ink object-cover sm:border-t-0 sm:border-l-[3px]" />
               )}
             </article>
           </li>

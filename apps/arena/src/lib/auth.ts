@@ -23,8 +23,8 @@ function sign(id: string, version: number, expires: number) {
   return `${id}.${version}.${expires}.${hmac(`session:${id}:${version}:${expires}`)}`;
 }
 
-/** The signed-in user, or null (bad/expired cookie, banned, or logged out everywhere). Deduplicated per request via React.cache(). */
-export const currentUser = cache(async () => {
+/** The signed-in user, or null (bad/expired cookie, banned, or logged out everywhere). */
+export const currentUser = cache(async function currentUser() {
   const value = (await cookies()).get(COOKIE)?.value;
   if (!value) return null;
   const [id, v, exp] = value.split(".");

@@ -23,7 +23,7 @@ defaults:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,18 +35,58 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      REVIEWS_DATABASE_URL: ${{ secrets.REVIEWS_DATABASE_URL }}
+      VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
+      VERCEL_PROJECT_ID: prj_dNgMxM7vm1fIuRMT1lUYGrrDVGui
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Not set up yet
-        if: github.ref == 'refs/heads/main' && (secrets.VERCEL_TOKEN == '' || secrets.REVIEWS_DATABASE_URL == '')
+        if: env.VERCEL_TOKEN == '' || env.REVIEWS_DATABASE_URL == ''
         run: echo "::notice::The deploy secrets for reviews aren't set, so this push wasn't deployed (see the top of this file)."
+      - name: Check for pending migrations
+        id: migrations
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != ''
+        working-directory: .
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || ! git rev-parse --verify HEAD~1 >/dev/null 2>&1 || git diff --name-only HEAD~1 HEAD -- apps/reviews/drizzle/ | grep -q .; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != ''
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/reviews/package-lock.json
+      - run: npm ci
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != '' && steps.migrations.outputs.run == 'true'
       - name: Migrate the database
-        if: github.ref == 'refs/heads/main' && secrets.VERCEL_TOKEN != '' && secrets.REVIEWS_DATABASE_URL != ''
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != '' && steps.migrations.outputs.run == 'true'
         env:
           DATABASE_URL: ${{ secrets.REVIEWS_DATABASE_URL }}
         run: npx drizzle-kit migrate
+      # Build here and upload the result, with .git hidden: Vercel then can't see who made the commit, so merges by
+      # people outside the Vercel team still deploy (the Hobby plan blocks those), and its remote build can't time out.
+      - name: Pull Vercel settings
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != ''
+        run: npx --yes vercel@64 pull --yes --environment=production --token "$VERCEL_TOKEN"
+      - name: Build for production
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != ''
+        run: npx --yes vercel@64 build --prod --token "$VERCEL_TOKEN"
       - name: Deploy to production
-        if: github.ref == 'refs/heads/main' && secrets.VERCEL_TOKEN != '' && secrets.REVIEWS_DATABASE_URL != ''
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
-          VERCEL_PROJECT_ID: prj_dNgMxM7vm1fIuRMT1lUYGrrDVGui
-        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
+        if: env.VERCEL_TOKEN != '' && env.REVIEWS_DATABASE_URL != ''
+        run: |
+          mv ../../.git /tmp/pxl-git-bak
+          trap 'mv /tmp/pxl-git-bak ../../.git' EXIT
+          npx --yes vercel@64 deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"

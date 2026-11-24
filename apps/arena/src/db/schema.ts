@@ -16,6 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { FormAnswers, FormSchema } from "../lib/form-schema";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -43,6 +44,8 @@ export const users = pgTable(
     isAdmin: boolean("is_admin").notNull().default(false),
     // Developers open part of /admin (DEVELOPER_SECTIONS in src/lib/auth.ts); admins grant it under Members.
     isDeveloper: boolean("is_developer").notNull().default(false),
+    // Committee members can create and manage event/registration forms without full admin access.
+    isCommittee: boolean("is_committee").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
     // Hidden members don't appear on public boards or profiles.
@@ -88,6 +91,9 @@ export const users = pgTable(
     duelWins: integer("duel_wins").notNull().default(0),
     duelLosses: integer("duel_losses").notNull().default(0),
     duelDraws: integer("duel_draws").notNull().default(0),
+
+    // Denormalized max(solves.solved_at) so boards don't have to scan all solves.
+    lastSolvedAt: timestamp("last_solved_at", { withTimezone: true }),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -136,6 +142,17 @@ export const problems = pgTable(
 );
 
 /**
+ * Shared coach-estimated ratings for CF Gym and Private Group problems
+ * (display & filtering only; official Arena GP stays tied to official CF ratings).
+ */
+export const problemRatings = pgTable("problem_ratings", {
+  problemKey: text("problem_key").primaryKey(),
+  rating: integer("rating").notNull(),
+  setBy: uuid("set_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * One row per problem a member has solved (first accepted submission only).
  * Points are fixed when the solve is first seen, from the member's rating then.
  */
@@ -164,8 +181,7 @@ export const solves = pgTable(
   (t) => [
     primaryKey({ columns: [t.userId, t.problemKey] }),
     index("solves_time_idx").on(t.solvedAt),
-    index("solves_user_solved_at_idx").on(t.userId, t.solvedAt),
-    index("solves_user_contest_idx").on(t.userId, t.contestId),
+    index("solves_user_solved_at_idx").on(t.userId, t.solvedAt.desc()),
   ],
 );
 
@@ -204,8 +220,7 @@ export const ratingChanges = pgTable(
   (t) => [
     primaryKey({ columns: [t.userId, t.contestId] }),
     index("rating_changes_time_idx").on(t.at),
-    index("rating_changes_user_at_idx").on(t.userId, t.at),
-    index("rating_changes_contest_idx").on(t.contestId),
+    index("rating_changes_user_at_idx").on(t.userId, t.at.desc()),
   ],
 );
 
@@ -254,8 +269,7 @@ export const duels = pgTable(
     index("duels_challenger_idx").on(t.challengerId),
     index("duels_opponent_idx").on(t.opponentId),
     index("duels_status_idx").on(t.status),
-    index("duels_status_finished_idx").on(t.status, t.finishedAt),
-    index("duels_opponent_pending_idx").on(t.opponentId, t.createdAt).where(sql`${t.status} = 'pending'`),
+    index("duels_opponent_status_created_idx").on(t.opponentId, t.status, t.createdAt),
   ],
 );
 
@@ -332,7 +346,11 @@ export const feedback = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("feedback_created_idx").on(t.createdAt), index("feedback_user_idx").on(t.userId)],
+  (t) => [
+    index("feedback_created_idx").on(t.createdAt),
+    index("feedback_user_idx").on(t.userId),
+    index("feedback_user_reply_updated_idx").on(t.userId, t.updatedAt).where(sql`${t.reply} is not null`),
+  ],
 );
 
 /** One row per PXL IDE run, for the per-member run limits and the admin stats. */
@@ -526,8 +544,8 @@ export const quests = pgTable(
   (t) => [
     uniqueIndex("quests_one_active_idx").on(t.userId).where(sql`${t.status} = 'active'`),
     index("quests_user_idx").on(t.userId, t.endedAt),
-    index("quests_solved_at_idx").on(t.solvedAt).where(sql`${t.status} = 'solved'`),
-    index("quests_user_solved_idx").on(t.userId, t.solvedAt).where(sql`${t.status} = 'solved'`),
+    index("quests_status_solved_at_idx").on(t.status, t.solvedAt),
+    index("quests_user_status_solved_at_idx").on(t.userId, t.status, t.solvedAt),
   ],
 );
 
@@ -591,7 +609,7 @@ export const minidivs = pgTable(
     playerCount: integer("player_count"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("minidivs_status_ends_idx").on(t.status, t.endsAt)],
+  (t) => [index("minidivs_status_idx").on(t.status)],
 );
 
 export const minidivPlayers = pgTable(
@@ -732,6 +750,8 @@ export const tracks = pgTable("tracks", {
   // Display order (Beginner first); the level shown is position − 1.
   position: integer("position").notNull().default(0),
   description: text("description"),
+  // How lectures & resources are ordered on this track: "manual" (position) or "date".
+  sortMode: text("sort_mode").$type<"manual" | "date">().notNull().default("manual"),
   // Where PXL posts this track's new lectures (null = not posted).
   discordChannelId: text("discord_channel_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -772,6 +792,17 @@ export const trackStudents = pgTable(
 export const trackItemKindEnum = pgEnum("track_item_kind", ["lecture", "resource", "announcement"]);
 
 export type TrackLink = { label: string; url: string };
+export type TrackItemStatus = "draft" | "scheduled" | "live" | "published";
+export type ResourceCategory = "slides" | "video" | "article" | "sheet" | "template" | "book" | "other";
+export type TrackProblemRole = "in_class" | "homework" | "bonus";
+export type ReviewSummary = {
+  responses: number;
+  overall: number | null;
+  clarity: number | null;
+  pace: number | null;
+  interactivity: number | null;
+  takeaways?: string;
+};
 
 export const trackItems = pgTable(
   "track_items",
@@ -782,19 +813,119 @@ export const trackItems = pgTable(
       .notNull()
       .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
     kind: trackItemKindEnum("kind").notNull(),
+    // Lifecycle for lectures/items: drafts stay hidden from students until published.
+    status: text("status").$type<TrackItemStatus>().notNull().default("published"),
+    // Optional manual order (null falls back to happensAt / createdAt).
+    position: integer("position"),
     title: text("title").notNull(),
     body: text("body"),
+    // Topic tags (e.g. "binary search", "dp") for filtering and curriculum badges.
+    topics: text("topics").array().notNull().default([]),
+    // Resource category (slides, video, sheet, template…); null for lectures/announcements.
+    category: text("category").$type<ResourceCategory>(),
+    // Evergreen resources appear on the track across every semester.
+    evergreen: boolean("evergreen").notNull().default(false),
+    // Optional: attach a resource directly to a specific lecture.
+    lectureId: uuid("lecture_id"),
+    // Private trainer/coach planning notes (never shown to students).
+    prepNotes: text("prep_notes"),
+    // Optional PXL IDE share link or template for live follow-along sessions.
+    liveCodeUrl: text("live_code_url"),
+    // Optional link to reviews.psutacm.com for post-lecture anonymous feedback.
+    reviewUrl: text("review_url"),
+    // Optional cached/saved anonymous review summary for trainers.
+    reviewSummary: jsonb("review_summary").$type<ReviewSummary>(),
     // Slides, recording, problem set… (http/https only).
     links: jsonb("links").$type<TrackLink[]>().notNull().default([]),
     // When a lecture happens (or happened); null for resources and announcements.
     happensAt: timestamp("happens_at", { withTimezone: true }),
+    // Set when posted to the track's Discord channel, so drafts aren't announced early.
+    announcedAt: timestamp("announced_at", { withTimezone: true }),
     pinned: boolean("pinned").notNull().default(false),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt)],
+  (t) => [
+    index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt),
+    index("track_items_lecture_idx").on(t.lectureId),
+  ],
 );
+
+/** Students' personal "I finished this lecture" checkmarks. */
+export const trackLectureDone = pgTable(
+  "track_lecture_done",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => trackItems.id, { onDelete: "cascade" }),
+    doneAt: timestamp("done_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.itemId] })],
+);
+
+/**
+ * Problems attached to a lecture (in-class examples, homework, bonus).
+ * Supports public CF, CF Gym, CF Private Group, and external judge links,
+ * plus progressive click-to-reveal hints.
+ */
+export const trackProblems = pgTable(
+  "track_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => trackItems.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    role: text("role").$type<TrackProblemRole>().notNull().default("homework"),
+    url: text("url").notNull(),
+    // Parsed `${contestId}-${index}` for CF / Gym / Group problems; null for external judges.
+    problemKey: text("problem_key"),
+    contestId: integer("contest_id"),
+    groupCode: text("group_code"),
+    title: text("title").notNull(),
+    rating: integer("rating"),
+    note: text("note"),
+    // Progressive hints shown one click at a time.
+    hints: jsonb("hints").$type<string[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("track_problems_item_idx").on(t.itemId, t.position),
+    index("track_problems_key_idx").on(t.problemKey),
+  ],
+);
+
+/** Manual solved checkmarks for external or unsynced private-group lecture problems. */
+export const trackProblemChecks = pgTable(
+  "track_problem_checks",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    trackProblemId: uuid("track_problem_id")
+      .notNull()
+      .references(() => trackProblems.id, { onDelete: "cascade" }),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.trackProblemId] })],
+);
+
+/** Reusable Markdown note templates created by trainers (personal or shared across all trainers). */
+export const trackTemplates = pgTable("track_templates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
+  body: text("body").notNull(),
+  shared: boolean("shared").notNull().default(true),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 
 
 // ---------------------------------------------------------------------------
@@ -997,6 +1128,10 @@ export const coachAssignments = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }),
     // The learning plan item it practises (TOPICS), if any.
     topicId: uuid("topic_id").references((): AnyPgColumn => coachTopics.id, { onDelete: "set null" }),
+    // A Codeforces group problem's group: it only opens under /group/<code>/ (null for every other problem).
+    groupCode: text("group_code"),
+    // Where the coach moved it in its list (null until they first reorder; nulls sort first, newest on top).
+    position: integer("position"),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -1153,3 +1288,140 @@ export const coachSessions = pgTable(
     index("coach_sessions_coaching_idx").on(t.coachingId, t.startedAt),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// HIIT ("A question a day keeps the moon away"): curated seasonal daily
+// problem campaigns hosted each semester, with public promo pages, streaks,
+// progressive hints, and next-day editorials.
+// ---------------------------------------------------------------------------
+
+export type HiitEditionStatus = "draft" | "active" | "finished";
+
+export const hiitEditions = pgTable("hiit_editions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
+  description: text("description"),
+  // Amman dates ("YYYY-MM-DD"), inclusive.
+  startsOn: text("starts_on").notNull(),
+  endsOn: text("ends_on").notNull(),
+  status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
+  discordChannelId: text("discord_channel_id"),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hiitDays = pgTable(
+  "hiit_days",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    dayNumber: integer("day_number").notNull(),
+    // Amman release date ("YYYY-MM-DD"): unlocks at 00:00 Amman.
+    day: text("day").notNull(),
+    title: text("title").notNull(),
+    topic: text("topic"),
+    url: text("url").notNull(),
+    problemKey: text("problem_key"),
+    contestId: integer("contest_id"),
+    groupCode: text("group_code"),
+    rating: integer("rating"),
+    note: text("note"),
+    hints: jsonb("hints").$type<string[]>().notNull().default([]),
+    editorial: text("editorial"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber),
+    index("hiit_days_edition_day_idx").on(t.editionId, t.day),
+  ],
+);
+
+/** Manual solved checkmarks for external or unsynced private-group HIIT problems. */
+export const hiitChecks = pgTable(
+  "hiit_checks",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    hiitDayId: uuid("hiit_day_id")
+      .notNull()
+      .references(() => hiitDays.id, { onDelete: "cascade" }),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.hiitDayId] })],
+);
+
+// ---------------------------------------------------------------------------
+// Custom event / registration forms (created by admins, heads of training,
+// and committee members).
+// ---------------------------------------------------------------------------
+
+export const forms = pgTable(
+  "forms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description"),
+    category: text("category", { enum: ["contest", "event", "membership", "training", "other"] }).notNull().default("event"),
+    status: text("status", { enum: ["draft", "open", "closed"] }).notNull().default("draft"),
+    // "signed_in" requires a PSUT Arena account (auto-captures identity); "public" lets anyone with the link submit.
+    access: text("access", { enum: ["signed_in", "public"] }).notNull().default("signed_in"),
+    // Listed open forms appear in the /forms directory; unlisted ones are reachable only via their share link.
+    listed: boolean("listed").notNull().default(true),
+    allowMultiple: boolean("allow_multiple").notNull().default(false),
+    maxResponses: integer("max_responses"),
+    closesAt: timestamp("closes_at", { withTimezone: true }),
+    confirmationMessage: text("confirmation_message"),
+    schema: jsonb("schema").$type<FormSchema>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("forms_status_listed_idx").on(t.status, t.listed, t.updatedAt)],
+);
+
+export const formResponses = pgTable(
+  "form_responses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    respondentName: text("respondent_name"),
+    respondentEmail: text("respondent_email"),
+    answers: jsonb("answers").$type<FormAnswers>().notNull(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("form_responses_form_idx").on(t.formId, t.submittedAt),
+    index("form_responses_user_idx").on(t.formId, t.userId),
+  ],
+);
+
+/** Reusable form templates saved by admins, heads of training, and committee members. */
+export const formTemplates = pgTable(
+  "form_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    blurb: text("blurb"),
+    category: text("category", { enum: ["contest", "event", "membership", "training", "other"] }).notNull().default("event"),
+    access: text("access", { enum: ["signed_in", "public"] }).notNull().default("signed_in"),
+    title: text("title").notNull(),
+    description: text("description"),
+    confirmationMessage: text("confirmation_message"),
+    schema: jsonb("schema").$type<FormSchema>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
+);
+

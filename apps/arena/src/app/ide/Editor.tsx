@@ -89,7 +89,6 @@ function span(doc: Text, d: Pick<Diagnostic, "line" | "col">) {
 export type Jump = { line: number; col: number | null; n: number };
 
 export function Editor({
-  docKey,
   value,
   language,
   onChange,
@@ -100,8 +99,6 @@ export function Editor({
   jump,
   onSelection,
 }: {
-  /** Optional file id: switching it swaps EditorState in place, keeping undo history and cursor position. */
-  docKey?: string;
   value: string;
   language: Language;
   onChange?: (v: string) => void;
@@ -118,84 +115,44 @@ export function Editor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
-  const attrs = useRef(new Compartment());
-  const states = useRef(new Map<string, EditorState>());
-  const activeKey = useRef(docKey);
-  const lastEmitted = useRef(value);
   // Latest callbacks without re-creating the editor.
   const cb = useRef({ onChange, onRun, onSelection });
   useEffect(() => {
     cb.current = { onChange, onRun, onSelection };
   }, [onChange, onRun, onSelection]);
 
-  const makeState = (doc: string) =>
-    EditorState.create({
-      doc,
-      extensions: [
-        // Ctrl/Cmd+Enter runs the code (before basicSetup's own Mod-Enter binding).
-        keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
-        basicSetup,
-        tabKeys,
-        lintGutter(),
-        indentUnit.of("    "),
-        lang.current.of([]),
-        theme,
-        syntaxHighlighting(highlight),
-        EditorState.readOnly.of(readOnly),
-        attrs.current.of(EditorView.contentAttributes.of({ "aria-label": label })),
-        EditorView.updateListener.of((u) => {
-          if (u.docChanged) {
-            const next = u.state.doc.toString();
-            lastEmitted.current = next;
-            cb.current.onChange?.(next);
-          }
-          if (u.selectionSet || u.docChanged) {
-            const sel = u.state.selection.main;
-            cb.current.onSelection?.(sel.empty ? "" : u.state.sliceDoc(sel.from, sel.to));
-          }
-        }),
-      ],
-    });
-
   useEffect(() => {
     const v = new EditorView({
       parent: host.current!,
-      state: makeState(value),
+      state: EditorState.create({
+        doc: value,
+        extensions: [
+          // Ctrl/Cmd+Enter runs the code (before basicSetup's own Mod-Enter binding).
+          keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
+          basicSetup,
+          tabKeys,
+          lintGutter(),
+          indentUnit.of("    "),
+          lang.current.of([]),
+          theme,
+          syntaxHighlighting(highlight),
+          EditorState.readOnly.of(readOnly),
+          EditorView.contentAttributes.of({ "aria-label": label }),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) cb.current.onChange?.(u.state.doc.toString());
+            if (u.selectionSet || u.docChanged) {
+              const sel = u.state.selection.main;
+              cb.current.onSelection?.(sel.empty ? "" : u.state.sliceDoc(sel.from, sel.to));
+            }
+          }),
+        ],
+      }),
     });
     view.current = v;
-    const saved = states.current;
-    return () => {
-      saved.clear();
-      v.destroy();
-    };
-    // Created once; docKey, language, label and outside value changes are applied below.
+    return () => v.destroy();
+    // Created once; the language and outside value changes are applied below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Swap cached EditorState when switching files without tearing down EditorView.
-  useEffect(() => {
-    const v = view.current;
-    if (!v || docKey === activeKey.current) return;
-    if (activeKey.current) {
-      states.current.delete(activeKey.current);
-      states.current.set(activeKey.current, v.state);
-      if (states.current.size > 30) {
-        const oldest = states.current.keys().next().value;
-        if (oldest !== undefined) states.current.delete(oldest);
-      }
-    }
-    activeKey.current = docKey;
-    const cached = docKey ? states.current.get(docKey) : undefined;
-    const nextState = cached ?? makeState(value);
-    v.setState(nextState);
-    if (nextState.doc.toString() !== value) {
-      v.dispatch({ changes: { from: 0, to: nextState.doc.length, insert: value } });
-    }
-    lastEmitted.current = value;
-    const sel = v.state.selection.main;
-    cb.current.onSelection?.(sel.empty ? "" : v.state.sliceDoc(sel.from, sel.to));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docKey]);
 
   useEffect(() => {
     let current = true;
@@ -206,18 +163,12 @@ export function Editor({
     return () => {
       current = false;
     };
-  }, [language, docKey]);
-
-  useEffect(() => {
-    view.current?.dispatch({ effects: attrs.current.reconfigure(EditorView.contentAttributes.of({ "aria-label": label })) });
-  }, [label]);
+  }, [language]);
 
   // Replace the text when it changes from outside (e.g. switching to a language template).
   useEffect(() => {
     const v = view.current;
-    if (!v || value === lastEmitted.current) return;
-    lastEmitted.current = value;
-    if (v.state.doc.toString() !== value) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
+    if (v && v.state.doc.toString() !== value) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
   }, [value]);
 
   useEffect(() => {
@@ -225,7 +176,7 @@ export function Editor({
     if (!v) return;
     const list: CmDiagnostic[] = (diagnostics ?? []).map((d) => ({ ...span(v.state.doc, d), severity: d.severity, message: d.message }));
     v.dispatch(setDiagnostics(v.state, list));
-  }, [diagnostics, docKey]);
+  }, [diagnostics]);
 
   useEffect(() => {
     const v = view.current;

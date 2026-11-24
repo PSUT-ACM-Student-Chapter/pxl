@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { getLiveCode, type LiveCode as Live } from "@/app/lecture-actions";
+import QRCode from "qrcode";
+import { useEffect, useRef, useState } from "react";
+import { getLiveCodeBatch, type LiveCodeBatch } from "@/app/lecture-actions";
 import type { Portal } from "@/lib/access";
 
 export function LiveCode({
@@ -9,101 +10,86 @@ export function LiveCode({
   lectureId,
   big = false,
   rotateSeconds,
-  initial = null,
-  closesInMs = null,
+  initial,
 }: {
   portal: Portal;
   lectureId: string;
   big?: boolean;
   rotateSeconds: number;
-  initial?: Live | null;
-  /** Milliseconds until the review window closes (server-computed to avoid client clock skew). */
-  closesInMs?: number | null;
+  initial?: LiveCodeBatch;
 }) {
-  const [live, setLive] = useState<Live | null>(initial);
-  const [closed, setClosed] = useState(() => closesInMs !== null && closesInMs <= 0);
-  const [lost, setLost] = useState(false);
-  const [flipsAt, setFlipsAt] = useState(() => (initial ? Date.now() + initial.secondsLeft * 1000 : 0));
+  const [batch, setBatch] = useState<LiveCodeBatch | null>(initial ?? null);
+  const [skew, setSkew] = useState(() => (initial ? initial.serverNow - Date.now() : 0));
   const [now, setNow] = useState(() => Date.now());
+  const [qr, setQr] = useState<string>("");
+  const [lost, setLost] = useState(false);
+  const loadingRef = useRef(false);
+  const failuresRef = useRef(0);
 
+  // Server-adjusted current timestamp so client clock drift doesn't desync the window.
+  const serverNow = now + skew;
+  const active = batch?.codes.find((c) => c.endsAt > serverNow) ?? null;
+  const code = active?.code ?? null;
+  const origin = batch?.origin ?? "";
+
+  // Tick every 500 ms for the countdown bar (background tabs throttle timers, so we compare against endsAt).
   useEffect(() => {
-    if (closed) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    const deadline = closesInMs !== null ? Date.now() + closesInMs : null;
-
-    const isPastClose = () => deadline !== null && Date.now() >= deadline;
-
-    const schedule = (ms: number) => {
-      clearTimeout(timer);
-      if (cancelled || document.visibilityState !== "visible") return;
-      if (isPastClose()) {
-        timer = setTimeout(() => setClosed(true), 0);
-        return;
-      }
-      timer = setTimeout(load, ms);
-    };
-
-    const load = async () => {
-      if (cancelled || document.visibilityState !== "visible") return;
-      if (isPastClose()) {
-        setClosed(true);
-        return;
-      }
-      try {
-        const next = await getLiveCode(portal, lectureId);
-        if (cancelled) return;
-        if (!next) {
-          setClosed(true);
-          return;
-        }
-        failures = 0;
-        setLive(next);
-        setFlipsAt(Date.now() + next.secondsLeft * 1000);
-        // Refetch right after the code flips.
-        schedule(next.secondsLeft * 1000 + 300);
-      } catch {
-        if (cancelled) return;
-        // Lecture deleted, access revoked, or offline: stop after a few tries
-        // instead of polling forever.
-        if (++failures >= 3) setLost(true);
-        else schedule(5000);
-      }
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        if (isPastClose()) setClosed(true);
-        else load();
-      } else {
-        clearTimeout(timer);
-      }
-    };
-
-    document.addEventListener("visibilitychange", onVisibility);
-    if (initial && initial.secondsLeft > 2) schedule(initial.secondsLeft * 1000 + 300);
-    else load();
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [portal, lectureId, initial, closesInMs, closed]);
-
-  useEffect(() => {
-    if (closed || lost) return;
-    // Count down to an absolute deadline: background tabs throttle timers.
     const t = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(t);
-  }, [closed, lost]);
+  }, []);
 
-  const left = Math.min(rotateSeconds, Math.max(0, Math.ceil((flipsAt - now) / 1000)));
+  // Generate the QR SVG locally in the browser whenever the active code rotates.
+  useEffect(() => {
+    if (!code || !origin) return;
+    let cancelled = false;
+    void QRCode.toString(`${origin}/j/${code}`, {
+      type: "svg",
+      margin: 1,
+      color: { dark: "#13162b", light: "#f5f0e3" },
+    }).then((svg) => {
+      if (!cancelled) setQr(svg);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [origin, code]);
 
-  if (closed) {
-    return <p className={`crt px-4 py-3 ${big ? "text-4xl" : "text-2xl"}`}>REVIEWS CLOSED</p>;
-  }
+  // Only call the server when the pre-fetched 15-minute batch is missing or exhausted.
+  useEffect(() => {
+    if (active || lost) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout>;
+    const refetch = async () => {
+      if (document.hidden || loadingRef.current || cancelled) return;
+      loadingRef.current = true;
+      try {
+        const next = await getLiveCodeBatch(portal, lectureId);
+        if (cancelled) return;
+        failuresRef.current = 0;
+        setSkew(next.serverNow - Date.now());
+        setBatch(next);
+        setNow(Date.now());
+      } catch {
+        if (cancelled) return;
+        if (++failuresRef.current >= 3) setLost(true);
+        else retryTimer = setTimeout(refetch, 5000);
+      } finally {
+        loadingRef.current = false;
+      }
+    };
+    const onVisible = () => {
+      if (!document.hidden && !cancelled) void refetch();
+    };
+    void refetch();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [active, lost, portal, lectureId]);
+
+  const left = active ? Math.min(rotateSeconds, Math.max(0, Math.ceil((active.endsAt - serverNow) / 1000))) : 0;
 
   if (lost) {
     return (
@@ -113,12 +99,12 @@ export function LiveCode({
     );
   }
 
-  if (!live) return <p className="font-term text-2xl">&gt; generating code<span className="blink">_</span></p>;
+  if (!active || !qr) return <p className="font-term text-2xl">&gt; generating code<span className="blink">_</span></p>;
 
   return (
     <div className="flex flex-col items-center gap-3">
-      <div className={big ? "w-[min(50vh,80vw)]" : "w-56"} dangerouslySetInnerHTML={{ __html: live.qr }} />
-      <div className={`crt px-4 py-1 tracking-[0.3em] ${big ? "text-8xl" : "text-5xl"}`}>{live.code}</div>
+      <div className={big ? "w-[min(50vh,80vw)]" : "w-56"} dangerouslySetInnerHTML={{ __html: qr }} />
+      <div className={`crt px-4 py-1 tracking-[0.3em] ${big ? "text-8xl" : "text-5xl"}`}>{active.code}</div>
       <div className={`h-3 border-2 border-ink bg-white ${big ? "w-96" : "w-56"}`} aria-label={`${left} seconds left`}>
         <div className="h-full bg-acm transition-[width] duration-1000 ease-linear" style={{ width: `${(left / rotateSeconds) * 100}%` }} />
       </div>

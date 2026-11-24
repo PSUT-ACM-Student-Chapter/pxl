@@ -35,13 +35,10 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
     return () => clearInterval(t);
   }, [skew]);
 
-  const nextStart = view.upcoming.find((c) => c.start > view.serverNow)?.start ?? null;
-
   useEffect(() => {
     let stopped = false;
-    let wakeTimer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.hidden) return;
       try {
         const res = await fetch("/api/live", { cache: "no-store" });
         if (!res.ok || stopped) return;
@@ -55,41 +52,17 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
         // offline for a moment
       }
     };
-    if (view.isLive) {
-      const onVisibility = () => {
-        if (document.visibilityState === "visible") poll();
-      };
-      const t = setInterval(poll, 5000);
-      document.addEventListener("visibilitychange", onVisibility);
-      return () => {
-        stopped = true;
-        clearInterval(t);
-        document.removeEventListener("visibilitychange", onVisibility);
-      };
-    }
-    // Idle: don't poll continuously, but wake up once right when the next upcoming round starts.
-    if (!nextStart) return;
-    const scheduleWake = () => {
-      clearTimeout(wakeTimer);
-      const delay = nextStart - (Date.now() + skew) + 2000;
-      if (delay <= 0) {
-        poll();
-      } else if (delay <= 6 * 3600_000) {
-        wakeTimer = setTimeout(poll, delay);
-      }
+    const onVisible = () => {
+      if (!document.hidden) void poll();
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") scheduleWake();
-      else clearTimeout(wakeTimer);
-    };
-    if (document.visibilityState === "visible") scheduleWake();
-    document.addEventListener("visibilitychange", onVisibility);
+    const t = setInterval(poll, view.isLive ? 5000 : 60_000);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
-      clearTimeout(wakeTimer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [view.isLive, nextStart, skew]);
+  }, [view.isLive]);
 
   const contestName = (id: number) => view.contests.find((c) => c.id === id)?.name ?? `Contest ${id}`;
   const multi = view.contests.length > 1;

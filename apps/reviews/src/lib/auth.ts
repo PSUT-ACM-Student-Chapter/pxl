@@ -56,8 +56,8 @@ function stillValid<T extends { active: boolean; passwordHash: string | null; se
 // Admins (committee)
 // ---------------------------------------------------------------------------
 
-/** The logged-in admin, or null. Deduplicated per request via React.cache(). */
-export const currentAdmin = cache(async () => {
+/** The logged-in admin, or null. */
+export const currentAdmin = cache(async function currentAdmin() {
   const session = await readSession("admin");
   if (!session) return null;
   const [admin] = await db.select().from(admins).where(eq(admins.id, session.id));
@@ -98,8 +98,8 @@ export async function endAdminSession() {
 // Trainers
 // ---------------------------------------------------------------------------
 
-/** The logged-in trainer, or null. Deduplicated per request via React.cache(). */
-export const currentTrainer = cache(async () => {
+/** The logged-in trainer, or null. */
+export const currentTrainer = cache(async function currentTrainer() {
   const session = await readSession("trainer");
   if (!session) return null;
   const [trainer] = await db.select().from(trainers).where(eq(trainers.id, session.id));

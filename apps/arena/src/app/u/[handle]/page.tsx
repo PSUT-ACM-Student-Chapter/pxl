@@ -9,17 +9,19 @@ import { agoShort } from "@/components/format";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
+import { ProfileCharts } from "@/components/ProfileCharts";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
 import { Window } from "@/components/Window";
+import { serverNow } from "@/lib/clock";
 import { currentUser } from "@/lib/auth";
 import { coachBadge } from "@/lib/coaching";
 import { discordName } from "@/lib/discord";
 import { currentSemester } from "@/lib/semesters";
 import { trainingRoles } from "@/lib/tracks";
-import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
+import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
@@ -89,10 +91,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "progress" && isMe ? recentForMarking(member.id) : null,
     // Head-to-head record between the viewer and this member.
     viewer && !isMe ? headToHead(viewer.id, member.id) : null,
-    // Badges: evaluate on overview (where the full Badge Cabinet with progress bars is shown); skip on other tabs.
-    tab === "overview"
-      ? evaluateBadges([member.id], { recent: true }).then(async (m) => [m.get(member.id), await earnedBadges(member.id)] as const)
-      : earnedBadges(member.id).then((rows) => [undefined, rows] as const),
+    // Badges: cached read-only progress + stored unlocks (writes happen in afterSync / post-action hooks).
+    Promise.all([measureBadges(member.id), earnedBadges(member.id)]),
     rarity(),
     clubCatalog(),
     tab === "history" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
@@ -411,23 +411,16 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
           </Window>
 
           <Window title="MORE_CHARTS.EXE">
-            {/* The /graph pictures (the TLE bot's ;plot). Each loads only when opened. */}
-            <div className="space-y-2">
-              {MORE_CHARTS.map((c) => (
-                <details key={c.id} className="border-2 border-line bg-surface">
-                  <summary className="cursor-pointer px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige">{c.label.toUpperCase()}</summary>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={`/api/graph/${c.id}?handle=${encodeURIComponent(member.cfHandle!)}`}
-                    alt={`${member.cfHandle}: ${c.label}`}
-                    loading="lazy"
-                    width={1000}
-                    height={520}
-                    className="h-auto w-full border-t-2 border-line"
-                  />
-                </details>
-              ))}
-            </div>
+            <ProfileCharts
+              charts={MORE_CHARTS}
+              handle={member.cfHandle!}
+              history={history}
+              solvePoints={p.solvePoints}
+              tags={p.tags}
+              perDay={[...p.perDay.entries()]}
+              doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
+              nowMs={await serverNow()}
+            />
           </Window>
         </>
       )}

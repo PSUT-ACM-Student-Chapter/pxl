@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
@@ -104,9 +104,16 @@ export async function connectApiKey(_prev: FormState, form: FormData): Promise<F
 
 export async function disconnectApiKey() {
   const user = await requireUser();
-  await db.update(users).set({ cfApiKeyEnc: null }).where(eq(users.id, user.id));
   // Forget what only the key could see.
   await db.delete(solves).where(and(eq(solves.userId, user.id), eq(solves.private, true)));
+  const [{ last }] = await db
+    .select({ last: sql<string | null>`max(${solves.solvedAt})` })
+    .from(solves)
+    .where(eq(solves.userId, user.id));
+  await db
+    .update(users)
+    .set({ cfApiKeyEnc: null, lastSolvedAt: last ? new Date(last) : null })
+    .where(eq(users.id, user.id));
   revalidatePath("/me");
   revalidatePath("/", "layout");
 }

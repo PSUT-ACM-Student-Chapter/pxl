@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, lectures, reviews, trainers } from "@/db";
+import { cached } from "./cache";
 import { CRITERIA, type CriterionKey } from "./criteria";
 
 export type Averages = Record<CriterionKey, number | null>;
@@ -18,8 +19,7 @@ function toAverages(row: Record<string, unknown>): Averages {
   ) as Averages;
 }
 
-/** One row per trainer for the admin dashboard (one semester): lecture and review counts plus average ratings. */
-export async function trainerOverview(semesterId: string, trainerIds: string[]) {
+async function queryTrainerOverview(semesterId: string, trainerIds: string[]) {
   if (!trainerIds.length) return [];
   const rows = await db
     .select({
@@ -37,6 +37,18 @@ export async function trainerOverview(semesterId: string, trainerIds: string[]) 
     .groupBy(trainers.id)
     .orderBy(asc(trainers.name));
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
+}
+
+const cachedTrainerOverview = cached(queryTrainerOverview, ["reviews:archive:trainer-overview"], {
+  revalidate: 3600,
+  tags: ["archive"],
+});
+
+/** One row per trainer for the admin dashboard (one semester): lecture and review counts plus average ratings. */
+export async function trainerOverview(semesterId: string, trainerIds: string[], { archived = false } = {}) {
+  if (!trainerIds.length) return [];
+  if (archived) return cachedTrainerOverview(semesterId, [...trainerIds].sort());
+  return queryTrainerOverview(semesterId, trainerIds);
 }
 
 /**
@@ -62,8 +74,7 @@ export async function flaggedLectures(semesterId: string) {
     .having(sql`count(${reviews.id}) > ${lectures.attendance} or ${lectures.blockedReviews} > 0`);
 }
 
-/** Every lecture of one trainer in one semester, newest first, with review counts, difficulty split and averages. */
-export async function lectureStats(trainerId: string, semesterId: string) {
+async function queryLectureStats(trainerId: string, semesterId: string) {
   const rows = await db
     .select({
       id: lectures.id,
@@ -88,10 +99,23 @@ export async function lectureStats(trainerId: string, semesterId: string) {
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
 }
 
-// Reviews with at least one written comment (ratings-only reviews have nothing to moderate).
-const hasComment = sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`;
+const cachedLectureStats = cached(queryLectureStats, ["reviews:archive:lecture-stats"], {
+  revalidate: 3600,
+  tags: ["archive"],
+});
 
-/** Review counts, difficulty split, averages, and held comment count for a single lecture. */
+/** Every lecture of one trainer in one semester, newest first, with review counts, difficulty split and averages. */
+export async function lectureStats(trainerId: string, semesterId: string, { archived = false } = {}) {
+  if (!archived) return queryLectureStats(trainerId, semesterId);
+  const rows = await cachedLectureStats(trainerId, semesterId);
+  return rows.map((r) => ({
+    ...r,
+    heldOn: new Date(r.heldOn),
+    closesAt: r.closesAt ? new Date(r.closesAt) : null,
+  }));
+}
+
+/** Stats for a single lecture by ID (avoids aggregating the trainer's entire semester). */
 export async function singleLectureStats(lectureId: string) {
   const [row] = await db
     .select({
@@ -107,7 +131,6 @@ export async function singleLectureStats(lectureId: string) {
       tooEasy: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_easy')`.mapWith(Number),
       justRight: sql<number>`count(*) filter (where ${reviews.difficulty} = 'just_right')`.mapWith(Number),
       tooHard: sql<number>`count(*) filter (where ${reviews.difficulty} = 'too_hard')`.mapWith(Number),
-      heldCount: sql<number>`count(*) filter (where ${reviews.commentStatus} = 'held' and ${hasComment})`.mapWith(Number),
       ...avgColumns,
     })
     .from(lectures)
@@ -116,6 +139,9 @@ export async function singleLectureStats(lectureId: string) {
     .groupBy(lectures.id);
   return row ? { ...row, averages: toAverages(row) } : null;
 }
+
+// Reviews with at least one written comment (ratings-only reviews have nothing to moderate).
+const hasComment = sql`(${reviews.liked} is not null or ${reviews.improve} is not null)`;
 
 /** Admins see every comment with its status; trainers only see visible ones. */
 export async function lectureComments(lectureId: string, { includeHidden }: { includeHidden: boolean }) {
@@ -167,7 +193,7 @@ export async function moderationQueue() {
 }
 
 /** Size of the moderation inbox, for the red badge in the admin nav. */
-export const moderationCount = cache(async () => {
+export const moderationCount = cache(async function moderationCount() {
   const [{ n }] = await db.select({ n: count() }).from(reviews).where(and(hasComment, eq(reviews.commentStatus, "held")));
   return n;
 });
@@ -187,8 +213,7 @@ export function fmt(n: number | null | undefined) {
   return n == null ? "—" : n.toFixed(2);
 }
 
-/** Every trainer's overall average per reviewed lecture in one semester, oldest first, for the dashboard sparklines. */
-export async function overallByLecture(semesterId: string) {
+async function queryOverallByLecture(semesterId: string) {
   const rows = await db
     .select({
       trainerId: lectures.trainerId,
@@ -206,15 +231,22 @@ export async function overallByLecture(semesterId: string) {
     list.push({ reviews: r.reviews, value: r.overall });
     byTrainer.set(r.trainerId, list);
   }
-  return byTrainer;
+  return [...byTrainer.entries()];
 }
 
-/**
- * Students in the room per week of one semester, split by level (the head
- * counts trainers enter for each lecture). Weeks start on Sunday, Amman time.
- */
-export async function attendanceByWeek(semesterId: string) {
-  const rows = await db
+const cachedOverallByLecture = cached(queryOverallByLecture, ["reviews:archive:overall-by-lecture"], {
+  revalidate: 3600,
+  tags: ["archive"],
+});
+
+/** Every trainer's overall average per reviewed lecture in one semester, oldest first, for the dashboard sparklines. */
+export async function overallByLecture(semesterId: string, { archived = false } = {}) {
+  const entries = archived ? await cachedOverallByLecture(semesterId) : await queryOverallByLecture(semesterId);
+  return new Map(entries);
+}
+
+async function queryAttendanceByWeek(semesterId: string) {
+  return db
     .select({
       week: sql<string>`to_char(date_trunc('week', (${lectures.heldOn} at time zone 'Asia/Amman')::date + 1) - interval '1 day', 'YYYY-MM-DD')`,
       level: lectures.level,
@@ -225,5 +257,17 @@ export async function attendanceByWeek(semesterId: string) {
     .where(eq(lectures.semesterId, semesterId))
     .groupBy(sql`1`, lectures.level)
     .orderBy(sql`1`);
-  return rows;
+}
+
+const cachedAttendanceByWeek = cached(queryAttendanceByWeek, ["reviews:archive:attendance-by-week"], {
+  revalidate: 3600,
+  tags: ["archive"],
+});
+
+/**
+ * Students in the room per week of one semester, split by level (the head
+ * counts trainers enter for each lecture). Weeks start on Sunday, Amman time.
+ */
+export async function attendanceByWeek(semesterId: string, { archived = false } = {}) {
+  return archived ? cachedAttendanceByWeek(semesterId) : queryAttendanceByWeek(semesterId);
 }

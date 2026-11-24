@@ -8,6 +8,7 @@ import { admins, db, lectures, reviews, trainers } from "@/db";
 import { asActor, audit, auditMany } from "@/lib/audit";
 import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import { bustTag } from "@/lib/cache";
 import { hmac, randomId } from "@/lib/crypto";
 import { hashPassword, NewPassword, verifyLogin } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
@@ -276,6 +277,7 @@ export async function moderateComment(formData: FormData) {
   await audit(asActor("admin", me), action, { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
+  bustTag("archive");
 }
 
 /**
@@ -291,11 +293,20 @@ export async function deleteReview(formData: FormData) {
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
     .where(eq(reviews.id, id));
   if (!before) return;
-  await db.delete(reviews).where(eq(reviews.id, id));
+  await db.transaction(async (tx) => {
+    const deleted = await tx.delete(reviews).where(eq(reviews.id, id)).returning({ id: reviews.id });
+    if (deleted.length) {
+      await tx
+        .update(lectures)
+        .set({ reviewCount: sql`greatest(0, ${lectures.reviewCount} - 1)` })
+        .where(eq(lectures.id, before.lectureId));
+    }
+  });
   await audit(asActor("admin", me), "review.delete", { type: "lecture", id: before.lectureId, label: before.title, trainerId: before.trainerId });
   revalidatePath(`/admin/lectures/${before.lectureId}`);
   revalidatePath(`/trainer/lectures/${before.lectureId}`);
   revalidatePath("/admin", "layout");
+  bustTag("archive");
 }
 
 // ---------------------------------------------------------------------------

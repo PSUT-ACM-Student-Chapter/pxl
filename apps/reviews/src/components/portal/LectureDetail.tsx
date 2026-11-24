@@ -1,6 +1,5 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import QRCode from "qrcode";
 import { db, semesters, trainers, type Lecture } from "@/db";
 import { semesterQuery } from "@/lib/semesters";
 import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
@@ -12,41 +11,31 @@ import { portalBase, type Portal } from "@/lib/access";
 import { baseUrl } from "@/lib/base-url";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";
 import { ammanDateTime } from "@/lib/dates";
-import { currentLiveCode, ROTATE_SECONDS } from "@/lib/live-code";
-import { fmt, lectureComments, overAttendance, responseRate, singleLectureStats } from "@/lib/stats";
+import { liveCodeBatch, ROTATE_SECONDS } from "@/lib/live-code";
+import { fmt, heldCommentCount, lectureComments, overAttendance, responseRate, singleLectureStats } from "@/lib/stats";
 import { AttendanceForm } from "./AttendanceForm";
 import { CommentCard } from "./CommentCard";
 import { LiveCode } from "./LiveCode";
-
-const msUntil = (d: Date | null) => (d ? Math.max(0, d.getTime() - Date.now()) : null);
 
 /** Call only after the caller's access to `lecture` has been checked. */
 export async function LectureDetail({ lecture, portal }: { lecture: Lecture; portal: Portal }) {
   const base = portalBase(portal);
   const open = acceptingReviews(lecture);
-  const showCode = open && lecture.attendance != null;
-
-  const [[trainer], rawStats, [semester], comments, initialLive] = await Promise.all([
+  const [[trainer], statsRow, [semester], comments, heldCount, origin] = await Promise.all([
     db.select({ name: trainers.name }).from(trainers).where(eq(trainers.id, lecture.trainerId)),
     singleLectureStats(lecture.id),
     db.select({ slug: semesters.slug, isCurrent: semesters.isCurrent }).from(semesters).where(eq(semesters.id, lecture.semesterId)),
     lectureComments(lecture.id, { includeHidden: portal === "admin" }),
-    showCode
-      ? (async () => {
-          const { code, secondsLeft } = currentLiveCode(lecture.id);
-          const url = `${await baseUrl()}/j/${code}`;
-          const qr = await QRCode.toString(url, { type: "svg", margin: 1, color: { dark: "#13162b", light: "#f5f0e3" } });
-          return { live: { code, secondsLeft, url, qr }, closesInMs: msUntil(lecture.closesAt) };
-        })()
-      : Promise.resolve(null),
+    // Admins see held comments in the list itself; trainers just get a count.
+    portal === "trainer" ? heldCommentCount(lecture.id) : Promise.resolve(0),
+    open && lecture.attendance != null ? baseUrl() : Promise.resolve(""),
   ]);
-  const stats = rawStats!;
-  // Admins see held comments in the list itself; trainers just get a count.
-  const heldCount = portal === "trainer" ? stats.heldCount : 0;
+  const stats = statsRow!;
   const suspicious = overAttendance(stats);
   const canDelete = portal === "admin" || stats.reviews === 0;
   // Back to the lecture list of its own semester (an archived one keeps its ?semester=).
   const back = `${portal === "admin" ? `/admin/trainers/${lecture.trainerId}` : "/trainer"}${semesterQuery(semester)}`;
+  const initialBatch = open && lecture.attendance != null ? { origin, ...liveCodeBatch(lecture.id) } : undefined;
 
   return (
     <div className="space-y-6">
@@ -72,14 +61,7 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
             </p>
           ) : open ? (
             <>
-              <LiveCode
-                key={lecture.closesAt?.toISOString() ?? "open"}
-                portal={portal}
-                lectureId={lecture.id}
-                rotateSeconds={ROTATE_SECONDS}
-                initial={initialLive?.live ?? null}
-                closesInMs={initialLive?.closesInMs ?? null}
-              />
+              <LiveCode portal={portal} lectureId={lecture.id} rotateSeconds={ROTATE_SECONDS} initial={initialBatch} />
               <Link href={`${base}/lectures/${lecture.id}/present`} className="btn w-full">▶ PRESENT</Link>
             </>
           ) : (

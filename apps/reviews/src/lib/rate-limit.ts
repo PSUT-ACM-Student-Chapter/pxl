@@ -51,11 +51,12 @@ export async function hit(scope: Scope) {
     .returning({ count: rateLimits.count });
   // Opportunistic cleanup of expired windows after the response is sent.
   if (Math.random() < 0.05) {
-    const prune = () => db.delete(rateLimits).where(lt(rateLimits.expiresAt, new Date())).catch(() => {});
     try {
-      after(prune);
+      after(async () => {
+        await db.delete(rateLimits).where(lt(rateLimits.expiresAt, new Date())).catch(() => {});
+      });
     } catch {
-      void prune();
+      // Outside a Next.js request context; skip background cleanup.
     }
   }
   return row.count > LIMITS[scope].limit;

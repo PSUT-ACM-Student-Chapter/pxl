@@ -1,14 +1,14 @@
 # Free scheduler for PXL Arena's light Codeforces sync: Vercel's Hobby plan only
-# runs cron jobs once a day, so GitHub pings /api/cron/sync hourly during Amman
-# daytime/evening and every 3 hours overnight (at :11, avoiding :00/:30 bursts).
+# runs cron jobs once a day, so GitHub pings /api/cron/sync every 3 hours during
+# active Amman hours (09:00–00:00 Amman = 06:00–21:00 UTC, at :11 since GitHub
+# delays or drops runs at :00/:30). Skipping overnight hours avoids waking
+# serverless Postgres when nobody is online.
 # Secrets: ARENA_URL and CRON_SECRET (the same value as in Vercel). Skipped until set.
 name: arena codeforces sync
 
 on:
   schedule:
-    # Hourly during Amman daytime/evening (06:00–22:00 UTC = 09:00–01:00 Amman),
-    # and every 3 hours overnight (00:11, 03:11 UTC) so Neon can stay suspended overnight.
-    - cron: "11 0,3,6-22 * * *"
+    - cron: "11 6,9,12,15,18,21 * * *"
   workflow_dispatch:
 
 concurrency:
