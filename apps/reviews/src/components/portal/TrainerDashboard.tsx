@@ -27,7 +27,7 @@ export async function TrainerDashboard({
   /** Extra panels shown next to the new-lecture form (admin settings). */
   children?: React.ReactNode;
 }) {
-  const rows = await lectureStats(trainer.id, semester.id);
+  const rows = await lectureStats(trainer.id, semester.id, { archived: !semester.isCurrent });
   const base = portalBase(portal);
   const self = portal === "admin" ? `/admin/trainers/${trainer.id}` : "/trainer";
 

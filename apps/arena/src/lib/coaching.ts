@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
@@ -704,37 +704,28 @@ export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: s
   const [row] = await db.select({ coachingId: table.coachingId }).from(table).where(eq(table.id, id));
   if (!row || !(await pairOfCoach(coach, row.coachingId))) return { error: "Only their current coach can move it." };
   if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in their plan." };
-  await db.update(table).set({ blockId }).where(eq(table.id, id));
+  // Its position was for the old list: it joins the new list's never-moved problems, which sort first.
+  if (what === "assignment") await db.update(coachAssignments).set({ blockId, position: null }).where(eq(coachAssignments.id, id));
+  else await db.update(coachGoals).set({ blockId }).where(eq(coachGoals.id, id));
   return { ok: "Moved." };
 }
 
 /**
  * The coach assigns a problem by ID or link. Problemset and contest problems
- * must be ones we know (name, rating and tags come from `problems`); gym
- * problems aren't in the problemset, so the coach names them.
+ * must be ones we know (name, rating and tags come from `problems`); gym and
+ * group problems aren't in the problemset, so the coach names them (a group
+ * problem also keeps its group code, for its link).
  */
 export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null }): Promise<Result> {
   const pair = await pairOfCoach(coach, pairId);
   if (!pair) return { error: "Only their current coach can assign problems." };
   if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
   if (!(await inPlan(pairId, input.topicId))) return { error: "That topic isn't in their learning plan." };
-  const p = parseProblem(input.problem);
-  if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
-  const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
-  if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
-  const customName = cleanText(input.name || p.name || "").slice(0, 200);
-  const name = customName || known?.name || (p.gym ? p.key : "");
-  const [dup] = await db
-    .select({ id: coachAssignments.id })
-    .from(coachAssignments)
-    .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt)));
-  if (dup) return { error: "That problem is already in their set." };
+  const p = await problemFor(pairId, input);
+  if (p.error !== undefined) return { error: p.error };
   await db.insert(coachAssignments).values({
     coachingId: pairId,
-    problemKey: p.key,
-    name: name,
-    rating: known?.rating ?? null,
-    tags: known?.tags ?? [],
+    ...p.row,
     note: input.note || null,
     dueAt: input.dueAt,
     blockId: input.blockId ?? null,
@@ -744,6 +735,43 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
   if (discordConfigured() && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
     await dm(pair.traineeId, pair.coachId, (who) => `${who} added problems to your coaching set on PXL Arena: ${SITE}/coach`);
   return { ok: `Assigned ${p.contestId}${p.index}.` };
+}
+
+/**
+ * What a typed problem link or ID stores on an assignment, or why it can't be
+ * in the pair's set (unreadable, not in the problemset, or already in the set;
+ * `except` is the assignment being edited, which doesn't count).
+ */
+async function problemFor(pairId: string, input: { problem: string; name: string }, except?: string) {
+  const p = parseProblem(input.problem);
+  if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
+  const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
+  if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
+  const [dup] = await db
+    .select({ id: coachAssignments.id })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt), except ? ne(coachAssignments.id, except) : undefined));
+  if (dup) return { error: "That problem is already in their set." };
+  const customName = cleanText(input.name || p.name || "").slice(0, 200);
+  const row = { problemKey: p.key, name: customName || known?.name || p.key, rating: known?.rating ?? null, tags: known?.tags ?? [], groupCode: p.group };
+  return { ...p, row };
+}
+
+/**
+ * The current coach changes an assigned problem: its link or ID (same checks
+ * as `assign`, and not once the trainee opened one of its hints), name, note
+ * and due date.
+ */
+export async function editAssignment(coach: Who, assignmentId: string, input: { problem: string; name: string; note: string; dueAt: Date | null }): Promise<Result> {
+  const [a] = await db.select({ coachingId: coachAssignments.coachingId, problemKey: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can edit problems." };
+  const p = await problemFor(a.coachingId, input, assignmentId);
+  if (p.error !== undefined) return { error: p.error };
+  // An opened hint marks this problem's solve "needed help" (progress.ts hintsOpened), so the problem stays.
+  const [opened] = p.key === a.problemKey ? [] : await db.select({ id: coachHints.id }).from(coachHints).where(and(eq(coachHints.assignmentId, assignmentId), isNotNull(coachHints.openedAt))).limit(1);
+  if (opened) return { error: "They've opened a hint on this problem, so its link can't change." };
+  await db.update(coachAssignments).set({ ...p.row, note: input.note || null, dueAt: input.dueAt }).where(eq(coachAssignments.id, assignmentId));
+  return { ok: `Saved ${p.contestId}${p.index}.` };
 }
 
 /**
@@ -780,7 +808,10 @@ export async function unassign(coach: Who, assignmentId: string): Promise<Result
   return { ok: "Removed." };
 }
 
-/** A pair's problem set, newest first, each with when the trainee solved it (any time, even before it was assigned). */
+// The coach's order (moveAssignment), with problems never moved on top, newest first.
+const setOrder = [sql`${coachAssignments.position} asc nulls first`, desc(coachAssignments.assignedAt)];
+
+/** A pair's problem set in the coach's order, each with when the trainee solved it (any time, even before it was assigned). */
 export async function problemSet(pairId: string, traineeId: string | null) {
   return db
     .select({
@@ -795,13 +826,62 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       blockId: coachAssignments.blockId,
       topicId: coachAssignments.topicId,
       startedAt: coachAssignments.startedAt,
+      groupCode: coachAssignments.groupCode,
       solvedAt: solves.solvedAt,
       submissionId: solves.submissionId,
     })
     .from(coachAssignments)
     .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), traineeId ? eq(solves.userId, traineeId) : sql`false`))
     .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)))
-    .orderBy(desc(coachAssignments.assignedAt));
+    .orderBy(...setOrder);
+}
+
+/** The current coach moves a problem up (-1) or down (1) the list it's shown in: its block's, or the one outside any block. */
+export async function moveAssignment(coach: Who, assignmentId: string, by: -1 | 1): Promise<Result> {
+  const [a] = await db.select({ coachingId: coachAssignments.coachingId, blockId: coachAssignments.blockId }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can reorder problems." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const inList = a.blockId ? eq(coachAssignments.blockId, a.blockId) : isNull(coachAssignments.blockId);
+    const list = await tx.select({ id: coachAssignments.id }).from(coachAssignments).where(and(eq(coachAssignments.coachingId, a.coachingId), isNull(coachAssignments.removedAt), inList)).orderBy(...setOrder);
+    const i = list.findIndex((x) => x.id === assignmentId);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= list.length) return { ok: "Moved." };
+    [list[i], list[j]] = [list[j], list[i]];
+    // Renumber the whole list, as moveChart does: problems never moved have no position yet.
+    for (const [n, x] of list.entries()) await tx.update(coachAssignments).set({ position: n + 1 }).where(eq(coachAssignments.id, x.id));
+    return { ok: "Moved." };
+  });
+}
+
+/** The current coach sets the exact order of problems in one block (or outside any block when `blockId` is null). */
+export async function reorderAssignments(coach: Who, pairId: string, blockId: string | null, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  if (!(await pairOfCoach(coach, pairId))) return { ok: false, error: "Only their current coach can reorder problems." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const inList = blockId ? eq(coachAssignments.blockId, blockId) : isNull(coachAssignments.blockId);
+    const current = await tx
+      .select({ id: coachAssignments.id })
+      .from(coachAssignments)
+      .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt), inList))
+      .orderBy(...setOrder);
+    const valid = new Set(current.map((x) => x.id));
+    const seen = new Set<string>();
+    const next: string[] = [];
+    for (const id of orderedIds) {
+      if (valid.has(id) && !seen.has(id)) {
+        seen.add(id);
+        next.push(id);
+      }
+    }
+    for (const x of current) {
+      if (!seen.has(x.id)) next.push(x.id);
+    }
+    for (const [n, id] of next.entries()) {
+      await tx.update(coachAssignments).set({ position: n + 1 }).where(eq(coachAssignments.id, id));
+    }
+    return { ok: true };
+  });
 }
 
 /**
@@ -832,30 +912,41 @@ export async function unsolvedTries(traineeId: string, pairId: string) {
 
 /**
  * The current coach writes an assignment's hints, replacing the ones before,
- * until the trainee presses START (the assignment's row is locked, so a START
- * at the same moment waits for this save or makes it fail). Body length and
- * `afterMin` (1–1440) are only checked in actions.ts.
+ * also after START (SPEC-coach-problems.md): a hint the trainee opened can't
+ * change, nor the waits up to it. Its hint rows are locked, so an OPEN at the
+ * same moment waits for this save. Body length and `afterMin` (1–1440) are
+ * only checked in actions.ts.
  */
 export async function saveHints(coach: Who, assignmentId: string, list: { body: string; afterMin: number }[]): Promise<Result> {
   if (list.length > MAX_HINTS) return { error: `At most ${MAX_HINTS} hints.` };
   return db.transaction(async (tx) => {
     // pairOfCoach's check, inside the transaction (a second connection would wait on this one locally).
     const [a] = await tx
-      .select({ startedAt: coachAssignments.startedAt })
+      .select({ id: coachAssignments.id })
       .from(coachAssignments)
       .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
       .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt), eq(coachings.coachId, coach.id), isNull(coachings.endedAt)))
       .for("update", { of: coachAssignments });
     if (!a) return { error: "Only their current coach can write hints." };
-    if (a.startedAt) return { error: "They've started it, so its hints can't change now." };
-    await tx.delete(coachHints).where(eq(coachHints.assignmentId, assignmentId));
-    if (list.length) await tx.insert(coachHints).values(list.map((h, i) => ({ assignmentId, position: i + 1, ...h })));
+    const before = await tx.select().from(coachHints).where(eq(coachHints.assignmentId, assignmentId)).orderBy(asc(coachHints.position)).for("update");
+    // What they opened stays as they read it, and the waits before it decide when it unlocked, so those stay too.
+    const lastOpened = before.findLastIndex((h) => h.openedAt);
+    for (const [i, h] of before.slice(0, lastOpened + 1).entries()) {
+      if (list[i]?.afterMin !== h.afterMin) return { error: `Hint ${i + 1}'s wait can't change: they've opened ${i === lastOpened ? "it" : `hint ${lastOpened + 1}`}.` };
+      if (h.openedAt && list[i].body !== h.body) return { error: `Hint ${i + 1} can't change: they've opened it.` };
+    }
+    // Updated in place, never deleted and re-added, so an opened hint keeps its id and when it was opened.
+    for (const [i, h] of list.entries()) {
+      if (before[i]) await tx.update(coachHints).set(h).where(eq(coachHints.id, before[i].id));
+      else await tx.insert(coachHints).values({ assignmentId, position: i + 1, ...h });
+    }
+    await tx.delete(coachHints).where(and(eq(coachHints.assignmentId, assignmentId), gt(coachHints.position, list.length)));
     return { ok: list.length ? "Hints saved." : "Hints removed." };
   });
 }
 
 
-/** The trainee starts one of their current assignments (once): its hints start unlocking, and the coach can't change them. */
+/** The trainee starts one of their current assignments (once): its hints start unlocking. */
 export async function startAssignment(trainee: Who, assignmentId: string): Promise<Result> {
   const mine = db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
   const done = await db

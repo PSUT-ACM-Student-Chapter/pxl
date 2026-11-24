@@ -15,11 +15,13 @@ export type Viewer = {
   adminLabel: string | null;
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
+  formsManager?: boolean;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
   incoming: number;
   replies: number;
   dailyDot: boolean;
+  hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
   reviewsUrl: string;
 };
 
@@ -35,9 +37,19 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "practice",
       icon: "▶",
-      match: ["/daily", "/gitgud", "/ide", "/gifts"],
+      match: ["/daily", "/hiit", "/gitgud", "/ide", "/gifts"],
       items: [
         { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
+        {
+          href: "/hiit",
+          label: "🌙 HIIT",
+          hint: v.hiit
+            ? v.hiit.dayNumber > 0
+              ? `Day ${v.hiit.dayNumber}${v.hiit.title ? `: ${v.hiit.title}` : ""} · ${v.hiit.name}`
+              : `${v.hiit.name} starts ${v.hiit.startsOn}`
+            : "a question a day keeps the moon away",
+          dot: Boolean(v.hiit?.dot),
+        },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
         { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).
@@ -71,8 +83,9 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "community",
       icon: "▤",
-      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk"],
+      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk", "/forms"],
       items: [
+        { href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" },
         { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
         { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
         { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
@@ -104,6 +117,7 @@ export function accountItems(v: Viewer): NavItem[] {
     { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
+    ...(v.formsManager ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
 }

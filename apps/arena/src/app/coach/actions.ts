@@ -4,12 +4,12 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
-import { deleteTopic, moveTopic, moveToTopic, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
+import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -162,6 +162,26 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   return r;
 }
 
+/** Change an assigned problem's link, name, note or due date (an empty due date clears it). */
+export async function editAssignmentAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({
+      assignment: uuid,
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(300),
+      name: text.max(200),
+      note: text.max(300, "Keep the note under 300 characters."),
+      due: z.string().trim(),
+    })
+    .safeParse({ assignment: form.get("assignment"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
+  if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
+  const r = await editAssignment(me, parsed.data.assignment, { ...parsed.data, dueAt });
+  refresh();
+  return r;
+}
+
 /** Assign a pasted list of problems (up to 30). */
 export async function assignListAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
@@ -180,6 +200,27 @@ export async function unassignAction(form: FormData) {
   if (!id.success) return;
   await unassign(me, id.data);
   refresh();
+}
+
+/** Move a problem up or down its list in the set. */
+export async function moveAssignmentAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ assignment: uuid, by: z.enum(["-1", "1"]) }).safeParse({ assignment: form.get("assignment"), by: form.get("by") });
+  if (!parsed.success) return;
+  await moveAssignment(me, parsed.data.assignment, parsed.data.by === "1" ? 1 : -1);
+  refresh();
+}
+
+/** Save the full order of problems in one block (or outside any block when `blockId` is null). */
+export async function reorderAssignmentsAction(pairId: string, blockId: string | null, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  const me = await requireMember();
+  if (!uuid.safeParse(pairId).success) return { ok: false, error: "Invalid coaching pair." };
+  if (blockId !== null && !uuid.safeParse(blockId).success) return { ok: false, error: "Invalid block." };
+  const validIds = orderedIds.filter((id) => uuid.safeParse(id).success).slice(0, 200);
+  if (!validIds.length) return { ok: false, error: "Nothing to reorder." };
+  const res = await reorderAssignments(me, pairId, blockId, validIds);
+  if (res.ok) refresh();
+  return res;
 }
 
 /** Write an assignment's hints (blank ones are left out), replacing the ones before. */
@@ -433,6 +474,17 @@ export async function moveTopicAction(form: FormData) {
   if (!parsed.success) return;
   await moveTopic(me, parsed.data.topic, parsed.data.by === "1" ? 1 : -1);
   refresh();
+}
+
+/** Save the full order of items in a pair's learning plan. */
+export async function reorderTopicsAction(pairId: string, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  const me = await requireMember();
+  if (!uuid.safeParse(pairId).success) return { ok: false, error: "Invalid coaching pair." };
+  const validIds = orderedIds.filter((id) => uuid.safeParse(id).success).slice(0, 200);
+  if (!validIds.length) return { ok: false, error: "Nothing to reorder." };
+  const res = await reorderTopics(me, pairId, validIds);
+  if (res.ok) refresh();
+  return res;
 }
 
 /** Tie a problem in the set to a plan item, or to none. */

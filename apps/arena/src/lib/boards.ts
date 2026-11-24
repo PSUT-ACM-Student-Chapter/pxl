@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, quests, ratingChanges, semesters, solves, users } from "@/db";
+import { cached } from "./cache";
 import { lastSyncAt } from "./sync";
 import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
@@ -145,16 +146,25 @@ export function sleepTier(days: number) {
 async function belowPace(): Promise<Row[]> {
   const now = Date.now();
   const since = new Date(now - 11 * 7 * 86400_000);
-  const recent = await db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since));
-  const members = await db.select(base).from(users).where(visibleMember);
+  const [recent, members] = await Promise.all([
+    db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since)),
+    db.select(base).from(users).where(visibleMember),
+  ]);
+  const byUser = new Map<string, number[]>();
+  for (const r of recent) {
+    const w = Math.floor((now - r.at.getTime()) / (7 * 86400_000));
+    if (w < 0 || w >= 11) continue;
+    let weeks = byUser.get(r.userId);
+    if (!weeks) {
+      weeks = Array.from({ length: 11 }, () => 0);
+      byUser.set(r.userId, weeks);
+    }
+    weeks[w]++;
+  }
   const out: { row: Row; z: number }[] = [];
   for (const m of members) {
-    const weeks = Array.from({ length: 11 }, () => 0);
-    for (const r of recent) {
-      if (r.userId !== m.id) continue;
-      const w = Math.floor((now - r.at.getTime()) / (7 * 86400_000));
-      if (w >= 0 && w < 11) weeks[w]++;
-    }
+    const weeks = byUser.get(m.id);
+    if (!weeks) continue;
     const history = weeks.slice(1);
     if (!history.some((x) => x > 0)) continue; // no recent history: that's the ZZZ board's job
     const pace = paceCheck(history, weeks[0]);
@@ -167,11 +177,9 @@ async function belowPace(): Promise<Row[]> {
 /** The ZZZ board: members with no solve (or no solve since joining) for SLEEP_AFTER_DAYS+ days. */
 async function sleeping(): Promise<Row[]> {
   const rows = await db
-    .select({ ...base, last: sql<Date | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
+    .select({ ...base, last: users.lastSolvedAt, joined: users.cfVerifiedAt })
     .from(users)
-    .leftJoin(solves, eq(solves.userId, users.id))
-    .where(visibleMember)
-    .groupBy(users.id);
+    .where(visibleMember);
   const now = Date.now();
   return rows
     .map(({ last, joined, ...r }) => {
@@ -256,12 +264,21 @@ const BOARD_ROWS: Record<BoardId, () => Promise<Row[]>> = {
   zzz: sleeping,
 };
 
+const loadBoard = cached(
+  async (id: BoardId) => {
+    const rows = await BOARD_ROWS[id]();
+    // The ZZZ board is all sleepers already; no need to tag each row there.
+    const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
+    return rows.map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
+  },
+  ["arena:board"],
+  { revalidate: 180, tags: ["boards", "sync"] },
+);
+
 /** One leaderboard, optionally limited to a batch, with sleepers tagged. */
 export async function board(id: BoardId, filters: { batch?: number } = {}) {
-  const rows = await BOARD_ROWS[id]();
-  // The ZZZ board is all sleepers already; no need to tag each row there.
-  const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
-  return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
+  const rows = await loadBoard(id);
+  return filters.batch ? rows.filter((r) => matches(r, filters)) : rows;
 }
 
 /** Members (of `ids`) whose last solve — or join date, if they never solved — is 7+ days ago. */
@@ -269,11 +286,9 @@ async function sleepDaysByUser(ids: string[]) {
   const out = new Map<string, number>();
   if (!ids.length) return out;
   const rows = await db
-    .select({ id: users.id, last: sql<string | null>`max(${solves.solvedAt})`, joined: users.cfVerifiedAt })
+    .select({ id: users.id, last: users.lastSolvedAt, joined: users.cfVerifiedAt })
     .from(users)
-    .leftJoin(solves, eq(solves.userId, users.id))
-    .where(inArray(users.id, ids))
-    .groupBy(users.id);
+    .where(inArray(users.id, ids));
   const now = Date.now();
   for (const r of rows) {
     const days = daysAsleep(r.last, r.joined, now);
@@ -300,10 +315,16 @@ export async function rankMoves(id: BoardId, filters: { batch?: number } = {}) {
   return { ranks: new Map(rows.map((r, i) => [r.id, i + 1])), since: id === "gg-week" ? "this morning" : "a week ago" };
 }
 
+const loadArenaMembers = cached(
+  async () => db.select(base).from(users).where(visibleMember).orderBy(asc(users.cfHandleLower)),
+  ["arena:members"],
+  { revalidate: 600, tags: ["boards", "sync"] },
+);
+
 /** Everyone visible in the arena (optionally one batch), for "not on this board yet" lists. */
 export async function arenaMembers(filters: { batch?: number } = {}) {
-  const rows = await db.select(base).from(users).where(visibleMember).orderBy(asc(users.cfHandleLower));
-  return rows.filter((r) => matches({ ...r, value: 0 }, filters));
+  const rows = await loadArenaMembers();
+  return filters.batch ? rows.filter((r) => matches({ ...r, value: 0 }, filters)) : rows;
 }
 
 /**
@@ -334,14 +355,18 @@ export function resetsAt(id: BoardId) {
 }
 
 /** Batch years that have visible members, newest first (for the scope picker). */
-export async function batches() {
-  const rows = await db
-    .selectDistinct({ batch: users.batch })
-    .from(users)
-    .where(and(visibleMember, isNotNull(users.batch)))
-    .orderBy(desc(users.batch));
-  return rows.map((r) => r.batch!);
-}
+export const batches = cached(
+  async () => {
+    const rows = await db
+      .selectDistinct({ batch: users.batch })
+      .from(users)
+      .where(and(visibleMember, isNotNull(users.batch)))
+      .orderBy(desc(users.batch));
+    return rows.map((r) => r.batch!);
+  },
+  ["arena:batches"],
+  { revalidate: 600, tags: ["boards", "sync"] },
+);
 
 /** Latest solves for the CRT ticker. */
 export async function recentSolves(limit = 12) {
@@ -452,6 +477,7 @@ export async function profile(handle: string, viewerId?: string) {
     totalSolved: all.length,
     gymSolved: all.filter((s) => s.contestId >= 100000).length,
     privateSolved: all.filter((s) => s.private).length,
+    solvePoints: all.map((s) => [s.solvedAt.getTime(), s.problemRating] as [number, number | null]),
     gp,
     streak: currentStreak(days),
     bestStreak: longestStreak(days),

@@ -1,6 +1,7 @@
 import "server-only";
 import { desc, eq, sql } from "drizzle-orm";
 import { db, lectures, semesters, trainers } from "@/db";
+import { bustTag, cached } from "./cache";
 import { semesterSlug } from "./semester-slug";
 
 // Semesters: the site is an archive. Exactly one is current; new lectures go
@@ -8,23 +9,50 @@ import { semesterSlug } from "./semester-slug";
 // lectures), so trainers can change each semester without losing anything.
 
 export type { Semester } from "@/db";
+type SemesterRow = typeof semesters.$inferSelect;
+type SerializedSemester = Omit<SemesterRow, "startsAt" | "endsAt"> & {
+  startsAt: string | Date;
+  endsAt: string | Date | null;
+};
 
-export async function currentSemester() {
-  const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
-  if (!s) throw new Error("No current semester (migration 0012 creates one).");
-  return s;
+function hydrateSemester(s: SerializedSemester): SemesterRow {
+  return {
+    ...s,
+    startsAt: new Date(s.startsAt),
+    endsAt: s.endsAt ? new Date(s.endsAt) : null,
+  };
 }
 
+const loadCurrentSemester = cached(
+  async () => {
+    const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
+    if (!s) throw new Error("No current semester (migration 0012 creates one).");
+    return s;
+  },
+  ["reviews:current-semester"],
+  { revalidate: 600, tags: ["semesters"] },
+);
+
+export async function currentSemester(): Promise<SemesterRow> {
+  return hydrateSemester(await loadCurrentSemester());
+}
+
+const loadAllSemesters = cached(
+  async () => db.select().from(semesters).orderBy(desc(semesters.startsAt)),
+  ["reviews:all-semesters"],
+  { revalidate: 600, tags: ["semesters"] },
+);
+
 /** Every semester, newest first. */
-export async function allSemesters() {
-  return db.select().from(semesters).orderBy(desc(semesters.startsAt));
+export async function allSemesters(): Promise<SemesterRow[]> {
+  return (await loadAllSemesters()).map(hydrateSemester);
 }
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
 export async function semesterFor(slug: unknown) {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
-    const [s] = await db.select().from(semesters).where(eq(semesters.slug, slug));
-    if (s) return s;
+    const match = (await allSemesters()).find((s) => s.slug === slug);
+    if (match) return match;
   }
   return currentSemester();
 }
@@ -55,6 +83,8 @@ export async function startSemester(input: { name: string; startsAt: Date; keep:
       .returning({ id: trainers.id, name: trainers.name });
     return { semester: s, leaving };
   });
+  bustTag("semesters");
+  bustTag("archive");
   return { ok: true as const, ...result, previous: old };
 }
 
@@ -65,29 +95,72 @@ export async function renameSemester(id: string, name: string) {
   const [taken] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.slug, slug));
   if (taken && taken.id !== id) return { ok: false as const, error: `There's already a semester called ${name}.` };
   await db.update(semesters).set({ name, slug }).where(eq(semesters.id, id));
+  bustTag("semesters");
+  bustTag("archive");
   return { ok: true as const };
 }
 
 /** One row per semester for the archive table: lectures, reviews, students counted, average overall. */
 export async function semesterTotals() {
-  const rows = await db
-    .select({
-      id: semesters.id,
-      slug: semesters.slug,
-      name: semesters.name,
-      isCurrent: semesters.isCurrent,
-      startsAt: semesters.startsAt,
-      endsAt: semesters.endsAt,
-      // Spelled out: drizzle leaves column names unqualified in a one-table select.
-      lectures: sql<number>`(select count(*) from lectures l where l.semester_id = semesters.id)`.mapWith(Number),
-      attendance: sql<number>`(select coalesce(sum(l.attendance), 0) from lectures l where l.semester_id = semesters.id)`.mapWith(Number),
-      trainers: sql<number>`(select count(distinct l.trainer_id) from lectures l where l.semester_id = semesters.id)`.mapWith(Number),
-      reviews: sql<number>`(select count(*) from reviews r join lectures l on l.id = r.lecture_id where l.semester_id = semesters.id)`.mapWith(Number),
-      overall: sql<string | null>`(select round(avg(r.overall), 2) from reviews r join lectures l on l.id = r.lecture_id where l.semester_id = semesters.id)`,
-    })
-    .from(semesters)
-    .orderBy(semesters.startsAt);
-  return rows.map((r) => ({ ...r, overall: r.overall == null ? null : Number(r.overall) }));
+  const rows = await db.execute<{
+    id: string;
+    slug: string;
+    name: string;
+    is_current: boolean;
+    starts_at: string;
+    ends_at: string | null;
+    lectures: number;
+    attendance: number;
+    trainers: number;
+    reviews: number;
+    overall: string | null;
+  }>(sql`
+    select
+      s.id,
+      s.slug,
+      s.name,
+      s.is_current,
+      s.starts_at,
+      s.ends_at,
+      coalesce(ls.lectures, 0)::int as lectures,
+      coalesce(ls.attendance, 0)::int as attendance,
+      coalesce(ls.trainers, 0)::int as trainers,
+      coalesce(rs.reviews, 0)::int as reviews,
+      rs.overall
+    from semesters s
+    left join (
+      select
+        semester_id,
+        count(*)::int as lectures,
+        coalesce(sum(attendance), 0)::int as attendance,
+        count(distinct trainer_id)::int as trainers
+      from lectures
+      group by semester_id
+    ) ls on ls.semester_id = s.id
+    left join (
+      select
+        l.semester_id,
+        count(*)::int as reviews,
+        round(avg(r.overall), 2) as overall
+      from reviews r
+      join lectures l on l.id = r.lecture_id
+      group by l.semester_id
+    ) rs on rs.semester_id = s.id
+    order by s.starts_at
+  `);
+  return [...rows].map((r) => ({
+    id: r.id,
+    slug: r.slug,
+    name: r.name,
+    isCurrent: r.is_current,
+    startsAt: new Date(r.starts_at),
+    endsAt: r.ends_at ? new Date(r.ends_at) : null,
+    lectures: Number(r.lectures),
+    attendance: Number(r.attendance),
+    trainers: Number(r.trainers),
+    reviews: Number(r.reviews),
+    overall: r.overall == null ? null : Number(r.overall),
+  }));
 }
 
 /** The trainers a semester shows: everyone with a lecture in it, plus (for the current one) every active trainer. */

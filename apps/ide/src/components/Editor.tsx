@@ -89,6 +89,7 @@ function span(doc: Text, d: Pick<Diagnostic, "line" | "col">) {
 export type Jump = { line: number; col: number | null; n: number };
 
 export function Editor({
+  docId,
   value,
   language,
   onChange,
@@ -99,6 +100,8 @@ export function Editor({
   jump,
   onSelection,
 }: {
+  /** Optional tab/file id: swapping it preserves per-file undo history without recreating EditorView. */
+  docId?: string;
   value: string;
   language: Language;
   onChange?: (v: string) => void;
@@ -115,44 +118,61 @@ export function Editor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
+  const states = useRef(new Map<string, EditorState>());
+  const activeDoc = useRef<string | undefined>(docId);
   // Latest callbacks without re-creating the editor.
   const cb = useRef({ onChange, onRun, onSelection });
   useEffect(() => {
     cb.current = { onChange, onRun, onSelection };
   }, [onChange, onRun, onSelection]);
 
+  const createState = useRef((doc: string) =>
+    EditorState.create({
+      doc,
+      extensions: [
+        // Ctrl/Cmd+Enter runs the code (before basicSetup's own Mod-Enter binding).
+        keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
+        basicSetup,
+        tabKeys,
+        lintGutter(),
+        indentUnit.of("    "),
+        lang.current.of([]),
+        theme,
+        syntaxHighlighting(highlight),
+        EditorState.readOnly.of(readOnly),
+        EditorView.contentAttributes.of({ "aria-label": label }),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged) cb.current.onChange?.(u.state.doc.toString());
+          if (u.selectionSet || u.docChanged) {
+            const sel = u.state.selection.main;
+            cb.current.onSelection?.(sel.empty ? "" : u.state.sliceDoc(sel.from, sel.to));
+          }
+        }),
+      ],
+    }),
+  );
+
   useEffect(() => {
     const v = new EditorView({
       parent: host.current!,
-      state: EditorState.create({
-        doc: value,
-        extensions: [
-          // Ctrl/Cmd+Enter runs the code (before basicSetup's own Mod-Enter binding).
-          keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
-          basicSetup,
-          tabKeys,
-          lintGutter(),
-          indentUnit.of("    "),
-          lang.current.of([]),
-          theme,
-          syntaxHighlighting(highlight),
-          EditorState.readOnly.of(readOnly),
-          EditorView.contentAttributes.of({ "aria-label": label }),
-          EditorView.updateListener.of((u) => {
-            if (u.docChanged) cb.current.onChange?.(u.state.doc.toString());
-            if (u.selectionSet || u.docChanged) {
-              const sel = u.state.selection.main;
-              cb.current.onSelection?.(sel.empty ? "" : u.state.sliceDoc(sel.from, sel.to));
-            }
-          }),
-        ],
-      }),
+      state: createState.current(value),
     });
     view.current = v;
     return () => v.destroy();
-    // Created once; the language and outside value changes are applied below.
+    // Created once; the language, tab state and outside value changes are applied below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Swap EditorState when switching file tabs (instant, preserves undo history & cursor).
+  useEffect(() => {
+    const v = view.current;
+    if (!v || docId === activeDoc.current) return;
+    if (activeDoc.current) states.current.set(activeDoc.current, v.state);
+    activeDoc.current = docId;
+    const saved = docId ? states.current.get(docId) : undefined;
+    const next = saved && saved.doc.toString() === value ? saved : createState.current(value);
+    v.setState(next);
+  }, [docId, value]);
 
   useEffect(() => {
     let current = true;
@@ -163,7 +183,7 @@ export function Editor({
     return () => {
       current = false;
     };
-  }, [language]);
+  }, [language, docId]);
 
   // Replace the text when it changes from outside (e.g. switching to a language template).
   useEffect(() => {

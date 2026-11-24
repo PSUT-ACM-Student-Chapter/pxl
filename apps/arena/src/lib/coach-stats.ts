@@ -2,7 +2,7 @@
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
-import { splitLabelled } from "./track-input";
+import { parseProblemUrl, splitLabelled } from "./track-input";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -38,24 +38,40 @@ export const MAX_PROBLEM_LIST = 30;
 
 /**
  * A Codeforces problem from what a coach typed: an ID ("1950A", "1950 C2",
- * "1950-B"), a problemset, contest or gym link, or `"Name | <link or ID>"`
+ * "1950-B"), a problemset, contest, gym or group link, or `"Name | <link or ID>"`
  * (the same `"Label | link"` format as lecture links). Null when it isn't one.
  */
 export function parseProblem(input: string) {
   const { label, value } = splitLabelled(input);
-  const link = /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:problemset\/problem|contest|gym)\/(\d+)(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(value);
-  const id = link ?? /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(value);
-  if (!id) return null;
-  const contestId = Number(id[1]);
-  const index = id[2].toUpperCase();
-  return { key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000, name: label || null };
+  // Group contests have gym-sized ids but only open under /group/<code>/, so the code is kept.
+  const problem = (contestId: number, index: string, group: string | null) => ({
+    key: `${contestId}-${index}`,
+    contestId,
+    index,
+    gym: contestId >= 100000,
+    group,
+    name: label || null,
+  });
+  // Links are read as training reads them, so both take the same ones (a link may come without https://).
+  const link = parseProblemUrl(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+  if (link?.problemKey) return problem(link.contestId!, link.index!, link.groupCode);
+  const id = /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(value);
+  return id ? problem(Number(id[1]), id[2].toUpperCase(), null) : null;
 }
 
-/** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms); null without an id. */
-export function submissionUrl(problemKey: string, submissionId: number | null) {
+/** An assigned problem's page: group problems only open under their group, others as cf.problemUrl builds them. */
+export function assignmentUrl(a: { problemKey: string; groupCode: string | null }) {
+  const [contestId, index] = a.problemKey.split("-");
+  if (a.groupCode) return `https://codeforces.com/group/${a.groupCode}/contest/${contestId}/problem/${index}`;
+  return Number(contestId) >= 100000 ? `https://codeforces.com/gym/${contestId}/problem/${index}` : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
+}
+
+/** The accepted submission's page on Codeforces (contest ids ≥ 100000 are gyms, or a group's with its code); null without an id. */
+export function submissionUrl(problemKey: string, submissionId: number | null, groupCode: string | null = null) {
   if (!submissionId) return null;
   const contestId = Number(problemKey.split("-")[0]);
-  return `https://codeforces.com/${contestId >= 100000 ? "gym" : "contest"}/${contestId}/submission/${submissionId}`;
+  const where = groupCode ? `group/${groupCode}/contest` : contestId >= 100000 ? "gym" : "contest";
+  return `https://codeforces.com/${where}/${contestId}/submission/${submissionId}`;
 }
 
 /**
