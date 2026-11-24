@@ -64,6 +64,35 @@ export async function moveTopic(coach: Who, topicId: string, by: -1 | 1): Promis
   });
 }
 
+/** The current coach sets the exact order of items in the learning plan. */
+export async function reorderTopics(coach: Who, pairId: string, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  if (!(await pairOfCoach(coach, pairId))) return { ok: false, error: "Only their current coach can reorder topics." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const current = await tx
+      .select({ id: coachTopics.id })
+      .from(coachTopics)
+      .where(eq(coachTopics.coachingId, pairId))
+      .orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
+    const valid = new Set(current.map((x) => x.id));
+    const seen = new Set<string>();
+    const next: string[] = [];
+    for (const id of orderedIds) {
+      if (valid.has(id) && !seen.has(id)) {
+        seen.add(id);
+        next.push(id);
+      }
+    }
+    for (const x of current) {
+      if (!seen.has(x.id)) next.push(x.id);
+    }
+    for (const [n, id] of next.entries()) {
+      await tx.update(coachTopics).set({ position: n + 1 }).where(eq(coachTopics.id, id));
+    }
+    return { ok: true };
+  });
+}
+
 /** The current coach deletes an item. */
 export async function deleteTopic(coach: Who, topicId: string): Promise<Result> {
   if (!(await topicOfCoach(coach, topicId))) return { error: "Only their current coach can delete topics." };

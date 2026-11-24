@@ -288,6 +288,13 @@
       "when": 1795543804633,
       "tag": "0040_perf_indexes_and_last_solved",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1795547400000,
+      "tag": "0041_coach_assignment_group_position",
+      "breakpoints": true
     }
   ]
 }
