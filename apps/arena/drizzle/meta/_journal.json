@@ -278,6 +278,8 @@
     {
       "idx": 39,
       "version": "7",
+      "when": 1795457908671,
+      "tag": "0039_coach_assignment_group_position",
       "when": 1795542810375,
       "tag": "0039_forms",
       "breakpoints": true

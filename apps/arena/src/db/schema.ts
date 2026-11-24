@@ -1101,6 +1101,10 @@ export const coachAssignments = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }),
     // The learning plan item it practises (TOPICS), if any.
     topicId: uuid("topic_id").references((): AnyPgColumn => coachTopics.id, { onDelete: "set null" }),
+    // A Codeforces group problem's group: it only opens under /group/<code>/ (null for every other problem).
+    groupCode: text("group_code"),
+    // Where the coach moved it in its list (null until they first reorder; nulls sort first, newest on top).
+    position: integer("position"),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );

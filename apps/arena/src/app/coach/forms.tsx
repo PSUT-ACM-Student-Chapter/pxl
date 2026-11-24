@@ -7,7 +7,7 @@ import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS } from "@/lib/coach-stats";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -212,10 +212,10 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-48 flex-1">
           <span className="label">Problem (link or ID)</span>
-          <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
+          <input name="problem" required placeholder="1950A or a problemset, contest, gym or group link" className="field mt-1" />
         </label>
         <label className="block">
-          <span className="label">Name (gym problems: optional, defaults to the ID)</span>
+          <span className="label">Name (gym and group problems: optional, defaults to the ID)</span>
           <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
         </label>
       </div>
@@ -237,6 +237,40 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
   );
 }
 
+/** The coach changes an assigned problem: its link or ID, name, note and due date (empty clears it). */
+export function EditAssignmentForm({ assignment }: { assignment: { id: string; link: string; name: string; note: string | null; due: string } }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(editAssignmentAction, undefined);
+  // Reset (not kept) after a save: the refreshed defaults are what was saved, e.g. a problemset problem's own name.
+  const { ref, onSubmit } = useKeptForm(action, state);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="assignment" value={assignment.id} />
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Problem (link or ID)</span>
+          <input name="problem" required maxLength={200} defaultValue={assignment.link} className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Name (gym and group problems)</span>
+          <input name="name" dir="auto" maxLength={200} defaultValue={assignment.name} className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Note (optional)</span>
+          <input name="note" dir="auto" maxLength={300} defaultValue={assignment.note ?? ""} className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" defaultValue={assignment.due} className="field mt-1 w-auto" />
+        </label>
+        <SubmitButton pending={pending}>SAVE</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
 /** The coach pastes a list of problems (IDs or links, up to 30) into the set at once. */
 export function AssignListForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
@@ -246,7 +280,7 @@ export function AssignListForm({ pair, choice, topics }: { pair: string; choice:
       <input type="hidden" name="pair" value={pair} />
       <label className="block">
         <span className="label">Problems (one per line, or separated by commas or spaces)</span>
-        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E"} className="field mt-1" />
+        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E\nhttps://codeforces.com/group/<code>/contest/<id>/problem/A"} className="field mt-1" />
       </label>
       <div className="flex flex-wrap items-end gap-2">
         <BlockPicker {...choice} />
@@ -420,26 +454,34 @@ export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string;
   );
 }
 
-/** The coach writes up to 3 hints on an assignment, each unlocking some minutes after the one before (the first after START). */
-export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number }[] }) {
+/**
+ * The coach writes up to 3 hints on an assignment, each unlocking some minutes
+ * after the one before (the first after START). An opened hint is read-only,
+ * and so are the waits up to it (they decided when it unlocked).
+ */
+export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number; openedAt?: Date | null }[] }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveHintsAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const lastOpened = hints.findLastIndex((h) => h.openedAt);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="assignment" value={assignment} />
       {Array.from({ length: MAX_HINTS }, (_, i) => (
         <div key={i} className="flex flex-wrap items-end gap-2">
           <label className="block min-w-48 flex-1">
-            <span className="label">Hint {i + 1} (optional)</span>
-            <textarea name={`body${i}`} dir="auto" maxLength={1000} rows={2} defaultValue={hints[i]?.body ?? ""} className="field mt-1" />
+            <span className="label">Hint {i + 1} {hints[i]?.openedAt ? "(opened: can't change)" : "(optional)"}</span>
+            <textarea name={`body${i}`} dir="auto" maxLength={1000} rows={2} defaultValue={hints[i]?.body ?? ""} readOnly={Boolean(hints[i]?.openedAt)} className="field mt-1" />
           </label>
           <label className="block">
             <span className="label">Unlocks after (min, from {i ? `hint ${i}` : "START"})</span>
-            <input name={`after${i}`} type="number" required min={1} max={1440} defaultValue={hints[i]?.afterMin ?? 15} className="field mt-1 w-auto" />
+            <input name={`after${i}`} type="number" required min={1} max={1440} defaultValue={hints[i]?.afterMin ?? 15} readOnly={i <= lastOpened} className="field mt-1 w-auto" />
           </label>
         </div>
       ))}
-      <p className="text-xs text-ink/75">The trainee sees each hint only once it unlocks. You can change them until they press START.</p>
+      <p className="text-xs text-ink/75">
+        The trainee sees each hint only once it unlocks. You can change them after they press START too, except what they already opened. Waits count
+        from START, so a shorter one can unlock a hint at once.
+      </p>
       <SubmitButton pending={pending}>SAVE HINTS</SubmitButton>
       <FormResult state={state} />
     </form>
