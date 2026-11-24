@@ -146,7 +146,7 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   const parsed = z
     .object({
       pair: uuid,
-      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(200),
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(300),
       name: text.max(200),
       note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
@@ -168,7 +168,7 @@ export async function editAssignmentAction(_prev: CoachState, form: FormData): P
   const parsed = z
     .object({
       assignment: uuid,
-      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(200),
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(300),
       name: text.max(200),
       note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
@@ -340,7 +340,7 @@ export async function deleteNoteAction(form: FormData) {
 export async function saveTraineeNoteAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
-    .object({ note: uuid.optional(), kind: z.enum(["note", "cheatsheet"]), problem: z.string().trim().max(200), body: text.max(20000, "Keep it under 20000 characters.") })
+    .object({ note: uuid.optional(), kind: z.enum(["note", "cheatsheet"]), problem: z.string().trim().max(300), body: text.max(20000, "Keep it under 20000 characters.") })
     .safeParse({ note: form.get("note") ?? undefined, kind: form.get("kind"), problem: form.get("problem") ?? "", body: form.get("body") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const { note, kind, problem, body } = parsed.data;

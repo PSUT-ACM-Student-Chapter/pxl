@@ -618,14 +618,18 @@ describe("the pair's workspace", () => {
   test("paste a list: adds what it can, says what it skipped and why, up to 30 at a time", async () => {
     await db.insert(problems).values([{ ...known, key: "99995-A", contestId: 99995, index: "A" }, { ...known, key: "99995-B", contestId: 99995, index: "B" }]).onConflictDoNothing();
     assert.ok("error" in (await coaching.assignMany(kid, pair, "99995A", null)), "only the current coach");
-    const r = await coaching.assignMany(coach, pair, "99995A, 99995B\nnonsense 99995A 99994Q", null);
+    const r = await coaching.assignMany(coach, pair, "Custom A | https://codeforces.com/contest/99995/problem/A\n99995B\nGym Kingdom | https://codeforces.com/gym/104115/problem/K\nnonsense 99995A 99994Q", null);
     assert.ok("ok" in r);
-    assert.match(r.ok, /Added 99995A, 99995B\./);
+    assert.match(r.ok, /Added 99995A, 99995B, 104115K\./);
     assert.match(r.ok, /nonsense \(not a problem link or ID\)/);
     assert.match(r.ok, /99994Q \(there's no problem 99994Q in the problemset\)/);
+    const saved = await coaching.problemSet(pair, kid.id);
+    assert.equal(saved.find((a) => a.problemKey === "99995-A")?.name, "Custom A");
+    assert.equal(saved.find((a) => a.problemKey === "99995-B")?.name, known.name);
+    assert.equal(saved.find((a) => a.problemKey === "104115-K")?.name, "Gym Kingdom");
     assert.match((await coaching.assignMany(coach, pair, "99995A", null) as { error: string }).error, /99995A \(that problem is already in their set\)/, "nothing added is an error");
     assert.match((await coaching.assignMany(coach, pair, Array.from({ length: 31 }, (_, i) => `${1000 + i}A`).join(" "), null) as { error: string }).error, /30/);
-    await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["99995-A", "99995-B"]));
+    await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["99995-A", "99995-B", "104115-K"]));
     await db.delete(problems).where(eq(problems.contestId, 99995));
   });
 

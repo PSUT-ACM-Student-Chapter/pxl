@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ammanDateTime, handleList, linksText, parseLinks, safeUrl, toAmmanInput } from "./track-input";
+import { ammanDateTime, handleList, linksText, parseLinks, safeUrl, splitLabelled, toAmmanInput } from "./track-input";
+
+test("splitLabelled: splits on last pipe or returns empty label", () => {
+  assert.deepEqual(splitLabelled("Slides | https://example.com"), { label: "Slides", value: "https://example.com" });
+  assert.deepEqual(splitLabelled("A | B | https://example.com"), { label: "A | B", value: "https://example.com" });
+  assert.deepEqual(splitLabelled("  https://example.com  "), { label: "", value: "https://example.com" });
+  assert.deepEqual(splitLabelled("| 1950A"), { label: "", value: "1950A" });
+});
 
 test("only http(s) links get through", () => {
   assert.equal(safeUrl("https://codeforces.com/group/x"), "https://codeforces.com/group/x");

@@ -2,7 +2,7 @@
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
-import { parseProblemUrl } from "./track-input";
+import { parseProblemUrl, splitLabelled } from "./track-input";
 
 /**
  * Would `coachId` coaching `traineeId` make a loop? True when they're the same
@@ -34,18 +34,28 @@ export function treeRoots(pairs: { coachId: string; traineeId: string }[]) {
   return { roots: [...trainees.keys()].filter((id) => !coached.has(id)), trainees };
 }
 
+export const MAX_PROBLEM_LIST = 30;
+
 /**
  * A Codeforces problem from what a coach typed: an ID ("1950A", "1950 C2",
- * "1950-B") or a problemset, contest, gym or group link. Null when it isn't one.
+ * "1950-B"), a problemset, contest, gym or group link, or `"Name | <link or ID>"`
+ * (the same `"Label | link"` format as lecture links). Null when it isn't one.
  */
 export function parseProblem(input: string) {
-  const s = input.trim();
+  const { label, value } = splitLabelled(input);
   // Group contests have gym-sized ids but only open under /group/<code>/, so the code is kept.
-  const problem = (contestId: number, index: string, group: string | null) => ({ key: `${contestId}-${index}`, contestId, index, gym: contestId >= 100000, group });
+  const problem = (contestId: number, index: string, group: string | null) => ({
+    key: `${contestId}-${index}`,
+    contestId,
+    index,
+    gym: contestId >= 100000,
+    group,
+    name: label || null,
+  });
   // Links are read as training reads them, so both take the same ones (a link may come without https://).
-  const link = parseProblemUrl(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+  const link = parseProblemUrl(/^https?:\/\//i.test(value) ? value : `https://${value}`);
   if (link?.problemKey) return problem(link.contestId!, link.index!, link.groupCode);
-  const id = /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
+  const id = /^(\d+)\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(value);
   return id ? problem(Number(id[1]), id[2].toUpperCase(), null) : null;
 }
 
@@ -65,21 +75,29 @@ export function submissionUrl(problemKey: string, submissionId: number | null, g
 }
 
 /**
- * Problems from a pasted list (up to the caller to cap it): one per line,
- * comma or space, each an ID or link as parseProblem reads them ("1950 B"
- * stays one). Unreadable pieces come back with a null problem; repeats are
- * dropped.
+ * Problems from a pasted list (up to the caller to cap it): one per line as
+ * `"Name | link or ID"` or just a link or ID (the same format as lecture
+ * links). Lines without `|` may also separate bare IDs or links by commas or
+ * spaces ("1950 B" stays one). Unreadable pieces come back with a null
+ * problem; repeats are dropped.
  */
 export function parseProblemList(text: string) {
   const out: { input: string; problem: ReturnType<typeof parseProblem> }[] = [];
   const seen = new Set<string>();
-  for (const part of text.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)) {
-    const whole = parseProblem(part);
-    for (const input of whole ? [part] : part.split(/\s+/)) {
-      const problem = whole ?? parseProblem(input);
-      if (problem && seen.has(problem.key)) continue;
-      if (problem) seen.add(problem.key);
-      out.push({ input, problem });
+  const add = (input: string, problem: ReturnType<typeof parseProblem>) => {
+    if (problem && seen.has(problem.key)) return;
+    if (problem) seen.add(problem.key);
+    out.push({ input, problem });
+  };
+  for (const line of text.split("\n").map((x) => x.trim()).filter(Boolean)) {
+    if (line.includes("|")) {
+      add(line, parseProblem(line));
+      continue;
+    }
+    for (const part of line.split(/[,;]+/).map((x) => x.trim()).filter(Boolean)) {
+      const whole = parseProblem(part);
+      if (whole) add(part, whole);
+      else for (const input of part.split(/\s+/)) add(input, parseProblem(input));
     }
   }
   return out;
