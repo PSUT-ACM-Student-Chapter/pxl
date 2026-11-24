@@ -169,7 +169,21 @@ export async function deleteKind(_prev: AdminState, form: FormData): Promise<Adm
 // Members
 // ---------------------------------------------------------------------------
 
-const memberAction = z.enum(["ban", "unban", "hide", "unhide", "make-admin", "remove-admin", "make-developer", "remove-developer", "unlink", "sign-out", "resync"]);
+const memberAction = z.enum([
+  "ban",
+  "unban",
+  "hide",
+  "unhide",
+  "make-admin",
+  "remove-admin",
+  "make-developer",
+  "remove-developer",
+  "make-committee",
+  "remove-committee",
+  "unlink",
+  "sign-out",
+  "resync",
+]);
 
 export async function updateMember(form: FormData) {
   const admin = await requireAdmin();
@@ -210,6 +224,8 @@ export async function updateMember(form: FormData) {
       "remove-admin": { isAdmin: false },
       "make-developer": { isDeveloper: true },
       "remove-developer": { isDeveloper: false },
+      "make-committee": { isCommittee: true },
+      "remove-committee": { isCommittee: false },
       "sign-out": bump,
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));

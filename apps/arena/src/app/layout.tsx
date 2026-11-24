@@ -92,6 +92,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     training,
     // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
     coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
+    formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
     gifts,
     live: live.map((c) => c.name),
     incoming,
