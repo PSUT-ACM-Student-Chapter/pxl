@@ -10,10 +10,9 @@ import type { topics } from "@/lib/coach-topics";
 import type { blocks, problemSet, traineeHints } from "@/lib/coaching";
 import { toAmmanInput } from "@/lib/track-input";
 import { ConfirmSubmit } from "../../training/forms";
-import { reorderAssignmentsAction, unassignAction } from "../actions";
+import { deleteFeedbackAction, reorderAssignmentsAction, unassignAction } from "../actions";
 import { EditAssignmentForm, FeedbackForm, HintForm } from "../forms";
 import { MoveTo } from "./blocks";
-import { FeedbackList } from "./notebook";
 import { type Running, type Session, SessionControl } from "./sessions";
 import { SessionLog } from "./topics";
 
@@ -314,7 +313,22 @@ export function CoachProblemsEditor({
                       Accepted submission ↗
                     </a>
                   )}
-                  <FeedbackList list={said} edit={true} bare />
+                  {said.length > 0 && (
+                    <ul className="divide-y-2 divide-ink/10">
+                      {said.map((f) => (
+                        <li key={f.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-ink/70">{dateTimeFmt.format(f.createdAt)}</p>
+                            <UserText className="whitespace-pre-wrap" text={f.body} />
+                          </div>
+                          <form action={deleteFeedbackAction}>
+                            <input type="hidden" name="feedback" value={f.id} />
+                            <ConfirmSubmit message="Delete this feedback?">DELETE</ConfirmSubmit>
+                          </form>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
 
