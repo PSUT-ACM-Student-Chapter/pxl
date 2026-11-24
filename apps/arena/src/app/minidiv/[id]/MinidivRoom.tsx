@@ -49,16 +49,26 @@ export function MinidivRoom({
 
   useEffect(() => {
     if (!live) return;
+    let stopped = false;
     const tick = async () => {
+      if (document.hidden) return;
       const res = await fetch(`/api/minidiv/${view.id}`, { cache: "no-store" }).catch(() => null);
-      if (res?.ok) {
+      if (res?.ok && !stopped) {
         const next = (await res.json()) as MinidivView;
         setSkew(next.serverNow - Date.now());
         setView(next);
       }
     };
+    const onVisible = () => {
+      if (!document.hidden) void tick();
+    };
     const t = setInterval(tick, view.status === "running" ? 6000 : 10000);
-    return () => clearInterval(t);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [live, view.id, view.status]);
 
   const hidden = <input type="hidden" name="id" value={view.id} />;

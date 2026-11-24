@@ -25,6 +25,7 @@ export function LiveCode({
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     const load = async () => {
+      if (document.hidden) return;
       try {
         const next = await getLiveCode(portal, lectureId);
         if (cancelled) return;
@@ -41,10 +42,18 @@ export function LiveCode({
         else timer = setTimeout(load, 5000);
       }
     };
-    load();
+    const onVisible = () => {
+      if (!document.hidden && !cancelled) {
+        clearTimeout(timer);
+        void load();
+      }
+    };
+    void load();
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [portal, lectureId]);
 

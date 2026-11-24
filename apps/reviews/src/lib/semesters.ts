@@ -1,6 +1,7 @@
 import "server-only";
 import { desc, eq, sql } from "drizzle-orm";
 import { db, lectures, semesters, trainers } from "@/db";
+import { bustTag, cached } from "./cache";
 import { semesterSlug } from "./semester-slug";
 
 // Semesters: the site is an archive. Exactly one is current; new lectures go
@@ -8,23 +9,50 @@ import { semesterSlug } from "./semester-slug";
 // lectures), so trainers can change each semester without losing anything.
 
 export type { Semester } from "@/db";
+type SemesterRow = typeof semesters.$inferSelect;
+type SerializedSemester = Omit<SemesterRow, "startsAt" | "endsAt"> & {
+  startsAt: string | Date;
+  endsAt: string | Date | null;
+};
 
-export async function currentSemester() {
-  const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
-  if (!s) throw new Error("No current semester (migration 0012 creates one).");
-  return s;
+function hydrateSemester(s: SerializedSemester): SemesterRow {
+  return {
+    ...s,
+    startsAt: new Date(s.startsAt),
+    endsAt: s.endsAt ? new Date(s.endsAt) : null,
+  };
 }
 
+const loadCurrentSemester = cached(
+  async () => {
+    const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
+    if (!s) throw new Error("No current semester (migration 0012 creates one).");
+    return s;
+  },
+  ["reviews:current-semester"],
+  { revalidate: 600, tags: ["semesters"] },
+);
+
+export async function currentSemester(): Promise<SemesterRow> {
+  return hydrateSemester(await loadCurrentSemester());
+}
+
+const loadAllSemesters = cached(
+  async () => db.select().from(semesters).orderBy(desc(semesters.startsAt)),
+  ["reviews:all-semesters"],
+  { revalidate: 600, tags: ["semesters"] },
+);
+
 /** Every semester, newest first. */
-export async function allSemesters() {
-  return db.select().from(semesters).orderBy(desc(semesters.startsAt));
+export async function allSemesters(): Promise<SemesterRow[]> {
+  return (await loadAllSemesters()).map(hydrateSemester);
 }
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
 export async function semesterFor(slug: unknown) {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
-    const [s] = await db.select().from(semesters).where(eq(semesters.slug, slug));
-    if (s) return s;
+    const match = (await allSemesters()).find((s) => s.slug === slug);
+    if (match) return match;
   }
   return currentSemester();
 }
@@ -55,6 +83,8 @@ export async function startSemester(input: { name: string; startsAt: Date; keep:
       .returning({ id: trainers.id, name: trainers.name });
     return { semester: s, leaving };
   });
+  bustTag("semesters");
+  bustTag("archive");
   return { ok: true as const, ...result, previous: old };
 }
 
@@ -65,6 +95,8 @@ export async function renameSemester(id: string, name: string) {
   const [taken] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.slug, slug));
   if (taken && taken.id !== id) return { ok: false as const, error: `There's already a semester called ${name}.` };
   await db.update(semesters).set({ name, slug }).where(eq(semesters.id, id));
+  bustTag("semesters");
+  bustTag("archive");
   return { ok: true as const };
 }
 

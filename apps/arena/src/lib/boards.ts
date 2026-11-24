@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, quests, ratingChanges, semesters, solves, users } from "@/db";
+import { cached } from "./cache";
 import { lastSyncAt } from "./sync";
 import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
@@ -256,12 +257,21 @@ const BOARD_ROWS: Record<BoardId, () => Promise<Row[]>> = {
   zzz: sleeping,
 };
 
+const loadBoard = cached(
+  async (id: BoardId) => {
+    const rows = await BOARD_ROWS[id]();
+    // The ZZZ board is all sleepers already; no need to tag each row there.
+    const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
+    return rows.map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
+  },
+  ["arena:board"],
+  { revalidate: 180, tags: ["boards", "sync"] },
+);
+
 /** One leaderboard, optionally limited to a batch, with sleepers tagged. */
 export async function board(id: BoardId, filters: { batch?: number } = {}) {
-  const rows = await BOARD_ROWS[id]();
-  // The ZZZ board is all sleepers already; no need to tag each row there.
-  const asleep = id === "zzz" ? new Map<string, number>() : await sleepDaysByUser(rows.map((r) => r.id));
-  return rows.filter((r) => matches(r, filters)).map((r) => (asleep.has(r.id) ? { ...r, sleepDays: asleep.get(r.id) } : r));
+  const rows = await loadBoard(id);
+  return filters.batch ? rows.filter((r) => matches(r, filters)) : rows;
 }
 
 /** Members (of `ids`) whose last solve — or join date, if they never solved — is 7+ days ago. */
@@ -334,14 +344,18 @@ export function resetsAt(id: BoardId) {
 }
 
 /** Batch years that have visible members, newest first (for the scope picker). */
-export async function batches() {
-  const rows = await db
-    .selectDistinct({ batch: users.batch })
-    .from(users)
-    .where(and(visibleMember, isNotNull(users.batch)))
-    .orderBy(desc(users.batch));
-  return rows.map((r) => r.batch!);
-}
+export const batches = cached(
+  async () => {
+    const rows = await db
+      .selectDistinct({ batch: users.batch })
+      .from(users)
+      .where(and(visibleMember, isNotNull(users.batch)))
+      .orderBy(desc(users.batch));
+    return rows.map((r) => r.batch!);
+  },
+  ["arena:batches"],
+  { revalidate: 600, tags: ["boards", "sync"] },
+);
 
 /** Latest solves for the CRT ticker. */
 export async function recentSolves(limit = 12) {

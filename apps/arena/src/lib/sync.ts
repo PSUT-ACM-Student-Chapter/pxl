@@ -6,6 +6,7 @@ import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
 import { decrypt } from "./crypto";
+import { bustTag } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
 
@@ -433,6 +434,10 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
     }
     if (errors.length) report.errors = errors;
     await setKv("sync:last", String(Date.now()));
+    bustTag("sync");
+    bustTag("boards");
+    bustTag("badges");
+    bustTag("ratings");
     return report;
   } finally {
     await unlock("sync");
@@ -468,6 +473,9 @@ export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Prom
   if (!u?.cfHandle) return false;
   if (!u.cfSyncedAt) {
     await importMember(u.id); // never imported: one full fetch
+    bustTag("sync");
+    bustTag("boards");
+    bustTag("badges");
     return true;
   }
   if (Date.now() - u.cfSyncedAt.getTime() < maxAgeMs) return false;
@@ -484,6 +492,9 @@ export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Prom
   if ((info.rating ?? null) !== (latest?.rating ?? null)) await syncRatingHistory({ ...member, cfHandle: info.handle });
   const { afterSync } = await import("./badges");
   await afterSync([userId], false);
+  bustTag("sync");
+  bustTag("boards");
+  bustTag("badges");
   return true;
 }
 
