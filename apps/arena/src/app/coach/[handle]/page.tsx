@@ -18,7 +18,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
@@ -27,8 +27,9 @@ import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
-import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
+import { toAmmanInput } from "@/lib/track-input";
+import { deleteGoalAction, deleteNoteAction, moveAssignmentAction, openHintAction, startAssignmentAction, tickGoalAction, unassignAction } from "../actions";
+import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, EditAssignmentForm, FeedbackForm, GoalForm, HintForm, NoteForm, RuleForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo } from "./blocks";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
@@ -150,33 +151,59 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
   if (!set.length) return empty(none);
   return (
     <ul className="divide-y-2 divide-ink/10">
-      {set.map((a) => {
+      {set.map((a, i) => {
         const state = STATE_BADGE[assignmentState(a, now)];
         const mine = hints.filter((h) => h.assignmentId === a.id);
         const said = feedback.filter((f) => f.assignmentId === a.id);
-        const sub = submissionUrl(a.problemKey, a.submissionId);
+        const sub = submissionUrl(a.problemKey, a.submissionId, a.groupCode);
         return (
           <li key={a.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
             <span className={`${badge} ${state.className}`}>{state.label}</span>
             <div className="min-w-0 flex-1">
-              <a href={problemUrl(a.problemKey)} target="_blank" rel="noreferrer" className="hover:underline">
+              <a href={assignmentUrl(a)} target="_blank" rel="noreferrer" className="hover:underline">
                 {a.problemKey.replace("-", "")} · <UserText as="span" text={a.name} />
               </a>
+              {a.groupCode && (
+                <>
+                  {" "}
+                  (
+                  <a href={`https://codeforces.com/group/${a.groupCode}`} target="_blank" rel="noreferrer" className="underline">
+                    join group ↗
+                  </a>
+                  )
+                </>
+              )}
               <span className="text-ink/70">
                 {a.rating && ` · ${a.rating}`}
                 {a.dueAt && ` · due ${dateTimeFmt.format(a.dueAt)}`}
               </span>
+              {a.groupCode && (
+                <p className="text-xs text-ink/70">
+                  Join the group first, or the problem won&apos;t open. Link your Codeforces API key in{" "}
+                  <Link href="/me" className="underline">
+                    Settings
+                  </Link>{" "}
+                  so it ticks off when you solve it.
+                </p>
+              )}
               {a.note && <UserText className="text-ink/80" text={a.note} />}
               <SessionLog list={sessions.filter((s) => s.assignmentId === a.id)} now={now} />
-              {edit && !a.solvedAt && !a.startedAt ? (
+              {edit && (
                 <details>
-                  <summary className="cursor-pointer">Hints ({mine.length})</summary>
+                  <summary className="cursor-pointer">Edit</summary>
+                  <div className="mt-2">
+                    <EditAssignmentForm assignment={{ id: a.id, link: assignmentUrl(a), name: a.name, note: a.note, due: a.dueAt ? toAmmanInput(a.dueAt) : "" }} />
+                  </div>
+                </details>
+              )}
+              {mine.length > 0 && (a.startedAt || !edit) && <HintList a={a} hints={mine} self={self} />}
+              {edit && (
+                <details>
+                  <summary className="cursor-pointer">{a.startedAt ? "Edit hints" : `Hints (${mine.length})`}</summary>
                   <div className="mt-2">
                     <HintForm assignment={a.id} hints={mine} />
                   </div>
                 </details>
-              ) : (
-                mine.length > 0 && <HintList a={a} hints={mine} self={self} />
               )}
               {sub && (
                 <a href={sub} target="_blank" rel="noreferrer" className="block text-ink/80 hover:underline">
@@ -194,6 +221,8 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
               )}
             </div>
             {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={self} serverNow={now.getTime()} />}
+            {edit && i > 0 && <OrderButton assignment={a.id} by="-1" label="↑" title="Move up" />}
+            {edit && i < set.length - 1 && <OrderButton assignment={a.id} by="1" label="↓" title="Move down" />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
             {edit && <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />}
             {edit && (
@@ -206,6 +235,19 @@ function SetList({ set, now, edit, move = [], plan = [], hints = [], feedback = 
         );
       })}
     </ul>
+  );
+}
+
+/** ↑ or ↓ on a problem in the current coach's set. */
+function OrderButton({ assignment, by, label, title }: { assignment: string; by: "-1" | "1"; label: string; title: string }) {
+  return (
+    <form action={moveAssignmentAction}>
+      <input type="hidden" name="assignment" value={assignment} />
+      <input type="hidden" name="by" value={by} />
+      <button className="chip" title={title} aria-label={title}>
+        {label}
+      </button>
+    </form>
   );
 }
 

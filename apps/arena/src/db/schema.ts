@@ -16,6 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { FormAnswers, FormSchema } from "../lib/form-schema";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -43,6 +44,8 @@ export const users = pgTable(
     isAdmin: boolean("is_admin").notNull().default(false),
     // Developers open part of /admin (DEVELOPER_SECTIONS in src/lib/auth.ts); admins grant it under Members.
     isDeveloper: boolean("is_developer").notNull().default(false),
+    // Committee members can create and manage event/registration forms without full admin access.
+    isCommittee: boolean("is_committee").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
     // Hidden members don't appear on public boards or profiles.
@@ -1120,6 +1123,10 @@ export const coachAssignments = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }),
     // The learning plan item it practises (TOPICS), if any.
     topicId: uuid("topic_id").references((): AnyPgColumn => coachTopics.id, { onDelete: "set null" }),
+    // A Codeforces group problem's group: it only opens under /group/<code>/ (null for every other problem).
+    groupCode: text("group_code"),
+    // Where the coach moved it in its list (null until they first reorder; nulls sort first, newest on top).
+    position: integer("position"),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -1342,3 +1349,74 @@ export const hiitChecks = pgTable(
   },
   (t) => [primaryKey({ columns: [t.userId, t.hiitDayId] })],
 );
+
+// ---------------------------------------------------------------------------
+// Custom event / registration forms (created by admins, heads of training,
+// and committee members).
+// ---------------------------------------------------------------------------
+
+export const forms = pgTable(
+  "forms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description"),
+    category: text("category", { enum: ["contest", "event", "membership", "training", "other"] }).notNull().default("event"),
+    status: text("status", { enum: ["draft", "open", "closed"] }).notNull().default("draft"),
+    // "signed_in" requires a PSUT Arena account (auto-captures identity); "public" lets anyone with the link submit.
+    access: text("access", { enum: ["signed_in", "public"] }).notNull().default("signed_in"),
+    // Listed open forms appear in the /forms directory; unlisted ones are reachable only via their share link.
+    listed: boolean("listed").notNull().default(true),
+    allowMultiple: boolean("allow_multiple").notNull().default(false),
+    maxResponses: integer("max_responses"),
+    closesAt: timestamp("closes_at", { withTimezone: true }),
+    confirmationMessage: text("confirmation_message"),
+    schema: jsonb("schema").$type<FormSchema>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("forms_status_listed_idx").on(t.status, t.listed, t.updatedAt)],
+);
+
+export const formResponses = pgTable(
+  "form_responses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    respondentName: text("respondent_name"),
+    respondentEmail: text("respondent_email"),
+    answers: jsonb("answers").$type<FormAnswers>().notNull(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("form_responses_form_idx").on(t.formId, t.submittedAt),
+    index("form_responses_user_idx").on(t.formId, t.userId),
+  ],
+);
+
+/** Reusable form templates saved by admins, heads of training, and committee members. */
+export const formTemplates = pgTable(
+  "form_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    blurb: text("blurb"),
+    category: text("category", { enum: ["contest", "event", "membership", "training", "other"] }).notNull().default("event"),
+    access: text("access", { enum: ["signed_in", "public"] }).notNull().default("signed_in"),
+    title: text("title").notNull(),
+    description: text("description"),
+    confirmationMessage: text("confirmation_message"),
+    schema: jsonb("schema").$type<FormSchema>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
+);
+
