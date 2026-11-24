@@ -853,6 +853,36 @@ export async function moveAssignment(coach: Who, assignmentId: string, by: -1 | 
   });
 }
 
+/** The current coach sets the exact order of problems in one block (or outside any block when `blockId` is null). */
+export async function reorderAssignments(coach: Who, pairId: string, blockId: string | null, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  if (!(await pairOfCoach(coach, pairId))) return { ok: false, error: "Only their current coach can reorder problems." };
+  return db.transaction(async (tx) => {
+    await lockCoaching(tx);
+    const inList = blockId ? eq(coachAssignments.blockId, blockId) : isNull(coachAssignments.blockId);
+    const current = await tx
+      .select({ id: coachAssignments.id })
+      .from(coachAssignments)
+      .where(and(eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt), inList))
+      .orderBy(...setOrder);
+    const valid = new Set(current.map((x) => x.id));
+    const seen = new Set<string>();
+    const next: string[] = [];
+    for (const id of orderedIds) {
+      if (valid.has(id) && !seen.has(id)) {
+        seen.add(id);
+        next.push(id);
+      }
+    }
+    for (const x of current) {
+      if (!seen.has(x.id)) next.push(x.id);
+    }
+    for (const [n, id] of next.entries()) {
+      await tx.update(coachAssignments).set({ position: n + 1 }).where(eq(coachAssignments.id, id));
+    }
+    return { ok: true };
+  });
+}
+
 /**
  * Problems the trainee tried and never solved (from PROGRESS's wrong-try
  * counts), newest first: problemset ones (not gym) that aren't already in the
