@@ -8,9 +8,11 @@ import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
 import { cachedLiveContests } from "@/lib/live";
 import { LOOKS } from "@/lib/looks";
+import { listNotifications, unreadNotificationCount } from "@/lib/notify";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
+import { RecentNotifications } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
 
 // Signed-in members land on "Today" (their Daily Gud, gitgud, week, duels).
@@ -29,7 +31,11 @@ export default async function Home() {
   ]);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
-  const today = user?.cfHandle ? await todayFor(user.id) : null;
+  const [today, recentNotifs, unreadNotifs] = await Promise.all([
+    user?.cfHandle ? todayFor(user.id) : null,
+    user ? listNotifications(user.id, { limit: 5 }) : [],
+    user ? unreadNotificationCount(user.id) : 0,
+  ]);
 
   return (
     <div className="space-y-10">
@@ -84,6 +90,8 @@ export default async function Home() {
           </div>
         </section>
       )}
+
+      {user && <RecentNotifications items={recentNotifs} unread={unreadNotifs} />}
 
       <Window title="LIVE_FEED.LOG" bodyClassName="p-0">
         <Ticker items={ticker} unlocks={unlocks} limit={20} />

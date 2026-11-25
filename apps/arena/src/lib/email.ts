@@ -1,0 +1,221 @@
+import { hmac, safeEqual } from "./crypto";
+import { isNotifyCategory, NOTIFICATION_CATEGORIES, type NotifyCategory, sanitizeNotificationUrl } from "./notify-rules";
+
+// Outbound email via Resend's REST API (zero extra npm dependencies).
+// Set RESEND_API_KEY (and optionally EMAIL_FROM, e.g. "PXL Arena <arena@psutacm.com>").
+// EMAIL_API_BASE exists only for local testing against a fake server.
+// Sending never throws: an email outage must not break Arena actions.
+
+const API = () => process.env.EMAIL_API_BASE ?? "https://api.resend.com";
+const SITE = () => (process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com").replace(/\/$/, "");
+const FROM = () => process.env.EMAIL_FROM ?? "PXL Arena <arena@psutacm.com>";
+
+export function emailConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY);
+}
+
+/** Escape HTML special characters so user/title text never injects markup. */
+export function escapeHtml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/** Signed token for one-click email unsubscribe: `<userId>.<category>.<sig>`. */
+export function makeUnsubscribeToken(userId: string, category: NotifyCategory): string {
+  const sig = hmac(`unsub:${userId}:${category}`);
+  return `${userId}.${category}.${sig}`;
+}
+
+/** Verify an unsubscribe token and return its payload, or null if invalid. */
+export function verifyUnsubscribeToken(token: string): { userId: string; category: NotifyCategory } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [userId, category, sig] = parts;
+  if (!userId || !isNotifyCategory(category) || !sig) return null;
+  try {
+    const expected = hmac(`unsub:${userId}:${category}`);
+    if (!safeEqual(sig, expected)) return null;
+    return { userId, category };
+  } catch {
+    return null;
+  }
+}
+
+export function unsubscribeUrl(userId: string, category: NotifyCategory): string {
+  return `${SITE()}/api/notifications/unsubscribe?token=${encodeURIComponent(makeUnsubscribeToken(userId, category))}`;
+}
+
+export function absoluteUrl(pathOrUrl: string | null | undefined): string {
+  const clean = sanitizeNotificationUrl(pathOrUrl);
+  if (!clean) return SITE();
+  if (/^https:\/\//i.test(clean)) return clean;
+  const base = SITE().replace(/\/$/, "");
+  return `${base}${clean.startsWith("/") ? clean : `/${clean}`}`;
+}
+
+export type NotificationEmailInput = {
+  to: string;
+  userId: string;
+  category: NotifyCategory;
+  title: string;
+  body: string;
+  url?: string | null;
+};
+
+export function renderNotificationEmail(input: NotificationEmailInput): {
+  subject: string;
+  html: string;
+  text: string;
+  headers: Record<string, string>;
+} {
+  const meta = NOTIFICATION_CATEGORIES[input.category];
+  const ctaUrl = absoluteUrl(input.url);
+  const unsubUrl = unsubscribeUrl(input.userId, input.category);
+  const settingsUrl = `${SITE()}/me#notifications`;
+  const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
+  const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
+
+  const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#f4efe6;color:#1b1b26;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;margin:0 auto;background:#fffdf8;border:3px solid #1b1b26;">
+    <tr>
+      <td style="background:#1b2447;color:#fffdf8;padding:14px 20px;border-bottom:3px solid #1b1b26;font-weight:700;font-size:14px;letter-spacing:0.5px;">
+        PSUT ACM // PXL ARENA
+        <span style="float:right;color:#7bf1a8;font-size:12px;">${escapeHtml(meta.label.toUpperCase())}</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:22px 20px;">
+        <h1 style="margin:0 0 12px;font-size:18px;line-height:1.35;color:#1b2447;">${escapeHtml(cleanTitle)}</h1>
+        <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#2b2b38;">${bodyHtml}</p>
+        <a href="${escapeHtml(ctaUrl)}" style="display:inline-block;background:#1b2447;color:#fffdf8;text-decoration:none;padding:10px 16px;border:2px solid #1b1b26;font-weight:700;font-size:13px;">
+          OPEN IN PXL ARENA ▶
+        </a>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
+        You received this because <strong>${escapeHtml(meta.label)}</strong> emails are on in your PXL Arena settings.<br />
+        <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
+        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    `PSUT ACM // PXL ARENA — ${meta.label}`,
+    "",
+    cleanTitle,
+    "",
+    input.body,
+    "",
+    `Open in PXL Arena: ${ctaUrl}`,
+    "",
+    "---",
+    `Manage settings: ${settingsUrl}`,
+    `Unsubscribe from ${meta.label}: ${unsubUrl}`,
+  ].join("\n");
+
+  const headers: Record<string, string> = {
+    "List-Unsubscribe": `<${unsubUrl}>`,
+    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+  };
+
+  return { subject, html, text, headers };
+}
+
+export async function sendEmail(input: NotificationEmailInput): Promise<{ ok: boolean; error?: string }> {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) return { ok: false, error: "RESEND_API_KEY is not set." };
+  try {
+    const rendered = renderNotificationEmail(input);
+    const res = await fetch(`${API()}/emails`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: FROM(),
+        to: [input.to],
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        headers: rendered.headers,
+      }),
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      const msg = data.message ?? `Email provider answered ${res.status}`;
+      console.error("[email] send failed", msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
+  } catch (e) {
+    const msg = (e as Error).message;
+    console.error("[email] send failed", msg);
+    return { ok: false, error: msg };
+  }
+}
+
+/** Send up to 100 emails per batch request via Resend's batch endpoint. Never throws. */
+export async function sendEmailBatch(
+  items: NotificationEmailInput[],
+): Promise<{ sent: number; failed: number; deliveredUserIds: string[] }> {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey || items.length === 0) return { sent: 0, failed: items.length, deliveredUserIds: [] };
+
+  let sent = 0;
+  let failed = 0;
+  const deliveredUserIds: string[] = [];
+  const CHUNK = 100;
+  for (let i = 0; i < items.length; i += CHUNK) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 550));
+    const chunk = items.slice(i, i + CHUNK);
+    try {
+      const payload = chunk.map((item) => {
+        const rendered = renderNotificationEmail(item);
+        return {
+          from: FROM(),
+          to: [item.to],
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          headers: rendered.headers,
+        };
+      });
+      const res = await fetch(`${API()}/emails/batch`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        console.error("[email] batch failed", data.message ?? res.status);
+        failed += chunk.length;
+      } else {
+        sent += chunk.length;
+        for (const item of chunk) deliveredUserIds.push(item.userId);
+      }
+    } catch (e) {
+      console.error("[email] batch failed", (e as Error).message);
+      failed += chunk.length;
+    }
+  }
+  return { sent, failed, deliveredUserIds };
+}

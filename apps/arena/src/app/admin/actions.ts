@@ -1,7 +1,9 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
@@ -19,6 +21,8 @@ import { refreshMember, syncAll } from "@/lib/sync";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
+import { notifyUser, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { isNotifyCategory, NOTIFY_CATEGORY_KEYS, type NotifyCategory, type NotifyChannel, sanitizeNotificationUrl } from "@/lib/notify-rules";
 
 // Every admin action: checks the caller is an admin, does one thing, writes
 // it to the activity log, and refreshes /admin. Forms that show a message
@@ -545,7 +549,22 @@ export async function saveFeedback(form: FormData) {
   if (!isFeedbackStatus(status)) return;
   const reply = String(form.get("reply") ?? "").trim().slice(0, FEEDBACK_LIMITS.reply) || null;
   const row = await updateFeedback(id, status, reply);
-  if (row) await logAdmin(me, "feedback.update", row.title.slice(0, 80), `${status}${reply ? `: ${reply.slice(0, 120)}` : ""}`);
+  if (row) {
+    await logAdmin(me, "feedback.update", row.title.slice(0, 80), `${status}${reply ? `: ${reply.slice(0, 120)}` : ""}`);
+    if (reply && row.userId !== me.id) {
+      const hash = createHash("sha256").update(`${id}:${status}:${reply}`).digest("hex").slice(0, 16);
+      after(async () => {
+        await notifyUser(row.userId, {
+          category: "requests",
+          title: `Reply on your /help report: ${row.title}`,
+          body: `Status: ${status.toUpperCase()}\n${reply}`,
+          url: "/help",
+          actorId: me.id,
+          dedupeKey: `feedback:reply:${hash}`,
+        });
+      });
+    }
+  }
   done();
 }
 
@@ -705,4 +724,91 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
   revalidatePath("/", "layout");
   return { ok: `${r.semester.name} has started. ${r.previous.name} is in the archive.` };
 }
+
+// ---------------------------------------------------------------------------
+// Notifications (global switches & admin broadcasts)
+// ---------------------------------------------------------------------------
+
+export async function saveNotifySettings(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const channels = {
+    inApp: form.get("ch:inApp") === "on",
+    discord: form.get("ch:discord") === "on",
+    email: form.get("ch:email") === "on",
+  };
+  const categories = {} as Record<NotifyCategory, boolean>;
+  for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
+  await saveNotifyConfig({ channels, categories });
+  await logAdmin(
+    admin,
+    "notifications.config",
+    null,
+    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email}`,
+  );
+  done();
+  return { ok: "Notification settings saved." };
+}
+
+const broadcastSchema = z.object({
+  scope: z.string().trim().min(1).max(60),
+  category: z.string().refine(isNotifyCategory, "Pick a category."),
+  title: z.string().trim().min(3, "Give it a title (3+ characters).").max(160),
+  body: z.string().trim().min(5, "Write a short message (5+ characters).").max(2000),
+  url: z.string().trim().max(300).optional(),
+});
+
+export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const parsed = broadcastSchema.safeParse({
+    scope: form.get("scope") ?? "all",
+    category: form.get("category") ?? "events",
+    title: form.get("title") ?? "",
+    body: form.get("body") ?? "",
+    url: form.get("url") ?? "",
+  });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+
+  let safeUrl: string | null = null;
+  if (parsed.data.url) {
+    safeUrl = sanitizeNotificationUrl(parsed.data.url);
+    if (!safeUrl) return { error: "Link must be a relative path like /contests or a valid https:// URL." };
+  }
+
+  const onlyChannels: NotifyChannel[] = [];
+  if (form.get("ch:in_app") === "on") onlyChannels.push("in_app");
+  if (form.get("ch:discord") === "on") onlyChannels.push("discord");
+  if (form.get("ch:email") === "on") onlyChannels.push("email");
+  if (!onlyChannels.length) return { error: "Pick at least one channel." };
+
+  const critical = form.get("critical") === "on";
+  const testOnly = form.get("mode") === "test";
+
+  const res = await sendBroadcast(admin.id, {
+    scope: parsed.data.scope,
+    category: parsed.data.category,
+    title: parsed.data.title,
+    body: parsed.data.body,
+    url: safeUrl,
+    critical,
+    onlyChannels,
+    testOnly,
+  });
+
+  if (!testOnly) {
+    await logAdmin(
+      admin,
+      "notifications.broadcast",
+      parsed.data.scope,
+      `${parsed.data.title.slice(0, 80)} (inApp=${res.inApp}, dm=${res.discord}, email=${res.email})`,
+    );
+  }
+  done();
+  revalidatePath("/", "layout");
+  return {
+    ok: testOnly
+      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
+      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
+  };
+}
+
 

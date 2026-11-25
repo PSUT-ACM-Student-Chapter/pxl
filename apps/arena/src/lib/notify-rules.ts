@@ -1,0 +1,248 @@
+// Pure notification categories, preferences and precedence rules.
+// Shared by server dispatchers, client settings forms, and unit tests (no DB or server-only imports).
+
+export type NotifyChannel = "in_app" | "discord" | "email";
+
+export type NotifyRoleGroup = "member" | "coach" | "trainer" | "admin";
+
+export type ChannelPrefs = {
+  inApp: boolean;
+  discord: boolean;
+  email: boolean;
+};
+
+export type CategoryMeta = {
+  label: string;
+  hint: string;
+  group: NotifyRoleGroup;
+  defaults: ChannelPrefs;
+};
+
+export const NOTIFICATION_CATEGORIES = {
+  // Member-facing categories
+  coaching: {
+    label: "Coaching",
+    hint: "Offers, new problem blocks, assignments, hints, feedback and renewals",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+  training: {
+    label: "Training tracks & sheets",
+    hint: "New lectures, resources, problem sets and announcements in your tracks",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+  duels: {
+    label: "Duels",
+    hint: "Incoming duel challenges and when opponents accept or decline",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: false },
+  },
+  daily: {
+    label: "Daily Gud & HIIT",
+    hint: "When new daily problems drop (Amman midnight)",
+    group: "member",
+    defaults: { inApp: true, discord: false, email: false },
+  },
+  minidivs: {
+    label: "Mini Divs",
+    hint: "New Mini Divs and 1-hour reminders",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: false },
+  },
+  quests: {
+    label: "Git Gud quests",
+    hint: "Reminders before an active quest expires and breaks your combo",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: false },
+  },
+  requests: {
+    label: "Help & requests",
+    hint: "When the committee replies to your /help idea or bug report",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+  events: {
+    label: "Club events & announcements",
+    hint: "Contests, workshops, event invites and club-wide updates",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+  digest: {
+    label: "Weekly digest & suggested",
+    hint: "Weekly recap, upcoming rounds and suggested problems for your rating",
+    group: "member",
+    defaults: { inApp: false, discord: false, email: true },
+  },
+
+  // Role-specific operational alerts (only shown to users who hold that role)
+  coach_ops: {
+    label: "Coach alerts",
+    hint: "Trainee completions, rule misses, notes, pool requests and renewals",
+    group: "coach",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+  trainer_ops: {
+    label: "Trainer & head alerts",
+    hint: "Track enrollment updates, lecture prep reminders and sheet summaries",
+    group: "trainer",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+  admin_ops: {
+    label: "Admin & developer alerts",
+    hint: "New /help reports, approvals, allowlist expiries and system health",
+    group: "admin",
+    defaults: { inApp: true, discord: true, email: true },
+  },
+} as const satisfies Record<string, CategoryMeta>;
+
+export type NotifyCategory = keyof typeof NOTIFICATION_CATEGORIES;
+
+export const NOTIFY_CATEGORY_KEYS = Object.keys(NOTIFICATION_CATEGORIES) as NotifyCategory[];
+
+export function isNotifyCategory(v: unknown): v is NotifyCategory {
+  return typeof v === "string" && v in NOTIFICATION_CATEGORIES;
+}
+
+/** Stored per user in `users.notifyPrefs` (sparse: missing keys fall back to category defaults). */
+export type NotifyPrefs = {
+  categories?: Partial<Record<NotifyCategory, Partial<ChannelPrefs>>>;
+  /** Categories where the user explicitly opted out of email (blocks Discord→Email fallback). */
+  emailUnsubscribed?: NotifyCategory[];
+  /** Track slugs the user muted for `training` notifications. */
+  mutedTracks?: string[];
+  /** When true, if Discord DM is enabled for a category but unlinked or fails, fall back to Email. */
+  discordFallbackToEmail?: boolean;
+};
+
+/** Stored globally by admins in `kv` under `notify:config`. */
+export type NotifyGlobalConfig = {
+  channels: ChannelPrefs;
+  categories: Record<NotifyCategory, boolean>;
+};
+
+export function defaultGlobalConfig(): NotifyGlobalConfig {
+  const categories = {} as Record<NotifyCategory, boolean>;
+  for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = true;
+  return {
+    channels: { inApp: true, discord: true, email: true },
+    categories,
+  };
+}
+
+/** Effective per-category preference for a user, merging sparse overrides onto defaults. */
+export function effectiveCategoryPrefs(prefs: NotifyPrefs | null | undefined, category: NotifyCategory): ChannelPrefs {
+  const base = NOTIFICATION_CATEGORIES[category].defaults;
+  const over = prefs?.categories?.[category];
+  return {
+    inApp: over?.inApp ?? base.inApp,
+    discord: over?.discord ?? base.discord,
+    email: over?.email ?? base.email,
+  };
+}
+
+export function isTrackMuted(prefs: NotifyPrefs | null | undefined, trackSlug: string | null | undefined): boolean {
+  if (!trackSlug || !prefs?.mutedTracks?.length) return false;
+  return prefs.mutedTracks.includes(trackSlug);
+}
+
+export type ResolveInput = {
+  global: NotifyGlobalConfig;
+  prefs: NotifyPrefs | null | undefined;
+  category: NotifyCategory;
+  /** User has a linked Discord account. */
+  hasDiscord: boolean;
+  /** User has an email address. */
+  hasEmail: boolean;
+  /** Optional track slug for per-track muting. */
+  trackSlug?: string | null;
+  /** Admin-only mandatory notice: bypasses user opt-outs (still respects admin global channel switches). */
+  critical?: boolean;
+  /** Optional channel restriction from sender (e.g. "email only" or "in-app + email"). */
+  onlyChannels?: NotifyChannel[];
+};
+
+export type ResolvedDelivery = {
+  inApp: boolean;
+  discord: boolean;
+  email: boolean;
+  /** If Discord DM is attempted and fails at runtime, fall back to email. */
+  fallbackToEmailOnDiscordFailure: boolean;
+};
+
+/**
+ * Precedence rule:
+ * 1. Admin global channel & category switches (unless critical for category).
+ * 2. Sender channel filter (if provided).
+ * 3. Recipient preferences & track mutes (bypassed when `critical` is true).
+ * 4. Smart fallback: if Discord is wanted & allowed, but unlinked, upgrade to Email when fallback is on.
+ */
+export function resolveChannels(input: ResolveInput): ResolvedDelivery {
+  const { global, prefs, category, hasDiscord, hasEmail, trackSlug, critical = false, onlyChannels } = input;
+  const allowChannel = (ch: NotifyChannel) => !onlyChannels || onlyChannels.includes(ch);
+
+  if (!critical && !global.categories[category]) {
+    return { inApp: false, discord: false, email: false, fallbackToEmailOnDiscordFailure: false };
+  }
+
+  if (!critical && category === "training" && isTrackMuted(prefs, trackSlug)) {
+    return { inApp: false, discord: false, email: false, fallbackToEmailOnDiscordFailure: false };
+  }
+
+  const userPrefs = effectiveCategoryPrefs(prefs, category);
+  const explicitEmailOff = Boolean(
+    prefs?.emailUnsubscribed?.includes(category) ||
+      (NOTIFICATION_CATEGORIES[category].defaults.email && prefs?.categories?.[category]?.email === false),
+  );
+  const fallbackOn = prefs?.discordFallbackToEmail ?? true;
+
+  const inApp = global.channels.inApp && allowChannel("in_app") && (critical || userPrefs.inApp);
+  const wantsDiscord = global.channels.discord && allowChannel("discord") && (critical || userPrefs.discord);
+  const discord = wantsDiscord && hasDiscord;
+
+  const emailAllowed = global.channels.email && allowChannel("email") && hasEmail;
+  let email = emailAllowed && (critical || userPrefs.email);
+
+  // Smart fallback: if user wanted Discord DM, has no Discord linked, and hasn't explicitly opted out of email for this category.
+  if (!email && !explicitEmailOff && wantsDiscord && !hasDiscord && emailAllowed && fallbackOn) {
+    email = true;
+  }
+
+  const fallbackToEmailOnDiscordFailure = Boolean(discord && !email && !explicitEmailOff && emailAllowed && fallbackOn);
+
+  return { inApp, discord, email, fallbackToEmailOnDiscordFailure };
+}
+
+/**
+ * Allow only safe same-origin relative paths (rejecting protocol-relative `//evil.com`)
+ * or valid `https:` URLs. Returns null for empty or unsafe URLs.
+ */
+export function sanitizeNotificationUrl(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim();
+  if (!s || s.length > 500) return null;
+  if (/^\/(?!\/)[\w\-./?=&%#]*$/.test(s)) return s;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:") return parsed.toString();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Categories visible to a user based on their active roles on the platform. */
+export function visibleCategoriesForRoles(roles: {
+  isCoach?: boolean;
+  isTrainer?: boolean;
+  isAdmin?: boolean;
+  isDeveloper?: boolean;
+}): NotifyCategory[] {
+  return NOTIFY_CATEGORY_KEYS.filter((k) => {
+    const g = NOTIFICATION_CATEGORIES[k].group;
+    if (g === "member") return true;
+    if (g === "coach") return Boolean(roles.isCoach);
+    if (g === "trainer") return Boolean(roles.isTrainer);
+    if (g === "admin") return Boolean(roles.isAdmin || roles.isDeveloper);
+    return false;
+  });
+}

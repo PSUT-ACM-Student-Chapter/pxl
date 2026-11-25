@@ -7,6 +7,7 @@ import { db, trackItems, trackStudents } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
 import { postLecture } from "@/lib/discord";
+import { notifyMany } from "@/lib/notify";
 import { ammanDateTime, handleList, parseLinks, TRACK_KINDS } from "@/lib/track-input";
 import { semesterFor } from "@/lib/semesters";
 import { canManage, getItem, getTrack, itemUrl, membersByHandles } from "@/lib/tracks";
@@ -72,6 +73,32 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     pinned: parsed.data.pinned,
   };
 
+  const notifyStudents = form.get("notifyStudents") === "on";
+  const notifyEnrolled = async (itemId: string, isEdit: boolean) => {
+    if (!notifyStudents || !ctx.semester.isCurrent) return "";
+    const students = await db
+      .select({ userId: trackStudents.userId })
+      .from(trackStudents)
+      .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug)));
+    const ids = students.map((s) => s.userId).filter((id) => id !== ctx.user.id);
+    if (!ids.length) return "";
+    const kindLabel = values.kind === "lecture" ? "Lecture" : values.kind === "resource" ? "Resource" : "Announcement";
+    const itemHref =
+      values.kind === "resource"
+        ? `/training/${ctx.track.slug}?tab=resources#item-${itemId}`
+        : `/training/${ctx.track.slug}#item-${itemId}`;
+    const res = await notifyMany(ids, {
+      category: "training",
+      trackSlug: ctx.track.slug,
+      title: `${ctx.track.name} · ${isEdit ? "Updated " : ""}${kindLabel}: ${values.title}`,
+      body: values.body || `Open ${ctx.track.name} on PXL Arena to view this ${values.kind}.`,
+      url: itemHref,
+      actorId: ctx.user.id,
+      dedupeKey: `training:item:${itemId}:${isEdit ? Math.floor(Date.now() / 300_000) : "new"}`,
+    });
+    return res.reached > 0 ? ` Notified ${res.reached} student${res.reached === 1 ? "" : "s"}.` : "";
+  };
+
   const rawId = form.get("id");
   if (rawId) {
     const id = uuid.safeParse(rawId);
@@ -80,7 +107,8 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     await db.update(trackItems).set({ ...values, updatedAt: new Date() }).where(eq(trackItems.id, item.id));
     await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
     refresh(ctx.track.slug);
-    return { ok: "Saved." };
+    const note = await notifyEnrolled(item.id, true);
+    return { ok: `Saved.${note}` };
   }
 
   const [created] = await db
@@ -101,6 +129,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     });
     note = posted ? " Posted to Discord." : " Couldn't post to Discord (ask an admin to check the track's channel).";
   }
+  note += await notifyEnrolled(created.id, false);
   return { ok: `Added.${note}` };
 }
 

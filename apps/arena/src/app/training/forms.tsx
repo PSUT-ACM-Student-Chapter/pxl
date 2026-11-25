@@ -70,9 +70,14 @@ export function ItemForm({ track, semester, initial, discord }: { track: string;
         <textarea id={`links-${p}`} name="links" rows={3} defaultValue={initial?.links} placeholder={"Slides | https://docs.google.com/…\nRecording | https://youtube.com/…\nProblems | https://codeforces.com/group/…"} className="field mt-1 font-mono text-sm" />
         <p className="mt-1 text-xs text-ink/70">&quot;Label | link&quot;, or just the link. Google Drive, YouTube, Codeforces groups and mashups all work.</p>
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" name="pinned" defaultChecked={initial?.pinned} /> Pin to the top
-      </label>
+      <div className="flex flex-wrap items-center gap-5 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" name="pinned" defaultChecked={initial?.pinned} /> Pin to the top
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" name="notifyStudents" defaultChecked={!initial} /> Notify enrolled students
+        </label>
+      </div>
       <div className="flex flex-wrap items-center gap-3">
         <SubmitButton pending={pending}>{initial ? "✓ SAVE" : `+ ADD ${KIND_LABEL[kind].toUpperCase()}`}</SubmitButton>
         {!initial && kind === "lecture" && <span className="text-xs text-ink/70">{discord ? "New lectures are also posted in this track's Discord channel." : "This track has no Discord channel yet (an admin can set one)."}</span>}
