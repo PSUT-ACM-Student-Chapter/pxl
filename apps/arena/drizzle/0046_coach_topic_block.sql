@@ -1,3 +1,2 @@
 ALTER TABLE "coach_topics" ADD COLUMN "block_id" uuid;--> statement-breakpoint
-ALTER TABLE "coach_topics" ADD CONSTRAINT "coach_topics_block_id_coach_blocks_id_fk" FOREIGN KEY ("block_id") REFERENCES "public"."coach_blocks"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "notifications_actor_cat_created_idx" ON "notifications" USING btree ("actor_id","category","created_at");
+ALTER TABLE "coach_topics" ADD CONSTRAINT "coach_topics_block_id_coach_blocks_id_fk" FOREIGN KEY ("block_id") REFERENCES "public"."coach_blocks"("id") ON DELETE set null ON UPDATE no action;
