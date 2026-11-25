@@ -21,8 +21,17 @@ import { refreshMember, syncAll } from "@/lib/sync";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { notifyUser, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
-import { isNotifyCategory, NOTIFY_CATEGORY_KEYS, type NotifyCategory, type NotifyChannel, sanitizeNotificationUrl } from "@/lib/notify-rules";
+import { notifyUser, previewScopeReach, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import {
+  type AudienceReach,
+  isNotifyCategory,
+  NOTIFY_CATEGORY_KEYS,
+  type NotifyCategory,
+  type NotifyChannel,
+  readNotifyOverrides,
+  sanitizeDiscordInviteUrl,
+  sanitizeNotificationUrl,
+} from "@/lib/notify-rules";
 
 // Every admin action: checks the caller is an admin, does one thing, writes
 // it to the activity log, and refreshes /admin. Forms that show a message
@@ -754,12 +763,17 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   };
   const categories = {} as Record<NotifyCategory, boolean>;
   for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
-  await saveNotifyConfig({ channels, categories });
+  const rawInvite = String(form.get("discordInviteUrl") ?? "").trim();
+  const discordInviteUrl = rawInvite ? sanitizeDiscordInviteUrl(rawInvite) : null;
+  if (rawInvite && !discordInviteUrl) {
+    return { error: "Discord invite link must be a valid https:// URL (e.g. https://discord.gg/...)." };
+  }
+  await saveNotifyConfig({ channels, categories, discordInviteUrl });
   await logAdmin(
     admin,
     "notifications.config",
     null,
-    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email}`,
+    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"}`,
   );
   done();
   return { ok: "Notification settings saved." };
@@ -797,7 +811,10 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
   if (!onlyChannels.length) return { error: "Pick at least one channel." };
 
   const critical = form.get("critical") === "on";
+  const forceEmail = form.get("forceEmail") === "on";
   const testOnly = form.get("mode") === "test";
+
+  const overrides = readNotifyOverrides(form);
 
   const res = await sendBroadcast(admin.id, {
     scope: parsed.data.scope,
@@ -805,7 +822,9 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
     title: parsed.data.title,
     body: parsed.data.body,
     url: safeUrl,
+    discordText: overrides.discordText,
     critical,
+    forceEmail,
     onlyChannels,
     testOnly,
   });
@@ -825,6 +844,23 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
       ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
       : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
   };
+}
+
+export async function previewBroadcastReachAction(input: {
+  scope: string;
+  category: NotifyCategory;
+  critical: boolean;
+  forceEmail?: boolean;
+  onlyChannels: NotifyChannel[];
+}): Promise<AudienceReach> {
+  await requireAdmin();
+  if (!isNotifyCategory(input.category)) return { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
+  return previewScopeReach(input.scope, {
+    category: input.category,
+    critical: input.critical,
+    forceEmail: input.forceEmail,
+    onlyChannels: input.onlyChannels.length ? input.onlyChannels : undefined,
+  });
 }
 
 

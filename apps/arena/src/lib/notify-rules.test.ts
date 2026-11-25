@@ -72,7 +72,9 @@ test("resolveChannels respects user opt-outs and per-track mute", () => {
     hasEmail: true,
   });
   assert.equal(unmuted.inApp, true);
-  assert.equal(unmuted.email, true);
+  assert.equal(unmuted.discord, true);
+  assert.equal(unmuted.email, false);
+  assert.equal(unmuted.fallbackToEmailOnDiscordFailure, true);
 });
 
 test("resolveChannels smart fallback upgrades unlinked Discord to Email when enabled", () => {
@@ -210,4 +212,30 @@ test("sanitizeNotificationUrl allows safe relative and https URLs and rejects un
   assert.equal(sanitizeNotificationUrl("javascript:alert(1)"), null);
   assert.equal(sanitizeNotificationUrl("http://insecure.example"), null);
   assert.equal(sanitizeNotificationUrl("not a url"), null);
+});
+
+test("forceEmail sends both Discord DM and Email when email is allowed", () => {
+  const global = defaultGlobalConfig();
+  const r = resolveChannels({
+    global,
+    prefs: undefined,
+    category: "events",
+    hasDiscord: true,
+    hasEmail: true,
+    forceEmail: true,
+  });
+  assert.equal(r.discord, true);
+  assert.equal(r.email, true);
+  assert.equal(r.fallbackToEmailOnDiscordFailure, false);
+
+  const optedOut = resolveChannels({
+    global,
+    prefs: { emailUnsubscribed: ["events"] },
+    category: "events",
+    hasDiscord: true,
+    hasEmail: true,
+    forceEmail: true,
+  });
+  assert.equal(optedOut.discord, true);
+  assert.equal(optedOut.email, false);
 });

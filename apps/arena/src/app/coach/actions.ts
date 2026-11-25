@@ -1,7 +1,10 @@
 "use server";
 
+import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
+import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
 import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
@@ -10,6 +13,9 @@ import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from 
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
 import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
+import { notifyAdmins, notifyUser } from "@/lib/notify";
+import { readNotifyOverrides } from "@/lib/notify-rules";
+import { dayKey } from "@/lib/scoring";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -33,6 +39,32 @@ const refresh = () => {
   revalidatePath("/coach/[handle]", "page");
 };
 
+function notifyTraineeOfPair(
+  pairId: string,
+  coach: { id: string; cfHandle: string },
+  opts: { title: string; body: string; tab?: string; dedupeKey?: string; form?: FormData },
+) {
+  const overrides = opts.form ? readNotifyOverrides(opts.form) : {};
+  after(async () => {
+    const [row] = await db
+      .select({ traineeId: coachings.traineeId, handle: users.cfHandle })
+      .from(coachings)
+      .leftJoin(users, eq(users.id, coachings.traineeId))
+      .where(eq(coachings.id, pairId));
+    if (!row?.traineeId || row.traineeId === coach.id) return;
+    const url = row.handle ? `/coach/${encodeURIComponent(row.handle)}${opts.tab ? `?tab=${opts.tab}` : ""}` : "/coach";
+    await notifyUser(row.traineeId, {
+      category: "coaching",
+      title: overrides.title ?? opts.title,
+      body: overrides.body ?? opts.body,
+      discordText: overrides.discordText,
+      url,
+      actorId: coach.id,
+      dedupeKey: opts.dedupeKey,
+    });
+  });
+}
+
 export async function volunteerAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
@@ -43,6 +75,17 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
     .safeParse({ capacity: form.get("capacity"), bio: form.get("bio") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await volunteer(me, parsed.data);
+  if ("ok" in r && r.ok.toLowerCase().includes("approv")) {
+    after(async () => {
+      await notifyAdmins({
+        actorId: me.id,
+        title: `New coach application: ${me.cfHandle}`,
+        body: `${me.cfHandle} volunteered to coach (capacity: ${parsed.data.capacity}). Review and approve on Coaching Manager.`,
+        url: "/coach/manage",
+        dedupeKey: `coach:volunteer:${me.id}:${dayKey(new Date())}`,
+      });
+    });
+  }
   refresh();
   return r;
 }
@@ -297,6 +340,15 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
   const r = await addGoal(me, parsed.data.pair, { ...parsed.data, target: parsed.data.target || null, dueAt, blockId: parsed.data.block });
+  if ("ok" in r && form.get("notifyTrainee") === "on") {
+    const label = parsed.data.title || (parsed.data.kind === "rating" ? `Reach ${parsed.data.target} rating` : `Solve ${parsed.data.target} problems`);
+    notifyTraineeOfPair(parsed.data.pair, me, {
+      title: `${me.cfHandle} set a new coaching goal`,
+      body: label,
+      tab: "goals",
+      form,
+    });
+  }
   refresh();
   return r;
 }
@@ -420,6 +472,16 @@ export async function saveBlockAction(_prev: CoachState, form: FormData): Promis
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const { pair, name, starts, ends } = parsed.data;
   const r = await saveBlock(me, pair, { blockId: parsed.data.block ?? undefined, name, startsOn: starts, endsOn: ends });
+  if ("ok" in r && form.get("notifyTrainee") === "on") {
+    const isEdit = Boolean(parsed.data.block);
+    notifyTraineeOfPair(pair, me, {
+      title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a training block: ${name}`,
+      body: `Dates: ${starts} → ${ends} (Amman). Open your coaching plan to view the block.`,
+      tab: "set",
+      dedupeKey: `coach:block:${pair}:${name}:${starts}:${Math.floor(Date.now() / 300_000)}`,
+      form,
+    });
+  }
   refresh();
   return r;
 }
@@ -455,6 +517,15 @@ export async function saveTopicAction(_prev: CoachState, form: FormData): Promis
     .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic });
+  if ("ok" in r && form.get("notifyTrainee") === "on") {
+    const isEdit = Boolean(parsed.data.topic);
+    notifyTraineeOfPair(parsed.data.pair, me, {
+      title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a learning topic: ${parsed.data.title}`,
+      body: parsed.data.note || "Open your coaching Topics tab to view it.",
+      tab: "topics",
+      form,
+    });
+  }
   refresh();
   return r;
 }
@@ -520,6 +591,17 @@ export async function approveCoachAction(form: FormData) {
   if (!me || !id.success) return;
   await approveCoach(me, id.data);
   await logAdmin(me, "coaching.approve", id.data);
+  after(async () => {
+    await notifyUser(id.data, {
+      category: "coach_ops",
+      title: "You've been approved as a coach!",
+      body: "You can now browse the trainee pool and send coaching offers on PXL Arena.",
+      url: "/coach?tab=coach",
+      actorId: me.id,
+      skipRateLimit: true,
+      dedupeKey: `coach:approved:${id.data}:${new Date().toISOString().slice(0, 10)}`,
+    });
+  });
   refresh();
 }
 

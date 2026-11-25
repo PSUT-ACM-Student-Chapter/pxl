@@ -1,14 +1,23 @@
 "use client";
 
 import { useState } from "react";
+import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { PlayerPxl } from "@/components/PlayerPxl";
 import { SubmitButton } from "@/components/SubmitButton";
+import type { AudienceReach } from "@/lib/notify-rules";
 import { createTournamentAction } from "./actions";
 
 type PresetId = "open" | "div2" | "custom";
 
-export function CreateTournamentForm() {
+export function CreateTournamentForm({
+  memberReach,
+  discordInviteUrl,
+}: {
+  memberReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [preset, setPreset] = useState<PresetId>("open");
+  const [notifyOn, setNotifyOn] = useState(true);
   const [title, setTitle] = useState("PSUT Open Bracket");
   const [description, setDescription] = useState(
     "Open to all ratings. Auto-seeded by Codeforces rating; problems scale automatically by player level.",
@@ -332,6 +341,30 @@ export function CreateTournamentForm() {
           </div>
         </div>
       </details>
+
+      <label className="flex items-center gap-2 text-sm pt-1">
+        <input
+          type="checkbox"
+          name="notifyMembers"
+          checked={notifyOn}
+          onChange={(e) => setNotifyOn(e.target.checked)}
+          className="h-4 w-4 accent-acm"
+        />
+        <span>
+          <strong>Notify all members</strong> about this tournament (respects their Events notification settings)
+        </span>
+      </label>
+
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="events"
+          reach={memberReach}
+          defaultTitle={`New Tournament: ${title || "Untitled Bracket"}`}
+          defaultBody={description || `Registration is now open for ${title || "this bracket"} (${format}). Sign up on PXL Arena!`}
+          previewUrl="/tournaments"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
         <span className="text-xs text-ink/75">

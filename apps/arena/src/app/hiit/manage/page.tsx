@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { allHiitEditions, canManageHiit, hiitEditionView } from "@/lib/hiit";
 import { addDays } from "@/lib/hiit-rules";
+import { getNotifyConfig, previewScopeReach } from "@/lib/notify";
 import { dayKey } from "@/lib/scoring";
 import { HiitWorkspace } from "./HiitWorkspace";
 
@@ -14,7 +15,12 @@ export default async function HiitManagePage() {
   const user = await requireUser();
   if (!(await canManageHiit(user))) notFound();
 
-  const [editions, now] = await Promise.all([allHiitEditions(true), serverNow()]);
+  const [editions, now, memberReach, notifyGlobal] = await Promise.all([
+    allHiitEditions(true),
+    serverNow(),
+    previewScopeReach("all", { category: "events" }),
+    getNotifyConfig(),
+  ]);
   const today = dayKey(new Date(now));
   const defaultEnd = addDays(today, 13);
 
@@ -45,7 +51,13 @@ export default async function HiitManagePage() {
         <Link href="/hiit" className="btn btn-ghost">VIEW PUBLIC PAGE ▶</Link>
       </div>
 
-      <HiitWorkspace editions={managed} defaultStart={today} defaultEnd={defaultEnd} />
+      <HiitWorkspace
+        editions={managed}
+        defaultStart={today}
+        defaultEnd={defaultEnd}
+        memberReach={memberReach}
+        discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+      />
     </div>
   );
 }

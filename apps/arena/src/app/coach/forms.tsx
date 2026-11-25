@@ -3,9 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
+import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
 import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
+import type { AudienceReach } from "@/lib/notify-rules";
 import { useKeptForm } from "../training/forms";
 import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
@@ -121,9 +123,20 @@ function BlockPicker({ blocks, picked }: BlockChoice) {
 }
 
 /** The coach adds a training block, or (with `block`) renames and re-dates one. */
-export function BlockForm({ pair, block }: { pair: string; block?: { id: string; name: string; startsOn: string; endsOn: string } }) {
+export function BlockForm({
+  pair,
+  block,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pair: string;
+  block?: { id: string; name: string; startsOn: string; endsOn: string };
+  traineeReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveBlockAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, Boolean(block));
+  const [notifyOn, setNotifyOn] = useState(!block);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
@@ -143,6 +156,19 @@ export function BlockForm({ pair, block }: { pair: string; block?: { id: string;
         </label>
         <SubmitButton pending={pending}>{block ? "SAVE" : "ADD BLOCK"}</SubmitButton>
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="coaching"
+          reach={traineeReach}
+          defaultTitle={`Coach ${block ? "updated" : "added"} a training block`}
+          defaultBody="Open your coaching plan on PXL Arena to view the block dates and assigned problems."
+          previewUrl="/coach"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <FormResult state={state} />
     </form>
   );
@@ -304,9 +330,20 @@ export function AssignListForm({ pair, choice, topics }: { pair: string; choice:
 }
 
 /** The coach sets a goal for a trainee: a rating, a number of solves, or anything else (ticked by hand). */
-export function GoalForm({ pair, choice }: { pair: string; choice: BlockChoice }) {
+export function GoalForm({
+  pair,
+  choice,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pair: string;
+  choice: BlockChoice;
+  traineeReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const [notifyOn, setNotifyOn] = useState(true);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
@@ -333,6 +370,19 @@ export function GoalForm({ pair, choice }: { pair: string; choice: BlockChoice }
         </label>
         <BlockPicker {...choice} />
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="coaching"
+          reach={traineeReach}
+          defaultTitle="Your coach set a new coaching goal"
+          defaultBody="Open your coaching Goals tab on PXL Arena to view the target and deadline."
+          previewUrl="/coach"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <SubmitButton pending={pending}>SET GOAL</SubmitButton>
       <FormResult state={state} />
     </form>
@@ -440,9 +490,20 @@ export function CheatSheetForm({ body }: { body: string }) {
 }
 
 /** The coach adds an item to the learning plan, or (with `topic`) edits one. */
-export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string; title: string; link: string | null; note: string | null } }) {
+export function TopicForm({
+  pair,
+  topic,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pair: string;
+  topic?: { id: string; title: string; link: string | null; note: string | null };
+  traineeReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveTopicAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, Boolean(topic));
+  const [notifyOn, setNotifyOn] = useState(!topic);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
@@ -459,6 +520,19 @@ export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string;
         <span className="label">Note (optional)</span>
         <textarea name="note" dir="auto" maxLength={1000} rows={2} defaultValue={topic?.note ?? ""} placeholder="What to focus on, what to read first" className="field mt-1" />
       </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="coaching"
+          reach={traineeReach}
+          defaultTitle={`Coach ${topic ? "updated" : "added"} a learning topic`}
+          defaultBody="Open your coaching Topics tab on PXL Arena to view the topic and reading notes."
+          previewUrl="/coach"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <SubmitButton pending={pending}>{topic ? "SAVE" : "ADD TOPIC"}</SubmitButton>
       <FormResult state={state} />
     </form>

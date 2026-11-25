@@ -1,10 +1,13 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { cache } from "react";
-import { and, count, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import {
   coaches,
+  dailyProblems,
   db,
+  hiitDays,
+  hiitEditions,
   kv,
   notificationBatches,
   notifications,
@@ -18,7 +21,9 @@ import {
 import { discordConfigured, sendDmResult } from "./discord";
 import { absoluteUrl, emailConfigured, type NotificationEmailInput, sendEmail, sendEmailBatch } from "./email";
 import { getKv, setKv } from "./kv";
+import { dayKey } from "./scoring";
 import {
+  type AudienceReach,
   defaultGlobalConfig,
   effectiveCategoryPrefs,
   type NotifyCategory,
@@ -26,8 +31,10 @@ import {
   type NotifyGlobalConfig,
   type NotifyPrefs,
   resolveChannels,
+  sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
 } from "./notify-rules";
+import { SENDER_RATE_LIMIT } from "./reminder-messages";
 
 const CONFIG_KEY = "notify:config";
 const DISCORD_CONCURRENCY = 5;
@@ -41,6 +48,7 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
     return {
       channels: { ...base.channels, ...parsed.channels },
       categories: { ...base.categories, ...parsed.categories },
+      discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
     };
   } catch {
     return base;
@@ -52,6 +60,10 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
   const next: NotifyGlobalConfig = {
     channels: { ...current.channels, ...patch.channels },
     categories: { ...current.categories, ...patch.categories },
+    discordInviteUrl:
+      patch.discordInviteUrl !== undefined
+        ? sanitizeDiscordInviteUrl(patch.discordInviteUrl)
+        : (current.discordInviteUrl ?? null),
   };
   await setKv(CONFIG_KEY, JSON.stringify(next));
   return next;
@@ -72,6 +84,10 @@ export type NotifyInput = {
   discordText?: string;
   /** Admin-only override: bypasses user opt-outs (still respects admin global channel switches). */
   critical?: boolean;
+  /** Admin/committee override: send Email even when Discord DM is active. */
+  forceEmail?: boolean;
+  /** Skip per-actor rolling rate limit (for lifecycle events like bracket lock/cancel). */
+  skipRateLimit?: boolean;
   /** Optional channel restriction from the sender. */
   onlyChannels?: NotifyChannel[];
 };
@@ -83,6 +99,7 @@ export type NotifyResult = {
   discord: number;
   email: number;
   failed: number;
+  throttled?: number;
 };
 
 async function claimOnceBatch(keys: string[]): Promise<Set<string>> {
@@ -133,6 +150,28 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
     const hasDiscordBot = discordConfigured();
     const hasEmailProvider = emailConfigured();
 
+    // Anti-spam guardrail: cap how many non-critical notifications one actor (coach, trainer, etc.)
+    // can send to the same recipient in the same category within the rolling window.
+    const throttledUsers = new Set<string>();
+    if (input.actorId && !input.critical && !input.skipRateLimit && active.length > 0) {
+      const since = new Date(Date.now() - SENDER_RATE_LIMIT.windowMinutes * 60_000);
+      const recentCounts = await db
+        .select({ userId: notifications.userId, n: count() })
+        .from(notifications)
+        .where(
+          and(
+            inArray(notifications.userId, active.map((u) => u.id)),
+            eq(notifications.actorId, input.actorId),
+            eq(notifications.category, input.category),
+            gte(notifications.createdAt, since),
+          ),
+        )
+        .groupBy(notifications.userId);
+      for (const r of recentCounts) {
+        if (r.n >= SENDER_RATE_LIMIT.maxPerRecipientPerCategory) throttledUsers.add(r.userId);
+      }
+    }
+
     type Planned = {
       user: (typeof active)[number];
       plan: ReturnType<typeof resolveChannels>;
@@ -142,6 +181,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
 
     const planned: Planned[] = [];
     for (const user of active) {
+      if (throttledUsers.has(user.id)) continue;
       const plan = resolveChannels({
         global,
         prefs: user.notifyPrefs,
@@ -150,6 +190,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
         hasEmail: Boolean(user.email) && hasEmailProvider,
         trackSlug: input.trackSlug,
         critical: input.critical,
+        forceEmail: input.forceEmail,
         onlyChannels: input.onlyChannels,
       });
       if (plan.inApp || plan.discord || plan.email) {
@@ -158,7 +199,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
     }
 
     if (!planned.length) {
-      return { total: active.length, reached: 0, inApp: 0, discord: 0, email: 0, failed: 0 };
+      return { total: active.length, reached: 0, inApp: 0, discord: 0, email: 0, failed: 0, throttled: throttledUsers.size };
     }
 
     // 1. Bulk-insert In-App notifications (and dedupe on (userId, dedupeKey))
@@ -211,7 +252,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
     let emailCount = 0;
     let failedCount = 0;
 
-    // 2. Send Discord DMs with bounded concurrency; only fall back to Email on permanent refusal (50007).
+    // 2. Send Discord DMs with bounded concurrency; fall back to Email whenever Discord fails.
     const discordText = input.discordText ?? defaultDiscordMessage(input.title, input.body, safeUrl);
     const dmTargets = eligible.filter((p) => p.plan.discord && p.user.discordId);
     const emailFallbackUsers = new Set<string>();
@@ -227,7 +268,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
           p.delivered.add("discord");
         } else {
           failedCount++;
-          if (res.permanent && p.plan.fallbackToEmailOnDiscordFailure) {
+          if (p.plan.fallbackToEmailOnDiscordFailure) {
             emailFallbackUsers.add(p.user.id);
           }
         }
@@ -245,6 +286,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       title: input.title,
       body: input.body,
       url: safeUrl,
+      discordInviteUrl: global.discordInviteUrl ?? null,
     }));
 
     if (emailQueue.length === 1) {
@@ -295,6 +337,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       discord: discordCount,
       email: emailCount,
       failed: failedCount,
+      throttled: throttledUsers.size,
     };
   } catch (e) {
     console.error("[notify] notifyMany failed", (e as Error).message);
@@ -553,7 +596,9 @@ export async function sendBroadcast(
     title: string;
     body: string;
     url?: string | null;
+    discordText?: string;
     critical?: boolean;
+    forceEmail?: boolean;
     onlyChannels?: NotifyChannel[];
     testOnly?: boolean;
   },
@@ -564,7 +609,9 @@ export async function sendBroadcast(
   const bucket = Math.floor(Date.now() / 300_000);
   const channelsKey = [...(opts.onlyChannels ?? [])].sort().join(",");
   const hash = createHash("sha256")
-    .update(`${actorId}:${opts.scope}:${opts.category}:${opts.title}:${opts.body}:${opts.url ?? ""}:${channelsKey}:${Boolean(opts.critical)}:${bucket}`)
+    .update(
+      `${actorId}:${opts.scope}:${opts.category}:${opts.title}:${opts.body}:${opts.discordText ?? ""}:${opts.url ?? ""}:${channelsKey}:${Boolean(opts.critical)}:${Boolean(opts.forceEmail)}:${bucket}`,
+    )
     .digest("hex")
     .slice(0, 16);
   const dedupeKey = opts.testOnly ? null : `broadcast:${hash}`;
@@ -574,10 +621,13 @@ export async function sendBroadcast(
     title: opts.testOnly ? `[TEST] ${opts.title}` : opts.title,
     body: opts.body,
     url: opts.url,
+    discordText: opts.discordText,
     actorId,
     trackSlug,
     dedupeKey,
     critical: opts.critical,
+    forceEmail: opts.forceEmail,
+    skipRateLimit: true,
     onlyChannels: opts.onlyChannels,
   });
 
@@ -610,4 +660,128 @@ export async function recentNotificationBatches(limit = 25) {
     .leftJoin(users, eq(users.id, notificationBatches.actorId))
     .orderBy(desc(notificationBatches.createdAt))
     .limit(limit);
+}
+
+/**
+ * From the sync cron: once per Amman day, notify users subscribed to `daily`
+ * when today's Daily Gud problems and/or today's active HIIT question drop.
+ */
+export async function notifyDailyDrops() {
+  const today = dayKey(new Date());
+  const [todaysDaily, todaysHiit] = await Promise.all([
+    db.select({ problemName: dailyProblems.problemName, tier: dailyProblems.tier }).from(dailyProblems).where(eq(dailyProblems.day, today)),
+    db
+      .select({
+        id: hiitDays.id,
+        dayNumber: hiitDays.dayNumber,
+        title: hiitDays.title,
+        editionName: hiitEditions.name,
+      })
+      .from(hiitDays)
+      .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
+      .where(and(eq(hiitEditions.status, "active"), eq(hiitDays.day, today))),
+  ]);
+
+  if (!todaysDaily.length && !todaysHiit.length) return;
+  let allIds: string[] | null = null;
+  const getAllIds = async () => (allIds ??= await resolveAudienceIds("all"));
+
+  if (todaysDaily.length) {
+    const key = `notify:daily-gud:${today}`;
+    const [done] = await db.select({ key: kv.key }).from(kv).where(eq(kv.key, key));
+    if (!done) {
+      const ids = await getAllIds();
+      const res = await notifyMany(ids, {
+        category: "daily",
+        title: `Daily Gud is live (${today})`,
+        body: `Today's ${todaysDaily.length} Daily Gud problems are ready on PXL Arena. Race for first blood!`,
+        url: "/daily",
+        dedupeKey: `daily-gud:${today}`,
+      });
+      if (res.failed === 0) await claimOnceBatch([key]);
+    }
+  }
+
+  for (const h of todaysHiit) {
+    const key = `notify:hiit-day:${h.id}`;
+    const [done] = await db.select({ key: kv.key }).from(kv).where(eq(kv.key, key));
+    if (done) continue;
+    const ids = await getAllIds();
+    const res = await notifyMany(ids, {
+      category: "daily",
+      title: `${h.editionName} · Day ${h.dayNumber}: ${h.title}`,
+      body: `Today's HIIT question just unlocked! Solve it before Amman midnight to keep your streak alive.`,
+      url: "/hiit",
+      dedupeKey: `hiit-day:${h.id}`,
+    });
+    if (res.failed === 0) await claimOnceBatch([key]);
+  }
+}
+
+/**
+ * Dry-run channel resolution for a set of recipients so composers can show
+ * exact Discord DM vs Backup Email vs In-App counts before sending.
+ */
+export async function previewAudienceReach(
+  userIds: string[],
+  opts: {
+    category: NotifyCategory;
+    trackSlug?: string | null;
+    critical?: boolean;
+    forceEmail?: boolean;
+    onlyChannels?: NotifyChannel[];
+  },
+): Promise<AudienceReach> {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  if (!uniqueIds.length) return { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
+
+  const [global, rows] = await Promise.all([
+    getNotifyConfig(),
+    db
+      .select({
+        id: users.id,
+        email: users.email,
+        discordId: users.discordId,
+        notifyPrefs: users.notifyPrefs,
+        banned: users.banned,
+      })
+      .from(users)
+      .where(inArray(users.id, uniqueIds)),
+  ]);
+
+  const active = rows.filter((u) => !u.banned);
+  const hasDiscordBot = discordConfigured();
+  const hasEmailProvider = emailConfigured();
+
+  let inApp = 0;
+  let discord = 0;
+  let emailBackup = 0;
+  for (const u of active) {
+    const plan = resolveChannels({
+      global,
+      prefs: u.notifyPrefs,
+      category: opts.category,
+      hasDiscord: Boolean(u.discordId) && hasDiscordBot,
+      hasEmail: Boolean(u.email) && hasEmailProvider,
+      trackSlug: opts.trackSlug,
+      critical: opts.critical,
+      forceEmail: opts.forceEmail,
+      onlyChannels: opts.onlyChannels,
+    });
+    if (plan.inApp) inApp++;
+    if (plan.discord) discord++;
+    if (plan.email) emailBackup++;
+  }
+
+  return { total: active.length, inApp, discord, emailBackup };
+}
+
+/** Dry-run reach counts for a named broadcast/audience scope (e.g. "all", "track:beginner", "coaches"). */
+export async function previewScopeReach(
+  scope: string,
+  opts: { category: NotifyCategory; critical?: boolean; forceEmail?: boolean; onlyChannels?: NotifyChannel[] },
+): Promise<AudienceReach> {
+  const ids = await resolveAudienceIds(scope);
+  const trackSlug = scope.startsWith("track:") ? scope.slice(6) : null;
+  return previewAudienceReach(ids, { ...opts, trackSlug });
 }

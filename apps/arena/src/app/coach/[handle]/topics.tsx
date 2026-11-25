@@ -29,7 +29,29 @@ const STATUS: Record<TopicStatus, { label: string; word: string; className: stri
  * the `running` session's clock, and START SESSION / STOP for the trainee (`self`),
  * and `sessions` (the coach's and managers' view) its total time and session list.
  */
-export function TopicPlan({ pairId, list, status, edit, self = false, running = null, sessions = [], now }: { pairId: string; list: Topic[]; status: boolean; edit: boolean; self?: boolean; running?: Running; sessions?: Session[]; now?: Date }) {
+export function TopicPlan({
+  pairId,
+  list,
+  status,
+  edit,
+  self = false,
+  running = null,
+  sessions = [],
+  now,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pairId: string;
+  list: Topic[];
+  status: boolean;
+  edit: boolean;
+  self?: boolean;
+  running?: Running;
+  sessions?: Session[];
+  now?: Date;
+  traineeReach?: { total: number; inApp: number; discord: number; emailBackup: number } | null;
+  discordInviteUrl?: string | null;
+}) {
   const [items, setItems] = useState<Topic[]>(list);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -209,7 +231,7 @@ export function TopicPlan({ pairId, list, status, edit, self = false, running = 
                   </div>
                   {edit && isEditing && (
                     <div className="mt-4 border-t-2 border-line/15 pt-4">
-                      <TopicForm pair={pairId} topic={t} />
+                      <TopicForm pair={pairId} topic={t} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />
                     </div>
                   )}
                 </li>
@@ -218,7 +240,7 @@ export function TopicPlan({ pairId, list, status, edit, self = false, running = 
           </ol>
         </>
       )}
-      {edit && <TopicForm pair={pairId} />}
+      {edit && <TopicForm pair={pairId} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />}
     </div>
   );
 }

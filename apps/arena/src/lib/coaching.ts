@@ -570,6 +570,26 @@ export async function blockDms() {
 }
 
 /**
+ * From the cron: once per block, notify both sides of an active pair when a
+ * scheduled training block starts today (Amman time).
+ */
+export async function blockStartDms() {
+  const today = dayKey(new Date());
+  const started = await db
+    .select({ id: coachBlocks.id, name: coachBlocks.name, endsOn: coachBlocks.endsOn, coachId: coachings.coachId, traineeId: coachings.traineeId })
+    .from(coachBlocks)
+    .innerJoin(coachings, eq(coachings.id, coachBlocks.coachingId))
+    .where(and(isNull(coachings.endedAt), eq(coachBlocks.startsOn, today)));
+  for (const b of started) {
+    if (!(await claimOnce(`coaching:block-start:${b.id}`))) continue;
+    const text = (who: string) =>
+      `Your training block "${md(cleanText(b.name))}" with ${who} started today (runs through ${b.endsOn}). Open your plan: ${SITE}/coach`;
+    await dm(b.traineeId, b.coachId, text, { title: `Training block started: ${cleanText(b.name)}` });
+    await dm(b.coachId, b.traineeId, text, { title: `Training block started: ${cleanText(b.name)}` });
+  }
+}
+
+/**
  * The cron DMs the trainee when a training rule's result for a contest turns
  * FAIL (SPEC-coaching-v2.md, phase 3): once per pair, rule and contest,
  * naming the contest and what was missing. Never NOT JUDGED or OPEN, and only

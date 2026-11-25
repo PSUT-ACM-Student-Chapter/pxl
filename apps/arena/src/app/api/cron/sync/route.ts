@@ -1,9 +1,11 @@
-import { blockDms, renewalDms, ruleDms } from "@/lib/coaching";
+import { blockDms, blockStartDms, renewalDms, ruleDms } from "@/lib/coaching";
 import { sessionChecks } from "@/lib/coach-sessions";
 import { discordTick, postRatedRound, warmDiscordNames } from "@/lib/discord";
 import { pollAbandoned } from "@/lib/duels";
 import { contestsState, sweepFinishedRounds } from "@/lib/live";
 import { pollStaleMinidivs } from "@/lib/minidiv";
+import { notifyDailyDrops } from "@/lib/notify";
+import { runReminderAutomations } from "@/lib/reminders";
 import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
@@ -42,8 +44,11 @@ export async function GET(request: Request) {
   // Post new Daily Gud drops, first bloods, winners, duels and Mini Divs to Discord, plus coaching DMs & study checks.
   await Promise.allSettled([
     discordTick().catch((e) => console.error("[cron] discord failed", e)),
+    notifyDailyDrops().catch((e) => console.error("[cron] daily drops notify failed", e)),
+    runReminderAutomations().catch((e) => console.error("[cron] reminder automations failed", e)),
     // DM coaching pairs from last semester that the KEEP/END question is waiting (once per semester).
     renewalDms().catch((e) => console.error("[cron] coaching DMs failed", e)),
+    blockStartDms().catch((e) => console.error("[cron] block start DMs failed", e)),
     blockDms().catch((e) => console.error("[cron] block DMs failed", e)),
     ruleDms().catch((e) => console.error("[cron] rule DMs failed", e)),
     // Study sessions: stop on a solve, ask "still there?" at 4 h, stop when unanswered (after the sync, so solves are in).

@@ -10,6 +10,7 @@ import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
+import { getNotifyConfig, previewScopeReach } from "@/lib/notify";
 import {
   canCreateTournament,
   getTournamentCreatorRoles,
@@ -120,6 +121,10 @@ export default async function TournamentsPage({
   ]);
 
   const tab = canCreate && sp.tab === "create" ? "create" : "brackets";
+  const [memberReach, notifyGlobal] =
+    tab === "create"
+      ? await Promise.all([previewScopeReach("all", { category: "events" }), getNotifyConfig()])
+      : [null, null];
   after(() => processDueTournamentSlots().catch((e) => console.error("[tournaments] tick failed", e)));
 
   const active = all.filter((t) => t.status === "registration" || t.status === "running" || t.status === "draft");
@@ -237,7 +242,10 @@ export default async function TournamentsPage({
 
       {tab === "create" && canCreate && (
         <Window title="NEW_BRACKET_WIZARD.CFG">
-          <CreateTournamentForm />
+          <CreateTournamentForm
+            memberReach={memberReach}
+            discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null}
+          />
         </Window>
       )}
     </div>

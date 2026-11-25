@@ -3,7 +3,9 @@
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
+import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
+import type { AudienceReach } from "@/lib/notify-rules";
 import {
   hintsText,
   MAX_LINKS,
@@ -222,6 +224,7 @@ type LectureOption = { id: string; number: number; title: string };
 /** Add an item, or edit one (with `initial`). Includes visible templates, side-by-side Markdown preview, and 1-click PXL IDE generator. */
 export function ItemForm({
   track,
+  trackName,
   semester,
   initial,
   defaultKind = "lecture",
@@ -231,9 +234,12 @@ export function ItemForm({
   lectures = [],
   savedTemplates = [],
   discord,
+  studentReach,
+  discordInviteUrl,
   onCreated,
 }: {
   track: string;
+  trackName?: string;
   semester: string;
   initial?: ItemInitial;
   defaultKind?: TrackKind;
@@ -243,9 +249,13 @@ export function ItemForm({
   lectures?: LectureOption[];
   savedTemplates?: SavedTemplate[];
   discord: boolean;
+  studentReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
   onCreated?: (id: string) => void;
 }) {
   const [state, action, pending] = useActionState<TrainingState, FormData>(saveItem, undefined);
+  const [notifyOn, setNotifyOn] = useState(!initial);
+  const [announceOn, setAnnounceOn] = useState((lockKind ?? initial?.kind ?? defaultKind) === "lecture");
   const [kind, setKind] = useState<TrackKind>(lockKind ?? initial?.kind ?? defaultKind);
   const [status, setStatus] = useState<TrackStatus>(initial?.status ?? defaultStatus);
   const [title, setTitle] = useState(initial?.title ?? "");
@@ -778,14 +788,47 @@ export function ItemForm({
           <input type="checkbox" name="pinned" defaultChecked={initial?.pinned} /> Pin to the top
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" name="notifyStudents" defaultChecked={!initial} /> Notify enrolled students
+          <input
+            type="checkbox"
+            name="notifyStudents"
+            checked={notifyOn}
+            onChange={(e) => setNotifyOn(e.target.checked)}
+          />{" "}
+          Notify enrolled students
         </label>
         {showDiscordCheck && (
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="announce" defaultChecked={kind === "lecture"} /> Post announcement to Discord
+            <input
+              type="checkbox"
+              name="announce"
+              checked={announceOn}
+              onChange={(e) => setAnnounceOn(e.target.checked)}
+            />{" "}
+            Post announcement to Discord
           </label>
         )}
       </div>
+
+      {status !== "draft" && notifyOn && (
+        <NotificationComposerPreview
+          category="training"
+          reach={studentReach}
+          defaultTitle={`${trackName ?? track} · ${initial ? "Updated " : ""}${KIND_LABEL[kind]}: ${title || "Untitled"}`}
+          defaultBody={body || `Open ${trackName ?? track} on PXL Arena to view this ${kind}.`}
+          previewUrl={kind === "resource" ? `/training/${track}?tab=resources` : `/training/${track}`}
+          discordInviteUrl={discordInviteUrl}
+          discordAnnouncementNote={
+            showDiscordCheck && announceOn
+              ? `Will also be posted on Discord as an announcement for @${trackName ?? track}.`
+              : null
+          }
+        />
+      )}
+      {status !== "draft" && !notifyOn && showDiscordCheck && announceOn && (
+        <p className="border border-acm/40 bg-acm/10 px-2.5 py-1.5 text-xs font-medium text-acm-dark">
+          📢 Will be posted on Discord as an announcement for @{trackName ?? track} (no individual DMs/emails).
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <SubmitButton pending={pending}>
@@ -807,9 +850,24 @@ export function ItemForm({
 }
 
 /** Bulk-add CF / Gym / Private Group / external problem links to a lecture. */
-export function AddProblemsForm({ track, semester, itemId }: { track: string; semester: string; itemId: string }) {
+export function AddProblemsForm({
+  track,
+  trackName,
+  semester,
+  itemId,
+  studentReach,
+  discordInviteUrl,
+}: {
+  track: string;
+  trackName?: string;
+  semester: string;
+  itemId: string;
+  studentReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<TrainingState, FormData>(addProblems, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const [notifyOn, setNotifyOn] = useState(false);
 
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2.5">
@@ -844,6 +902,19 @@ export function AddProblemsForm({ track, semester, itemId }: { track: string; se
           Public CF titles &amp; ratings fill in automatically. Optional prefix: <code>Title | url</code> or <code>in_class | Title | url</code> or <code>training | Title | url</code>.
         </p>
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyStudents" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify enrolled students
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="training"
+          reach={studentReach}
+          defaultTitle={`${trackName ?? track} · New practice problems`}
+          defaultBody={`New problems were added to your lecture on ${trackName ?? track}. Open PXL Arena to start solving!`}
+          previewUrl={`/training/${track}/lecture/${itemId}`}
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <SubmitButton pending={pending}>+ ADD PROBLEMS</SubmitButton>
       <FormResult state={state} />
     </form>
@@ -964,6 +1035,9 @@ export function StudentsForm({ track, semester }: { track: string; semester: str
         <input id="students" name="handles" required placeholder="handle1, handle2 handle3" className="field min-w-48 flex-1" />
         <SubmitButton pending={pending}>+ ADD</SubmitButton>
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyStudents" defaultChecked /> Notify added students
+      </label>
       <p className="text-xs text-ink/70">They need an Arena account with a verified handle. Separate with spaces or commas.</p>
       <FormResult state={state} />
     </form>

@@ -143,7 +143,9 @@ export default async function MePage() {
       <div id="notifications" className="scroll-mt-20">
         <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-ink/80">Choose what reaches you in-app, via Discord DM, or by email ({user.email}).</p>
+            <p className="text-sm text-ink/80">
+              Alerts reach you in-app and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
+            </p>
             <Link href="/notifications" className="chip">
               OPEN INBOX ▶
             </Link>
@@ -154,6 +156,7 @@ export default async function MePage() {
             enrolledTracks={notifyCtx.enrolledTracks}
             hasDiscord={Boolean(user.discordId)}
             emailReady={emailReady}
+            discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
           />
         </Window>
       </div>

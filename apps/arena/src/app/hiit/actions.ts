@@ -2,12 +2,15 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { db, hiitChecks, hiitDays, hiitEditions } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
 import { canManageHiit } from "@/lib/hiit";
 import { HIIT_STATUSES, hiitDayDate, isIsoDate } from "@/lib/hiit-rules";
+import { notifyMany, resolveAudienceIds } from "@/lib/notify";
+import { readNotifyOverrides } from "@/lib/notify-rules";
 import { refreshMember } from "@/lib/sync";
 import { parseHints, parseProblemsBulk, semesterSlug } from "@/lib/track-input";
 import { lookupCfProblems, saveSharedProblemRating } from "@/lib/tracks";
@@ -65,6 +68,22 @@ export async function createEdition(_prev: HiitState, form: FormData): Promise<H
   }
 
   await logAdmin(user, "hiit.edition.create", slug, name);
+  const overrides = readNotifyOverrides(form);
+  if (status === "active" && form.get("notifyMembers") === "on") {
+    after(async () => {
+      const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== user.id);
+      if (!ids.length) return;
+      await notifyMany(ids, {
+        category: "events",
+        title: overrides.title ?? `New HIIT Campaign: ${name}`,
+        body: overrides.body ?? (description || `${subtitle} (${startsOn} → ${endsOn}). Join on PXL Arena!`),
+        discordText: overrides.discordText,
+        url: "/hiit",
+        actorId: user.id,
+        dedupeKey: `hiit:edition:${slug}`,
+      });
+    });
+  }
   refreshHiit();
   return { ok: `Created "${name}".` };
 }

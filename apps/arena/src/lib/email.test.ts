@@ -56,3 +56,26 @@ test("renderNotificationEmail strips CR/LF from subject", () => {
   });
   assert.ok(!/[\r\n]/.test(email.subject));
 });
+
+test("renderNotificationEmail includes sanitized Discord server invite link", () => {
+  const withInvite = renderNotificationEmail({
+    to: "student@std.psut.edu.jo",
+    userId: "user-123",
+    category: "coaching",
+    title: "New block",
+    body: "Solve 3 problems",
+    discordInviteUrl: "https://discord.gg/psut-acm",
+  });
+  assert.ok(withInvite.html.includes("https://discord.gg/psut-acm"));
+  assert.ok(withInvite.text.includes("https://discord.gg/psut-acm"));
+
+  const unsafeInvite = renderNotificationEmail({
+    to: "student@std.psut.edu.jo",
+    userId: "user-123",
+    category: "coaching",
+    title: "New block",
+    body: "Solve 3 problems",
+    discordInviteUrl: "javascript:alert(1)",
+  });
+  assert.ok(!unsafeInvite.html.includes("javascript:"));
+});

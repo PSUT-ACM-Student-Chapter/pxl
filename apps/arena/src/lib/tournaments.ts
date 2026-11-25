@@ -18,6 +18,7 @@ import {
 } from "@/db";
 import { evaluateBadges } from "./badges";
 import * as cf from "./cf";
+import { notifyMany } from "./notify";
 import {
   notifyTournamentFinished,
   notifyTournamentOpen,
@@ -709,12 +710,12 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
   }
 
   // Atomically claim the match & curated problem before inserting the duel.
-  return db.transaction(async (tx) => {
+  const txRes = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tmatch:${matchId}`}))`);
     const [freshMatch] = await tx.select().from(tournamentMatches).where(eq(tournamentMatches.id, matchId));
     if (!freshMatch || (freshMatch.duelId && freshMatch.status === "live")) {
       return freshMatch?.duelId
-        ? { ok: true as const, duelId: freshMatch.duelId }
+        ? { ok: true as const, duelId: freshMatch.duelId, already: true as const }
         : { ok: false as const, error: "Match not found." };
     }
 
@@ -747,8 +748,19 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
       .set({ duelId: spawned.id, status: "live", difficulty: picked.difficulty })
       .where(eq(tournamentMatches.id, m.id));
 
-    return { ok: true as const, duelId: spawned.id };
+    return { ok: true as const, duelId: spawned.id, already: false as const };
   });
+
+  if (txRes.ok && !txRes.already) {
+    await notifyMany([m.playerAId!, m.playerBId!], {
+      category: "duels",
+      title: `Your tournament match is LIVE · ${t.title}`,
+      body: `Round ${m.round} duel has started (${t.matchDurationMin} min). Jump into the duel room now!`,
+      url: `/duels/${txRes.duelId}`,
+      dedupeKey: `tournament:match:${m.id}:${txRes.duelId}`,
+    });
+  }
+  return txRes.ok ? { ok: true, duelId: txRes.duelId } : txRes;
 }
 
 export async function spawnRoundDuels(tournamentId: string, round: number): Promise<Result<{ spawned: number; errors: string[] }>> {
@@ -1070,7 +1082,28 @@ export async function processDueTournamentSlots(
           .from(tournamentPlayers)
           .where(eq(tournamentPlayers.tournamentId, t.id));
         if (n >= 2) {
-          await lockAndSeedTournament(t.id).catch((e) => console.error("[tournaments] auto-lock failed", t.id, e));
+          const locked = await lockAndSeedTournament(t.id).catch((e) => {
+            console.error("[tournaments] auto-lock failed", t.id, e);
+            return { ok: false as const };
+          });
+          if (locked.ok) {
+            const players = await db
+              .select({ userId: tournamentPlayers.userId })
+              .from(tournamentPlayers)
+              .where(eq(tournamentPlayers.tournamentId, t.id));
+            if (players.length) {
+              await notifyMany(
+                players.map((p) => p.userId),
+                {
+                  category: "events",
+                  title: `Bracket locked & seeded: ${t.title}`,
+                  body: "Seeds and Round 1 matchups are live! Check your bracket on PXL Arena.",
+                  url: `/tournaments/${t.id}`,
+                  dedupeKey: `tournament:locked:${t.id}`,
+                },
+              );
+            }
+          }
         }
       } else {
         noteNext(t.regClosesAt);

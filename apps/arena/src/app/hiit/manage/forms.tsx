@@ -3,10 +3,12 @@
 import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
+import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "@/app/training/forms";
 import type { HiitDay } from "@/lib/hiit";
 import { HIIT_STATUSES } from "@/lib/hiit-rules";
+import type { AudienceReach } from "@/lib/notify-rules";
 import { hintsText } from "@/lib/track-input";
 import { addHiitDays, createEdition, updateHiitDay, type HiitState } from "../actions";
 
@@ -16,9 +18,20 @@ const STATUS_OPTION_LABEL = {
   finished: "Finished (archived)",
 } as const;
 
-export function CreateEditionForm({ defaultStart, defaultEnd }: { defaultStart: string; defaultEnd: string }) {
+export function CreateEditionForm({
+  defaultStart,
+  defaultEnd,
+  memberReach,
+  discordInviteUrl,
+}: {
+  defaultStart: string;
+  defaultEnd: string;
+  memberReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<HiitState, FormData>(createEdition, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const [notifyOn, setNotifyOn] = useState(false);
 
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-4">
@@ -57,6 +70,21 @@ export function CreateEditionForm({ defaultStart, defaultEnd }: { defaultStart: 
         <label className="label block" htmlFor="hiit-desc">Description <span className="font-normal normal-case text-ink/70">(optional)</span></label>
         <textarea id="hiit-desc" name="description" rows={2} maxLength={1500} placeholder="14 days of curated problems to build your daily habit…" className="field mt-1" />
       </div>
+
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyMembers" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify members when created as Active
+      </label>
+
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="events"
+          reach={memberReach}
+          defaultTitle="New HIIT Campaign is live!"
+          defaultBody="A new daily problem campaign just launched on PXL Arena. Solve Day 1 before Amman midnight!"
+          previewUrl="/hiit"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
 
       <SubmitButton pending={pending}>+ CREATE CAMPAIGN</SubmitButton>
       <FormResult state={state} />
