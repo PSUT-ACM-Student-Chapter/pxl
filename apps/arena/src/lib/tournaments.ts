@@ -111,6 +111,109 @@ export async function getTournamentTitle(id: string): Promise<string | null> {
   return row?.title ?? null;
 }
 
+export type TournamentBanner = {
+  tone: "live" | "open" | "champion";
+  icon: string;
+  text: string;
+  href: string;
+  cta: string;
+};
+
+/**
+ * Site-wide banner for active tournaments (live brackets, open registration,
+ * or a freshly crowned champion within the last 24 hours).
+ */
+export async function activeTournamentBanner(): Promise<TournamentBanner | null> {
+  const active = await db
+    .select({
+      id: tournaments.id,
+      title: tournaments.title,
+      status: tournaments.status,
+      format: tournaments.format,
+      maxRating: tournaments.maxRating,
+      currentRound: tournaments.currentRound,
+      totalRounds: tournaments.totalRounds,
+    })
+    .from(tournaments)
+    .where(or(eq(tournaments.status, "running"), eq(tournaments.status, "registration")))
+    .orderBy(desc(tournaments.createdAt))
+    .limit(4);
+
+  const running = active.filter((t) => t.status === "running");
+  if (running.length === 1) {
+    const t = running[0];
+    return {
+      tone: "live",
+      icon: "🔥",
+      text: `LIVE TOURNAMENT: ${t.title} — Round ${t.currentRound}/${t.totalRounds || "?"} is underway!`,
+      href: `/tournaments/${t.id}`,
+      cta: "LIVE TREE ▶",
+    };
+  }
+  if (running.length > 1) {
+    return {
+      tone: "live",
+      icon: "🔥",
+      text: `${running.length} TOURNAMENTS LIVE NOW: ${running.map((t) => t.title).join(" · ")}`,
+      href: "/tournaments",
+      cta: "WATCH LIVE ▶",
+    };
+  }
+
+  const open = active.filter((t) => t.status === "registration");
+  if (open.length === 1) {
+    const t = open[0];
+    const gate = t.maxRating != null ? ` (≤ ${t.maxRating})` : "";
+    return {
+      tone: "open",
+      icon: "🏆",
+      text: `TOURNAMENT REGISTRATION OPEN: ${t.title}${gate} — join the lobby!`,
+      href: `/tournaments/${t.id}`,
+      cta: "JOIN LOBBY ▶",
+    };
+  }
+  if (open.length > 1) {
+    return {
+      tone: "open",
+      icon: "🏆",
+      text: `${open.length} TOURNAMENTS OPEN FOR REGISTRATION: ${open.map((t) => t.title).join(" + ")}`,
+      href: "/tournaments",
+      cta: "VIEW BRACKETS ▶",
+    };
+  }
+
+  // Freshly finished champion in the last 24 hours.
+  const [recent] = await db
+    .select({
+      id: tournaments.id,
+      title: tournaments.title,
+      winnerHandle: users.cfHandle,
+    })
+    .from(tournaments)
+    .leftJoin(users, eq(users.id, tournaments.winnerId))
+    .where(
+      and(
+        eq(tournaments.status, "finished"),
+        sql`${tournaments.createdAt} > now() - interval '7 days'`,
+        sql`exists (select 1 from ${tournamentMatches} m where m.tournament_id = ${tournaments.id} and m.status = 'finished' and m.created_at > now() - interval '24 hours')`,
+      ),
+    )
+    .orderBy(desc(tournaments.createdAt))
+    .limit(1);
+
+  if (recent?.winnerHandle) {
+    return {
+      tone: "champion",
+      icon: "🏆",
+      text: `${recent.winnerHandle} won ${recent.title}!`,
+      href: `/tournaments/${recent.id}`,
+      cta: "VIEW BRACKET ▶",
+    };
+  }
+
+  return null;
+}
+
 /** Start the durable Vercel Workflow for a tournament (non-fatal in local dev). */
 async function startScheduler(tournamentId: string) {
   try {

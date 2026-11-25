@@ -60,17 +60,25 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
+import { activeTournamentBanner } from "@/lib/tournaments";
+
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
+const TOURNAMENT_TONE: Record<string, string> = {
+  live: "bg-signal text-white",
+  open: "bg-amber",
+  champion: "bg-phosphor",
+};
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
     cachedLiveContests(),
     getAnnouncement(),
+    activeTournamentBanner().catch(() => null),
     member ? allTimeGp(member.id) : null,
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
@@ -208,6 +216,20 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   OPEN ↗
                 </a>
               )}
+            </p>
+          </aside>
+        )}
+        {tournamentBanner && (
+          <aside
+            aria-label="Tournament announcement"
+            className={`announcement border-b-[3px] border-line ${TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber"}`}
+          >
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
+              <span aria-hidden>{tournamentBanner.icon}</span>
+              <span className="min-w-0 flex-1">{tournamentBanner.text}</span>
+              <Link href={tournamentBanner.href} className="chip">
+                {tournamentBanner.cta}
+              </Link>
             </p>
           </aside>
         )}
