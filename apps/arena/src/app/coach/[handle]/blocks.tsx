@@ -64,6 +64,8 @@ export function BlockPlan({
   data,
   now,
   edit,
+  traineeReach,
+  discordInviteUrl,
 }: {
   pairId: string;
   list: Block[];
@@ -71,6 +73,8 @@ export function BlockPlan({
   data: Omit<Parameters<typeof blockReport>[2], "set"> & { set: { blockId: string | null; solvedAt: Date | null }[] };
   now: Date;
   edit: boolean;
+  traineeReach?: { total: number; inApp: number; discord: number; emailBackup: number } | null;
+  discordInviteUrl?: string | null;
 }) {
   return (
     <div className="space-y-4">
@@ -97,7 +101,7 @@ export function BlockPlan({
               <details>
                 <summary className="cursor-pointer text-sm">Edit</summary>
                 <div className="mt-2 space-y-2">
-                  <BlockForm pair={pairId} block={b} />
+                  <BlockForm pair={pairId} block={b} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />
                   {state === "upcoming" && (
                     <form action={deleteBlockAction}>
                       <input type="hidden" name="block" value={b.id} />
@@ -110,7 +114,7 @@ export function BlockPlan({
           </div>
         );
       })}
-      {edit && <BlockForm pair={pairId} />}
+      {edit && <BlockForm pair={pairId} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />}
     </div>
   );
 }

@@ -1320,6 +1320,7 @@ export const notifications = pgTable(
     index("notifications_user_time_idx").on(t.userId, t.createdAt),
     index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
     uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+    index("notifications_actor_cat_created_idx").on(t.actorId, t.category, t.createdAt),
   ],
 );
 
@@ -1342,6 +1343,31 @@ export const notificationBatches = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("notification_batches_time_idx").on(t.createdAt)],
+);
+
+/**
+ * Configurable smart reminder automations set by coaches, trainers, heads, or admins.
+ * Each `(kind, scopeId)` pair has at most one rule; evaluated by the sync cron with
+ * strict per-recipient cooldowns so automations never spam.
+ */
+export const reminderRules = pgTable(
+  "reminder_rules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind").notNull(),
+    scopeId: text("scope_id").notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    enabled: boolean("enabled").notNull().default(true),
+    cooldownHours: integer("cooldown_hours").notNull().default(48),
+    threshold: integer("threshold").notNull().default(3),
+    customNote: text("custom_note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("reminder_rules_kind_scope_idx").on(t.kind, t.scopeId),
+    index("reminder_rules_enabled_idx").on(t.enabled),
+  ],
 );
 
 // ---------------------------------------------------------------------------

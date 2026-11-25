@@ -2,6 +2,7 @@
 
 import { and, count, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { db, formResponses, forms, formTemplates } from "@/db";
 import { logAdmin } from "@/lib/admin";
@@ -21,6 +22,7 @@ import {
   type FormStatus,
 } from "@/lib/form-schema";
 import { formAcceptingState, requireFormManager, uniqueFormSlug } from "@/lib/forms";
+import { notifyMany, resolveAudienceIds } from "@/lib/notify";
 import { ammanDateTime } from "@/lib/track-input";
 
 const uuid = z.string().uuid();
@@ -39,6 +41,8 @@ const savePayloadSchema = z.object({
   maxResponses: z.number().int().min(1).max(100000).nullable(),
   closesAt: z.string().trim().max(40).optional(),
   confirmationMessage: z.string().trim().max(2000).optional(),
+  notifyMembers: z.boolean().optional(),
+  forceEmail: z.boolean().optional(),
   schema: formSchemaValidator,
 });
 
@@ -55,6 +59,8 @@ export type SaveFormInput = {
   maxResponses: number | null;
   closesAt?: string;
   confirmationMessage?: string;
+  notifyMembers?: boolean;
+  forceEmail?: boolean;
   schema: FormSchema;
 };
 
@@ -86,6 +92,23 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
   }
   const slug = await uniqueFormSlug(desiredSlug || data.title, data.id);
 
+  const queueFormNotice = (formId: string, finalSlug: string) => {
+    if (!data.notifyMembers || data.status !== "open") return;
+    after(async () => {
+      const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actor.id);
+      if (!ids.length) return;
+      await notifyMany(ids, {
+        category: "events",
+        title: `New Form: ${data.title}`,
+        body: data.description || `A new ${FORM_CATEGORIES[data.category].label.toLowerCase()} form is now open on PXL Arena.`,
+        url: `/forms/${finalSlug}`,
+        actorId: actor.id,
+        forceEmail: Boolean(data.forceEmail && (actor.isAdmin || actor.isCommittee)),
+        dedupeKey: `form:open:${formId}:${Math.floor(Date.now() / 300_000)}`,
+      });
+    });
+  };
+
   if (data.id) {
     const [existing] = await db.select({ id: forms.id, slug: forms.slug }).from(forms).where(eq(forms.id, data.id));
     if (!existing) return { ok: false, error: "That form no longer exists." };
@@ -111,6 +134,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
       .where(eq(forms.id, existing.id));
 
     await logAdmin(actor, "form.update", slug, `${data.title} (${data.status})`);
+    queueFormNotice(existing.id, slug);
     revalidatePath("/forms");
     revalidatePath(`/forms/${existing.slug}`);
     revalidatePath(`/forms/${slug}`);
@@ -140,6 +164,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     .returning({ id: forms.id, slug: forms.slug });
 
   await logAdmin(actor, "form.create", created.slug, `${data.title} (${data.status})`);
+  queueFormNotice(created.id, created.slug);
   revalidatePath("/forms");
   return { ok: true, id: created.id, slug: created.slug };
 }

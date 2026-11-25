@@ -51,10 +51,14 @@ export function HiitWorkspace({
   editions,
   defaultStart,
   defaultEnd,
+  memberReach,
+  discordInviteUrl,
 }: {
   editions: ManagedEdition[];
   defaultStart: string;
   defaultEnd: string;
+  memberReach?: { total: number; inApp: number; discord: number; emailBackup: number } | null;
+  discordInviteUrl?: string | null;
 }) {
   const [selectedId, setSelectedId] = useState<string>(editions[0]?.edition.id ?? "");
   const [creating, setCreating] = useState<boolean>(editions.length === 0);
@@ -137,7 +141,12 @@ export function HiitWorkspace({
                 </button>
               </div>
             )}
-            <CreateEditionForm defaultStart={defaultStart} defaultEnd={defaultEnd} />
+            <CreateEditionForm
+              defaultStart={defaultStart}
+              defaultEnd={defaultEnd}
+              memberReach={memberReach}
+              discordInviteUrl={discordInviteUrl}
+            />
           </div>
         </Window>
       )}

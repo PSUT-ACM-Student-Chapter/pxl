@@ -39,10 +39,16 @@ export const NOTIFICATION_CATEGORIES = {
     defaults: { inApp: true, discord: true, email: false },
   },
   daily: {
-    label: "Daily Gud & HIIT",
+    label: "Daily challenges (Daily Gud & HIIT)",
     hint: "When new daily problems drop (Amman midnight)",
     group: "member",
     defaults: { inApp: true, discord: false, email: false },
+  },
+  reminders: {
+    label: "Smart reminders",
+    hint: "Nudges for unfinished blocks, lecture problem sets, open tournaments and HIIT streaks",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: false },
   },
   minidivs: {
     label: "Mini Divs",
@@ -63,8 +69,8 @@ export const NOTIFICATION_CATEGORIES = {
     defaults: { inApp: true, discord: true, email: true },
   },
   events: {
-    label: "Club events & announcements",
-    hint: "Contests, workshops, event invites and club-wide updates",
+    label: "Tournaments, events & announcements",
+    hint: "Tournaments, contests, workshops, event invites and club-wide updates",
     group: "member",
     defaults: { inApp: true, discord: true, email: true },
   },
@@ -119,6 +125,8 @@ export type NotifyPrefs = {
 export type NotifyGlobalConfig = {
   channels: ChannelPrefs;
   categories: Record<NotifyCategory, boolean>;
+  /** Global Discord server invite URL included in fallback emails & profile prompts. */
+  discordInviteUrl?: string | null;
 };
 
 export function defaultGlobalConfig(): NotifyGlobalConfig {
@@ -127,6 +135,7 @@ export function defaultGlobalConfig(): NotifyGlobalConfig {
   return {
     channels: { inApp: true, discord: true, email: true },
     categories,
+    discordInviteUrl: null,
   };
 }
 
@@ -158,6 +167,8 @@ export type ResolveInput = {
   trackSlug?: string | null;
   /** Admin-only mandatory notice: bypasses user opt-outs (still respects admin global channel switches). */
   critical?: boolean;
+  /** Admin/committee override: send Email in addition to Discord DM (bypasses Discord-first email holdback). */
+  forceEmail?: boolean;
   /** Optional channel restriction from sender (e.g. "email only" or "in-app + email"). */
   onlyChannels?: NotifyChannel[];
 };
@@ -175,17 +186,19 @@ export type ResolvedDelivery = {
  * 1. Admin global channel & category switches (unless critical for category).
  * 2. Sender channel filter (if provided).
  * 3. Recipient preferences & track mutes (bypassed when `critical` is true).
- * 4. Smart fallback: if Discord is wanted & allowed, but unlinked, upgrade to Email when fallback is on.
+ * 4. Discord-first delivery: when Discord DM will be attempted, Email is held back as a
+ *    fallback (only sent if Discord DM fails) unless `forceEmail` is explicitly set by
+ *    an admin or committee member.
  */
 export function resolveChannels(input: ResolveInput): ResolvedDelivery {
-  const { global, prefs, category, hasDiscord, hasEmail, trackSlug, critical = false, onlyChannels } = input;
+  const { global, prefs, category, hasDiscord, hasEmail, trackSlug, critical = false, forceEmail = false, onlyChannels } = input;
   const allowChannel = (ch: NotifyChannel) => !onlyChannels || onlyChannels.includes(ch);
 
   if (!critical && !global.categories[category]) {
     return { inApp: false, discord: false, email: false, fallbackToEmailOnDiscordFailure: false };
   }
 
-  if (!critical && category === "training" && isTrackMuted(prefs, trackSlug)) {
+  if (!critical && (category === "training" || category === "reminders") && isTrackMuted(prefs, trackSlug)) {
     return { inApp: false, discord: false, email: false, fallbackToEmailOnDiscordFailure: false };
   }
 
@@ -201,16 +214,24 @@ export function resolveChannels(input: ResolveInput): ResolvedDelivery {
   const discord = wantsDiscord && hasDiscord;
 
   const emailAllowed = global.channels.email && allowChannel("email") && hasEmail;
-  let email = emailAllowed && (critical || userPrefs.email);
+  const forcedEmail = Boolean(forceEmail && emailAllowed && (critical || !explicitEmailOff));
+  const wantsEmailDirectly = forcedEmail || (emailAllowed && (critical || userPrefs.email));
+  const canFallbackToEmail = Boolean(
+    emailAllowed && (critical || (!explicitEmailOff && (wantsEmailDirectly || (wantsDiscord && fallbackOn)))),
+  );
 
-  // Smart fallback: if user wanted Discord DM, has no Discord linked, and hasn't explicitly opted out of email for this category.
-  if (!email && !explicitEmailOff && wantsDiscord && !hasDiscord && emailAllowed && fallbackOn) {
-    email = true;
+  // Discord-first: when Discord DM will be attempted, hold Email as a backup unless forceEmail is set.
+  if (discord) {
+    return {
+      inApp,
+      discord: true,
+      email: forcedEmail,
+      fallbackToEmailOnDiscordFailure: !forcedEmail && canFallbackToEmail,
+    };
   }
 
-  const fallbackToEmailOnDiscordFailure = Boolean(discord && !email && !explicitEmailOff && emailAllowed && fallbackOn);
-
-  return { inApp, discord, email, fallbackToEmailOnDiscordFailure };
+  const email = wantsEmailDirectly || Boolean(wantsDiscord && !hasDiscord && canFallbackToEmail);
+  return { inApp, discord: false, email, fallbackToEmailOnDiscordFailure: false };
 }
 
 /**
@@ -224,6 +245,23 @@ export function sanitizeNotificationUrl(raw: string | null | undefined): string 
   try {
     const parsed = new URL(s);
     if (parsed.protocol === "https:") return parsed.toString();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const DISCORD_INVITE_HOSTS = new Set(["discord.gg", "discord.com", "www.discord.com"]);
+
+/** Allow only valid `https://` Discord invite URLs for the global server invite link. */
+export function sanitizeDiscordInviteUrl(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim();
+  if (!s || s.length > 200) return null;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" && DISCORD_INVITE_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return parsed.toString();
+    }
   } catch {
     return null;
   }
@@ -245,4 +283,23 @@ export function visibleCategoriesForRoles(roles: {
     if (g === "admin") return Boolean(roles.isAdmin || roles.isDeveloper);
     return false;
   });
+}
+
+export type AudienceReach = {
+  total: number;
+  inApp: number;
+  discord: number;
+  emailBackup: number;
+};
+
+/** Read optional sender-edited notification overrides submitted from NotificationComposerPreview. */
+export function readNotifyOverrides(form: FormData): {
+  title?: string;
+  body?: string;
+  discordText?: string;
+} {
+  const title = String(form.get("notifyTitle") ?? "").trim().slice(0, 200) || undefined;
+  const body = String(form.get("notifyBody") ?? "").trim().slice(0, 2000) || undefined;
+  const discordText = String(form.get("notifyDiscordText") ?? "").trim().slice(0, 1900) || undefined;
+  return { title, body, discordText };
 }

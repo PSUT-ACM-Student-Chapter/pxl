@@ -115,6 +115,8 @@ export function FormBuilder({
   const [access, setAccess] = useState<FormAccess>(initial.access);
   const [listed, setListed] = useState(initial.listed);
   const [allowMultiple, setAllowMultiple] = useState(initial.allowMultiple);
+  const [notifyMembers, setNotifyMembers] = useState(false);
+  const [forceEmail, setForceEmail] = useState(false);
   const [maxResponses, setMaxResponses] = useState<string>(
     initial.maxResponses != null ? String(initial.maxResponses) : "",
   );
@@ -327,6 +329,8 @@ export function FormBuilder({
         maxResponses: parsedMax,
         closesAt: closesAt || undefined,
         confirmationMessage,
+        notifyMembers,
+        forceEmail,
         schema,
       });
       if (!res.ok) {
@@ -337,6 +341,10 @@ export function FormBuilder({
       setSlug(res.slug);
       setStatus(nextStatus);
       setDirty(false);
+      if (nextStatus === "open" && notifyMembers) {
+        setNotifyMembers(false);
+        setForceEmail(false);
+      }
       setMessage({
         kind: "ok",
         text: overrideStatus === "open" ? "Published! Students can fill this form now." : "Saved.",
@@ -743,6 +751,33 @@ export function FormBuilder({
                   />
                   <span>Allow signed-in students to submit more than once</span>
                 </label>
+
+                <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={notifyMembers}
+                    onChange={(e) => setNotifyMembers(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--color-acm)]"
+                  />
+                  <span>Notify all members when saved as Open</span>
+                </label>
+
+                {notifyMembers && (
+                  <label className="ml-6 flex cursor-pointer items-start gap-2.5 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={forceEmail}
+                      onChange={(e) => setForceEmail(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[var(--color-acm)]"
+                    />
+                    <span>
+                      <strong>Force send Email</strong> (in addition to Discord DM)
+                      <span className="block text-xs text-ink/70">
+                        Sends an email to everyone even if Discord DM is linked and working.
+                      </span>
+                    </span>
+                  </label>
+                )}
               </div>
 
               <div className="space-y-4 border-t border-ink/15 pt-4">

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
 import { Window } from "@/components/Window";
 import type { ReviewSummary } from "@/db";
+import type { AudienceReach } from "@/lib/notify-rules";
 import type { SavedTemplate, TrackItem, TrackProblem } from "@/lib/tracks";
 import { assignResourceToLecture, deleteItem, reorderItems, setLectureStatus, setTrackSortMode } from "../../actions";
 import { CloneSemesterForm, ConfirmSubmit, ItemForm, ReviewLinkForm, type ItemInitial } from "../../forms";
@@ -45,9 +46,12 @@ type SidebarSort = "manual" | "date_desc" | "date_asc" | "updated_desc" | "title
  */
 export function LectureWorkspace({
   track,
+  trackName,
   semester,
   sortMode,
   hasDiscord,
+  studentReach,
+  discordInviteUrl,
   lectures,
   allResources,
   pastSemesters,
@@ -57,9 +61,12 @@ export function LectureWorkspace({
   startCreating = false,
 }: {
   track: string;
+  trackName?: string;
   semester: string;
   sortMode: "manual" | "date";
   hasDiscord: boolean;
+  studentReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
   lectures: ManagedLecture[];
   allResources: { id: string; title: string; lectureId: string | null }[];
   pastSemesters: { id: string; slug: string; name: string; lectures: number }[];
@@ -318,8 +325,11 @@ export function LectureWorkspace({
             <ItemForm
               key="create-lecture"
               track={track}
+              trackName={trackName}
               semester={semester}
               lockKind="lecture"
+              studentReach={studentReach}
+              discordInviteUrl={discordInviteUrl}
               defaultKind="lecture"
               defaultStatus="draft"
               savedTemplates={savedTemplates}
@@ -420,7 +430,18 @@ export function LectureWorkspace({
             {/* Sub-tab 1: Details & Notes (NO Review URL clutter) */}
             {subTab === "details" && (
               <div className="pt-1">
-                <ItemForm key={active.id} track={track} semester={semester} lockKind="lecture" savedTemplates={savedTemplates} discord={false} initial={active.initial} />
+                <ItemForm
+                  key={active.id}
+                  track={track}
+                  trackName={trackName}
+                  semester={semester}
+                  lockKind="lecture"
+                  savedTemplates={savedTemplates}
+                  discord={false}
+                  studentReach={studentReach}
+                  discordInviteUrl={discordInviteUrl}
+                  initial={active.initial}
+                />
               </div>
             )}
 
@@ -486,12 +507,15 @@ export function LectureWorkspace({
                   <ItemForm
                     key={`res-${active.id}`}
                     track={track}
+                    trackName={trackName}
                     semester={semester}
                     defaultKind="resource"
                     defaultStatus="published"
                     lockedLectureId={active.id}
                     savedTemplates={savedTemplates}
                     discord={false}
+                    studentReach={studentReach}
+                    discordInviteUrl={discordInviteUrl}
                   />
                 </div>
               </div>

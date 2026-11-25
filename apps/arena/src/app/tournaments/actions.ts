@@ -1,9 +1,14 @@
 "use server";
 
+import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
+import { db, tournamentPlayers, tournaments } from "@/db";
 import { requireAdmin, requireMember, requireUser } from "@/lib/auth";
 import { logAdmin } from "@/lib/admin";
+import { notifyMany, resolveAudienceIds } from "@/lib/notify";
+import { readNotifyOverrides } from "@/lib/notify-rules";
 import {
   addBankProblem,
   cancelTournament,
@@ -102,7 +107,25 @@ export async function createTournamentAction(form: FormData) {
     roundIntervalMin: intOrNull(form.get("roundIntervalMin")) ?? 60,
   });
   if (!res.ok) redirect(flashUrl("/tournaments?tab=create", res.error, true));
-  if (user.isAdmin) await logAdmin(user, "tournament.create", res.id, String(form.get("title") ?? ""));
+  const title = String(form.get("title") ?? "").trim();
+  const description = String(form.get("description") ?? "").trim();
+  if (user.isAdmin) await logAdmin(user, "tournament.create", res.id, title);
+  const overrides = readNotifyOverrides(form);
+  if (form.get("notifyMembers") === "on") {
+    after(async () => {
+      const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== user.id);
+      if (!ids.length) return;
+      await notifyMany(ids, {
+        category: "events",
+        title: overrides.title ?? `New Tournament: ${title}`,
+        body: overrides.body ?? (description || `Registration is now open for ${title} (${format}). Sign up on PXL Arena!`),
+        discordText: overrides.discordText,
+        url: `/tournaments/${res.id}`,
+        actorId: user.id,
+        dedupeKey: `tournament:new:${res.id}`,
+      });
+    });
+  }
   revalidatePath("/tournaments");
   redirect(`/tournaments/${res.id}?tab=bank&ok=${encodeURIComponent("Bracket created! Add Easy, Medium & Hard problems for this bracket below.")}`);
 }
@@ -190,6 +213,25 @@ export async function lockBracketAction(form: FormData) {
   revalidatePath("/tournaments");
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
   if (manager.isAdmin) await logAdmin(manager, "tournament.lock", id);
+  after(async () => {
+    const [[t], players] = await Promise.all([
+      db.select({ title: tournaments.title }).from(tournaments).where(eq(tournaments.id, id)),
+      db.select({ userId: tournamentPlayers.userId }).from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, id)),
+    ]);
+    if (!t || !players.length) return;
+    await notifyMany(
+      players.map((p) => p.userId),
+      {
+        category: "events",
+        title: `Bracket locked & seeded: ${t.title}`,
+        body: "Seeds and Round 1 matchups are live! Check your bracket on PXL Arena.",
+        url: `/tournaments/${id}`,
+        actorId: manager.id,
+        skipRateLimit: true,
+        dedupeKey: `tournament:locked:${id}`,
+      },
+    );
+  });
   redirect(flashUrl(`/tournaments/${id}`, "Bracket locked and auto-seeded by Codeforces rating!"));
 }
 
@@ -249,6 +291,25 @@ export async function cancelTournamentAction(form: FormData) {
   const manager = await requireTournamentManager(id);
   await cancelTournament(id);
   if (manager.isAdmin) await logAdmin(manager, "tournament.cancel", id);
+  after(async () => {
+    const [[t], players] = await Promise.all([
+      db.select({ title: tournaments.title }).from(tournaments).where(eq(tournaments.id, id)),
+      db.select({ userId: tournamentPlayers.userId }).from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, id)),
+    ]);
+    if (!t || !players.length) return;
+    await notifyMany(
+      players.map((p) => p.userId),
+      {
+        category: "events",
+        title: `Tournament cancelled: ${t.title}`,
+        body: `${t.title} has been cancelled by the organizer.`,
+        url: `/tournaments/${id}`,
+        actorId: manager.id,
+        skipRateLimit: true,
+        dedupeKey: `tournament:cancelled:${id}`,
+      },
+    );
+  });
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   redirect(flashUrl(`/tournaments/${id}`, "Tournament cancelled."));

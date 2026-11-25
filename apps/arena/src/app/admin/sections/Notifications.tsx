@@ -1,21 +1,40 @@
-import { asc, desc, isNotNull } from "drizzle-orm";
-import { db, tracks, users } from "@/db";
+import { asc, desc, eq, isNotNull } from "drizzle-orm";
+import { db, hiitEditions, tournaments, tracks, users } from "@/db";
 import { dateTimeFmt } from "@/components/format";
+import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { Window } from "@/components/Window";
 import { discordConfigured } from "@/lib/discord";
 import { emailConfigured } from "@/lib/email";
-import { getNotifyConfig, recentNotificationBatches } from "@/lib/notify";
+import { getNotifyConfig, previewScopeReach, recentNotificationBatches } from "@/lib/notify";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES } from "@/lib/notify-rules";
-import { BroadcastForm, NotifyConfigForm } from "./NotificationsForms";
+import { getReminderRulesForKinds } from "@/lib/reminders";
+import { BroadcastForm, NotifyConfigForm, RunRemindersButton } from "./NotificationsForms";
 
 export async function Notifications() {
-  const [config, batchesRaw, trackList, history] = await Promise.all([
+  const [config, batchesRaw, trackList, history, openTournaments, activeHiit, initialReach] = await Promise.all([
     getNotifyConfig(),
     db.selectDistinct({ batch: users.batch }).from(users).where(isNotNull(users.batch)).orderBy(desc(users.batch)),
     db.select({ slug: tracks.slug, name: tracks.name }).from(tracks).orderBy(asc(tracks.position)),
     recentNotificationBatches(20),
+    db
+      .select({ id: tournaments.id, title: tournaments.title })
+      .from(tournaments)
+      .where(eq(tournaments.status, "registration"))
+      .orderBy(desc(tournaments.createdAt))
+      .limit(10),
+    db
+      .select({ id: hiitEditions.id, name: hiitEditions.name })
+      .from(hiitEditions)
+      .where(eq(hiitEditions.status, "active"))
+      .orderBy(desc(hiitEditions.createdAt))
+      .limit(5),
+    previewScopeReach("all", { category: "events" }),
   ]);
 
+  const ruleMap = await getReminderRulesForKinds(
+    ["tournament_unregistered", "hiit_streak_risk"],
+    [...openTournaments.map((t) => t.id), ...activeHiit.map((h) => h.id)],
+  );
   const batches = batchesRaw.map((b) => b.batch).filter((b): b is number => b != null);
   const hasEmail = emailConfigured();
   const hasDiscord = discordConfigured();
@@ -51,11 +70,61 @@ export async function Notifications() {
         <NotifyConfigForm config={config} />
       </Window>
 
+      <Window title="SMART_REMINDER_AUTOMATIONS">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-ink/80">
+              Automatic, cooldown-protected reminders for open tournaments and active HIIT campaigns. Coaches &amp; trainers manage their own pair/track reminders from their panels.
+            </p>
+            <RunRemindersButton />
+          </div>
+
+          {openTournaments.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-pixel text-[8px] text-ink/75">OPEN TOURNAMENTS</p>
+              {openTournaments.map((t) => (
+                <ReminderRuleForm
+                  key={t.id}
+                  kind="tournament_unregistered"
+                  scopeId={t.id}
+                  title={`Tournament registration reminder · ${t.title}`}
+                  initial={ruleMap.get(`tournament_unregistered:${t.id}`)}
+                />
+              ))}
+            </div>
+          )}
+
+          {activeHiit.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-pixel text-[8px] text-ink/75">ACTIVE HIIT CAMPAIGNS</p>
+              {activeHiit.map((h) => (
+                <ReminderRuleForm
+                  key={h.id}
+                  kind="hiit_streak_risk"
+                  scopeId={h.id}
+                  title={`HIIT streak protection · ${h.name}`}
+                  initial={ruleMap.get(`hiit_streak_risk:${h.id}`)}
+                />
+              ))}
+            </div>
+          )}
+
+          {openTournaments.length === 0 && activeHiit.length === 0 && (
+            <p className="text-xs text-ink/70">No open tournaments or active HIIT campaigns right now.</p>
+          )}
+        </div>
+      </Window>
+
       <Window title="BROADCAST_AND_EVENT_INVITES">
         <p className="mb-3 text-sm text-ink/80">
           Send an event invite, reminder, or announcement to a targeted audience. Every user&apos;s personal channel preferences are respected unless Critical is checked.
         </p>
-        <BroadcastForm batches={batches} tracks={trackList} />
+        <BroadcastForm
+          batches={batches}
+          tracks={trackList}
+          initialReach={initialReach}
+          discordInviteUrl={config.discordInviteUrl ?? null}
+        />
       </Window>
 
       <Window title="DELIVERY_LOG">

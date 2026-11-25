@@ -2,9 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { dayMonthFmt, weekdayTimeFmt } from "@/components/format";
+import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { Tabs, type TabLink } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
+import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
+import { getReminderRulesForScope } from "@/lib/reminders";
 import { rankInk } from "@/lib/scoring";
 import { semesterFor, semesterQuery } from "@/lib/semesters";
 import { linksText, toAmmanInput } from "@/lib/track-input";
@@ -78,12 +81,21 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
   const tabHref = (t: ManageTab) => `/training/${track.slug}/manage?tab=${t}${q.replace("?", "&")}`;
   const newLectureHref = `/training/${track.slug}/manage?tab=lectures&new=1${q.replace("?", "&")}`;
 
-  const [content, students, pastSemesters, savedTemplates] = await Promise.all([
+  const [content, students, pastSemesters, savedTemplates, trackReminderRules, notifyGlobal] = await Promise.all([
     trackContent(track.slug, semester.id, { includeDrafts: true }),
     roster(track.slug, semester.id),
     pastTrackSemesters(track.slug, semester.id),
     templatesForTrainer(me.id, me.isAdmin),
+    tab === "dashboard" && semester.isCurrent ? getReminderRulesForScope(track.slug) : null,
+    getNotifyConfig(),
   ]);
+  const studentReach =
+    semester.isCurrent && (tab === "lectures" || tab === "resources") && students.length
+      ? await previewAudienceReach(
+          students.map((s) => s.id).filter((id) => id !== me.id),
+          { category: "training", trackSlug: track.slug },
+        )
+      : { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
 
   const rawArchiveSlug = typeof sp.from === "string" ? sp.from : undefined;
   const archiveSem =
@@ -230,6 +242,21 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
             </div>
           </div>
 
+          {semester.isCurrent && trackReminderRules && (
+            <Window title="SMART_REMINDERS.AUTO">
+              <div className="space-y-3">
+                <p className="text-sm text-ink/80">
+                  Automatically nudge enrolled students who haven&apos;t finished the latest published lecture&apos;s problem set (cooldown-protected so nobody gets spammed).
+                </p>
+                <ReminderRuleForm
+                  kind="track_lecture_incomplete"
+                  scopeId={track.slug}
+                  initial={trackReminderRules.get("track_lecture_incomplete")}
+                />
+              </div>
+            </Window>
+          )}
+
           {/* Per-Lecture Health Table + Create Lecture CTA */}
           <Window title={`LECTURE_HEALTH (${dash.lectures.length})`}>
             <div className="space-y-4">
@@ -352,9 +379,12 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
       {tab === "lectures" && (
         <LectureWorkspace
           track={track.slug}
+          trackName={track.name}
           semester={semester.slug}
           sortMode={track.sortMode}
           hasDiscord={hasDiscord}
+          studentReach={studentReach}
+          discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
           lectures={managedLectures}
           allResources={editableResources.map((r) => ({ id: r.id, title: r.title, lectureId: r.lectureId }))}
           pastSemesters={pastSemesters}
@@ -373,12 +403,15 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
             <div className="mt-4">
               <ItemForm
                 track={track.slug}
+                trackName={track.name}
                 semester={semester.slug}
                 defaultKind="resource"
                 defaultStatus="published"
                 lectures={lectureOptions}
                 savedTemplates={savedTemplates}
                 discord={hasDiscord}
+                studentReach={studentReach}
+                discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
               />
             </div>
           </details>
@@ -475,10 +508,13 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
                         <div className="mt-2.5 border-2 border-line bg-surface p-3.5">
                           <ItemForm
                             track={track.slug}
+                            trackName={track.name}
                             semester={semester.slug}
                             lectures={lectureOptions}
                             savedTemplates={savedTemplates}
                             discord={false}
+                            studentReach={studentReach}
+                            discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
                             initial={toInitial(it)}
                           />
                         </div>

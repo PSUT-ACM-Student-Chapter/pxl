@@ -2,6 +2,7 @@
 
 import { and, asc, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { db, trackItems, trackLectureDone, trackProblemChecks, trackProblems, tracks, trackStudents, trackTemplates } from "@/db";
 import { logAdmin } from "@/lib/admin";
@@ -9,6 +10,7 @@ import { requireUser } from "@/lib/auth";
 import { postLecture, postTrackAnnouncement, SITE } from "@/lib/discord";
 import { createFile, setSharing } from "@/lib/ide-files";
 import { notifyMany } from "@/lib/notify";
+import { readNotifyOverrides } from "@/lib/notify-rules";
 import { semesterFor } from "@/lib/semesters";
 import { refreshMember } from "@/lib/sync";
 import {
@@ -140,29 +142,36 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
   };
 
   const notifyStudents = form.get("notifyStudents") === "on";
-  const notifyEnrolled = async (itemId: string, isEdit: boolean) => {
-    if (!notifyStudents || !ctx.semester.isCurrent || values.status === "draft") return "";
-    const students = await db
-      .select({ userId: trackStudents.userId })
-      .from(trackStudents)
-      .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug)));
-    const ids = students.map((s) => s.userId).filter((id) => id !== ctx.user.id);
-    if (!ids.length) return "";
-    const kindLabel = values.kind === "lecture" ? "Lecture" : values.kind === "resource" ? "Resource" : "Announcement";
-    const itemHref =
-      values.kind === "resource"
-        ? `/training/${ctx.track.slug}?tab=resources#item-${itemId}`
-        : `/training/${ctx.track.slug}#item-${itemId}`;
-    const res = await notifyMany(ids, {
-      category: "training",
-      trackSlug: ctx.track.slug,
-      title: `${ctx.track.name} · ${isEdit ? "Updated " : ""}${kindLabel}: ${values.title}`,
-      body: values.body || `Open ${ctx.track.name} on PXL Arena to view this ${values.kind}.`,
-      url: itemHref,
-      actorId: ctx.user.id,
-      dedupeKey: `training:item:${itemId}:${isEdit ? Math.floor(Date.now() / 300_000) : "new"}`,
+  const notifyOverrides = readNotifyOverrides(form);
+  const willNotify = notifyStudents && ctx.semester.isCurrent && values.status !== "draft";
+  const queueNotifyEnrolled = (itemId: string, isEdit: boolean) => {
+    if (!willNotify) return "";
+    after(async () => {
+      const students = await db
+        .select({ userId: trackStudents.userId })
+        .from(trackStudents)
+        .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug)));
+      const ids = students.map((s) => s.userId).filter((id) => id !== ctx.user.id);
+      if (!ids.length) return;
+      const kindLabel = values.kind === "lecture" ? "Lecture" : values.kind === "resource" ? "Resource" : "Announcement";
+      const itemHref =
+        values.kind === "lecture"
+          ? `/training/${ctx.track.slug}/lecture/${itemId}`
+          : values.kind === "resource"
+            ? `/training/${ctx.track.slug}?tab=resources#item-${itemId}`
+            : `/training/${ctx.track.slug}#item-${itemId}`;
+      await notifyMany(ids, {
+        category: "training",
+        trackSlug: ctx.track.slug,
+        title: notifyOverrides.title ?? `${ctx.track.name} · ${isEdit ? "Updated " : ""}${kindLabel}: ${values.title}`,
+        body: notifyOverrides.body ?? (values.body || `Open ${ctx.track.name} on PXL Arena to view this ${values.kind}.`),
+        discordText: notifyOverrides.discordText,
+        url: itemHref,
+        actorId: ctx.user.id,
+        dedupeKey: `training:item:${itemId}:${isEdit ? Math.floor(Date.now() / 300_000) : "new"}`,
+      });
     });
-    return res.reached > 0 ? ` Notified ${res.reached} student${res.reached === 1 ? "" : "s"}.` : "";
+    return " Notifying enrolled students.";
   };
 
   const rawId = form.get("id");
@@ -179,7 +188,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
     refresh(ctx.track.slug, lectureId ?? item.id);
     if (item.lectureId && item.lectureId !== lectureId) refresh(ctx.track.slug, item.lectureId);
-    const note = await notifyEnrolled(item.id, true);
+    const note = queueNotifyEnrolled(item.id, true);
     return { ok: `Saved.${note}` };
   }
 
@@ -220,7 +229,7 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
       note = " Couldn't post to Discord (ask an admin to check the track's channel).";
     }
   }
-  note += await notifyEnrolled(created.id, false);
+  note += queueNotifyEnrolled(created.id, false);
   refresh(ctx.track.slug, lectureId ?? created.id);
   return { ok: `${values.status === "draft" ? "Saved as draft." : "Added."}${note}`, createdId: created.id };
 }
@@ -301,16 +310,35 @@ export async function setLectureStatus(form: FormData) {
   await db.update(trackItems).set({ status: status.data, updatedAt: new Date() }).where(eq(trackItems.id, item.id));
   await logAdmin(ctx.user, "training.status", ctx.track.slug, `${item.title} → ${status.data}`);
 
-  if (announce && status.data !== "draft" && !item.announcedAt && ctx.semester.isCurrent && ctx.track.discordChannelId) {
-    const posted = await postLecture(ctx.track.discordChannelId, {
-      track: ctx.track.name,
-      title: item.title,
-      when: item.happensAt,
-      body: item.body,
-      links: item.links,
-      url: itemUrl(ctx.track.slug, item.id),
+  if (announce && status.data !== "draft" && ctx.semester.isCurrent) {
+    if (!item.announcedAt && ctx.track.discordChannelId) {
+      const posted = await postLecture(ctx.track.discordChannelId, {
+        track: ctx.track.name,
+        title: item.title,
+        when: item.happensAt,
+        body: item.body,
+        links: item.links,
+        url: itemUrl(ctx.track.slug, item.id),
+      });
+      if (posted) await db.update(trackItems).set({ announcedAt: new Date() }).where(eq(trackItems.id, item.id));
+    }
+    after(async () => {
+      const students = await db
+        .select({ userId: trackStudents.userId })
+        .from(trackStudents)
+        .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug)));
+      const ids = students.map((s) => s.userId).filter((uid) => uid !== ctx.user.id);
+      if (!ids.length) return;
+      await notifyMany(ids, {
+        category: "training",
+        trackSlug: ctx.track.slug,
+        title: `${ctx.track.name} · Lecture published: ${item.title}`,
+        body: item.body || `Open ${ctx.track.name} on PXL Arena to view this lecture.`,
+        url: `/training/${ctx.track.slug}/lecture/${item.id}`,
+        actorId: ctx.user.id,
+        dedupeKey: `training:publish:${item.id}`,
+      });
     });
-    if (posted) await db.update(trackItems).set({ announcedAt: new Date() }).where(eq(trackItems.id, item.id));
   }
   refresh(ctx.track.slug, item.id);
 }
@@ -370,8 +398,32 @@ export async function addProblems(_prev: TrainingState, form: FormData): Promise
 
   await db.insert(trackProblems).values(rows);
   await logAdmin(ctx.user, "training.problems.add", ctx.track.slug, `${item.title} (+${rows.length})`);
+  const notifyStudents = form.get("notifyStudents") === "on";
+  const notifyOverrides = readNotifyOverrides(form);
+  if (notifyStudents && ctx.semester.isCurrent && item.status !== "draft") {
+    after(async () => {
+      const students = await db
+        .select({ userId: trackStudents.userId })
+        .from(trackStudents)
+        .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug)));
+      const ids = students.map((s) => s.userId).filter((uid) => uid !== ctx.user.id);
+      if (!ids.length) return;
+      await notifyMany(ids, {
+        category: "training",
+        trackSlug: ctx.track.slug,
+        title: notifyOverrides.title ?? `${ctx.track.name} · New problems in ${item.title}`,
+        body:
+          notifyOverrides.body ??
+          `${rows.length} new problem${rows.length === 1 ? "" : "s"} added to ${item.title}. Open the lecture to start solving.`,
+        discordText: notifyOverrides.discordText,
+        url: `/training/${ctx.track.slug}/lecture/${item.id}`,
+        actorId: ctx.user.id,
+        dedupeKey: `training:problems:${item.id}:${Math.floor(Date.now() / 300_000)}`,
+      });
+    });
+  }
   refresh(ctx.track.slug, item.id);
-  return { ok: `Added ${rows.length} problem${rows.length === 1 ? "" : "s"}.` };
+  return { ok: `Added ${rows.length} problem${rows.length === 1 ? "" : "s"}${notifyStudents && ctx.semester.isCurrent && item.status !== "draft" ? " and notifying enrolled students." : "."}` };
 }
 
 /** Edit a lecture problem's title, role, rating, note and progressive hints. */
@@ -571,11 +623,28 @@ export async function addStudents(_prev: TrainingState, form: FormData): Promise
   if (!handles.length) return { error: "Enter at least one Codeforces handle." };
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
-    await db
+    const inserted = await db
       .insert(trackStudents)
       .values(found.map((f) => ({ semesterId: ctx.semester.id, trackSlug: ctx.track.slug, userId: f.id, addedBy: ctx.user.id })))
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ userId: trackStudents.userId });
     await logAdmin(ctx.user, "training.students.add", ctx.track.slug, found.map((f) => f.handle).join(", "));
+    if (form.get("notifyStudents") === "on" && inserted.length && ctx.semester.isCurrent) {
+      const ids = inserted.map((r) => r.userId).filter((uid) => uid !== ctx.user.id);
+      if (ids.length) {
+        after(async () => {
+          await notifyMany(ids, {
+            category: "training",
+            trackSlug: ctx.track.slug,
+            title: `You were enrolled in ${ctx.track.name}`,
+            body: `You're now in ${ctx.track.name} for ${ctx.semester.name}. Open the track to view lectures and problem sets.`,
+            url: `/training/${ctx.track.slug}`,
+            actorId: ctx.user.id,
+            dedupeKey: `training:enrolled:${ctx.semester.id}:${ctx.track.slug}`,
+          });
+        });
+      }
+    }
   }
   refresh(ctx.track.slug);
   const added = found.length ? `Added ${found.length} student${found.length === 1 ? "" : "s"}.` : "Nobody added.";

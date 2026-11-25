@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Empty } from "@/components/Empty";
+import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { listNotifications, unreadNotificationCount } from "@/lib/notify";
-import { isNotifyCategory, NOTIFICATION_CATEGORIES, type NotifyCategory } from "@/lib/notify-rules";
+import { getUserNotifyContext, listNotifications, unreadNotificationCount } from "@/lib/notify";
+import { isNotifyCategory, visibleCategoriesForRoles, type NotifyCategory } from "@/lib/notify-rules";
 import { markAllRead } from "./actions";
 
 export const metadata: Metadata = { title: "Notifications · PXL Arena" };
@@ -16,19 +17,15 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
   const unreadOnly = sp.filter === "unread";
   const category: NotifyCategory | undefined = isNotifyCategory(sp.category) ? sp.category : undefined;
 
-  const [items, unread] = await Promise.all([
+  const [items, unread, notifyCtx] = await Promise.all([
     listNotifications(user.id, { unreadOnly, category, limit: 80 }),
     unreadNotificationCount(user.id),
+    getUserNotifyContext(user),
   ]);
 
-  const filterCats: NotifyCategory[] = [
-    "coaching",
-    "training",
-    "duels",
-    "events",
-    "requests",
-    ...(user.isAdmin || user.isDeveloper ? (["admin_ops"] as const) : []),
-  ];
+  const filterCats = visibleCategoriesForRoles(notifyCtx.roles);
+  const allHref = category ? `/notifications?category=${category}` : "/notifications";
+  const unreadHref = category ? `/notifications?filter=unread&category=${category}` : "/notifications?filter=unread";
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -49,28 +46,23 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Link
-          href="/notifications"
-          className={!unreadOnly && !category ? "border-2 border-line bg-acm px-2 py-0.5 font-term text-lg text-white" : "chip"}
-        >
-          ALL
-        </Link>
-        <Link
-          href="/notifications?filter=unread"
-          className={unreadOnly ? "border-2 border-line bg-acm px-2 py-0.5 font-term text-lg text-white" : "chip"}
-        >
-          UNREAD {unread > 0 ? `(${unread})` : ""}
-        </Link>
-        {filterCats.map((cat) => (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
-            key={cat}
-            href={`/notifications?category=${cat}`}
-            className={category === cat ? "border-2 border-line bg-acm px-2 py-0.5 font-term text-lg text-white" : "chip"}
+            href={allHref}
+            className={!unreadOnly ? "border-2 border-line bg-acm px-2.5 py-0.5 font-term text-lg text-white" : "chip"}
           >
-            {NOTIFICATION_CATEGORIES[cat].label.toUpperCase()}
+            ALL
           </Link>
-        ))}
+          <Link
+            href={unreadHref}
+            className={unreadOnly ? "border-2 border-line bg-acm px-2.5 py-0.5 font-term text-lg text-white" : "chip"}
+          >
+            UNREAD {unread > 0 ? `(${unread})` : ""}
+          </Link>
+        </div>
+
+        <NotificationCategoryFilter categories={filterCats} selected={category} unreadOnly={unreadOnly} />
       </div>
 
       <Window title={`INBOX.LOG (${items.length})`}>

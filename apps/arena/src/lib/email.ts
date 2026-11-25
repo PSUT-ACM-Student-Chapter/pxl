@@ -1,5 +1,11 @@
 import { hmac, safeEqual } from "./crypto";
-import { isNotifyCategory, NOTIFICATION_CATEGORIES, type NotifyCategory, sanitizeNotificationUrl } from "./notify-rules";
+import {
+  isNotifyCategory,
+  NOTIFICATION_CATEGORIES,
+  type NotifyCategory,
+  sanitizeDiscordInviteUrl,
+  sanitizeNotificationUrl,
+} from "./notify-rules";
 
 // Outbound email via Resend's REST API (zero extra npm dependencies).
 // Set RESEND_API_KEY (and optionally EMAIL_FROM, e.g. "PXL Arena <arena@psutacm.com>").
@@ -64,6 +70,7 @@ export type NotificationEmailInput = {
   title: string;
   body: string;
   url?: string | null;
+  discordInviteUrl?: string | null;
 };
 
 export function renderNotificationEmail(input: NotificationEmailInput): {
@@ -76,8 +83,26 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
   const settingsUrl = `${SITE()}/me#notifications`;
+  const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
+
+  const discordCalloutHtml = discordInvite
+    ? `
+    <tr>
+      <td style="padding:14px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.5;">
+        <strong>Get instant alerts on Discord instead of email:</strong>
+        We sent this email because Discord DM wasn't available for your account.
+        <a href="${escapeHtml(discordInvite)}" style="color:#1b2447;font-weight:700;">Join the PSUT ACM Discord server</a>
+        and link your Discord in <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">your PXL Arena profile</a>.
+      </td>
+    </tr>`
+    : `
+    <tr>
+      <td style="padding:12px 20px;background:#f7f3eb;border-top:2px solid #e6dfd3;font-size:12px;color:#4a4a5a;line-height:1.5;">
+        <strong>Prefer Discord DMs?</strong> Emails are only sent when Discord isn't linked or a DM can't reach you. Link Discord on <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">your PXL Arena profile</a>.
+      </td>
+    </tr>`;
 
   const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
   const html = `<!doctype html>
@@ -98,10 +123,10 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
           OPEN IN PXL ARENA ▶
         </a>
       </td>
-    </tr>
+    </tr>${discordCalloutHtml}
     <tr>
       <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
-        You received this because <strong>${escapeHtml(meta.label)}</strong> emails are on in your PXL Arena settings.<br />
+        You received this backup email for <strong>${escapeHtml(meta.label)}</strong>.<br />
         <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
         <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>
       </td>
@@ -109,6 +134,10 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   </table>
 </body>
 </html>`;
+
+  const discordCalloutText = discordInvite
+    ? `Get instant alerts on Discord instead of email: join the PSUT ACM Discord server (${discordInvite}) and link Discord at ${settingsUrl}.`
+    : `Emails are only sent when Discord isn't linked or a DM can't reach you. Link Discord at ${settingsUrl}.`;
 
   const text = [
     `PSUT ACM // PXL ARENA — ${meta.label}`,
@@ -118,6 +147,8 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     input.body,
     "",
     `Open in PXL Arena: ${ctaUrl}`,
+    "",
+    discordCalloutText,
     "",
     "---",
     `Manage settings: ${settingsUrl}`,

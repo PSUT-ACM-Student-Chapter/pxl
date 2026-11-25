@@ -316,6 +316,13 @@
       "when": 1795570159239,
       "tag": "0044_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1795617950428,
+      "tag": "0045_reminder_rules",
+      "breakpoints": true
     }
   ]
 }

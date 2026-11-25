@@ -10,6 +10,7 @@ import { monthLabel } from "@/components/MonthNav";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
 import { RatingChart } from "@/components/RatingChart";
+import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { PAIR_MENU as MENU } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { Tabs } from "@/components/Tabs";
@@ -25,6 +26,8 @@ import { pairSessions, runningSession } from "@/lib/coach-sessions";
 import { topics } from "@/lib/coach-topics";
 import { cleanText, quoteText } from "@/lib/user-text";
 import { blocks, coachingAccess, goals, hintsFor, memberForPage, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
+import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
+import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
@@ -296,6 +299,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const hintIds = pair && (tab === "set" || tab === "next") ? set.map((a) => a.id) : [];
   const hints = access.role === "self" ? await traineeHints(hintIds) : await hintsFor(hintIds);
   const ruleList = pair && (tab === "rules" || tab === "next") ? await ruleResults(pair.id, trainee.id, now) : [];
+  const reminderRulesMap = pair && edit && tab === "rules" ? await getReminderRulesForScope(pair.id) : null;
+  const [traineeReach, notifyGlobal] =
+    pair && edit && (tab === "goals" || tab === "set" || tab === "topics")
+      ? await Promise.all([previewAudienceReach([trainee.id], { category: "coaching" }), getNotifyConfig()])
+      : [null, null];
   const act = tracker && tab === "overview" ? activity(tracker.list, now) : null;
   const tries = pair && edit && tab === "set" ? await unsolvedTries(trainee.id, pair.id) : [];
   const sum = assignmentSummary(set, now);
@@ -496,13 +504,37 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
       {tab === "topics" && (
         <Window title={pair ? `LEARNING_PLAN (${topicList.length})` : "LEARNING_PLAN.EXE"}>
-          {pair ? <TopicPlan pairId={pair.id} list={topicList} status={access.role === "self" || edit} edit={edit} self={access.role === "self"} running={running} sessions={shownSessions} now={now} /> : noCoach}
+          {pair ? (
+            <TopicPlan
+              pairId={pair.id}
+              list={topicList}
+              status={access.role === "self" || edit}
+              edit={edit}
+              self={access.role === "self"}
+              running={running}
+              sessions={shownSessions}
+              now={now}
+              traineeReach={traineeReach}
+              discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null}
+            />
+          ) : (
+            noCoach
+          )}
         </Window>
       )}
 
       {tab === "set" && pair && (
         <Window title={`TRAINING_BLOCKS (${blockList.length})`}>
-          <BlockPlan pairId={pair.id} list={blockList} states={states} data={{ set, solves: tracker?.list ?? [], history: tracker?.history ?? [] }} now={now} edit={edit} />
+          <BlockPlan
+            pairId={pair.id}
+            list={blockList}
+            states={states}
+            data={{ set, solves: tracker?.list ?? [], history: tracker?.history ?? [] }}
+            now={now}
+            edit={edit}
+            traineeReach={traineeReach}
+            discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null}
+          />
         </Window>
       )}
 
@@ -571,7 +603,14 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         <Window title={pair ? `GOALS (${goalList.length})` : "GOALS.EXE"}>
           {pair ? (
             <div className="space-y-4">
-              {edit && <GoalForm pair={pair.id} choice={choice} />}
+              {edit && (
+                <GoalForm
+                  pair={pair.id}
+                  choice={choice}
+                  traineeReach={traineeReach}
+                  discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null}
+                />
+              )}
               {grouped(goalList, (items, none) => <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} move={blockList} none={none || undefined} />)}
             </div>
           ) : (
@@ -625,6 +664,26 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           ) : (
             noCoach
           )}
+        </Window>
+      )}
+
+      {tab === "rules" && pair && edit && reminderRulesMap && (
+        <Window title="SMART_REMINDERS.AUTO">
+          <div className="space-y-3">
+            <p className="text-sm text-ink/80">
+              Automatic, cooldown-protected nudges for your trainee when problems in an active block are still unsolved or they&apos;ve been quiet.
+            </p>
+            <ReminderRuleForm
+              kind="coach_block_unsolved"
+              scopeId={pair.id}
+              initial={reminderRulesMap.get("coach_block_unsolved")}
+            />
+            <ReminderRuleForm
+              kind="coach_inactive"
+              scopeId={pair.id}
+              initial={reminderRulesMap.get("coach_inactive")}
+            />
+          </div>
         </Window>
       )}
 
