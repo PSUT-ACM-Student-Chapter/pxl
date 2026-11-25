@@ -15,11 +15,14 @@ export type Viewer = {
   adminLabel: string | null;
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
+  formsManager?: boolean;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
   incoming: number;
   replies: number;
+  unreadNotifications?: number;
   dailyDot: boolean;
+  hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
   reviewsUrl: string;
 };
 
@@ -35,9 +38,19 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "practice",
       icon: "▶",
-      match: ["/daily", "/gitgud", "/ide", "/gifts"],
+      match: ["/daily", "/hiit", "/gitgud", "/ide", "/gifts"],
       items: [
         { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
+        {
+          href: "/hiit",
+          label: "🌙 HIIT",
+          hint: v.hiit
+            ? v.hiit.dayNumber > 0
+              ? `Day ${v.hiit.dayNumber}${v.hiit.title ? `: ${v.hiit.title}` : ""} · ${v.hiit.name}`
+              : `${v.hiit.name} starts ${v.hiit.startsOn}`
+            : "a question a day keeps the moon away",
+          dot: Boolean(v.hiit?.dot),
+        },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
         { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).
@@ -60,19 +73,21 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "compete",
       icon: "⚔",
-      match: ["/contests", "/live", "/duels", "/minidiv"],
+      match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"],
       items: [
         { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
         { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
         { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming },
+        { href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" },
         { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
       ],
     },
     {
       label: "community",
       icon: "▤",
-      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk"],
+      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk", "/forms"],
       items: [
+        { href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" },
         { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
         { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
         { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
@@ -99,11 +114,14 @@ function coachItems(v: Viewer): NavItem[] {
 /** The account menu (signed in only). */
 export function accountItems(v: Viewer): NavItem[] {
   if (!v.signedIn) return [];
+  const unread = v.unreadNotifications ?? 0;
   return [
     ...(v.handle ? [{ href: `/u/${v.handle}`, label: "Your profile", hint: v.handle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-    { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
+    { href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread` : "your inbox and updates", badge: unread },
+    { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
+    ...(v.formsManager ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
 }
@@ -145,10 +163,14 @@ export function searchEntries(v: Viewer): SearchEntry[] {
   return list.filter((e) => !seen.has(e.href) && seen.add(e.href));
 }
 
-/** A coaching page's tabs; the trainee themselves (`self`) never gets the coach's NOTES. */
+/** A coaching page's tabs; the trainee themselves (`self`) sees their notebook and feedback on NOTES, never the coach's private notes. */
 function pairTabs(handle: string, who: string, self: boolean): SearchEntry[] {
   return PAIR_MENU.flatMap((g) =>
-    g.items.filter((t) => !self || t.id !== "notes").map((t) => ({ href: `/coach/${enc(handle)}?tab=${t.id}`, label: `${who} · ${t.label}`, hint: t.hint })),
+    g.items.map((t) => ({
+      href: `/coach/${enc(handle)}?tab=${t.id}`,
+      label: `${who} · ${t.label}`,
+      hint: self && t.id === "notes" ? "cheat sheet, study notes and feedback" : t.hint,
+    })),
   );
 }
 

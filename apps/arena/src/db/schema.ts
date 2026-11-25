@@ -16,6 +16,8 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { NotifyPrefs } from "@/lib/notify-rules";
+import type { FormAnswers, FormSchema } from "../lib/form-schema";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -43,6 +45,8 @@ export const users = pgTable(
     isAdmin: boolean("is_admin").notNull().default(false),
     // Developers open part of /admin (DEVELOPER_SECTIONS in src/lib/auth.ts); admins grant it under Members.
     isDeveloper: boolean("is_developer").notNull().default(false),
+    // Committee members can create and manage event/registration forms without full admin access.
+    isCommittee: boolean("is_committee").notNull().default(false),
     // Intake year, picked by the student (used for batch boards).
     batch: integer("batch"),
     // Hidden members don't appear on public boards or profiles.
@@ -81,6 +85,9 @@ export const users = pgTable(
     // When the member last opened /help: replies newer than this light the dot on "help".
     helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
 
+    // Per-category notification preferences (in-app, Discord DM, email, muted tracks, fallback).
+    notifyPrefs: jsonb("notify_prefs").$type<NotifyPrefs>().notNull().default({}),
+
     // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
     questCombo: integer("quest_combo").notNull().default(0),
 
@@ -88,6 +95,9 @@ export const users = pgTable(
     duelWins: integer("duel_wins").notNull().default(0),
     duelLosses: integer("duel_losses").notNull().default(0),
     duelDraws: integer("duel_draws").notNull().default(0),
+
+    // Denormalized max(solves.solved_at) so boards don't have to scan all solves.
+    lastSolvedAt: timestamp("last_solved_at", { withTimezone: true }),
 
     // Ephemeral test accounts (dev & prod sandbox). Null = real member.
     testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
@@ -136,8 +146,19 @@ export const problems = pgTable(
     rating: integer("rating"),
     tags: text("tags").array().notNull().default([]),
   },
-  (t) => [index("problems_rating_idx").on(t.rating)],
+  (t) => [index("problems_rating_idx").on(t.rating), index("problems_contest_idx").on(t.contestId)],
 );
+
+/**
+ * Shared coach-estimated ratings for CF Gym and Private Group problems
+ * (display & filtering only; official Arena GP stays tied to official CF ratings).
+ */
+export const problemRatings = pgTable("problem_ratings", {
+  problemKey: text("problem_key").primaryKey(),
+  rating: integer("rating").notNull(),
+  setBy: uuid("set_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 /**
  * One row per problem a member has solved (first accepted submission only).
@@ -165,7 +186,11 @@ export const solves = pgTable(
     // false = they confirmed it was solo, null = not marked (counts as solo).
     help: boolean("help"),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("solves_time_idx").on(t.solvedAt)],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.problemKey] }),
+    index("solves_time_idx").on(t.solvedAt),
+    index("solves_user_solved_at_idx").on(t.userId, t.solvedAt.desc()),
+  ],
 );
 
 /**
@@ -200,7 +225,11 @@ export const ratingChanges = pgTable(
     newRating: integer("new_rating").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.contestId] }), index("rating_changes_time_idx").on(t.at)],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.contestId] }),
+    index("rating_changes_time_idx").on(t.at),
+    index("rating_changes_user_at_idx").on(t.userId, t.at.desc()),
+  ],
 );
 
 // pending: waiting for the opponent · active: problem revealed (or about to be)
@@ -225,6 +254,7 @@ export const duels = pgTable(
     problemKey: text("problem_key"),
     problemName: text("problem_name"),
     problemRating: integer("problem_rating"),
+    problemUrl: text("problem_url"),
     startsAt: timestamp("starts_at", { withTimezone: true }),
     endsAt: timestamp("ends_at", { withTimezone: true }),
     // Only one request at a time polls Codeforces for a duel.
@@ -248,6 +278,7 @@ export const duels = pgTable(
     index("duels_challenger_idx").on(t.challengerId),
     index("duels_opponent_idx").on(t.opponentId),
     index("duels_status_idx").on(t.status),
+    index("duels_opponent_status_created_idx").on(t.opponentId, t.status, t.createdAt),
   ],
 );
 
@@ -324,7 +355,11 @@ export const feedback = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("feedback_created_idx").on(t.createdAt), index("feedback_user_idx").on(t.userId)],
+  (t) => [
+    index("feedback_created_idx").on(t.createdAt),
+    index("feedback_user_idx").on(t.userId),
+    index("feedback_user_reply_updated_idx").on(t.userId, t.updatedAt).where(sql`${t.reply} is not null`),
+  ],
 );
 
 /** One row per PXL IDE run, for the per-member run limits and the admin stats. */
@@ -341,7 +376,7 @@ export const codeRuns = pgTable(
     ms: integer("ms").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at)],
+  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at), index("code_runs_at_idx").on(t.at)],
 );
 
 /**
@@ -518,6 +553,8 @@ export const quests = pgTable(
   (t) => [
     uniqueIndex("quests_one_active_idx").on(t.userId).where(sql`${t.status} = 'active'`),
     index("quests_user_idx").on(t.userId, t.endedAt),
+    index("quests_status_solved_at_idx").on(t.status, t.solvedAt),
+    index("quests_user_status_solved_at_idx").on(t.userId, t.status, t.solvedAt),
   ],
 );
 
@@ -546,7 +583,11 @@ export const dailySolves = pgTable(
     // Seconds after the release.
     seconds: integer("seconds").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.day, t.tier, t.userId] }), index("daily_solves_user_idx").on(t.userId)],
+  (t) => [
+    primaryKey({ columns: [t.day, t.tier, t.userId] }),
+    index("daily_solves_user_idx").on(t.userId),
+    index("daily_solves_user_day_idx").on(t.userId, t.day),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -555,26 +596,30 @@ export const dailySolves = pgTable(
 
 export const minidivStatusEnum = pgEnum("minidiv_status", ["lobby", "running", "finished", "cancelled"]);
 
-export const minidivs = pgTable("minidivs", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  hostId: uuid("host_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  title: text("title").notNull(),
-  status: minidivStatusEnum("status").notNull().default("lobby"),
-  problemCount: integer("problem_count").notNull(),
-  durationMin: integer("duration_min").notNull(),
-  // Problems are picked around the players' average rating + this offset.
-  ratingOffset: integer("rating_offset").notNull().default(100),
-  tag: text("tag"),
-  startsAt: timestamp("starts_at", { withTimezone: true }),
-  endsAt: timestamp("ends_at", { withTimezone: true }),
-  polledAt: timestamp("polled_at", { withTimezone: true }),
-  // Set when it finishes; ties go to the earlier last accepted submission.
-  winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
-  playerCount: integer("player_count"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const minidivs = pgTable(
+  "minidivs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    hostId: uuid("host_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    status: minidivStatusEnum("status").notNull().default("lobby"),
+    problemCount: integer("problem_count").notNull(),
+    durationMin: integer("duration_min").notNull(),
+    // Problems are picked around the players' average rating + this offset.
+    ratingOffset: integer("rating_offset").notNull().default(100),
+    tag: text("tag"),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    polledAt: timestamp("polled_at", { withTimezone: true }),
+    // Set when it finishes; ties go to the earlier last accepted submission.
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    playerCount: integer("player_count"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("minidivs_status_idx").on(t.status)],
+);
 
 export const minidivPlayers = pgTable(
   "minidiv_players",
@@ -589,7 +634,7 @@ export const minidivPlayers = pgTable(
     polledAt: timestamp("polled_at", { withTimezone: true }),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.minidivId, t.userId] })],
+  (t) => [primaryKey({ columns: [t.minidivId, t.userId] }), index("minidiv_players_user_idx").on(t.userId)],
 );
 
 export const minidivProblems = pgTable(
@@ -659,6 +704,7 @@ export const trainings = pgTable(
   (t) => [
     uniqueIndex("trainings_one_active_idx").on(t.userId).where(sql`${t.active}`),
     index("trainings_mode_score_idx").on(t.mode, t.score),
+    index("trainings_user_mode_idx").on(t.userId, t.mode, t.score),
   ],
 );
 
@@ -713,6 +759,8 @@ export const tracks = pgTable("tracks", {
   // Display order (Beginner first); the level shown is position − 1.
   position: integer("position").notNull().default(0),
   description: text("description"),
+  // How lectures & resources are ordered on this track: "manual" (position) or "date".
+  sortMode: text("sort_mode").$type<"manual" | "date">().notNull().default("manual"),
   // Where PXL posts this track's new lectures (null = not posted).
   discordChannelId: text("discord_channel_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -753,6 +801,17 @@ export const trackStudents = pgTable(
 export const trackItemKindEnum = pgEnum("track_item_kind", ["lecture", "resource", "announcement"]);
 
 export type TrackLink = { label: string; url: string };
+export type TrackItemStatus = "draft" | "scheduled" | "live" | "published";
+export type ResourceCategory = "slides" | "video" | "article" | "sheet" | "template" | "book" | "other";
+export type TrackProblemRole = "in_class" | "homework" | "bonus";
+export type ReviewSummary = {
+  responses: number;
+  overall: number | null;
+  clarity: number | null;
+  pace: number | null;
+  interactivity: number | null;
+  takeaways?: string;
+};
 
 export const trackItems = pgTable(
   "track_items",
@@ -763,12 +822,34 @@ export const trackItems = pgTable(
       .notNull()
       .references(() => tracks.slug, { onDelete: "cascade", onUpdate: "cascade" }),
     kind: trackItemKindEnum("kind").notNull(),
+    // Lifecycle for lectures/items: drafts stay hidden from students until published.
+    status: text("status").$type<TrackItemStatus>().notNull().default("published"),
+    // Optional manual order (null falls back to happensAt / createdAt).
+    position: integer("position"),
     title: text("title").notNull(),
     body: text("body"),
+    // Topic tags (e.g. "binary search", "dp") for filtering and curriculum badges.
+    topics: text("topics").array().notNull().default([]),
+    // Resource category (slides, video, sheet, template…); null for lectures/announcements.
+    category: text("category").$type<ResourceCategory>(),
+    // Evergreen resources appear on the track across every semester.
+    evergreen: boolean("evergreen").notNull().default(false),
+    // Optional: attach a resource directly to a specific lecture.
+    lectureId: uuid("lecture_id"),
+    // Private trainer/coach planning notes (never shown to students).
+    prepNotes: text("prep_notes"),
+    // Optional PXL IDE share link or template for live follow-along sessions.
+    liveCodeUrl: text("live_code_url"),
+    // Optional link to reviews.psutacm.com for post-lecture anonymous feedback.
+    reviewUrl: text("review_url"),
+    // Optional cached/saved anonymous review summary for trainers.
+    reviewSummary: jsonb("review_summary").$type<ReviewSummary>(),
     // Slides, recording, problem set… (http/https only).
     links: jsonb("links").$type<TrackLink[]>().notNull().default([]),
     // When a lecture happens (or happened); null for resources and announcements.
     happensAt: timestamp("happens_at", { withTimezone: true }),
+    // Set when posted to the track's Discord channel, so drafts aren't announced early.
+    announcedAt: timestamp("announced_at", { withTimezone: true }),
     pinned: boolean("pinned").notNull().default(false),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     // Non-null only for sandboxed lectures/items created for or by a test account group.
@@ -776,8 +857,86 @@ export const trackItems = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt)],
+  (t) => [
+    index("track_items_track_idx").on(t.semesterId, t.trackSlug, t.kind, t.createdAt),
+    index("track_items_lecture_idx").on(t.lectureId),
+  ],
 );
+
+/** Students' personal "I finished this lecture" checkmarks. */
+export const trackLectureDone = pgTable(
+  "track_lecture_done",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => trackItems.id, { onDelete: "cascade" }),
+    doneAt: timestamp("done_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.itemId] })],
+);
+
+/**
+ * Problems attached to a lecture (in-class examples, homework, bonus).
+ * Supports public CF, CF Gym, CF Private Group, and external judge links,
+ * plus progressive click-to-reveal hints.
+ */
+export const trackProblems = pgTable(
+  "track_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => trackItems.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    role: text("role").$type<TrackProblemRole>().notNull().default("homework"),
+    url: text("url").notNull(),
+    // Parsed `${contestId}-${index}` for CF / Gym / Group problems; null for external judges.
+    problemKey: text("problem_key"),
+    contestId: integer("contest_id"),
+    groupCode: text("group_code"),
+    title: text("title").notNull(),
+    rating: integer("rating"),
+    note: text("note"),
+    // Progressive hints shown one click at a time.
+    hints: jsonb("hints").$type<string[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("track_problems_item_idx").on(t.itemId, t.position),
+    index("track_problems_key_idx").on(t.problemKey),
+  ],
+);
+
+/** Manual solved checkmarks for external or unsynced private-group lecture problems. */
+export const trackProblemChecks = pgTable(
+  "track_problem_checks",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    trackProblemId: uuid("track_problem_id")
+      .notNull()
+      .references(() => trackProblems.id, { onDelete: "cascade" }),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.trackProblemId] })],
+);
+
+/** Reusable Markdown note templates created by trainers (personal or shared across all trainers). */
+export const trackTemplates = pgTable("track_templates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  kind: text("kind").$type<"lecture" | "resource">().notNull().default("lecture"),
+  body: text("body").notNull(),
+  shared: boolean("shared").notNull().default(true),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 
 
 // ---------------------------------------------------------------------------
@@ -980,6 +1139,10 @@ export const coachAssignments = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }),
     // The learning plan item it practises (TOPICS), if any.
     topicId: uuid("topic_id").references((): AnyPgColumn => coachTopics.id, { onDelete: "set null" }),
+    // A Codeforces group problem's group: it only opens under /group/<code>/ (null for every other problem).
+    groupCode: text("group_code"),
+    // Where the coach moved it in its list (null until they first reorder; nulls sort first, newest on top).
+    position: integer("position"),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -1031,6 +1194,8 @@ export const coachTopics = pgTable(
     coachingId: uuid("coaching_id")
       .notNull()
       .references(() => coachings.id, { onDelete: "cascade" }),
+    // Optional: which training block this topic is scheduled in (null = backlog / unscheduled).
+    blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     link: text("link"),
     note: text("note"),
@@ -1135,6 +1300,341 @@ export const coachSessions = pgTable(
     uniqueIndex("coach_sessions_one_running_idx").on(t.coachingId).where(sql`${t.endedAt} is null`),
     index("coach_sessions_coaching_idx").on(t.coachingId, t.startedAt),
   ],
+);
+
+/**
+ * In-app notifications and delivery records. Every notification sent through
+ * `lib/notify.ts` can land here (if in-app is on) and records which channels
+ * delivered it. `dedupeKey` prevents duplicate sends on retries or cron overlaps.
+ */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    category: text("category").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    url: text("url"),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    dedupeKey: text("dedupe_key"),
+    channels: text("channels").array().notNull().default([]),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("notifications_user_time_idx").on(t.userId, t.createdAt),
+    index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
+    uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+    index("notifications_actor_cat_created_idx").on(t.actorId, t.category, t.createdAt),
+  ],
+);
+
+/** Audit log of broadcasts / multi-user notifications sent by admins, trainers or heads. */
+export const notificationBatches = pgTable(
+  "notification_batches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    scope: text("scope").notNull(),
+    category: text("category").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    url: text("url"),
+    totalTargets: integer("total_targets").notNull().default(0),
+    inAppSent: integer("in_app_sent").notNull().default(0),
+    discordSent: integer("discord_sent").notNull().default(0),
+    emailSent: integer("email_sent").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("notification_batches_time_idx").on(t.createdAt)],
+);
+
+/**
+ * Configurable smart reminder automations set by coaches, trainers, heads, or admins.
+ * Each `(kind, scopeId)` pair has at most one rule; evaluated by the sync cron with
+ * strict per-recipient cooldowns so automations never spam.
+ */
+export const reminderRules = pgTable(
+  "reminder_rules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind").notNull(),
+    scopeId: text("scope_id").notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    enabled: boolean("enabled").notNull().default(true),
+    cooldownHours: integer("cooldown_hours").notNull().default(48),
+    threshold: integer("threshold").notNull().default(3),
+    customNote: text("custom_note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("reminder_rules_kind_scope_idx").on(t.kind, t.scopeId),
+    index("reminder_rules_enabled_idx").on(t.enabled),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Tournaments: Knockout (single-elim with byes) and Swiss brackets,
+// auto-seeded by Codeforces rating, with manager-curated Easy/Medium/Hard
+// problem pools (CF problemset, public Gym, or private CF Group/Polygon) and
+// scheduled match slots that spawn Arena duels.
+// ---------------------------------------------------------------------------
+
+export const tournamentFormatEnum = pgEnum("tournament_format", ["knockout", "swiss"]);
+export const tournamentStatusEnum = pgEnum("tournament_status", ["draft", "registration", "running", "finished", "cancelled"]);
+export const tournamentDifficultyEnum = pgEnum("tournament_difficulty", ["easy", "medium", "hard"]);
+export const tournamentMatchStatusEnum = pgEnum("tournament_match_status", ["pending", "scheduled", "live", "finished", "bye", "cancelled"]);
+
+export const tournaments = pgTable(
+  "tournaments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    format: tournamentFormatEnum("format").notNull().default("knockout"),
+    status: tournamentStatusEnum("status").notNull().default("registration"),
+    maxPlayers: integer("max_players").notNull().default(16),
+    swissRounds: integer("swiss_rounds"),
+    // Rating eligibility gates (checked against cfMaxRating ?? cfRating).
+    minRating: integer("min_rating"),
+    maxRating: integer("max_rating"),
+    allowUnrated: boolean("allow_unrated").notNull().default(true),
+    matchDurationMin: integer("match_duration_min").notNull().default(45),
+    ratedDuels: boolean("rated_duels").notNull().default(false),
+    // Adaptive difficulty cutoffs based on the average rating of the two players in a match.
+    easyMaxRating: integer("easy_max_rating").notNull().default(1200),
+    mediumMaxRating: integer("medium_max_rating").notNull().default(1600),
+    // Fallback target ratings if the curated pool has no fresh problem for a pair.
+    cfFallback: boolean("cf_fallback").notNull().default(true),
+    easyTargetRating: integer("easy_target_rating").notNull().default(900),
+    mediumTargetRating: integer("medium_target_rating").notNull().default(1300),
+    hardTargetRating: integer("hard_target_rating").notNull().default(1700),
+    regClosesAt: timestamp("reg_closes_at", { withTimezone: true }),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    roundIntervalMin: integer("round_interval_min").notNull().default(60),
+    totalRounds: integer("total_rounds").notNull().default(0),
+    currentRound: integer("current_round").notNull().default(0),
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("tournaments_status_idx").on(t.status)],
+);
+
+export const tournamentPlayers = pgTable(
+  "tournament_players",
+  {
+    tournamentId: uuid("tournament_id")
+      .notNull()
+      .references(() => tournaments.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    seed: integer("seed"),
+    ratingAtReg: integer("rating_at_reg").notNull().default(0),
+    // Stored in half-points (win = 2, draw = 1, loss = 0) so standings stay exact integers.
+    points: integer("points").notNull().default(0),
+    buchholz: integer("buchholz").notNull().default(0),
+    eliminated: boolean("eliminated").notNull().default(false),
+    registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tournamentId, t.userId] }),
+    index("tournament_players_user_idx").on(t.userId),
+  ],
+);
+
+/** Manager-curated per-bracket problem bank (CF problemset, public Gym, or private CF Group/Polygon). */
+export const tournamentProblems = pgTable(
+  "tournament_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tournamentId: uuid("tournament_id").references(() => tournaments.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemUrl: text("problem_url").notNull(),
+    contestId: integer("contest_id").notNull(),
+    problemIndex: text("problem_index").notNull(),
+    // Non-null for private CF Group / Polygon mashup contests.
+    groupCode: text("group_code"),
+    difficulty: tournamentDifficultyEnum("difficulty").notNull(),
+    cfRating: integer("cf_rating"),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    usedInMatchId: uuid("used_in_match_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("tournament_problems_tourney_idx").on(t.tournamentId, t.difficulty)],
+);
+
+export const tournamentMatches = pgTable(
+  "tournament_matches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tournamentId: uuid("tournament_id")
+      .notNull()
+      .references(() => tournaments.id, { onDelete: "cascade" }),
+    round: integer("round").notNull(),
+    slot: integer("slot").notNull(),
+    playerAId: uuid("player_a_id").references(() => users.id, { onDelete: "set null" }),
+    playerBId: uuid("player_b_id").references(() => users.id, { onDelete: "set null" }),
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    isDraw: boolean("is_draw").notNull().default(false),
+    status: tournamentMatchStatusEnum("status").notNull().default("pending"),
+    difficulty: tournamentDifficultyEnum("difficulty"),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+    duelId: uuid("duel_id").references(() => duels.id, { onDelete: "set null" }),
+    nextMatchId: uuid("next_match_id"),
+    nextSlot: text("next_slot").$type<"a" | "b">(),
+    forfeitedBy: uuid("forfeited_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("tournament_matches_slot_uniq").on(t.tournamentId, t.round, t.slot),
+    index("tournament_matches_duel_idx").on(t.duelId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// HIIT ("A question a day keeps the moon away"): curated seasonal daily
+// problem campaigns hosted each semester, with public promo pages, streaks,
+// progressive hints, and next-day editorials.
+// ---------------------------------------------------------------------------
+
+export type HiitEditionStatus = "draft" | "active" | "finished";
+
+export const hiitEditions = pgTable("hiit_editions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
+  description: text("description"),
+  // Amman dates ("YYYY-MM-DD"), inclusive.
+  startsOn: text("starts_on").notNull(),
+  endsOn: text("ends_on").notNull(),
+  status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
+  discordChannelId: text("discord_channel_id"),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const hiitDays = pgTable(
+  "hiit_days",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    dayNumber: integer("day_number").notNull(),
+    // Amman release date ("YYYY-MM-DD"): unlocks at 00:00 Amman.
+    day: text("day").notNull(),
+    title: text("title").notNull(),
+    topic: text("topic"),
+    url: text("url").notNull(),
+    problemKey: text("problem_key"),
+    contestId: integer("contest_id"),
+    groupCode: text("group_code"),
+    rating: integer("rating"),
+    note: text("note"),
+    hints: jsonb("hints").$type<string[]>().notNull().default([]),
+    editorial: text("editorial"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber),
+    index("hiit_days_edition_day_idx").on(t.editionId, t.day),
+  ],
+);
+
+/** Manual solved checkmarks for external or unsynced private-group HIIT problems. */
+export const hiitChecks = pgTable(
+  "hiit_checks",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    hiitDayId: uuid("hiit_day_id")
+      .notNull()
+      .references(() => hiitDays.id, { onDelete: "cascade" }),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.hiitDayId] })],
+);
+
+// ---------------------------------------------------------------------------
+// Custom event / registration forms (created by admins, heads of training,
+// and committee members).
+// ---------------------------------------------------------------------------
+
+export const forms = pgTable(
+  "forms",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description"),
+    category: text("category", { enum: ["contest", "event", "membership", "training", "other"] }).notNull().default("event"),
+    status: text("status", { enum: ["draft", "open", "closed"] }).notNull().default("draft"),
+    // "signed_in" requires a PSUT Arena account (auto-captures identity); "public" lets anyone with the link submit.
+    access: text("access", { enum: ["signed_in", "public"] }).notNull().default("signed_in"),
+    // Listed open forms appear in the /forms directory; unlisted ones are reachable only via their share link.
+    listed: boolean("listed").notNull().default(true),
+    allowMultiple: boolean("allow_multiple").notNull().default(false),
+    maxResponses: integer("max_responses"),
+    closesAt: timestamp("closes_at", { withTimezone: true }),
+    confirmationMessage: text("confirmation_message"),
+    schema: jsonb("schema").$type<FormSchema>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("forms_status_listed_idx").on(t.status, t.listed, t.updatedAt)],
+);
+
+export const formResponses = pgTable(
+  "form_responses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    respondentName: text("respondent_name"),
+    respondentEmail: text("respondent_email"),
+    answers: jsonb("answers").$type<FormAnswers>().notNull(),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("form_responses_form_idx").on(t.formId, t.submittedAt),
+    index("form_responses_user_idx").on(t.formId, t.userId),
+  ],
+);
+
+/** Reusable form templates saved by admins, heads of training, and committee members. */
+export const formTemplates = pgTable(
+  "form_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    blurb: text("blurb"),
+    category: text("category", { enum: ["contest", "event", "membership", "training", "other"] }).notNull().default("event"),
+    access: text("access", { enum: ["signed_in", "public"] }).notNull().default("signed_in"),
+    title: text("title").notNull(),
+    description: text("description"),
+    confirmationMessage: text("confirmation_message"),
+    schema: jsonb("schema").$type<FormSchema>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
 );
 
 /**

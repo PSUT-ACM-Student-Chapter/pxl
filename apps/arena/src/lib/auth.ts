@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -39,14 +40,14 @@ export function isTestUser(user: { testExpiresAt?: Date | null } | null | undefi
 }
 
 /** The signed-in user, or null (bad/expired cookie, banned, expired test account, or logged out everywhere). */
-export async function currentUser() {
+export const currentUser = cache(async function currentUser() {
   const token = verifyToken((await cookies()).get(COOKIE)?.value);
   if (!token) return null;
   const [user] = await db.select().from(users).where(eq(users.id, token.id));
   if (!user || user.banned || user.sessionVersion !== token.version) return null;
   if (user.testExpiresAt && user.testExpiresAt <= new Date()) return null;
   return user;
-}
+});
 
 export type User = NonNullable<Awaited<ReturnType<typeof currentUser>>>;
 

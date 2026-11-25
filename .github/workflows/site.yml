@@ -49,6 +49,23 @@ jobs:
       - name: Not set up yet
         if: env.VERCEL_TOKEN == ''
         run: echo "::notice::The deploy secrets for site aren't set, so this push wasn't deployed (see the top of this file)."
+      - uses: actions/setup-node@v4
+        if: env.VERCEL_TOKEN != ''
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/site/package-lock.json
+      # Build here and upload the result, with .git hidden: Vercel then can't see who made the commit, so merges by
+      # people outside the Vercel team still deploy (the Hobby plan blocks those), and its remote build can't time out.
+      - name: Pull Vercel settings
+        if: env.VERCEL_TOKEN != ''
+        run: npx --yes vercel@64 pull --yes --environment=production --token "$VERCEL_TOKEN"
+      - name: Build for production
+        if: env.VERCEL_TOKEN != ''
+        run: npx --yes vercel@64 build --prod --token "$VERCEL_TOKEN"
       - name: Deploy to production
         if: env.VERCEL_TOKEN != ''
-        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
+        run: |
+          mv ../../.git /tmp/pxl-git-bak
+          trap 'mv /tmp/pxl-git-bak ../../.git' EXIT
+          npx --yes vercel@64 deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"

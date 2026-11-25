@@ -264,8 +264,78 @@
     {
       "idx": 37,
       "version": "7",
-      "when": 1795618519893,
-      "tag": "0037_ephemeral_test_accounts",
+      "when": 1795396048386,
+      "tag": "0037_training_v2_and_hiit",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1795397785410,
+      "tag": "0038_track_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1795542810375,
+      "tag": "0039_forms",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1795543804633,
+      "tag": "0040_perf_indexes_and_last_solved",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1795547400000,
+      "tag": "0041_coach_assignment_group_position",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1795562894641,
+      "tag": "0042_performance_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1795569326863,
+      "tag": "0043_tournaments",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1795570159239,
+      "tag": "0044_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1795617950428,
+      "tag": "0045_reminder_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1795626795690,
+      "tag": "0046_coach_topic_block",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1795631088368,
+      "tag": "0047_ephemeral_test_accounts",
       "breakpoints": true
     }
   ]

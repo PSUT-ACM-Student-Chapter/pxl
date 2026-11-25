@@ -35,7 +35,13 @@ const nextConfig: NextConfig = {
   // Photos in public/ are already resized for the web.
   images: { unoptimized: true },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    const assetCache = [{ key: "Cache-Control", value: "public, max-age=2592000, stale-while-revalidate=86400" }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/photos/:path*", headers: assetCache },
+      { source: "/committee/:path*", headers: assetCache },
+      { source: "/brand/:path*", headers: assetCache },
+    ];
   },
 };
 

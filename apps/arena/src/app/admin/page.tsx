@@ -11,6 +11,7 @@ import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
+import { Notifications } from "./sections/Notifications";
 import { Ide } from "./sections/Ide";
 import { Overview } from "./sections/Overview";
 import { TestAccounts } from "./sections/TestAccounts";
@@ -57,6 +58,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Badges />
           ) : section === "announce" ? (
             <Announce />
+          ) : section === "notifications" ? (
+            <Notifications />
           ) : section === "games" ? (
             <Games />
           ) : section === "discord" ? (

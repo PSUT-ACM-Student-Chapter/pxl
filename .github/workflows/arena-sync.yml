@@ -1,13 +1,19 @@
 # Free scheduler for PXL Arena's light Codeforces sync: Vercel's Hobby plan only
-# runs cron jobs once a day, so GitHub pings /api/cron/sync about every 30 minutes
-# (at :11 and :41, since GitHub delays or drops runs at busy times like :00 and :30).
+# runs cron jobs once a day, so GitHub pings /api/cron/sync every 3 hours during
+# active Amman hours (09:00–00:00 Amman = 06:00–21:00 UTC, at :11 since GitHub
+# delays or drops runs at :00/:30). Skipping overnight hours avoids waking
+# serverless Postgres when nobody is online.
 # Secrets: ARENA_URL and CRON_SECRET (the same value as in Vercel). Skipped until set.
 name: arena codeforces sync
 
 on:
   schedule:
-    - cron: "11,41 * * * *"
+    - cron: "11 6,9,12,15,18,21 * * *"
   workflow_dispatch:
+
+concurrency:
+  group: arena-sync
+  cancel-in-progress: false
 
 jobs:
   sync:
@@ -24,4 +30,4 @@ jobs:
         if: env.ARENA_URL != '' && env.CRON_SECRET != ''
         run: |
           set -euo pipefail
-          curl --fail-with-body --max-time 90 -sS -H "Authorization: Bearer $CRON_SECRET" "$ARENA_URL/api/cron/sync"
+          curl --fail-with-body --max-time 125 -sS -H "Authorization: Bearer $CRON_SECRET" "$ARENA_URL/api/cron/sync"

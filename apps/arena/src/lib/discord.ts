@@ -42,6 +42,7 @@ export const DISCORD_EVENTS = {
   minidivs: "New Mini Divs, 1 hour before one starts, and finished ones",
   contests: "Codeforces & AtCoder rounds (announced, a morning digest, 1 hour before, and Discord events)",
   ratings: "Rating changes after each rated round (rank-ups celebrated, in #contest-announcements)",
+  tournaments: "Tournaments (registration open, bracket locked, rounds live, and champions)",
 } as const;
 export type DiscordEvent = keyof typeof DISCORD_EVENTS;
 
@@ -54,6 +55,7 @@ export const DISCORD_PINGS = {
   contestHour: "A round starts in 1 hour",
   ratings: "Rating changes after a round",
   minidivs: "A new Mini Div is open, and 1 hour before it starts (a call to join)",
+  tournaments: "Tournament registration open and champion announcements",
 } as const;
 export type DiscordPing = keyof typeof DISCORD_PINGS;
 
@@ -83,8 +85,8 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guideChannelId: null,
   guideMessageIds: [],
   welcomeMessageId: null,
-  events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true, ratings: true },
-  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true, ratings: false, minidivs: true },
+  events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true, ratings: true, tournaments: true },
+  pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true, ratings: false, minidivs: true, tournaments: true },
 };
 
 export function discordConfigured() {
@@ -218,6 +220,31 @@ export async function postLecture(channelId: string, lecture: { track: string; t
     return true;
   } catch (e) {
     console.error("[discord] lecture post failed", (e as Error).message);
+    return false;
+  }
+}
+
+/** A track announcement, posted to that track's Discord channel when the trainer opts in. */
+export async function postTrackAnnouncement(
+  channelId: string,
+  announcement: { track: string; title: string; body: string | null; links: { label: string; url: string }[]; url: string },
+) {
+  if (!discordConfigured()) return false;
+  const embed: Embed = {
+    title: `📣 ${announcement.track} · ${announcement.title}`.slice(0, 256),
+    url: announcement.url,
+    color: COLOR.amber,
+    description: announcement.body ? announcement.body.slice(0, 1500) : undefined,
+    fields: announcement.links.length
+      ? [{ name: "Links", value: announcement.links.map((l) => `[${md(l.label)}](${l.url})`).join("\n").slice(0, 1024) }]
+      : undefined,
+    footer: { text: "Posted from Arena → Training." },
+  };
+  try {
+    await api(`/channels/${channelId}/messages`, { method: "POST", body: withArenaButton({ embeds: [embed], allowed_mentions: { parse: [] } }) });
+    return true;
+  } catch (e) {
+    console.error("[discord] track announcement post failed", (e as Error).message);
     return false;
   }
 }
@@ -406,17 +433,23 @@ export async function postToDiscord(where: "arena" | "announce" | "contests", me
   }
 }
 
-/** DM a member who linked Discord (with optional button rows). Never throws: a failed DM is logged and skipped, never retried. */
-export async function sendDm(discordId: string, content: string, components?: unknown[]) {
-  if (!discordConfigured()) return false;
+/** DM a member who linked Discord, distinguishing permanent refusal (50007 = DMs closed) from transient errors/429s. */
+export async function sendDmResult(discordId: string, content: string, components?: unknown[]): Promise<{ ok: boolean; permanent?: boolean }> {
+  if (!discordConfigured()) return { ok: false };
   try {
     const channel = await api<{ id: string }>("/users/@me/channels", { method: "POST", body: { recipient_id: discordId } });
     await api(`/channels/${channel.id}/messages`, { method: "POST", body: withArenaButton({ content, components, allowed_mentions: { parse: [] } }) });
-    return true;
+    return { ok: true };
   } catch (e) {
     console.error("[discord] dm failed", (e as Error).message);
-    return false;
+    const permanent = e instanceof DiscordError && e.code === 50007;
+    return { ok: false, permanent };
   }
+}
+
+/** DM a member who linked Discord (with optional button rows). Never throws: a failed DM is logged and skipped, never retried. */
+export async function sendDm(discordId: string, content: string, components?: unknown[]) {
+  return (await sendDmResult(discordId, content, components)).ok;
 }
 
 const NAME_TTL_MS = 86400_000;
@@ -1071,4 +1104,125 @@ export async function postRatedRound(r: RoundResult) {
     : undefined;
   await postToDiscord("contests", { content, embeds: [embed] }, "ratings");
 }
+
+// ---------------------------------------------------------------------------
+// Tournaments (registration open, bracket locked, rounds live, champion)
+// ---------------------------------------------------------------------------
+
+export async function notifyTournamentOpen(t: {
+  id: string;
+  title: string;
+  format: string;
+  maxPlayers: number;
+  maxRating: number | null;
+  minRating: number | null;
+  regClosesAt: Date | null;
+  startsAt: Date | null;
+}) {
+  const config = await getDiscordConfig();
+  if (!config.events.tournaments) return;
+  const gate =
+    t.maxRating != null && t.minRating != null
+      ? `Rating ${t.minRating}–${t.maxRating}`
+      : t.maxRating != null
+        ? `Rating ≤ ${t.maxRating}`
+        : t.minRating != null
+          ? `Rating ≥ ${t.minRating}`
+          : "Open to all ratings";
+  const lines = [
+    `**${t.format === "swiss" ? "Swiss" : "Knockout"}** · up to **${t.maxPlayers}** players · ${gate}`,
+    t.regClosesAt ? `Registration closes <t:${Math.floor(t.regClosesAt.getTime() / 1000)}:R>.` : "",
+    t.startsAt ? `Matches kick off <t:${Math.floor(t.startsAt.getTime() / 1000)}:F>.` : "",
+  ].filter(Boolean);
+  await postToDiscord(
+    "contests",
+    {
+      content: `🏆 Tournament registration is open: **${md(t.title)}**!`,
+      embeds: [
+        {
+          title: `🏆 ${t.title}`,
+          url: `${SITE}/tournaments/${t.id}`,
+          color: COLOR.acm,
+          description: lines.join("\n"),
+          footer: { text: "Auto-seeded by Codeforces rating · register on the Arena." },
+        },
+      ],
+    },
+    "tournaments",
+  );
+}
+
+export async function notifyTournamentStarted(t: {
+  id: string;
+  title: string;
+  format: string;
+  playerCount: number;
+  matchups: string[];
+}) {
+  const config = await getDiscordConfig();
+  if (!config.events.tournaments) return;
+  const embed: Embed = {
+    title: `⚔️ Bracket locked: ${t.title}`,
+    url: `${SITE}/tournaments/${t.id}`,
+    color: COLOR.navy,
+    description: `${t.playerCount} players seeded (${t.format === "swiss" ? "Swiss" : "Knockout"}).`,
+    fields: t.matchups.length ? fieldsOf("Round 1 matchups", t.matchups, 2) : undefined,
+  };
+  await postToDiscord("contests", { embeds: [embed] });
+}
+
+export async function notifyTournamentRoundLive(t: {
+  id: string;
+  title: string;
+  roundLabel: string;
+  duelLines: string[];
+}) {
+  const config = await getDiscordConfig();
+  if (!config.events.tournaments || !t.duelLines.length) return;
+  await postToDiscord("arena", {
+    embeds: [
+      {
+        title: `🔥 ${t.title} — ${t.roundLabel} is LIVE!`,
+        url: `${SITE}/tournaments/${t.id}`,
+        color: COLOR.amber,
+        description: "Match duels have spawned on the Arena. Good luck!",
+        fields: fieldsOf("Live matches", t.duelLines, 2),
+      },
+    ],
+  });
+}
+
+export async function notifyTournamentFinished(t: {
+  id: string;
+  title: string;
+  winnerHandle: string | null;
+  runnerUpHandle: string | null;
+  playerCount: number;
+}) {
+  const config = await getDiscordConfig();
+  if (!config.events.tournaments) return;
+  const desc = [
+    t.winnerHandle ? `🥇 **Champion:** **${md(t.winnerHandle)}**` : "Tournament concluded.",
+    t.runnerUpHandle ? `🥈 **Runner-up:** ${md(t.runnerUpHandle)}` : "",
+    `${t.playerCount} players competed.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  await postToDiscord(
+    "contests",
+    {
+      content: t.winnerHandle ? `🏆 **${md(t.winnerHandle)}** wins **${md(t.title)}**!` : undefined,
+      embeds: [
+        {
+          title: `🏁 Tournament finished: ${t.title}`,
+          url: `${SITE}/tournaments/${t.id}`,
+          color: COLOR.phosphor,
+          description: desc,
+        },
+      ],
+    },
+    "tournaments",
+  );
+}
+
 
