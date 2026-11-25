@@ -45,7 +45,11 @@ export async function newFeedbackCount() {
 }
 
 export async function updateFeedback(id: string, status: FeedbackStatus, reply: string | null) {
-  const [row] = await db.update(feedback).set({ status, reply, updatedAt: new Date() }).where(eq(feedback.id, id)).returning({ title: feedback.title });
+  const [row] = await db
+    .update(feedback)
+    .set({ status, reply, updatedAt: new Date() })
+    .where(eq(feedback.id, id))
+    .returning({ title: feedback.title, userId: feedback.userId });
   return row ?? null;
 }
 

@@ -29,6 +29,7 @@ import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
+import { unreadNotificationCount } from "@/lib/notify";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
@@ -73,7 +74,7 @@ const TOURNAMENT_TONE: Record<string, string> = {
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -86,6 +87,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
+    user ? unreadNotificationCount(user.id) : 0,
   ]);
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
@@ -105,6 +107,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     live: live.map((c) => c.name),
     incoming,
     replies,
+    unreadNotifications,
     dailyDot,
     hiit: hiit
       ? {
@@ -177,6 +180,21 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   </span>
                 )}
               </HelpLink>
+              {user && (
+                <Link
+                  href="/notifications"
+                  aria-label={unreadNotifications > 0 ? `Notifications (${unreadNotifications} unread)` : "Notifications"}
+                  title="Notifications"
+                  className="nav-link relative border-b-[3px] border-transparent pb-0.5 hover:text-phosphor"
+                >
+                  <span aria-hidden>🔔</span>
+                  {unreadNotifications > 0 && (
+                    <span className="absolute -top-1.5 -right-2 min-w-4 border border-line bg-signal px-1 text-center font-sans text-[10px] leading-tight font-bold text-white">
+                      {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                    </span>
+                  )}
+                </Link>
+              )}
               {user ? (
                 <Dropdown
                   tour="account"
@@ -286,7 +304,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             user ? { href: "/coach", label: "Coach", icon: "🧑‍🏫", match: section("coach") } : { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
             { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 },
           ]}
-          moreDot={replies > 0}
+          moreDot={replies > 0 || unreadNotifications > 0}
         />
         <MoreSheet groups={groups} account={account} />
         <CommandPalette pages={searchEntries(viewer)} />

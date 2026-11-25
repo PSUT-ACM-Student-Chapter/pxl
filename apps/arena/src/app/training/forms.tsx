@@ -777,6 +777,9 @@ export function ItemForm({
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" name="pinned" defaultChecked={initial?.pinned} /> Pin to the top
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="notifyStudents" defaultChecked={!initial} /> Notify enrolled students
+        </label>
         {showDiscordCheck && (
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="announce" defaultChecked={kind === "lecture"} /> Post announcement to Discord
@@ -892,7 +895,6 @@ export function EditProblemForm({
         <label className="label block" htmlFor={`pn-${problem.id}`}>Short note <span className="font-normal normal-case text-ink/70">(optional, visible to students)</span></label>
         <input id={`pn-${problem.id}`} name="note" defaultValue={problem.note ?? ""} placeholder="Great warm-up for binary search on the answer" className="field mt-1" />
       </div>
-
       <div>
         <label className="label block" htmlFor={`ph-${problem.id}`}>
           Progressive hints <span className="font-normal normal-case text-ink/70">(separate hints with --- or a blank line; up to 5)</span>

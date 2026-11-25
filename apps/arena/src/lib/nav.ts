@@ -20,6 +20,7 @@ export type Viewer = {
   live: string[];
   incoming: number;
   replies: number;
+  unreadNotifications?: number;
   dailyDot: boolean;
   hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
   reviewsUrl: string;
@@ -113,9 +114,11 @@ function coachItems(v: Viewer): NavItem[] {
 /** The account menu (signed in only). */
 export function accountItems(v: Viewer): NavItem[] {
   if (!v.signedIn) return [];
+  const unread = v.unreadNotifications ?? 0;
   return [
     ...(v.handle ? [{ href: `/u/${v.handle}`, label: "Your profile", hint: v.handle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-    { href: "/me", label: "Settings", hint: "batch, privacy, API key" },
+    { href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread` : "your inbox and updates", badge: unread },
+    { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
     ...(v.formsManager ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),

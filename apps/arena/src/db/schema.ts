@@ -16,6 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { FormAnswers, FormSchema } from "../lib/form-schema";
 
 /**
@@ -83,6 +84,9 @@ export const users = pgTable(
 
     // When the member last opened /help: replies newer than this light the dot on "help".
     helpSeenAt: timestamp("help_seen_at", { withTimezone: true }),
+
+    // Per-category notification preferences (in-app, Discord DM, email, muted tracks, fallback).
+    notifyPrefs: jsonb("notify_prefs").$type<NotifyPrefs>().notNull().default({}),
 
     // GIT GUD quests completed in a row (abandoning or letting one expire resets it).
     questCombo: integer("quest_combo").notNull().default(0),
@@ -1288,6 +1292,56 @@ export const coachSessions = pgTable(
     uniqueIndex("coach_sessions_one_running_idx").on(t.coachingId).where(sql`${t.endedAt} is null`),
     index("coach_sessions_coaching_idx").on(t.coachingId, t.startedAt),
   ],
+);
+
+/**
+ * In-app notifications and delivery records. Every notification sent through
+ * `lib/notify.ts` can land here (if in-app is on) and records which channels
+ * delivered it. `dedupeKey` prevents duplicate sends on retries or cron overlaps.
+ */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    category: text("category").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    url: text("url"),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    dedupeKey: text("dedupe_key"),
+    channels: text("channels").array().notNull().default([]),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("notifications_user_time_idx").on(t.userId, t.createdAt),
+    index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
+    uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
+  ],
+);
+
+/** Audit log of broadcasts / multi-user notifications sent by admins, trainers or heads. */
+export const notificationBatches = pgTable(
+  "notification_batches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    scope: text("scope").notNull(),
+    category: text("category").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    url: text("url"),
+    totalTargets: integer("total_targets").notNull().default(0),
+    inAppSent: integer("in_app_sent").notNull().default(0),
+    discordSent: integer("discord_sent").notNull().default(0),
+    emailSent: integer("email_sent").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("notification_batches_time_idx").on(t.createdAt)],
 );
 
 // ---------------------------------------------------------------------------

@@ -10,6 +10,8 @@ import { requireUser } from "@/lib/auth";
 import * as cf from "@/lib/cf";
 import { encrypt } from "@/lib/crypto";
 import { evaluateBadges } from "@/lib/badges";
+import { getUserNotifyContext, updateUserNotifyPrefs } from "@/lib/notify";
+import { type NotifyCategory, visibleCategoriesForRoles } from "@/lib/notify-rules";
 import { importMember } from "@/lib/sync";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
 
@@ -117,3 +119,41 @@ export async function disconnectApiKey() {
   revalidatePath("/me");
   revalidatePath("/", "layout");
 }
+
+// ---------------------------------------------------------------------------
+// Notification preferences (/me#notifications)
+// ---------------------------------------------------------------------------
+
+export async function saveNotificationPrefs(_prev: FormState, form: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const ctx = await getUserNotifyContext(user);
+  const visible = visibleCategoriesForRoles(ctx.roles);
+
+  const categories: Partial<Record<NotifyCategory, { inApp: boolean; discord: boolean; email: boolean }>> = {};
+  for (const cat of visible) {
+    categories[cat] = {
+      inApp: form.get(`cat:${cat}:inApp`) === "on",
+      discord: form.get(`cat:${cat}:discord`) === "on",
+      email: form.get(`cat:${cat}:email`) === "on",
+    };
+  }
+
+  const allowedSlugs = new Set(ctx.enrolledTracks.map((t) => t.slug));
+  const mutedTracks = [
+    ...new Set(
+      form
+        .getAll("mutedTrack")
+        .map((v) => String(v))
+        .filter((slug) => allowedSlugs.has(slug)),
+    ),
+  ];
+
+  await updateUserNotifyPrefs(user.id, {
+    categories,
+    mutedTracks,
+    discordFallbackToEmail: form.get("discordFallbackToEmail") === "on",
+  });
+  revalidatePath("/me");
+  return { ok: "Notification preferences saved." };
+}
+

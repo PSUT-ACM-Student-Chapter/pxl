@@ -300,6 +300,14 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "YOU · NOTIFICATIONS",
+    title: "Notifications",
+    text: "Choose which updates reach you in-app, via Discord DM, or by email — and mute individual tracks anytime. Your inbox is always under the bell icon at the top.",
+    path: "/me",
+    targets: ["me-notifications"],
+    member: true,
+  },
+  {
     section: "YOU · HELP",
     title: "Ideas and bugs",
     text: "Tell the committee what to add or what's broken, and follow their reply here.",

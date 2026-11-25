@@ -4,8 +4,9 @@ import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
 import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
-import { discordConfigured, md, sendDm, SITE } from "./discord";
+import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
+import { notifyUser } from "./notify";
 import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester, isCurrentHead } from "./semesters";
 import { cleanText } from "./user-text";
@@ -134,12 +135,29 @@ export async function claimOnce(key: string) {
  * phase 0c), so any member can't make the bot message people: a trainee's
  * accept or end only follows a coach's offer or a manager's pairing.
  */
-export async function dm(to: string | null, from: string | null, text: (who: string) => string) {
-  if (!to || !discordConfigured()) return;
-  const rows = await db.select({ id: users.id, discordId: users.discordId, handle: users.cfHandle }).from(users).where(inArray(users.id, from ? [to, from] : [to]));
-  const target = rows.find((r) => r.id === to)?.discordId;
+export async function dm(
+  to: string | null,
+  from: string | null,
+  text: (who: string) => string,
+  opts: { url?: string; title?: string } = {},
+) {
+  if (!to) return;
+  const rows = await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(inArray(users.id, from ? [to, from] : [to]));
   const who = rows.find((r) => r.id === from)?.handle;
-  if (target) await sendDm(target, text(who ? `**${md(who)}**` : "Someone"));
+  const discordText = text(who ? `**${md(who)}**` : "Someone");
+  // Unescape Discord markdown backslashes and drop any trailing Arena URL + colon for clean Email / In-App copy.
+  const plain = text(who ?? "Someone")
+    .replace(/\\([\\*_~`|>#\-[\]()])/g, "$1")
+    .replace(/[:\s]*https?:\/\/[^\s]+$/i, "")
+    .trim();
+  await notifyUser(to, {
+    category: "coaching",
+    title: opts.title ?? "Coaching update",
+    body: plain || "Open PXL Arena to view your coaching update.",
+    url: opts.url ?? "/coach",
+    actorId: from,
+    discordText,
+  });
 }
 
 /** Each coached member's active coach (the tree's edges). */
@@ -517,7 +535,6 @@ export async function answerRenewal(user: Who, pairId: string, answer: "keep" | 
  * earlier semester that the KEEP/END question is waiting on /coach.
  */
 export async function renewalDms() {
-  if (!discordConfigured()) return;
   const semester = await currentSemester();
   const pairs = await db
     .select({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId })
@@ -538,7 +555,6 @@ export async function renewalDms() {
  * week, so a cron that was down doesn't send old news.
  */
 export async function blockDms() {
-  if (!discordConfigured()) return;
   const today = dayKey(new Date());
   const ended = await db
     .select({ id: coachBlocks.id, name: coachBlocks.name, coachId: coachings.coachId, traineeId: coachings.traineeId })
@@ -561,7 +577,6 @@ export async function blockDms() {
  * member every few hours, so a solve made in time may not be stored yet.
  */
 export async function ruleDms() {
-  if (!discordConfigured()) return;
   const pairs = await db
     .selectDistinct({ id: coachings.id, coachId: coachings.coachId, traineeId: coachings.traineeId, syncedAt: users.cfSyncedAt })
     .from(coachings)
@@ -731,8 +746,8 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
     blockId: input.blockId ?? null,
     topicId: input.topicId ?? null,
   });
-  // At most one "new problems" DM per pair per Amman day, however many are assigned (claimed before sending).
-  if (discordConfigured() && (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`)))
+  // At most one "new problems" notification per pair per Amman day, however many are assigned (claimed before sending).
+  if (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`))
     await dm(pair.traineeId, pair.coachId, (who) => `${who} added problems to your coaching set on PXL Arena: ${SITE}/coach`);
   return { ok: `Assigned ${p.contestId}${p.index}.` };
 }

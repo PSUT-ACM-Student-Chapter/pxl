@@ -1,11 +1,22 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { after } from "next/server";
 import { db, duelEvents, duels, problems, tournamentMatches, users } from "@/db";
 import * as cf from "./cf";
 import { evaluateBadges } from "./badges";
 import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
 import { memberAuth, syncProblems } from "./sync";
 import { normalProblem } from "./filters";
+import { notifyUser } from "./notify";
+
+/** Run non-critical notification delivery after the response so duel actions/countdowns never stall. */
+function defer(fn: () => Promise<unknown>) {
+  try {
+    after(fn);
+  } catch {
+    void fn();
+  }
+}
 
 export const DURATIONS = [30, 45, 60, 90] as const;
 export const PENDING_MINUTES = 15;
@@ -103,13 +114,29 @@ export async function createChallenge(
       problemRating: fixed?.rating,
     })
     .returning({ id: duels.id });
+
+  const bucket = Math.floor(Date.now() / 600_000);
+  defer(async () => {
+    const [challenger] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, challengerId));
+    const who = challenger?.handle ?? challenger?.name ?? "Someone";
+    await notifyUser(opponent.id, {
+      category: "duels",
+      title: `${who} challenged you to a ${rated ? "rated" : "unrated"} duel!`,
+      body: `Target rating: ${input.targetRating} · Duration: ${input.durationMin} min. You have ${PENDING_MINUTES} minutes to accept.`,
+      url: `/duels/${duel.id}`,
+      actorId: challengerId,
+      // At most one challenge notification per challenger→opponent pair per 10 minutes (prevents create/cancel spam).
+      dedupeKey: `duel:challenge:${challengerId}:${opponent.id}:${bucket}`,
+    });
+  });
+
   return { ok: true, id: duel.id, note };
 }
 
 /** The opponent declines, or the challenger cancels, a challenge that is still pending. */
 export async function respond(duelId: string, userId: string, action: "decline" | "cancel") {
   const isDecline = action === "decline";
-  await db
+  const updated = await db
     .update(duels)
     .set({ status: isDecline ? "declined" : "cancelled" })
     .where(
@@ -118,7 +145,24 @@ export async function respond(duelId: string, userId: string, action: "decline" 
         eq(duels.status, "pending"),
         isDecline ? eq(duels.opponentId, userId) : eq(duels.challengerId, userId),
       ),
-    );
+    )
+    .returning({ challengerId: duels.challengerId });
+
+  if (isDecline && updated.length) {
+    const targetId = updated[0].challengerId;
+    defer(async () => {
+      const [opp] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, userId));
+      const who = opp?.handle ?? opp?.name ?? "Your opponent";
+      await notifyUser(targetId, {
+        category: "duels",
+        title: `${who} declined your duel challenge`,
+        body: "You can challenge someone else on the Duels page.",
+        url: "/duels",
+        actorId: userId,
+        dedupeKey: `duel:declined:${duelId}`,
+      });
+    });
+  }
 }
 
 /** Problem keys either handle has ever submitted to. */
@@ -187,7 +231,7 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
   const startsAt = new Date(Date.now() + COUNTDOWN_SEC * 1000);
   const endsAt = new Date(startsAt.getTime() + duel.durationMin * 60_000);
   const picked = problem;
-  return db.transaction(async (tx) => {
+  const res = await db.transaction(async (tx) => {
     // The check above was seconds ago (Codeforces calls): lock both players, in a fixed order, and check again, so
     // two challenges accepted at once can't both start.
     for (const id of [duel.challengerId, duel.opponentId].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
@@ -212,6 +256,22 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
     if (!updated.length) return { ok: false as const, error: "This challenge is no longer open." };
     return { ok: true as const };
   });
+
+  if (res.ok) {
+    const opp = both.find((u) => u.id === duel.opponentId);
+    const who = opp?.cfHandle ?? opp?.name ?? "Your opponent";
+    defer(async () => {
+      await notifyUser(duel.challengerId, {
+        category: "duels",
+        title: `${who} accepted your duel!`,
+        body: `The ${COUNTDOWN_SEC}s countdown has started — jump into the duel room now.`,
+        url: `/duels/${duelId}`,
+        actorId: duel.opponentId,
+        dedupeKey: `duel:accepted:${duelId}`,
+      });
+    });
+  }
+  return res;
 }
 
 /**

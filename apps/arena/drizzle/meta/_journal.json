@@ -309,6 +309,13 @@
       "when": 1795569326863,
       "tag": "0043_tournaments",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1795570159239,
+      "tag": "0044_notifications",
+      "breakpoints": true
     }
   ]
 }
