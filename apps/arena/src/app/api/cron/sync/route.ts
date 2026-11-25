@@ -7,6 +7,7 @@ import { pollStaleMinidivs } from "@/lib/minidiv";
 import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
+import { processDueTournamentSlots } from "@/lib/tournaments";
 
 export const maxDuration = 120;
 
@@ -25,6 +26,8 @@ export async function GET(request: Request) {
   await pollAbandoned().catch((e) => console.error("[cron] duel poll failed", e));
   // Mini Divs nobody is watching still need to start and finish.
   await pollStaleMinidivs().catch((e) => console.error("[cron] minidiv poll failed", e));
+  // Safety net for scheduled tournament registration closes and match slot spawns.
+  await processDueTournamentSlots().catch((e) => console.error("[cron] tournaments failed", e));
   // Keeps the LIVE badge current even when nobody opens /live.
   await contestsState().catch((e) => console.error("[cron] contest list failed", e));
   // Fill in anyone /live missed during the last round.

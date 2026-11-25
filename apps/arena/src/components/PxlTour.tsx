@@ -210,6 +210,13 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "COMPETE · TOURNAMENTS",
+    title: "Knockout & Swiss brackets",
+    text: "Club tournaments with Open and Beginners / Div 2 brackets. Register during the window, get auto-seeded by Codeforces rating, and watch matches automatically spawn Arena duels with adaptive Easy, Medium, and Hard problems.",
+    path: "/tournaments",
+    targets: ["tournaments-list"],
+  },
+  {
     section: "COMMUNITY · SCOREBOARDS",
     title: "Four scoreboards",
     text: "GIT GUD points (this week, month or all time), Codeforces rating, streaks and duels. Pick your batch at the top right to race your own year.",

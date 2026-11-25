@@ -164,10 +164,10 @@ export function LiveDuel({
       {view.problem && (
         <Window title="PROBLEM.TXT">
           <div className="flex flex-wrap items-center gap-4">
-            <a href={problemHref(view.problem.key)} target="_blank" rel="noreferrer" className="btn">
+            <a href={view.problem.url ?? problemHref(view.problem.key)} target="_blank" rel="noreferrer" className="btn">
               ▶ OPEN {view.problem.key.replace("-", "")} · {view.problem.name}
             </a>
-            <span className="font-term text-xl">rating {view.problem.rating}</span>
+            {view.problem.rating != null && <span className="font-term text-xl">rating {view.problem.rating}</span>}
           </div>
           <p className="mt-3 text-xs text-ink/70">
             Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few

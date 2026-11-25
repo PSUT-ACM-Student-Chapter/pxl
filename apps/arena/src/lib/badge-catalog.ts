@@ -139,6 +139,10 @@ export const FAMILIES: Family[] = [
 
   { id: "minidiv-champ", name: "MINI DIV CHAMPION", icon: "♜", category: "contests", tiers: t3(1, 5, 15, (n) => `Win ${n === 1 ? "a Mini Div" : `${n} Mini Divs`} with 3+ players`) },
   { id: "minidiv-regular", name: "MINI DIV REGULAR", icon: "▦", category: "contests", tiers: t3(3, 10, 30, (n) => `Play ${n} Mini Divs`) },
+  { id: "tournament-player", name: "TOURNAMENT CONTENDER", icon: "⛨", category: "contests", tiers: t3(1, 3, 10, (n) => `Compete in ${n === 1 ? "a tournament" : `${n} tournaments`}`) },
+  { id: "tournament-podium", name: "TOURNAMENT FINALIST", icon: "🥈", category: "contests", tiers: t3(1, 3, 5, (n) => `Reach the final / top 2 in ${n === 1 ? "a tournament" : `${n} tournaments`}`) },
+  { id: "tournament-champ", name: "TOURNAMENT CHAMPION", icon: "🏆", category: "contests", tiers: t3(1, 3, 5, (n) => `Win ${n === 1 ? "a tournament" : `${n} tournaments`}`) },
+  { id: "giant-killer", name: "GIANT KILLER", icon: "⚡", category: "duels", tiers: [{ target: 1, desc: "Beat an opponent rated 300+ higher in a tournament match" }] },
 
   // Duels
   { id: "duelist", name: "DUELIST", icon: "⚔", category: "duels", tiers: [
