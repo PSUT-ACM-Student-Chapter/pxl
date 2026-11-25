@@ -1,7 +1,9 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db, kv, semesterHeads, semesters, trackTrainers, users } from "@/db";
 import type { User } from "./auth";
+import { bustTag, cached } from "./cache";
 import { semesterSlug } from "./track-input";
 
 // Semesters: training runs once per semester, and each one stays in the
@@ -11,25 +13,54 @@ import { semesterSlug } from "./track-input";
 
 export type Semester = typeof semesters.$inferSelect;
 
-export async function currentSemester() {
-  const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
-  if (!s) throw new Error("No current semester (migration 0018 creates one).");
-  return s;
+type SerializedSemester = Omit<Semester, "startsAt" | "endsAt" | "createdAt"> & {
+  startsAt: string | Date;
+  endsAt: string | Date | null;
+  createdAt: string | Date;
+};
+
+function hydrateSemester(s: SerializedSemester): Semester {
+  return {
+    ...s,
+    startsAt: new Date(s.startsAt),
+    endsAt: s.endsAt ? new Date(s.endsAt) : null,
+    createdAt: new Date(s.createdAt),
+  };
 }
 
+const loadCurrentSemester = cached(
+  async () => {
+    const [s] = await db.select().from(semesters).where(eq(semesters.isCurrent, true));
+    if (!s) throw new Error("No current semester (migration 0018 creates one).");
+    return s;
+  },
+  ["arena:current-semester"],
+  { revalidate: 600, tags: ["semesters"] },
+);
+
+export async function currentSemester(): Promise<Semester> {
+  return hydrateSemester(await loadCurrentSemester());
+}
+
+const loadAllSemesters = cached(
+  async () => db.select().from(semesters).orderBy(desc(semesters.startsAt)),
+  ["arena:all-semesters"],
+  { revalidate: 600, tags: ["semesters"] },
+);
+
 /** Every semester, newest first. */
-export async function allSemesters() {
-  return db.select().from(semesters).orderBy(desc(semesters.startsAt));
+export async function allSemesters(): Promise<Semester[]> {
+  return (await loadAllSemesters()).map(hydrateSemester);
 }
 
 /** The semester a page asks for (?semester=<slug>), else the current one. */
-export async function semesterFor(slug: unknown) {
+export const semesterFor = cache(async (slug: unknown) => {
   if (typeof slug === "string" && /^[a-z0-9-]{1,40}$/.test(slug)) {
-    const [s] = await db.select().from(semesters).where(eq(semesters.slug, slug));
-    if (s) return s;
+    const match = (await allSemesters()).find((s) => s.slug === slug);
+    if (match) return match;
   }
   return currentSemester();
-}
+});
 
 export async function getSemester(id: string) {
   const [s] = await db.select().from(semesters).where(eq(semesters.id, id));
@@ -92,5 +123,7 @@ export async function startSemester(input: { name: string; startsAt: Date; copyT
     await tx.delete(kv).where(eq(kv.key, "season:start"));
     return s;
   });
+  bustTag("semesters");
+  bustTag("boards");
   return { ok: true as const, semester: created, previous: old };
 }

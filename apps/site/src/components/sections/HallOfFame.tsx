@@ -48,7 +48,7 @@ export function HallOfFame() {
           {GALLERY.map((g, i) => (
             <figure key={g.src} className={`pixel-frame overflow-hidden ${i === 0 ? "col-span-3" : ""}`}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={g.src} alt={g.caption} loading="lazy" className={`w-full object-cover ${i === 0 ? "aspect-[16/7]" : "aspect-[4/3]"}`} />
+              <img src={g.src} alt={g.caption} loading="lazy" decoding="async" className={`w-full object-cover ${i === 0 ? "aspect-[16/7]" : "aspect-[4/3]"}`} />
               <figcaption className="border-t-[3px] border-ink bg-paper px-2 py-1 font-term text-base leading-tight sm:text-lg">{g.caption}</figcaption>
             </figure>
           ))}

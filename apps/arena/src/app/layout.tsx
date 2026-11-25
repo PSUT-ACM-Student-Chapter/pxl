@@ -26,6 +26,7 @@ import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
 import { trainingMenu } from "@/lib/tracks";
+import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
 import { unreadNotificationCount } from "@/lib/notify";
@@ -61,25 +62,35 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
+import { activeTournamentBanner } from "@/lib/tournaments";
+
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
+const TOURNAMENT_TONE: Record<string, string> = {
+  live: "bg-signal text-white",
+  open: "bg-amber",
+  champion: "bg-phosphor",
+};
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching, unreadNotifications] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
     cachedLiveContests(),
     getAnnouncement(),
+    activeTournamentBanner().catch(() => null),
     member ? allTimeGp(member.id) : null,
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
+    hiitSpotlight(user?.id),
     user ? unreadNotificationCount(user.id) : 0,
   ]);
   const dailyDot = dailyDone === 0;
+  const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
@@ -91,12 +102,22 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     training,
     // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
     coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
+    formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
     gifts,
     live: live.map((c) => c.name),
     incoming,
     replies,
     unreadNotifications,
     dailyDot,
+    hiit: hiit
+      ? {
+          name: hiit.name,
+          dayNumber: hiit.dayNumber,
+          title: hiit.title,
+          startsOn: hiit.startsOn,
+          dot: hiitDot,
+        }
+      : null,
     reviewsUrl: REVIEWS_URL,
   };
   const groups = navGroups(viewer);
@@ -229,6 +250,20 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </p>
           </aside>
         )}
+        {tournamentBanner && (
+          <aside
+            aria-label="Tournament announcement"
+            className={`announcement border-b-[3px] border-line ${TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber"}`}
+          >
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
+              <span aria-hidden>{tournamentBanner.icon}</span>
+              <span className="min-w-0 flex-1">{tournamentBanner.text}</span>
+              <Link href={tournamentBanner.href} className="chip">
+                {tournamentBanner.cta}
+              </Link>
+            </p>
+          </aside>
+        )}
         {member && member.batch == null && (
           // Batch is required: until it's set, every page asks for it.
           <aside aria-label="Pick your batch" className="announcement border-b-[3px] border-line bg-amber">
@@ -275,7 +310,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <CommandPalette pages={searchEntries(viewer)} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
-        {member && <FallingGifts on={look.on} />}
+        {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
         <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
       </body>
     </html>

@@ -132,10 +132,15 @@ export async function cachedRetryList(userId: string, handle: string) {
   return rows.filter((r) => !done.has(r.key));
 }
 
-/** Tags seen in the problemset, most common first (for the filter pickers). */
+let tagsCache: { at: number; tags: string[] } | null = null;
+
+/** Tags seen in the problemset, most common first (for the filter pickers). Cached 10 min since problems sync daily. */
 export async function allTags() {
+  if (tagsCache && Date.now() - tagsCache.at < 10 * 60_000) return tagsCache.tags;
   const rows = await db.execute<{ tag: string; n: number }>(sql`
     select t as tag, count(*)::int as n from ${problems}, unnest(${problems.tags}) as t
     where t <> '*special' group by t order by n desc`);
-  return [...rows].map((r) => r.tag);
+  const tags = [...rows].map((r) => r.tag);
+  tagsCache = { at: Date.now(), tags };
+  return tags;
 }

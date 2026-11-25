@@ -16,7 +16,7 @@ import { getKv, setKv } from "./kv";
 
 const NAME = "pxl-ide-runner";
 const READY_KEY = "ide:runner";
-const IDLE_MS = 10 * 60_000; // keep the VM awake this long after the last run
+const IDLE_MS = 3 * 60_000; // keep the VM awake this long after the last run
 // No new input starts after this long, so a run (the last input takes at most 5 s) ends inside the routes' 60 s
 // maxDuration: a function cut off there never reaches the cleanup in `finally`.
 const BUDGET_MS = 45_000;
@@ -79,14 +79,12 @@ const ULIMIT: Record<Language, string> = {
 };
 
 const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-const SPLIT = "@@PXL-STDERR@@";
 
 /**
  * Compile `code` once, then run it on each input. With `expected`, each run is
  * also compared to its expected output (accepted / wrong answer).
  */
 export async function runCode(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
-  const started = Date.now();
   if (!(await runnerStatus())) return { ok: false, error: "The IDE runner isn't set up yet. An admin can prepare it in /admin → IDE." };
   let sandbox: Sandbox;
   try {
@@ -106,44 +104,71 @@ export async function runCode(language: Language, code: string, inputs: { input:
       ...inputs.map((t, n) => ({ path: `in${n}.txt`, content: Buffer.from(t.input) })),
     ]);
 
-    let compileLog = "";
+    // Single sandbox RPC for compile + all test cases to minimize latency and Fluid Compute time.
+    const nonce = randomBytes(6).toString("hex");
+    const compileMark = `@@PXL-${nonce}-COMPILE@@`;
+    const caseMark = `@@PXL-${nonce}-CASE@@`;
+    const errMark = `@@PXL-${nonce}-ERR@@`;
     const compile = COMPILE[language];
+    const artifact = language === "java" ? "Main.class" : "main";
+    const budgetSec = Math.floor(BUDGET_MS / 1000);
+
+    const lines = [`cd ${home}`, `SECONDS=0`];
     if (compile) {
-      const c = await job.runCommand({ cmd: "bash", args: ["-c", `cd ${home} && timeout ${LIMITS.compileSeconds}s ${compile} 2>&1 | head -c 20000`] });
-      compileLog = await c.stdout();
-      const built = await job.runCommand({ cmd: "bash", args: ["-c", `test -e ${home}/${language === "java" ? "Main.class" : "main"} && echo yes || echo no`] });
-      if ((await built.stdout()).trim() !== "yes") return { ok: true, compile: compileLog || "Compilation failed.", runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }] };
+      lines.push(
+        `timeout ${LIMITS.compileSeconds}s ${compile} 2>&1 | head -c 20000`,
+        `if [ ! -e ${home}/${artifact} ]; then printf '%sNO' ${q(compileMark)}; exit 0; fi`,
+        `printf '%sOK' ${q(compileMark)}`,
+      );
+    }
+    lines.push(
+      ULIMIT[language],
+      `for n in $(seq 0 ${inputs.length - 1}); do`,
+      `  if [ "$SECONDS" -ge ${budgetSec} ]; then printf '%sBUDGET' ${q(caseMark)}; continue; fi`,
+      `  S=$(date +%s%N)`,
+      `  timeout ${LIMITS.runSeconds}s ${RUN[language]} < "in$n.txt" > "out$n.txt" 2> "err$n.txt"`,
+      `  C=$?`,
+      `  E=$(date +%s%N)`,
+      `  printf '%s' ${q(caseMark)}`,
+      `  echo "$C $(( (E - S) / 1000000 )) $(stat -c %s "out$n.txt")"`,
+      `  head -c ${LIMITS.outputChars} "out$n.txt"`,
+      `  printf '%s' ${q(errMark)}`,
+      `  head -c 8000 "err$n.txt"`,
+      `done`,
+    );
+
+    const r = await job.runCommand({ cmd: "bash", args: ["-c", lines.join("\n")] });
+    let raw = await r.stdout();
+
+    let compileLog = "";
+    if (compile) {
+      const idx = raw.indexOf(compileMark);
+      if (idx === -1) {
+        return { ok: true, compile: raw || "Compilation failed.", runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }] };
+      }
+      compileLog = raw.slice(0, idx);
+      const rest = raw.slice(idx + compileMark.length);
+      if (!rest.startsWith("OK")) {
+        return { ok: true, compile: compileLog || "Compilation failed.", runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }] };
+      }
+      raw = rest.slice(2);
     }
 
-    const runs: (RunOutput & { expected?: string })[] = [];
-    for (const [n, t] of inputs.entries()) {
-      if (Date.now() - started > BUDGET_MS) {
-        runs.push({ stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected });
-        continue;
+    const parts = raw.split(caseMark).slice(1);
+    const runs: (RunOutput & { expected?: string })[] = inputs.map((t, n) => {
+      const part = parts[n];
+      if (!part || part === "BUDGET") {
+        return { stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected };
       }
-      const script = [
-        `cd ${home}`,
-        ULIMIT[language],
-        `S=$(date +%s%N)`,
-        `timeout ${LIMITS.runSeconds}s ${RUN[language]} < in${n}.txt > out${n}.txt 2> err${n}.txt`,
-        `C=$?`,
-        `E=$(date +%s%N)`,
-        `echo "$C $(( (E - S) / 1000000 )) $(stat -c %s out${n}.txt)"`,
-        `head -c ${LIMITS.outputChars} out${n}.txt`,
-        `printf '%s' ${q(SPLIT)}`,
-        `head -c 8000 err${n}.txt`,
-      ].join("; ");
-      const r = await job.runCommand({ cmd: "bash", args: ["-c", script] });
-      const raw = await r.stdout();
-      const nl = raw.indexOf("\n");
-      const [codeStr, msStr, sizeStr] = raw.slice(0, nl).trim().split(" ");
-      const [stdout, stderr = ""] = raw.slice(nl + 1).split(SPLIT);
+      const nl = part.indexOf("\n");
+      const [codeStr, msStr, sizeStr] = part.slice(0, nl).trim().split(" ");
+      const [stdout, stderr = ""] = part.slice(nl + 1).split(errMark);
       const exitCode = Number(codeStr);
       const ms = Number(msStr) || 0;
       let verdict: RunOutput["verdict"] = exitCode === 124 ? "time-limit" : exitCode !== 0 ? "runtime-error" : "ok";
       if (verdict === "ok" && t.expected !== undefined) verdict = sameOutput(stdout, t.expected) ? "accepted" : "wrong-answer";
-      runs.push({ stdout, stderr, exitCode, ms: exitCode === 124 ? LIMITS.runSeconds * 1000 : ms, verdict, truncated: Number(sizeStr) > LIMITS.outputChars, expected: t.expected });
-    }
+      return { stdout, stderr, exitCode, ms: exitCode === 124 ? LIMITS.runSeconds * 1000 : ms, verdict, truncated: Number(sizeStr) > LIMITS.outputChars, expected: t.expected };
+    });
     return { ok: true, compile: compileLog, runs };
   } finally {
     // Remove the job's user, files (its home and anything it left in the shared temp folders) and any process it left behind.

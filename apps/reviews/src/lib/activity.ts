@@ -1,6 +1,6 @@
 import "server-only";
-import { and, count, desc, eq, like, or, type SQL } from "drizzle-orm";
-import { auditLog, db, type AuditEntry } from "@/db";
+import { and, asc, count, desc, eq, like, type SQL } from "drizzle-orm";
+import { admins, auditLog, db, trainers, type AuditEntry } from "@/db";
 
 // Filter groups for the activity log; an action belongs to the group named
 // before its dot ("lecture.close" → lecture).
@@ -73,11 +73,14 @@ export async function activity(opts: { trainerId?: string; actorId?: string; cat
   return { rows, total, page, pages: Math.max(1, Math.ceil(total / pageSize)) };
 }
 
-/** Everyone who appears in the log, for the "who" filter. */
+/** Admins and trainers for the "who" filter (avoids scanning the full audit_log table). */
 export async function logActors() {
-  return db
-    .selectDistinct({ id: auditLog.actorId, name: auditLog.actorName, type: auditLog.actorType })
-    .from(auditLog)
-    .where(or(eq(auditLog.actorType, "admin"), eq(auditLog.actorType, "trainer")))
-    .orderBy(auditLog.actorType, auditLog.actorName);
+  const [adminRows, trainerRows] = await Promise.all([
+    db.select({ id: admins.id, name: admins.name }).from(admins).orderBy(asc(admins.name)),
+    db.select({ id: trainers.id, name: trainers.name }).from(trainers).orderBy(asc(trainers.name)),
+  ]);
+  return [
+    ...adminRows.map((a) => ({ id: a.id as string | null, name: a.name, type: "admin" as const })),
+    ...trainerRows.map((t) => ({ id: t.id as string | null, name: t.name, type: "trainer" as const })),
+  ];
 }

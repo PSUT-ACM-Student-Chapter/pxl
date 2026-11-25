@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { isLanguage, LIMITS, problemFromLink } from "@/lib/ide";
 import { createFile, deleteFile, fileForProblem, getFile, saveFile, saveSamples, setSharing, sharedFile } from "@/lib/ide-files";
+import { splitLabelled } from "@/lib/track-input";
 
 const fileData = z.object({
   title: z.string().max(80),
@@ -28,7 +29,8 @@ export async function newFile(form: FormData) {
   if (link) {
     const problem = problemFromLink(link);
     if (!problem) redirect("/ide?link=bad");
-    redirect(`/ide/${await fileForProblem(me.id, problem, language, title)}`);
+    const linkTitle = splitLabelled(link).label.slice(0, 80);
+    redirect(`/ide/${await fileForProblem(me.id, problem, language, title || linkTitle)}`);
   }
   const id = await createFile(me.id, { title: title || "Untitled", language });
   redirect(`/ide/${id}`);

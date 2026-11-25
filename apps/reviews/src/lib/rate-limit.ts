@@ -1,6 +1,7 @@
 import "server-only";
 import { lt, sql } from "drizzle-orm";
 import { headers } from "next/headers";
+import { after } from "next/server";
 import { db, rateLimits } from "@/db";
 import { hmac } from "./crypto";
 
@@ -18,7 +19,7 @@ type Scope = keyof typeof LIMITS;
 // HMAC below, never stored.
 async function network() {
   const h = await headers();
-  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "local";
+  return h.get("x-real-ip") || h.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
 }
 
 async function bucket(scope: Scope) {
@@ -48,7 +49,15 @@ export async function hit(scope: Scope) {
     .values({ bucket: key, count: 1, expiresAt })
     .onConflictDoUpdate({ target: rateLimits.bucket, set: { count: sql`${rateLimits.count} + 1` } })
     .returning({ count: rateLimits.count });
-  // Opportunistic cleanup of expired windows.
-  if (Math.random() < 0.05) await db.delete(rateLimits).where(lt(rateLimits.expiresAt, new Date()));
+  // Opportunistic cleanup of expired windows after the response is sent.
+  if (Math.random() < 0.05) {
+    try {
+      after(async () => {
+        await db.delete(rateLimits).where(lt(rateLimits.expiresAt, new Date())).catch(() => {});
+      });
+    } catch {
+      // Outside a Next.js request context; skip background cleanup.
+    }
+  }
   return row.count > LIMITS[scope].limit;
 }
