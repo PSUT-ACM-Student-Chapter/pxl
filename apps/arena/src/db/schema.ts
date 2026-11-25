@@ -1188,6 +1188,8 @@ export const coachTopics = pgTable(
     coachingId: uuid("coaching_id")
       .notNull()
       .references(() => coachings.id, { onDelete: "cascade" }),
+    // Optional: which training block this topic is scheduled in (null = backlog / unscheduled).
+    blockId: uuid("block_id").references(() => coachBlocks.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     link: text("link"),
     note: text("note"),

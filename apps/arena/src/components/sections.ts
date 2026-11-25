@@ -53,31 +53,16 @@ export const MANAGE_TABS = {
   trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers and red flags" },
 } as const;
 
-// /coach/<handle>?tab=, grouped for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
+// /coach/<handle>?tab=, for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
 export const PAIR_MENU = [
   {
-    title: "TRAINING",
+    title: "COACHING",
     items: [
-      { id: "next", label: "NEXT", hint: "what to solve now", icon: "▶", color: "bg-signal text-white" },
-      { id: "set", label: "PROBLEM SET", hint: "every problem, by block", icon: "#", color: "bg-sky" },
-      { id: "topics", label: "TOPICS", hint: "the learning plan", icon: "◆", color: "bg-phosphor" },
-      { id: "goals", label: "GOALS", hint: "rating, solves and more", icon: "★", color: "bg-amber" },
-      { id: "rules", label: "RULES", hint: "stretch and minimum rating rules", icon: "!", color: "bg-beige" },
-    ],
-  },
-  {
-    title: "PROGRESS",
-    items: [
-      { id: "overview", label: "OVERVIEW", hint: "rating, activity, difficulty", icon: "↗", color: "bg-acm text-white" },
-      { id: "dashboard", label: "DASHBOARD", hint: "the coach's charts", icon: "▤", color: "bg-navy text-paper" },
-      { id: "history", label: "HISTORY", hint: "past coaches and problems", icon: "↻", color: "bg-panel" },
-    ],
-  },
-  {
-    title: "NOTES",
-    items: [
-      { id: "notebook", label: "NOTEBOOK", hint: "cheat sheet, notes, feedback", icon: "✎", color: "bg-grape text-white" },
-      { id: "notes", label: "NOTES", hint: "the coach's private notes", icon: "≡", color: "bg-crt text-phosphor" },
+      { id: "next", label: "NEXT", hint: "what to work on now", icon: "▶", color: "bg-signal text-white" },
+      { id: "plan", label: "PLAN", hint: "blocks, topics and problems", icon: "#", color: "bg-sky" },
+      { id: "targets", label: "TARGETS", hint: "goals and contest rules", icon: "★", color: "bg-amber" },
+      { id: "progress", label: "PROGRESS", hint: "rating, activity and charts", icon: "↗", color: "bg-acm text-white" },
+      { id: "notes", label: "NOTES", hint: "feedback, notebook and notes", icon: "✎", color: "bg-grape text-white" },
     ],
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];

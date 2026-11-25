@@ -1,9 +1,9 @@
 import "server-only";
 import { and, asc, eq, getTableColumns, inArray, isNull, or, sql } from "drizzle-orm";
 import { coachAssignments, coachings, coachTopics, db, solves, users } from "@/db";
-import { inPlan, lockCoaching, pairOfCoach, type Result, type Who } from "./coaching";
+import { inPair, inPlan, lockCoaching, pairOfCoach, type Result, type Who } from "./coaching";
 
-// The pair's learning plan on TOPICS (SPEC-coaching-v2.md, phase 6b): items
+// The pair's learning plan on PLAN (SPEC-coaching-v2.md, phase 6b): items
 // the current coach writes, whose status the trainee and the coach set. Split
 // from coaching.ts, whose permission helpers it uses.
 
@@ -33,32 +33,56 @@ async function topicOfCoach(user: Who, topicId: string) {
 }
 
 /** The current coach adds an item at the end of the plan, or with `topicId` edits one. Links are http(s) only. */
-export async function saveTopic(coach: Who, pairId: string, input: { topicId?: string; title: string; link: string; note: string }): Promise<Result> {
+export async function saveTopic(coach: Who, pairId: string, input: { topicId?: string; title: string; link: string; note: string; blockId?: string | null }): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can plan topics." };
   if (!input.title) return { error: "Name the topic." };
   if (input.link && !/^https?:\/\/[^\s]+$/i.test(input.link)) return { error: "Links start with http:// or https://." };
-  const values = { title: input.title, link: input.link || null, note: input.note || null };
+  if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
+  const values = {
+    title: input.title,
+    link: input.link || null,
+    note: input.note || null,
+    ...(input.blockId !== undefined ? { blockId: input.blockId } : {}),
+  };
   if (input.topicId) {
-    const done = await db.update(coachTopics).set(values).where(and(eq(coachTopics.id, input.topicId), eq(coachTopics.coachingId, pairId))).returning({ id: coachTopics.id });
-    return done.length ? { ok: "Saved." } : { error: "That topic isn't in their plan." };
+    return db.transaction(async (tx) => {
+      const done = await tx
+        .update(coachTopics)
+        .set(values)
+        .where(and(eq(coachTopics.id, input.topicId!), eq(coachTopics.coachingId, pairId)))
+        .returning({ id: coachTopics.id });
+      if (!done.length) return { error: "That topic isn't in their plan." };
+      // Keep problems linked to this topic aligned with its block so NEXT, BlockPlan, and PLAN agree.
+      if (input.blockId !== undefined) {
+        await tx
+          .update(coachAssignments)
+          .set({ blockId: input.blockId })
+          .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.topicId, input.topicId!), isNull(coachAssignments.removedAt)));
+      }
+      return { ok: "Saved." };
+    });
   }
   const last = sql<number>`coalesce((select max(${coachTopics.position}) from ${coachTopics} where ${coachTopics.coachingId} = ${pairId}), 0) + 1`;
   await db.insert(coachTopics).values({ coachingId: pairId, ...values, position: last });
   return { ok: "Topic added." };
 }
 
-/** The current coach moves an item one place up (-1) or down (1); at either end it stays. */
+/** The current coach moves an item one place up (-1) or down (1) within its block; at either end it stays. */
 export async function moveTopic(coach: Who, topicId: string, by: -1 | 1): Promise<Result> {
   const t = await topicOfCoach(coach, topicId);
   if (!t) return { error: "Only their current coach can reorder topics." };
   return db.transaction(async (tx) => {
     await lockCoaching(tx);
-    const list = await tx.select({ id: coachTopics.id }).from(coachTopics).where(eq(coachTopics.coachingId, t.coachingId)).orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
+    const sameBlock = t.blockId ? eq(coachTopics.blockId, t.blockId) : isNull(coachTopics.blockId);
+    const list = await tx
+      .select({ id: coachTopics.id })
+      .from(coachTopics)
+      .where(and(eq(coachTopics.coachingId, t.coachingId), sameBlock))
+      .orderBy(asc(coachTopics.position), asc(coachTopics.createdAt));
     const i = list.findIndex((x) => x.id === topicId);
     const j = i + by;
     if (i < 0 || j < 0 || j >= list.length) return { ok: "Moved." };
     [list[i], list[j]] = [list[j], list[i]];
-    // Renumber the whole plan: two items added at once can share a position, and a swap must still move them.
     for (const [n, x] of list.entries()) await tx.update(coachTopics).set({ position: n + 1 }).where(eq(coachTopics.id, x.id));
     return { ok: "Moved." };
   });
@@ -111,12 +135,16 @@ export async function setTopicStatus(user: Who, topicId: string, status: TopicSt
   return done.length ? { ok: "Saved." } : { error: "Only the trainee and their current coach can change it." };
 }
 
-
 /** The current coach ties a problem in the set to an item of the plan, or to none (`topicId` null). */
 export async function moveToTopic(coach: Who, assignmentId: string, topicId: string | null): Promise<Result> {
   const [a] = await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(eq(coachAssignments.id, assignmentId));
   if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can move it." };
   if (!(await inPlan(a.coachingId, topicId))) return { error: "That topic isn't in their learning plan." };
-  await db.update(coachAssignments).set({ topicId }).where(eq(coachAssignments.id, assignmentId));
+  if (topicId) {
+    const [t] = await db.select({ blockId: coachTopics.blockId }).from(coachTopics).where(eq(coachTopics.id, topicId));
+    await db.update(coachAssignments).set({ topicId, blockId: t?.blockId ?? null }).where(eq(coachAssignments.id, assignmentId));
+  } else {
+    await db.update(coachAssignments).set({ topicId: null }).where(eq(coachAssignments.id, assignmentId));
+  }
   return { ok: "Moved." };
 }
