@@ -135,11 +135,22 @@ export async function claimOnce(key: string) {
  * accept or end only follows a coach's offer or a manager's pairing.
  */
 export async function dm(to: string | null, from: string | null, text: (who: string) => string) {
-  if (!to || !discordConfigured()) return;
-  const rows = await db.select({ id: users.id, discordId: users.discordId, handle: users.cfHandle }).from(users).where(inArray(users.id, from ? [to, from] : [to]));
-  const target = rows.find((r) => r.id === to)?.discordId;
-  const who = rows.find((r) => r.id === from)?.handle;
-  if (target) await sendDm(target, text(who ? `**${md(who)}**` : "Someone"));
+  if (!to) return;
+  const rows = await db
+    .select({ id: users.id, discordId: users.discordId, handle: users.cfHandle, testExpiresAt: users.testExpiresAt, testGroupId: users.testGroupId })
+    .from(users)
+    .where(inArray(users.id, from ? [to, from] : [to]));
+  const targetRow = rows.find((r) => r.id === to);
+  const fromRow = rows.find((r) => r.id === from);
+  const body = text(fromRow?.handle ? `**${md(fromRow.handle)}**` : "Someone");
+  const testActor = fromRow?.testExpiresAt ? fromRow : targetRow?.testExpiresAt ? targetRow : null;
+  if (testActor) {
+    const { recordTestReaction } = await import("./test-accounts");
+    await recordTestReaction(testActor, "discord", "discord.sendDm", `Simulated DM to ${targetRow?.handle ?? to}: ${body}`, { to, from, body });
+    return;
+  }
+  if (!discordConfigured()) return;
+  if (targetRow?.discordId) await sendDm(targetRow.discordId, body);
 }
 
 /** Each coached member's active coach (the tree's edges). */

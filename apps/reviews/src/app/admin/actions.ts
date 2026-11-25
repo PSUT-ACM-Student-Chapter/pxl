@@ -6,12 +6,13 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { admins, db, lectures, reviews, trainers } from "@/db";
 import { asActor, audit } from "@/lib/audit";
-import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, requireAdmin, startAdminSession } from "@/lib/auth";
+import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, isTestAccount, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { hmac, randomId } from "@/lib/crypto";
 import { hashPassword, NewPassword, verifyLogin } from "@/lib/password";
 import { hit, isLimited } from "@/lib/rate-limit";
 import { renameSemester, startSemester } from "@/lib/semesters";
+import { recordTestReaction, type ReviewsReactionKind } from "@/lib/test-accounts";
 
 // Invite links (new accounts and password resets) work once, for this long.
 const INVITE_DAYS = 7;
@@ -22,6 +23,19 @@ const Email = z.email("Enter a valid email.");
 /** "  sami   almajali " → "sami almajali" */
 const cleanName = (raw: FormDataEntryValue | null) => String(raw ?? "").trim().replace(/\s+/g, " ");
 const cleanEmail = (raw: FormDataEntryValue | null) => String(raw ?? "").trim().toLowerCase();
+
+async function interceptTestAdmin(
+  me: { id: string; testExpiresAt?: Date | null; testGroupId?: string | null },
+  kind: ReviewsReactionKind,
+  action: string,
+  summary: string,
+  payload: Record<string, unknown> = {},
+) {
+  if (!isTestAccount(me)) return false;
+  await recordTestReaction(me.testGroupId ?? me.id, kind, action, summary, payload);
+  revalidatePath("/admin", "layout");
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Login, first-time setup, admin accounts
@@ -73,7 +87,7 @@ export async function setupFirstAdmin(_prev: LoginState, formData: FormData): Pr
 
 export async function logout() {
   const admin = await currentAdmin();
-  if (admin) await audit(asActor("admin", admin), "admin.logout");
+  if (admin && !isTestAccount(admin)) await audit(asActor("admin", admin), "admin.logout");
   await endAdminSession();
   redirect("/admin/login");
 }
@@ -86,6 +100,9 @@ export async function inviteAdmin(_prev: InviteState, formData: FormData): Promi
   const name = cleanName(formData.get("name"));
   const email = Email.safeParse(cleanEmail(formData.get("email")));
   if (!email.success) return { error: email.error.issues[0].message };
+  if (await interceptTestAdmin(me, "email", "admin.invite", `Simulated admin invite for ${email.data}`, { name, email: email.data })) {
+    return { link: `${await baseUrl()}/admin/invite/TEST-MODE-SIMULATED` };
+  }
 
   // Only the HMAC of the token is stored; the link itself is shown once.
   const token = randomId();
@@ -133,6 +150,7 @@ export async function removeAdmin(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
   if (id === me.id) throw new Error("You can't remove yourself.");
+  if (await interceptTestAdmin(me, "admin", "admin.remove", `Simulated removing admin ${id}`, { id })) return;
   const [removed] = await db
     .update(admins)
     .set({ active: false, passwordHash: null, inviteTokenHash: null, sessionVersion: sql`${admins.sessionVersion} + 1` })
@@ -168,6 +186,9 @@ export async function createTrainer(_prev: FormState, formData: FormData): Promi
   const name = cleanName(formData.get("name"));
   const invalid = checkName(name);
   if (invalid) return { error: invalid };
+  if (await interceptTestAdmin(me, "admin", "trainer.create", `Simulated adding trainer "${name}"`, { name })) {
+    return { ok: `[TEST MODE] Simulated adding ${name}.` };
+  }
   if (await nameTaken(name)) return { error: `A trainer called "${name}" already exists.` };
   const [t] = await db.insert(trainers).values({ name }).returning({ id: trainers.id });
   await audit(asActor("admin", me), "trainer.create", { type: "trainer", id: t.id, label: name, trainerId: t.id });
@@ -181,8 +202,11 @@ export async function updateTrainer(_prev: FormState, formData: FormData): Promi
   const name = cleanName(formData.get("name"));
   const invalid = checkName(name);
   if (invalid) return { error: invalid };
-  if (await nameTaken(name, id)) return { error: `Another trainer is already called "${name}".` };
   const active = formData.get("active") === "on";
+  if (await interceptTestAdmin(me, "admin", "trainer.update", `Simulated updating trainer "${name}" (active=${active})`, { id, name, active })) {
+    return { ok: "[TEST MODE] Simulated saving trainer." };
+  }
+  if (await nameTaken(name, id)) return { error: `Another trainer is already called "${name}".` };
   const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
   await db.update(trainers).set({ name, active }).where(eq(trainers.id, id));
   const target = { type: "trainer", id, label: name, trainerId: id };
@@ -200,6 +224,7 @@ export async function updateTrainer(_prev: FormState, formData: FormData): Promi
 export async function deleteTrainer(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
+  if (await interceptTestAdmin(me, "admin", "trainer.delete", `Simulated deleting trainer ${id}`, { id })) return;
   const [{ n }] = await db.select({ n: count() }).from(lectures).where(eq(lectures.trainerId, id));
   if (n > 0) throw new Error("This trainer has lectures. Deactivate them instead of deleting.");
   const [removed] = await db.delete(trainers).where(eq(trainers.id, id)).returning({ name: trainers.name });
@@ -213,6 +238,9 @@ export async function createInvite(_prev: InviteState, formData: FormData): Prom
   const id = z.uuid().parse(formData.get("id"));
   const email = Email.safeParse(cleanEmail(formData.get("email")));
   if (!email.success) return { error: "Enter a valid email." };
+  if (await interceptTestAdmin(me, "email", "trainer.invite", `Simulated trainer invite for ${email.data}`, { id, email: email.data })) {
+    return { link: `${await baseUrl()}/invite/TEST-MODE-SIMULATED` };
+  }
 
   const [before] = await db.select().from(trainers).where(eq(trainers.id, id));
   const token = randomId();
@@ -239,6 +267,7 @@ export async function createInvite(_prev: InviteState, formData: FormData): Prom
 export async function revokeAccess(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
+  if (await interceptTestAdmin(me, "admin", "trainer.revoke", `Simulated revoking access for trainer ${id}`, { id })) return;
   const [t] = await db
     .update(trainers)
     .set({ passwordHash: null, inviteTokenHash: null, inviteExpiresAt: null, sessionVersion: sql`${trainers.sessionVersion} + 1` })
@@ -260,6 +289,7 @@ export async function moderateComment(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
   const status = z.enum(["visible", "hidden"]).parse(formData.get("status"));
+  if (await interceptTestAdmin(me, "moderation", "comment.moderate", `Simulated setting comment ${id} to ${status}`, { id, status })) return;
   const [before] = await db
     .select({ status: reviews.commentStatus, lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
     .from(reviews)
@@ -285,6 +315,7 @@ export async function moderateComment(formData: FormData) {
 export async function deleteReview(formData: FormData) {
   const me = await requireAdmin();
   const id = z.uuid().parse(formData.get("id"));
+  if (await interceptTestAdmin(me, "moderation", "review.delete", `Simulated deleting review ${id}`, { id })) return;
   const [before] = await db
     .select({ lectureId: reviews.lectureId, title: lectures.title, trainerId: lectures.trainerId })
     .from(reviews)
@@ -313,6 +344,9 @@ export async function startNextSemester(_prev: FormState, formData: FormData): P
   const startsOn = z.iso.date().safeParse(formData.get("startsOn"));
   if (!startsOn.success) return { error: "Pick the date the semester starts." };
   if (formData.get("confirm") !== "on") return { error: "Tick the box to confirm: the current semester will be closed." };
+  if (await interceptTestAdmin(me, "admin", "semester.start", `Simulated starting semester "${name}" (${startsOn.data})`, { name, startsOn: startsOn.data })) {
+    return { ok: `[TEST MODE] Simulated starting ${name}.` };
+  }
   const keep = formData.getAll("keep").map(String).filter((v) => z.uuid().safeParse(v).success);
   const res = await startSemester({ name, startsAt: new Date(`${startsOn.data}T00:00:00+03:00`), keep });
   if (!res.ok) return { error: res.error };
@@ -328,6 +362,9 @@ export async function renameSemesterAction(_prev: FormState, formData: FormData)
   const id = z.uuid().parse(formData.get("id"));
   const name = cleanName(formData.get("name"));
   if (name.length < 3 || name.length > 40) return { error: "3–40 characters, like Fall 2026." };
+  if (await interceptTestAdmin(me, "admin", "semester.rename", `Simulated renaming semester ${id} to "${name}"`, { id, name })) {
+    return { ok: "[TEST MODE] Simulated renaming semester." };
+  }
   const res = await renameSemester(id, name);
   if (!res.ok) return { error: res.error };
   await audit(asActor("admin", me), "semester.rename", { type: "semester", id, label: name });

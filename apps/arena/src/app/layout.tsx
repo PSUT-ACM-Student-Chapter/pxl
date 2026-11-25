@@ -15,8 +15,10 @@ import { MoreSheet } from "@/components/nav/MoreSheet";
 import { PxlTour } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+import { TestModeBanner } from "@/components/TestModeBanner";
 import { getAnnouncement } from "@/lib/admin";
-import { currentUser, DEVELOPER_SECTIONS } from "@/lib/auth";
+import { currentUser, DEVELOPER_SECTIONS, hasReturnSession } from "@/lib/auth";
+import { serverNow } from "@/lib/clock";
 import { dailySolvedToday } from "@/lib/daily";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
@@ -25,6 +27,7 @@ import { PENDING_MINUTES } from "@/lib/duels";
 import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
 import { allTimeGp } from "@/lib/quests";
+import { recentTestReactions } from "@/lib/test-accounts";
 import { trainingMenu } from "@/lib/tracks";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
@@ -65,7 +68,8 @@ const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
-  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching] = await Promise.all([
+  const isTest = Boolean(user?.testExpiresAt);
+  const [theme, look, incoming, live, announcement, gp, replies, dailyDone, training, coaching, nowMs, returnCookie, reactions] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -76,6 +80,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
+    isTest ? serverNow() : 0,
+    isTest ? hasReturnSession() : false,
+    isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
   ]);
   const dailyDot = dailyDone === 0;
 
@@ -197,6 +204,26 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </Suspense>
         </header>
         <div className="checker" aria-hidden />
+        {isTest && user?.testExpiresAt && (
+          <TestModeBanner
+            name={user.name}
+            handle={user.cfHandle}
+            kind={user.kind}
+            isAdmin={user.isAdmin}
+            isDeveloper={user.isDeveloper}
+            groupId={user.testGroupId ?? user.id}
+            expiresAtMs={user.testExpiresAt.getTime()}
+            nowMs={nowMs}
+            hasReturn={returnCookie}
+            reactions={reactions.map((r) => ({
+              id: r.id,
+              kind: r.kind,
+              action: r.action,
+              summary: r.summary,
+              at: r.at.toISOString(),
+            }))}
+          />
+        )}
         {announcement && (
           // Set by admins in /admin → ANNOUNCEMENT.
           <aside aria-label="Announcement" className={`announcement border-b-[3px] border-line ${ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky"}`}>

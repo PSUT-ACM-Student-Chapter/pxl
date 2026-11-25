@@ -7,6 +7,7 @@ import { pollStaleMinidivs } from "@/lib/minidiv";
 import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
+import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 
 export const maxDuration = 120;
 
@@ -19,6 +20,7 @@ export async function GET(request: Request) {
 
   const started = Date.now();
   const daily = new URL(request.url).searchParams.get("daily") === "1";
+  await purgeExpiredTestAccounts().catch((e) => console.error("[cron] test account cleanup failed", e));
   const report = await syncAll({ daily, budgetMs: 40_000 });
   // New coaching pairs nobody opened yet: their trainee's history (two per run, one call each).
   await backfillCoachSubmissions({ until: started + 60_000 }).catch((e) => console.error("[cron] coaching backfill failed", e));

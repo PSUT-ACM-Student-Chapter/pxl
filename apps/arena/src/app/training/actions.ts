@@ -5,8 +5,9 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, trackItems, trackStudents } from "@/db";
 import { logAdmin } from "@/lib/admin";
-import { requireUser } from "@/lib/auth";
+import { isTestUser, requireUser } from "@/lib/auth";
 import { postLecture } from "@/lib/discord";
+import { recordTestReaction } from "@/lib/test-accounts";
 import { ammanDateTime, handleList, parseLinks, TRACK_KINDS } from "@/lib/track-input";
 import { semesterFor } from "@/lib/semesters";
 import { canManage, getItem, getTrack, itemUrl, membersByHandles } from "@/lib/tracks";
@@ -72,36 +73,55 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     pinned: parsed.data.pinned,
   };
 
+  const testMode = isTestUser(ctx.user);
+  const testGroupId = testMode ? (ctx.user.testGroupId ?? ctx.user.id) : null;
+
   const rawId = form.get("id");
   if (rawId) {
     const id = uuid.safeParse(rawId);
     const item = id.success ? await getItem(id.data) : null;
     if (!item || item.trackSlug !== ctx.track.slug || item.semesterId !== ctx.semester.id) return { error: "That item doesn't exist anymore." };
+    if (testMode && item.testGroupId !== testGroupId) {
+      await recordTestReaction(ctx.user, "training", "training.edit", `Simulated editing real ${item.kind} "${values.title}" in ${ctx.track.name}`, {
+        itemId: item.id,
+        track: ctx.track.slug,
+      });
+      return { ok: "[TEST MODE] Simulated edit (real lecture untouched)." };
+    }
     await db.update(trackItems).set({ ...values, updatedAt: new Date() }).where(eq(trackItems.id, item.id));
-    await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
+    if (!testMode) await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
     refresh(ctx.track.slug);
     return { ok: "Saved." };
   }
 
   const [created] = await db
     .insert(trackItems)
-    .values({ ...values, semesterId: ctx.semester.id, trackSlug: ctx.track.slug, authorId: ctx.user.id })
+    .values({ ...values, semesterId: ctx.semester.id, trackSlug: ctx.track.slug, authorId: ctx.user.id, testGroupId })
     .returning({ id: trackItems.id });
-  await logAdmin(ctx.user, `training.add.${values.kind}`, ctx.track.slug, values.title);
+  if (!testMode) await logAdmin(ctx.user, `training.add.${values.kind}`, ctx.track.slug, values.title);
   refresh(ctx.track.slug);
   let note = "";
   if (values.kind === "lecture" && ctx.semester.isCurrent && ctx.track.discordChannelId) {
-    const posted = await postLecture(ctx.track.discordChannelId, {
-      track: ctx.track.name,
-      title: values.title,
-      when: happensAt,
-      body: values.body,
-      links: values.links,
-      url: itemUrl(ctx.track.slug, created.id),
-    });
-    note = posted ? " Posted to Discord." : " Couldn't post to Discord (ask an admin to check the track's channel).";
+    if (testMode) {
+      await recordTestReaction(ctx.user, "discord", "discord.postLecture", `Simulated Discord lecture post for "${values.title}" in ${ctx.track.name}`, {
+        channelId: ctx.track.discordChannelId,
+        track: ctx.track.slug,
+        title: values.title,
+      });
+      note = " [TEST MODE] Discord post simulated.";
+    } else {
+      const posted = await postLecture(ctx.track.discordChannelId, {
+        track: ctx.track.name,
+        title: values.title,
+        when: happensAt,
+        body: values.body,
+        links: values.links,
+        url: itemUrl(ctx.track.slug, created.id),
+      });
+      note = posted ? " Posted to Discord." : " Couldn't post to Discord (ask an admin to check the track's channel).";
+    }
   }
-  return { ok: `Added.${note}` };
+  return { ok: `${testMode ? "[TEST MODE] Added to sandbox." : "Added."}${note}` };
 }
 
 export async function deleteItem(form: FormData) {
@@ -110,8 +130,18 @@ export async function deleteItem(form: FormData) {
   if (!ctx || !id.success) return;
   const item = await getItem(id.data);
   if (!item || item.trackSlug !== ctx.track.slug || item.semesterId !== ctx.semester.id) return;
+  if (isTestUser(ctx.user)) {
+    const groupId = ctx.user.testGroupId ?? ctx.user.id;
+    if (item.testGroupId !== groupId) {
+      await recordTestReaction(ctx.user, "training", "training.delete", `Simulated deleting real ${item.kind} "${item.title}" in ${ctx.track.name}`, {
+        itemId: item.id,
+        track: ctx.track.slug,
+      });
+      return;
+    }
+  }
   await db.delete(trackItems).where(eq(trackItems.id, item.id));
-  await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
+  if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
   refresh(ctx.track.slug);
 }
 
@@ -121,6 +151,13 @@ export async function addStudents(_prev: TrainingState, form: FormData): Promise
   if (!ctx) return { error: "You can't edit this track." };
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 100);
   if (!handles.length) return { error: "Enter at least one Codeforces handle." };
+  if (isTestUser(ctx.user)) {
+    await recordTestReaction(ctx.user, "training", "training.students.add", `Simulated adding students (${handles.join(", ")}) to ${ctx.track.name}`, {
+      track: ctx.track.slug,
+      handles,
+    });
+    return { ok: `[TEST MODE] Simulated adding ${handles.length} student(s).` };
+  }
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
     await db
@@ -140,6 +177,13 @@ export async function removeStudent(form: FormData) {
   const ctx = await trainerFor(form);
   const id = uuid.safeParse(form.get("user"));
   if (!ctx || !id.success) return;
+  if (isTestUser(ctx.user)) {
+    await recordTestReaction(ctx.user, "training", "training.students.remove", `Simulated removing student ${id.data} from ${ctx.track.name}`, {
+      track: ctx.track.slug,
+      userId: id.data,
+    });
+    return;
+  }
   await db
     .delete(trackStudents)
     .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug), eq(trackStudents.userId, id.data)));

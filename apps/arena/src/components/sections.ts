@@ -107,6 +107,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
     title: "SYSTEM",
     items: [
       { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
+      { id: "test-accounts", label: "TEST ACCOUNTS", hint: "ephemeral sandbox accounts & data", icon: "🧪", color: "bg-grape text-white" },
       { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
       { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
       { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-panel" },

@@ -1,7 +1,7 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db, semesterHeads, semesters, solves, trackItems, trackStudents, trackTrainers, tracks, users } from "@/db";
-import type { User } from "./auth";
+import { currentUser, type User } from "./auth";
 import { SITE } from "./discord";
 import { type TrackKind } from "./track-input";
 
@@ -14,6 +14,21 @@ import { type TrackKind } from "./track-input";
 
 export type Track = typeof tracks.$inferSelect;
 export type TrackItem = typeof trackItems.$inferSelect;
+
+async function viewerTestGroup() {
+  try {
+    const me = await currentUser();
+    return me?.testExpiresAt ? (me.testGroupId ?? me.id) : null;
+  } catch {
+    return null;
+  }
+}
+
+const itemVisible = (groupId: string | null) =>
+  groupId ? or(isNull(trackItems.testGroupId), eq(trackItems.testGroupId, groupId)) : isNull(trackItems.testGroupId);
+
+const memberVisible = (groupId: string | null) =>
+  groupId ? or(isNull(users.testExpiresAt), eq(users.testGroupId, groupId)) : isNull(users.testExpiresAt);
 
 export async function allTracks() {
   return db.select().from(tracks).orderBy(asc(tracks.position), asc(tracks.name));
@@ -66,18 +81,20 @@ export async function myTrackSlugs(userId: string, semesterId: string) {
 
 /** For /training: every track with its trainers and how much is in it, in one semester. */
 export async function trackOverview(semesterId: string) {
+  const groupId = await viewerTestGroup();
   const [list, trainers, counts, students] = await Promise.all([
     allTracks(),
     trainersOf(semesterId),
     db
       .select({ slug: trackItems.trackSlug, kind: trackItems.kind, n: sql<number>`count(*)::int`, last: sql<Date | null>`max(${trackItems.createdAt})` })
       .from(trackItems)
-      .where(eq(trackItems.semesterId, semesterId))
+      .where(and(eq(trackItems.semesterId, semesterId), itemVisible(groupId)))
       .groupBy(trackItems.trackSlug, trackItems.kind),
     db
       .select({ slug: trackStudents.trackSlug, n: sql<number>`count(*)::int` })
       .from(trackStudents)
-      .where(eq(trackStudents.semesterId, semesterId))
+      .innerJoin(users, eq(users.id, trackStudents.userId))
+      .where(and(eq(trackStudents.semesterId, semesterId), memberVisible(groupId)))
       .groupBy(trackStudents.trackSlug),
   ]);
   return list.map((t) => ({
@@ -92,28 +109,31 @@ export async function trackOverview(semesterId: string) {
 
 /** A semester's trainers with their handles (one track, or all). */
 export async function trainersOf(semesterId: string, slug?: string) {
+  const groupId = await viewerTestGroup();
   return db
     .select({ trackSlug: trackTrainers.trackSlug, userId: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, email: users.email })
     .from(trackTrainers)
     .innerJoin(users, eq(users.id, trackTrainers.userId))
-    .where(and(eq(trackTrainers.semesterId, semesterId), slug ? eq(trackTrainers.trackSlug, slug) : undefined))
+    .where(and(eq(trackTrainers.semesterId, semesterId), slug ? eq(trackTrainers.trackSlug, slug) : undefined, memberVisible(groupId)))
     .orderBy(asc(users.cfHandleLower));
 }
 
 /** A track's lectures (newest first), resources (pinned first) and announcements (newest first) in one semester. */
 export async function trackContent(slug: string, semesterId: string) {
+  const groupId = await viewerTestGroup();
   const items = await db
     .select({ item: trackItems, author: users.cfHandle })
     .from(trackItems)
     .leftJoin(users, eq(users.id, trackItems.authorId))
-    .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId)))
+    .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), itemVisible(groupId)))
     .orderBy(desc(trackItems.pinned), desc(sql`coalesce(${trackItems.happensAt}, ${trackItems.createdAt})`));
   const of = (kind: TrackKind) => items.filter((i) => i.item.kind === kind).map((i) => ({ ...i.item, author: i.author }));
   return { lectures: of("lecture"), resources: of("resource"), announcements: of("announcement") };
 }
 
 export async function getItem(id: string) {
-  const [item] = await db.select().from(trackItems).where(eq(trackItems.id, id));
+  const groupId = await viewerTestGroup();
+  const [item] = await db.select().from(trackItems).where(and(eq(trackItems.id, id), itemVisible(groupId)));
   return item ?? null;
 }
 
@@ -122,11 +142,12 @@ export async function getItem(id: string) {
  * and 30 days, total solves and their last solve.
  */
 export async function roster(slug: string, semesterId: string) {
+  const groupId = await viewerTestGroup();
   const students = await db
     .select({ id: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, addedAt: trackStudents.addedAt })
     .from(trackStudents)
     .innerJoin(users, eq(users.id, trackStudents.userId))
-    .where(and(eq(trackStudents.trackSlug, slug), eq(trackStudents.semesterId, semesterId)))
+    .where(and(eq(trackStudents.trackSlug, slug), eq(trackStudents.semesterId, semesterId), memberVisible(groupId)))
     .orderBy(asc(users.cfHandleLower));
   if (!students.length) return [];
   // ISO strings: raw sql`` can't take Date parameters with this driver.
@@ -191,10 +212,11 @@ export async function trainingRoles(userId: string, semesterId: string) {
 
 /** The next upcoming lecture of each track this semester (for /training and the home page). */
 export async function nextLectures(semesterId: string, now: number) {
+  const groupId = await viewerTestGroup();
   const rows = await db
     .select({ id: trackItems.id, slug: trackItems.trackSlug, title: trackItems.title, at: trackItems.happensAt })
     .from(trackItems)
-    .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), sql`${trackItems.happensAt} > ${new Date(now).toISOString()}::timestamptz`))
+    .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), itemVisible(groupId), sql`${trackItems.happensAt} > ${new Date(now).toISOString()}::timestamptz`))
     .orderBy(asc(trackItems.happensAt));
   const next = new Map<string, { id: string; title: string; at: Date }>();
   for (const r of rows) if (!next.has(r.slug)) next.set(r.slug, { id: r.id, title: r.title, at: r.at! });

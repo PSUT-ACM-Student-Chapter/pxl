@@ -1,6 +1,6 @@
 import "server-only";
 import { alias } from "drizzle-orm/pg-core";
-import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { start } from "workflow/api";
@@ -454,7 +454,7 @@ export async function warmDiscordNames(limit = 25) {
   const missing = await db
     .select({ id: users.discordId })
     .from(users)
-    .where(and(isNotNull(users.discordId), sql`not exists (select 1 from ${kv} where ${kv.key} = 'discord:name:' || ${users.discordId})`))
+    .where(and(isNotNull(users.discordId), isNull(users.testExpiresAt), sql`not exists (select 1 from ${kv} where ${kv.key} = 'discord:name:' || ${users.discordId})`))
     .limit(limit);
   for (const m of missing) await discordName(m.id!);
   return missing.length;
