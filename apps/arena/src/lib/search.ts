@@ -9,17 +9,19 @@ import { problemFromLink } from "./ide";
 /** Escape LIKE wildcards in what the member typed. */
 const like = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
-export async function search(q: string, userId: string | null) {
+export async function search(q: string, userId: string | null, { includeMembers = true } = {}) {
   const term = q.trim().slice(0, 60);
   if (term.length < 2) return { members: [], problems: [], files: [] };
   const key = problemFromLink(term);
   const [members, probs, files] = await Promise.all([
-    db
-      .select({ handle: users.cfHandle, rating: users.cfRating })
-      .from(users)
-      .where(and(visibleMember, ilike(users.cfHandle, like(term))))
-      .orderBy(sql`length(${users.cfHandle})`, desc(users.cfRating))
-      .limit(6),
+    includeMembers
+      ? db
+          .select({ handle: users.cfHandle, rating: users.cfRating })
+          .from(users)
+          .where(and(visibleMember, ilike(users.cfHandle, like(term))))
+          .orderBy(sql`length(${users.cfHandle})`, desc(users.cfRating))
+          .limit(6)
+      : Promise.resolve([]),
     db
       .select({ key: problems.key, name: problems.name, rating: problems.rating })
       .from(problems)

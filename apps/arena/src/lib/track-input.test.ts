@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ammanDateTime, handleList, linksText, parseLinks, safeUrl, toAmmanInput } from "./track-input";
+import { ammanDateTime, handleList, linksText, parseLinks, safeUrl, splitLabelled, toAmmanInput } from "./track-input";
+
+test("splitLabelled: splits on last pipe or returns empty label", () => {
+  assert.deepEqual(splitLabelled("Slides | https://example.com"), { label: "Slides", value: "https://example.com" });
+  assert.deepEqual(splitLabelled("A | B | https://example.com"), { label: "A | B", value: "https://example.com" });
+  assert.deepEqual(splitLabelled("  https://example.com  "), { label: "", value: "https://example.com" });
+  assert.deepEqual(splitLabelled("| 1950A"), { label: "", value: "1950A" });
+});
 
 test("only http(s) links get through", () => {
   assert.equal(safeUrl("https://codeforces.com/group/x"), "https://codeforces.com/group/x");
@@ -18,7 +25,7 @@ test("links: 'Label | url' or a bare url, one per line", () => {
   ]);
   assert.equal(linksText(r.links), "Slides | https://docs.google.com/presentation/d/1\nyoutube.com | https://www.youtube.com/watch?v=abc");
   assert.ok("error" in parseLinks("Evil | javascript:alert(1)"));
-  assert.ok("error" in parseLinks(Array.from({ length: 9 }, (_, i) => `https://e.com/${i}`).join("\n")));
+  assert.ok("error" in parseLinks(Array.from({ length: 13 }, (_, i) => `https://e.com/${i}`).join("\n")));
   assert.deepEqual(parseLinks(""), { links: [] });
 });
 
@@ -42,4 +49,80 @@ test("semester names and slugs", async () => {
   assert.equal(nextSemesterName("Spring 2027"), "Summer 2027");
   assert.equal(nextSemesterName("summer 2027"), "Fall 2027");
   assert.equal(nextSemesterName("Marathon"), "");
+});
+
+test("parses CF public, gym, private group and external problem URLs", async () => {
+  const { parseProblemUrl, parseProblemsBulk, parseTopics, parseHints, embedForUrl } = await import("./track-input");
+
+  const pub = parseProblemUrl("https://codeforces.com/problemset/problem/1754/A");
+  assert.equal(pub?.kind, "cf");
+  assert.equal(pub?.problemKey, "1754-A");
+  assert.equal(pub?.contestId, 1754);
+
+  const contest = parseProblemUrl("https://codeforces.com/contest/1900/problem/c");
+  assert.equal(contest?.kind, "cf");
+  assert.equal(contest?.problemKey, "1900-C");
+
+  const gym = parseProblemUrl("https://codeforces.com/gym/104000/problem/B");
+  assert.equal(gym?.kind, "gym");
+  assert.equal(gym?.problemKey, "104000-B");
+
+  const grp = parseProblemUrl("https://codeforces.com/group/MWSDmqGsZm/contest/219158/problem/D");
+  assert.equal(grp?.kind, "group");
+  assert.equal(grp?.groupCode, "MWSDmqGsZm");
+  assert.equal(grp?.problemKey, "219158-D");
+
+  const ext = parseProblemUrl("https://cses.fi/problemset/task/1640");
+  assert.equal(ext?.kind, "external");
+  assert.equal(ext?.problemKey, null);
+
+  assert.equal(parseProblemUrl("javascript:alert(1)"), null);
+
+  const bulk = parseProblemsBulk([
+    "https://codeforces.com/problemset/problem/1754/A",
+    "in_class | Two Pointers Demo | https://codeforces.com/group/abc/contest/500001/problem/A",
+    "Bonus Problem | https://codeforces.com/gym/104000/problem/C",
+  ].join("\n"));
+  assert.ok("problems" in bulk);
+  assert.equal(bulk.problems.length, 3);
+  assert.equal(bulk.problems[0].role, "homework");
+  assert.equal(bulk.problems[1].role, "in_class");
+  assert.equal(bulk.problems[1].customTitle, "Two Pointers Demo");
+  assert.equal(bulk.problems[2].customTitle, "Bonus Problem");
+
+  assert.deepEqual(parseTopics("Binary Search, two pointers, binary search"), ["binary search", "two pointers"]);
+  assert.deepEqual(parseHints("Try sorting\n---\nUse two pointers"), ["Try sorting", "Use two pointers"]);
+
+  assert.equal(embedForUrl("https://youtu.be/dQw4w9WgXcQ")?.kind, "youtube");
+  assert.equal(embedForUrl("https://docs.google.com/presentation/d/1AbCdEfGh/edit")?.kind, "slides");
+  assert.equal(embedForUrl("https://codeforces.com/contest/1/problem/A"), null);
+});
+
+test("gamified training XP, full-clear bonus, rank titles and training role alias", async () => {
+  const { lectureXp, parseProblemsBulk, trackRank } = await import("./track-input");
+
+  const bulk = parseProblemsBulk("training | Practice A | https://codeforces.com/problemset/problem/1754/A");
+  assert.ok("problems" in bulk);
+  assert.equal(bulk.problems[0].role, "homework");
+
+  const partial = lectureXp([
+    { role: "in_class", solved: true },
+    { role: "homework", solved: false },
+  ]);
+  assert.equal(partial.earned, 25);
+  assert.equal(partial.possible, 175); // 25 + 50 + 100 clear bonus
+  assert.equal(partial.cleared, false);
+
+  const full = lectureXp([
+    { role: "in_class", solved: true },
+    { role: "homework", solved: true },
+  ]);
+  assert.equal(full.earned, 175);
+  assert.equal(full.cleared, true);
+
+  assert.equal(trackRank(0, 10).label, "ROOKIE");
+  assert.equal(trackRank(3, 10).label, "EXPLORER");
+  assert.equal(trackRank(5, 10).label, "CHALLENGER");
+  assert.equal(trackRank(8, 10).label, "MASTER");
+  assert.equal(trackRank(10, 10).label, "LEGEND ★");
 });

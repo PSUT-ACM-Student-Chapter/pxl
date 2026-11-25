@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { setMyTrack } from "@/app/training/actions";
 import { TourButton } from "@/components/PxlTour";
 import { Window } from "@/components/Window";
 import type { Today } from "@/lib/today";
@@ -65,6 +66,26 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
           </Link>
         </div>
       </div>
+      {t.hiit && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-grape/15 px-4 py-3 shadow-[4px_4px_0_0_var(--color-shadow)]">
+          <div className="min-w-0">
+            <span className="inline-block border-2 border-line bg-grape px-1.5 py-0.5 font-pixel text-[8px] text-white">
+              🌙 {t.hiit.name.toUpperCase()}
+            </span>
+            {t.hiit.dayNumber > 0 ? (
+              <p className="mt-1 text-sm font-semibold">
+                Day #{t.hiit.dayNumber}/{t.hiit.totalDays}: {t.hiit.title}{" "}
+                {t.hiit.solvedToday && <span className="ml-1 inline-block border border-line bg-phosphor px-1 font-pixel text-[8px]">✓ DONE</span>}
+              </p>
+            ) : (
+              <p className="mt-1 text-sm font-semibold">Starts {t.hiit.startsOn} — {t.hiit.subtitle}</p>
+            )}
+          </div>
+          <Link href="/hiit" className={t.hiit.solvedToday ? "btn btn-ghost" : "btn"}>
+            {t.hiit.solvedToday ? "VIEW HIIT ▶" : "SOLVE TODAY'S HIIT ▶"}
+          </Link>
+        </div>
+      )}
       {!(t.firstSteps.daily && t.firstSteps.gitgud) && <GettingStarted t={t} />}
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
         <Window title={`DAILY GUD #${t.daily.number} · ${dailyDone(t)}/4`}>
@@ -110,36 +131,112 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
 }
 
 
-/** Your training tracks this semester and each one's next lecture (or where to find the tracks). */
+/** Your training level this semester: 1-click level picker if unset, plus recommended lecture, problem & resource. */
 function TrainingBox({ t }: { t: Today }) {
-  const { tracks, head } = t.training;
+  const { tracks, availableTracks, recommendations } = t.training;
+
   if (!tracks.length) {
     return (
-      <div className="space-y-2 text-sm">
-        <p>{head ? "You're head of training this semester." : "You're not in a training track this semester. Every track's lectures are open to everyone."}</p>
-        <Link href="/training" className="chip">BROWSE TRACKS ▶</Link>
+      <div className="space-y-3 text-sm">
+        <p>Pick your training level so Arena can recommend lectures, problems, and resources for you:</p>
+        <div className="flex flex-wrap gap-2">
+          {availableTracks.map((tr) => (
+            <form key={tr.slug} action={setMyTrack}>
+              <input type="hidden" name="track" value={tr.slug} />
+              <button
+                type="submit"
+                className="cursor-pointer border-2 border-line bg-surface px-2.5 py-1.5 text-xs font-semibold hover:bg-sky/60"
+              >
+                L{tr.level} · {tr.name}
+              </button>
+            </form>
+          ))}
+        </div>
+        <Link href="/training" className="chip">BROWSE ALL TRACKS ▶</Link>
       </div>
     );
   }
+
+  const primary = tracks[0];
   return (
-    <ul className="space-y-2.5 text-sm">
-      {tracks.map((tr) => (
-        <li key={`${tr.role}-${tr.slug}`}>
-          <Link href={`/training/${tr.slug}`} className="font-semibold hover:underline">
-            {tr.name}
+    <div className="space-y-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <Link href={`/training/${primary.slug}`} className="font-semibold hover:underline">
+            {primary.name}
           </Link>{" "}
-          <span className="text-ink/70">· {tr.role === "trainer" ? "you train it" : "your track"}</span>
-          {tr.next ? (
-            <Link href={`/training/${tr.slug}/lecture/${tr.next.id}`} className="mt-1 block border-2 border-line bg-amber/30 px-2 py-1 hover:bg-amber/50">
-              <span className="block truncate font-semibold">{tr.next.title}</span>
-              <span className="font-term text-base text-ink/75">{weekdayTimeFmt.format(tr.next.at)}</span>
+          <span className="text-ink/70">· {primary.role === "trainer" ? "you train it" : "your level"}</span>
+        </div>
+        <details className="relative">
+          <summary className="cursor-pointer text-xs text-acm-dark underline">Change level</summary>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {availableTracks.map((tr) => (
+              <form key={tr.slug} action={setMyTrack}>
+                <input type="hidden" name="track" value={tr.slug} />
+                <button
+                  type="submit"
+                  className={`cursor-pointer border border-line px-2 py-0.5 text-xs ${
+                    tr.slug === primary.slug ? "bg-acm text-white" : "bg-surface hover:bg-beige"
+                  }`}
+                >
+                  L{tr.level} · {tr.name}
+                </button>
+              </form>
+            ))}
+          </div>
+        </details>
+      </div>
+
+      {recommendations?.nextLecture ? (
+        <Link
+          href={`/training/${primary.slug}/lecture/${recommendations.nextLecture.id}`}
+          className={`block border-2 border-line px-2.5 py-1.5 ${
+            recommendations.nextLecture.isLive ? "bg-signal/15 hover:bg-signal/25" : "bg-amber/25 hover:bg-amber/40"
+          }`}
+        >
+          <span className="font-pixel text-[7px] text-ink/75">
+            {recommendations.nextLecture.isLive ? "● LIVE LECTURE" : "NEXT LECTURE FOR YOU"}
+          </span>
+          <span className="block truncate font-semibold">{recommendations.nextLecture.title}</span>
+          {primary.next && <span className="font-term text-base text-ink/75">{weekdayTimeFmt.format(primary.next.at)}</span>}
+        </Link>
+      ) : (
+        <p className="text-ink/70">No lectures posted yet for this track.</p>
+      )}
+
+      {recommendations?.nextProblem && (
+        <div className="border-2 border-line bg-phosphor/15 px-2.5 py-1.5">
+          <span className="font-pixel text-[7px] text-ink/75">RECOMMENDED PROBLEM</span>
+          <div className="flex items-center justify-between gap-2">
+            <a
+              href={recommendations.nextProblem.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="truncate font-semibold hover:underline"
+            >
+              {recommendations.nextProblem.title} ↗
+            </a>
+            <Link href={`/training/${primary.slug}/lecture/${recommendations.nextProblem.lectureId}`} className="shrink-0 text-xs underline">
+              Hints
             </Link>
-          ) : (
-            <span className="block text-ink/70">No upcoming lecture posted yet.</span>
-          )}
-        </li>
-      ))}
-    </ul>
+          </div>
+        </div>
+      )}
+
+      {recommendations?.featuredResource && (
+        <Link
+          href={`/training/${primary.slug}?tab=resources#item-${recommendations.featuredResource.id}`}
+          className="block truncate text-xs text-ink/80 hover:underline"
+        >
+          🔗 Suggested resource: <span className="font-semibold">{recommendations.featuredResource.title}</span>
+        </Link>
+      )}
+
+      <div className="flex flex-wrap gap-2 pt-1">
+        <Link href={`/training/${primary.slug}`} className="chip">OPEN TRACK ▶</Link>
+        <Link href="/hiit" className="chip">🌙 HIIT ▶</Link>
+      </div>
+    </div>
   );
 }
 

@@ -2,6 +2,7 @@ import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, liveEvents, users } from "@/db";
 import * as cf from "./cf";
+import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { recordLiveEvents } from "./sync";
 import { visibleMember } from "./filters";
@@ -49,6 +50,7 @@ export async function contestsState(): Promise<ContestsState> {
     const recent = finished.filter((c) => c.start === lastStart);
     const state = { checkedAt: now, live, upcoming, recent };
     await setKv("live:contests", JSON.stringify(state));
+    bustTag("live-contests");
     return state;
   } catch (e) {
     if (cached) return cached;
@@ -56,11 +58,19 @@ export async function contestsState(): Promise<ContestsState> {
   }
 }
 
+const loadContestsState = cached(
+  async (): Promise<ContestsState | null> => {
+    const raw = await getKv("live:contests");
+    return raw ? (JSON.parse(raw) as ContestsState) : null;
+  },
+  ["arena:live-contests"],
+  { revalidate: 60, tags: ["live-contests"] },
+);
+
 /** Cheap check for the nav/home banner: uses only the cached state. */
 export async function cachedLiveContests() {
-  const raw = await getKv("live:contests");
-  if (!raw) return [];
-  const state = JSON.parse(raw) as ContestsState;
+  const state = await loadContestsState();
+  if (!state) return [];
   const now = Date.now();
   const running = (c: ContestInfo) => c.start <= now && now < c.start + c.durationSec * 1000 + 3 * 3600_000;
   // Also count "upcoming" rounds whose start time has passed since the cache was written.

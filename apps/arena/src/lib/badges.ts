@@ -8,6 +8,7 @@ import { completeDailyFromSolves, dailyStats } from "./daily";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
 import { bestTraining } from "./training";
 import { dayKey, isDoubleWeek, longestStreak, longestWeekendRun, monthStart, PENALTY_SEC, weekStart } from "./scoring";
+import { bustTag, cached } from "./cache";
 import { getKv, setKv } from "./kv";
 import { visibleMember } from "./filters";
 
@@ -408,13 +409,25 @@ export async function evaluateBadges(userIds: string[], { recent = false } = {})
     }
     await db.update(users).set({ badgesCheckedAt: new Date() }).where(eq(users.id, id));
   }
+  bustTag("badges");
   return result;
 }
+
+/**
+ * Read-only, cached badge progress for profile views: keeps unearned progress
+ * bars current without running DB writes or full scans on every GET.
+ */
+export const measureBadges = cached(
+  async (userId: string) => measure(userId, await recentContext()),
+  ["arena:measure-badges"],
+  { revalidate: 300, tags: ["badges", "sync"] },
+);
 
 /** Remove automatic badges (e.g. when a member's handle changes). Club badges stay. */
 export async function clearAutoBadges(userId: string) {
   await db.delete(userBadges).where(and(eq(userBadges.userId, userId), sql`${userBadges.badgeId} not like 'club:%'`));
   await db.update(users).set({ badgesCheckedAt: null, showcase: [] }).where(eq(users.id, userId));
+  bustTag("badges");
 }
 
 // ---------------------------------------------------------------------------
@@ -457,21 +470,36 @@ export async function afterSync(refreshed: string[], everyone: boolean) {
 // Reading
 // ---------------------------------------------------------------------------
 
+const loadRarity = cached(
+  async () => {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visibleMember);
+    const rows = await db
+      .select({ badgeId: userBadges.badgeId, holders: sql<number>`count(*)::int` })
+      .from(userBadges)
+      .innerJoin(users, eq(users.id, userBadges.userId))
+      .where(visibleMember)
+      .groupBy(userBadges.badgeId);
+    return { members: n, holders: rows.map((r) => [r.badgeId, r.holders] as [string, number]) };
+  },
+  ["arena:badge-rarity"],
+  { revalidate: 300, tags: ["badges", "sync"] },
+);
+
 /** Share of visibleMember members holding each badge id. */
 export async function rarity() {
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visibleMember);
-  const rows = await db
-    .select({ badgeId: userBadges.badgeId, holders: sql<number>`count(*)::int` })
-    .from(userBadges)
-    .innerJoin(users, eq(users.id, userBadges.userId))
-    .where(visibleMember)
-    .groupBy(userBadges.badgeId);
-  return { members: n, holders: new Map(rows.map((r) => [r.badgeId, r.holders])) };
+  const data = await loadRarity();
+  return { members: data.members, holders: new Map(data.holders) };
 }
+
+const loadClubCatalog = cached(
+  async () => db.select().from(clubBadges).orderBy(clubBadges.createdAt),
+  ["arena:club-catalog"],
+  { revalidate: 600, tags: ["badges"] },
+);
 
 /** All club badges, oldest first. */
 export async function clubCatalog() {
-  return db.select().from(clubBadges).orderBy(clubBadges.createdAt);
+  return (await loadClubCatalog()).map((b) => ({ ...b, createdAt: new Date(b.createdAt) }));
 }
 
 /** Display name for a stored badge id. */

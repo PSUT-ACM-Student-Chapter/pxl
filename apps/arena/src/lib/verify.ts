@@ -99,6 +99,7 @@ export async function confirmHandleCheck(userId: string): Promise<CheckResult> {
         cfVerifiedAt: new Date(),
         cfLastSubmissionId: null,
         cfSyncedAt: null,
+        lastSolvedAt: null,
       })
       .where(eq(users.id, userId));
     await tx.delete(handleChecks).where(eq(handleChecks.userId, userId));

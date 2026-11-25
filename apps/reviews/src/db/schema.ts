@@ -77,9 +77,17 @@ export const lectures = pgTable(
     // Reviews turned away because the lecture already had as many reviews as
     // attendees. A high number exposes an attendance count set too low.
     blockedReviews: integer("blocked_reviews").notNull().default(0),
+    // Denormalized count of stored reviews so submitReview caps atomically without COUNT(*).
+    reviewCount: integer("review_count").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("lectures_code_idx").on(t.code), index("lectures_trainer_idx").on(t.trainerId), index("lectures_semester_idx").on(t.semesterId)],
+  (t) => [
+    uniqueIndex("lectures_code_idx").on(t.code),
+    index("lectures_trainer_idx").on(t.trainerId),
+    index("lectures_semester_idx").on(t.semesterId),
+    index("lectures_semester_trainer_held_idx").on(t.semesterId, t.trainerId, t.heldOn.desc()),
+    index("lectures_open_idx").on(t.closesAt).where(sql`${t.isOpen} and ${t.attendance} is not null`),
+  ],
 );
 
 export const reviews = pgTable(
@@ -107,17 +115,21 @@ export const reviews = pgTable(
   },
   (t) => [
     uniqueIndex("reviews_submission_idx").on(t.lectureId, t.submissionKey),
-    index("reviews_lecture_idx").on(t.lectureId),
+    index("reviews_held_idx").on(t.lectureId).where(sql`${t.commentStatus} = 'held'`),
   ],
 );
 
 // Fixed-window counters for rate limiting. `bucket` is HMAC(scope + network +
 // window), so no IP address is ever stored, and rows expire with their window.
-export const rateLimits = pgTable("rate_limits", {
-  bucket: text("bucket").primaryKey(),
-  count: integer("count").notNull().default(0),
-  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-});
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    bucket: text("bucket").primaryKey(),
+    count: integer("count").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("rate_limits_expires_idx").on(t.expiresAt)],
+);
 
 // Committee members. Each has their own login; the shared ADMIN_PASSWORD is
 // only used once, to create the first admin.
@@ -154,7 +166,11 @@ export const auditLog = pgTable(
     trainerId: uuid("trainer_id"),
     details: jsonb("details").$type<Record<string, unknown>>(),
   },
-  (t) => [index("audit_log_at_idx").on(t.at), index("audit_log_trainer_idx").on(t.trainerId)],
+  (t) => [
+    index("audit_log_at_idx").on(t.at),
+    index("audit_log_trainer_idx").on(t.trainerId),
+    index("audit_log_trainer_at_idx").on(t.trainerId, t.at.desc()),
+  ],
 );
 
 export type Admin = typeof admins.$inferSelect;
