@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, userBadges, users, weeklyResults } from "@/db";
+import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, tournamentMatches, tournamentPlayers, tournaments, userBadges, users, weeklyResults } from "@/db";
 import { EVENT_DAY_BADGES, EVENT_PER_YEAR, EVENT_SOLVE_BADGES, EVENTS_FROM, FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
 import { holidaysOn } from "./looks";
 import { gitGudBoard, seasonStart } from "./boards";
@@ -241,6 +241,90 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
     .where(and(eq(minidivPlayers.userId, userId), eq(minidivs.status, "finished")));
   v["minidiv-champ"] = mds.filter((m) => m.winnerId === userId && (m.players ?? 0) >= 3).length;
   v["minidiv-regular"] = mds.length;
+
+  // Tournaments
+  const myTournaments = await db
+    .select({
+      tournamentId: tournaments.id,
+      format: tournaments.format,
+      winnerId: tournaments.winnerId,
+      totalRounds: tournaments.totalRounds,
+      ratingAtReg: tournamentPlayers.ratingAtReg,
+    })
+    .from(tournamentPlayers)
+    .innerJoin(tournaments, eq(tournaments.id, tournamentPlayers.tournamentId))
+    .where(and(eq(tournamentPlayers.userId, userId), eq(tournaments.status, "finished")));
+  v["tournament-player"] = myTournaments.length;
+  v["tournament-champ"] = myTournaments.filter((t) => t.winnerId === userId).length;
+  if (myTournaments.length) {
+    const tIds = myTournaments.map((t) => t.tournamentId);
+    const [tMatches, allTPlayers] = await Promise.all([
+      db
+        .select({
+          tournamentId: tournamentMatches.tournamentId,
+          round: tournamentMatches.round,
+          playerAId: tournamentMatches.playerAId,
+          playerBId: tournamentMatches.playerBId,
+          winnerId: tournamentMatches.winnerId,
+        })
+        .from(tournamentMatches)
+        .where(and(inArray(tournamentMatches.tournamentId, tIds), eq(tournamentMatches.status, "finished"))),
+      db
+        .select({
+          tournamentId: tournamentPlayers.tournamentId,
+          userId: tournamentPlayers.userId,
+          points: tournamentPlayers.points,
+          buchholz: tournamentPlayers.buchholz,
+          seed: tournamentPlayers.seed,
+          rating: tournamentPlayers.ratingAtReg,
+        })
+        .from(tournamentPlayers)
+        .where(inArray(tournamentPlayers.tournamentId, tIds)),
+    ]);
+
+    const playersByTourney = new Map<string, typeof allTPlayers>();
+    const ratingMap = new Map<string, number>();
+    for (const p of allTPlayers) {
+      ratingMap.set(`${p.tournamentId}:${p.userId}`, p.rating);
+      const list = playersByTourney.get(p.tournamentId) ?? [];
+      list.push(p);
+      playersByTourney.set(p.tournamentId, list);
+    }
+
+    const finalPodiumIds = new Set<string>();
+    for (const t of myTournaments) {
+      if (t.winnerId === userId) {
+        finalPodiumIds.add(t.tournamentId);
+        continue;
+      }
+      if (t.format === "knockout") {
+        const playedFinal = tMatches.some(
+          (m) => m.tournamentId === t.tournamentId && m.round === t.totalRounds && (m.playerAId === userId || m.playerBId === userId),
+        );
+        if (playedFinal) finalPodiumIds.add(t.tournamentId);
+      } else {
+        const board = [...(playersByTourney.get(t.tournamentId) ?? [])].sort(
+          (a, b) => b.points - a.points || b.buchholz - a.buchholz || (a.seed ?? 999) - (b.seed ?? 999),
+        );
+        if (board.slice(0, 2).some((b) => b.userId === userId)) finalPodiumIds.add(t.tournamentId);
+      }
+    }
+    v["tournament-podium"] = finalPodiumIds.size;
+
+    // Giant killer: won a tournament match against an opponent rated 300+ higher at registration.
+    const wonMatches = tMatches.filter((m) => m.winnerId === userId && m.playerAId && m.playerBId);
+    v["giant-killer"] = wonMatches.some((m) => {
+      const oppId = m.playerAId === userId ? m.playerBId! : m.playerAId!;
+      const mineR = ratingMap.get(`${m.tournamentId}:${userId}`) ?? 0;
+      const oppR = ratingMap.get(`${m.tournamentId}:${oppId}`) ?? 0;
+      return oppR > 0 && oppR - mineR >= 300;
+    })
+      ? 1
+      : 0;
+  } else {
+    v["tournament-podium"] = 0;
+    v["giant-killer"] = 0;
+  }
 
   // Club & secret
   v["founding-member"] = u.createdAt < FOUNDING_CUTOFF ? 1 : 0;

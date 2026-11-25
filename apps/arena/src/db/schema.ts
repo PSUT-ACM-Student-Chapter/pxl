@@ -246,6 +246,7 @@ export const duels = pgTable(
     problemKey: text("problem_key"),
     problemName: text("problem_name"),
     problemRating: integer("problem_rating"),
+    problemUrl: text("problem_url"),
     startsAt: timestamp("starts_at", { withTimezone: true }),
     endsAt: timestamp("ends_at", { withTimezone: true }),
     // Only one request at a time polls Codeforces for a duel.
@@ -1290,6 +1291,129 @@ export const coachSessions = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Tournaments: Knockout (single-elim with byes) and Swiss brackets,
+// auto-seeded by Codeforces rating, with manager-curated Easy/Medium/Hard
+// problem pools (CF problemset, public Gym, or private CF Group/Polygon) and
+// scheduled match slots that spawn Arena duels.
+// ---------------------------------------------------------------------------
+
+export const tournamentFormatEnum = pgEnum("tournament_format", ["knockout", "swiss"]);
+export const tournamentStatusEnum = pgEnum("tournament_status", ["draft", "registration", "running", "finished", "cancelled"]);
+export const tournamentDifficultyEnum = pgEnum("tournament_difficulty", ["easy", "medium", "hard"]);
+export const tournamentMatchStatusEnum = pgEnum("tournament_match_status", ["pending", "scheduled", "live", "finished", "bye", "cancelled"]);
+
+export const tournaments = pgTable(
+  "tournaments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    format: tournamentFormatEnum("format").notNull().default("knockout"),
+    status: tournamentStatusEnum("status").notNull().default("registration"),
+    maxPlayers: integer("max_players").notNull().default(16),
+    swissRounds: integer("swiss_rounds"),
+    // Rating eligibility gates (checked against cfMaxRating ?? cfRating).
+    minRating: integer("min_rating"),
+    maxRating: integer("max_rating"),
+    allowUnrated: boolean("allow_unrated").notNull().default(true),
+    matchDurationMin: integer("match_duration_min").notNull().default(45),
+    ratedDuels: boolean("rated_duels").notNull().default(false),
+    // Adaptive difficulty cutoffs based on the average rating of the two players in a match.
+    easyMaxRating: integer("easy_max_rating").notNull().default(1200),
+    mediumMaxRating: integer("medium_max_rating").notNull().default(1600),
+    // Fallback target ratings if the curated pool has no fresh problem for a pair.
+    cfFallback: boolean("cf_fallback").notNull().default(true),
+    easyTargetRating: integer("easy_target_rating").notNull().default(900),
+    mediumTargetRating: integer("medium_target_rating").notNull().default(1300),
+    hardTargetRating: integer("hard_target_rating").notNull().default(1700),
+    regClosesAt: timestamp("reg_closes_at", { withTimezone: true }),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    roundIntervalMin: integer("round_interval_min").notNull().default(60),
+    totalRounds: integer("total_rounds").notNull().default(0),
+    currentRound: integer("current_round").notNull().default(0),
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("tournaments_status_idx").on(t.status)],
+);
+
+export const tournamentPlayers = pgTable(
+  "tournament_players",
+  {
+    tournamentId: uuid("tournament_id")
+      .notNull()
+      .references(() => tournaments.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    seed: integer("seed"),
+    ratingAtReg: integer("rating_at_reg").notNull().default(0),
+    // Stored in half-points (win = 2, draw = 1, loss = 0) so standings stay exact integers.
+    points: integer("points").notNull().default(0),
+    buchholz: integer("buchholz").notNull().default(0),
+    eliminated: boolean("eliminated").notNull().default(false),
+    registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tournamentId, t.userId] }),
+    index("tournament_players_user_idx").on(t.userId),
+  ],
+);
+
+/** Manager-curated per-bracket problem bank (CF problemset, public Gym, or private CF Group/Polygon). */
+export const tournamentProblems = pgTable(
+  "tournament_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tournamentId: uuid("tournament_id").references(() => tournaments.id, { onDelete: "cascade" }),
+    problemKey: text("problem_key").notNull(),
+    problemName: text("problem_name").notNull(),
+    problemUrl: text("problem_url").notNull(),
+    contestId: integer("contest_id").notNull(),
+    problemIndex: text("problem_index").notNull(),
+    // Non-null for private CF Group / Polygon mashup contests.
+    groupCode: text("group_code"),
+    difficulty: tournamentDifficultyEnum("difficulty").notNull(),
+    cfRating: integer("cf_rating"),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    usedInMatchId: uuid("used_in_match_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("tournament_problems_tourney_idx").on(t.tournamentId, t.difficulty)],
+);
+
+export const tournamentMatches = pgTable(
+  "tournament_matches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tournamentId: uuid("tournament_id")
+      .notNull()
+      .references(() => tournaments.id, { onDelete: "cascade" }),
+    round: integer("round").notNull(),
+    slot: integer("slot").notNull(),
+    playerAId: uuid("player_a_id").references(() => users.id, { onDelete: "set null" }),
+    playerBId: uuid("player_b_id").references(() => users.id, { onDelete: "set null" }),
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    isDraw: boolean("is_draw").notNull().default(false),
+    status: tournamentMatchStatusEnum("status").notNull().default("pending"),
+    difficulty: tournamentDifficultyEnum("difficulty"),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+    duelId: uuid("duel_id").references(() => duels.id, { onDelete: "set null" }),
+    nextMatchId: uuid("next_match_id"),
+    nextSlot: text("next_slot").$type<"a" | "b">(),
+    forfeitedBy: uuid("forfeited_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("tournament_matches_slot_uniq").on(t.tournamentId, t.round, t.slot),
+    index("tournament_matches_duel_idx").on(t.duelId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // HIIT ("A question a day keeps the moon away"): curated seasonal daily
 // problem campaigns hosted each semester, with public promo pages, streaks,
 // progressive hints, and next-day editorials.
@@ -1424,4 +1548,3 @@ export const formTemplates = pgTable(
   },
   (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
 );
-

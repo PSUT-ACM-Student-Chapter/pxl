@@ -72,11 +72,12 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "compete",
       icon: "⚔",
-      match: ["/contests", "/live", "/duels", "/minidiv"],
+      match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"],
       items: [
         { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
         { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
         { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming },
+        { href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" },
         { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
       ],
     },
