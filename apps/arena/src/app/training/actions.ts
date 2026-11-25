@@ -6,11 +6,12 @@ import { after } from "next/server";
 import { z } from "zod";
 import { db, trackItems, trackLectureDone, trackProblemChecks, trackProblems, tracks, trackStudents, trackTemplates } from "@/db";
 import { logAdmin } from "@/lib/admin";
-import { requireUser } from "@/lib/auth";
+import { isTestUser, requireUser } from "@/lib/auth";
 import { postLecture, postTrackAnnouncement, SITE } from "@/lib/discord";
 import { createFile, setSharing } from "@/lib/ide-files";
 import { notifyMany } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
+import { recordTestReaction } from "@/lib/test-accounts";
 import { semesterFor } from "@/lib/semesters";
 import { refreshMember } from "@/lib/sync";
 import {
@@ -174,64 +175,92 @@ export async function saveItem(_prev: TrainingState, form: FormData): Promise<Tr
     return " Notifying enrolled students.";
   };
 
+  const testMode = isTestUser(ctx.user);
+  const testGroupId = testMode ? (ctx.user.testGroupId ?? ctx.user.id) : null;
+
   const rawId = form.get("id");
   if (rawId) {
     const id = uuid.safeParse(rawId);
     const item = id.success ? await getItem(id.data) : null;
     if (!item || item.trackSlug !== ctx.track.slug || item.semesterId !== ctx.semester.id) return { error: "That item doesn't exist anymore." };
+    if (testMode && item.testGroupId !== testGroupId) {
+      await recordTestReaction(ctx.user, "training", "training.edit", `Simulated editing real ${item.kind} "${values.title}" in ${ctx.track.name}`, {
+        itemId: item.id,
+        track: ctx.track.slug,
+      });
+      return { ok: "[TEST MODE] Simulated edit (real lecture untouched)." };
+    }
     const nextValues = {
       ...values,
       reviewUrl: form.has("reviewUrl") ? values.reviewUrl : item.reviewUrl,
       position: form.has("position") ? values.position : item.position,
     };
     await db.update(trackItems).set({ ...nextValues, updatedAt: new Date() }).where(eq(trackItems.id, item.id));
-    await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
+    if (!testMode) await logAdmin(ctx.user, "training.edit", ctx.track.slug, values.title);
     refresh(ctx.track.slug, lectureId ?? item.id);
     if (item.lectureId && item.lectureId !== lectureId) refresh(ctx.track.slug, item.lectureId);
-    const note = queueNotifyEnrolled(item.id, true);
+    const note = testMode ? "" : queueNotifyEnrolled(item.id, true);
     return { ok: `Saved.${note}` };
   }
 
   const [created] = await db
     .insert(trackItems)
-    .values({ ...values, semesterId: ctx.semester.id, trackSlug: ctx.track.slug, authorId: ctx.user.id })
+    .values({ ...values, semesterId: ctx.semester.id, trackSlug: ctx.track.slug, authorId: ctx.user.id, testGroupId })
     .returning({ id: trackItems.id });
-  await logAdmin(ctx.user, `training.add.${values.kind}`, ctx.track.slug, values.title);
+  if (!testMode) await logAdmin(ctx.user, `training.add.${values.kind}`, ctx.track.slug, values.title);
 
   let note = "";
   if (values.kind === "lecture" && values.status !== "draft" && d.announce && ctx.semester.isCurrent && ctx.track.discordChannelId) {
-    const posted = await postLecture(ctx.track.discordChannelId, {
-      track: ctx.track.name,
-      title: values.title,
-      when: happensAt,
-      body: values.body,
-      links: values.links,
-      url: itemUrl(ctx.track.slug, created.id),
-    });
-    if (posted) {
-      await db.update(trackItems).set({ announcedAt: new Date() }).where(eq(trackItems.id, created.id));
-      note = " Posted to Discord.";
+    if (testMode) {
+      await recordTestReaction(ctx.user, "discord", "discord.postLecture", `Simulated Discord lecture post for "${values.title}" in ${ctx.track.name}`, {
+        channelId: ctx.track.discordChannelId,
+        track: ctx.track.slug,
+        title: values.title,
+      });
+      note = " [TEST MODE] Discord post simulated.";
     } else {
-      note = " Couldn't post to Discord (ask an admin to check the track's channel).";
+      const posted = await postLecture(ctx.track.discordChannelId, {
+        track: ctx.track.name,
+        title: values.title,
+        when: happensAt,
+        body: values.body,
+        links: values.links,
+        url: itemUrl(ctx.track.slug, created.id),
+      });
+      if (posted) {
+        await db.update(trackItems).set({ announcedAt: new Date() }).where(eq(trackItems.id, created.id));
+        note = " Posted to Discord.";
+      } else {
+        note = " Couldn't post to Discord (ask an admin to check the track's channel).";
+      }
     }
   } else if (values.kind === "announcement" && d.announce && ctx.semester.isCurrent && ctx.track.discordChannelId) {
-    const posted = await postTrackAnnouncement(ctx.track.discordChannelId, {
-      track: ctx.track.name,
-      title: values.title,
-      body: values.body,
-      links: values.links,
-      url: `${SITE}/training/${ctx.track.slug}`,
-    });
-    if (posted) {
-      await db.update(trackItems).set({ announcedAt: new Date() }).where(eq(trackItems.id, created.id));
-      note = " Posted to Discord.";
+    if (testMode) {
+      await recordTestReaction(ctx.user, "discord", "discord.postTrackAnnouncement", `Simulated Discord announcement "${values.title}" in ${ctx.track.name}`, {
+        channelId: ctx.track.discordChannelId,
+        track: ctx.track.slug,
+        title: values.title,
+      });
+      note = " [TEST MODE] Discord post simulated.";
     } else {
-      note = " Couldn't post to Discord (ask an admin to check the track's channel).";
+      const posted = await postTrackAnnouncement(ctx.track.discordChannelId, {
+        track: ctx.track.name,
+        title: values.title,
+        body: values.body,
+        links: values.links,
+        url: `${SITE}/training/${ctx.track.slug}`,
+      });
+      if (posted) {
+        await db.update(trackItems).set({ announcedAt: new Date() }).where(eq(trackItems.id, created.id));
+        note = " Posted to Discord.";
+      } else {
+        note = " Couldn't post to Discord (ask an admin to check the track's channel).";
+      }
     }
   }
-  note += queueNotifyEnrolled(created.id, false);
+  if (!testMode) note += queueNotifyEnrolled(created.id, false);
   refresh(ctx.track.slug, lectureId ?? created.id);
-  return { ok: `${values.status === "draft" ? "Saved as draft." : "Added."}${note}`, createdId: created.id };
+  return { ok: `${testMode ? "[TEST MODE] Added to sandbox." : values.status === "draft" ? "Saved as draft." : "Added."}${note}`, createdId: created.id };
 }
 
 /** Save or clear a lecture's student review link (lives exclusively in the Reviews tab). */
@@ -349,8 +378,18 @@ export async function deleteItem(form: FormData) {
   if (!ctx || !id.success) return;
   const item = await getItem(id.data);
   if (!item || item.trackSlug !== ctx.track.slug || item.semesterId !== ctx.semester.id) return;
+  if (isTestUser(ctx.user)) {
+    const groupId = ctx.user.testGroupId ?? ctx.user.id;
+    if (item.testGroupId !== groupId) {
+      await recordTestReaction(ctx.user, "training", "training.delete", `Simulated deleting real ${item.kind} "${item.title}" in ${ctx.track.name}`, {
+        itemId: item.id,
+        track: ctx.track.slug,
+      });
+      return;
+    }
+  }
   await db.delete(trackItems).where(eq(trackItems.id, item.id));
-  await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
+  if (!isTestUser(ctx.user)) await logAdmin(ctx.user, "training.delete", ctx.track.slug, item.title);
   refresh(ctx.track.slug, item.id);
 }
 
@@ -621,6 +660,13 @@ export async function addStudents(_prev: TrainingState, form: FormData): Promise
   if (!ctx) return { error: "You can't edit this track." };
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 100);
   if (!handles.length) return { error: "Enter at least one Codeforces handle." };
+  if (isTestUser(ctx.user)) {
+    await recordTestReaction(ctx.user, "training", "training.students.add", `Simulated adding students (${handles.join(", ")}) to ${ctx.track.name}`, {
+      track: ctx.track.slug,
+      handles,
+    });
+    return { ok: `[TEST MODE] Simulated adding ${handles.length} student(s).` };
+  }
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
     const inserted = await db
@@ -657,6 +703,13 @@ export async function removeStudent(form: FormData) {
   const ctx = await trainerFor(form);
   const id = uuid.safeParse(form.get("user"));
   if (!ctx || !id.success) return;
+  if (isTestUser(ctx.user)) {
+    await recordTestReaction(ctx.user, "training", "training.students.remove", `Simulated removing student ${id.data} from ${ctx.track.name}`, {
+      track: ctx.track.slug,
+      userId: id.data,
+    });
+    return;
+  }
   await db
     .delete(trackStudents)
     .where(and(eq(trackStudents.semesterId, ctx.semester.id), eq(trackStudents.trackSlug, ctx.track.slug), eq(trackStudents.userId, id.data)));

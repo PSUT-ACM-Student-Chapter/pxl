@@ -142,14 +142,30 @@ export async function dm(
   opts: { url?: string; title?: string } = {},
 ) {
   if (!to) return;
-  const rows = await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(inArray(users.id, from ? [to, from] : [to]));
-  const who = rows.find((r) => r.id === from)?.handle;
+  const rows = await db
+    .select({ id: users.id, handle: users.cfHandle, testExpiresAt: users.testExpiresAt, testGroupId: users.testGroupId })
+    .from(users)
+    .where(inArray(users.id, from ? [to, from] : [to]));
+  const targetRow = rows.find((r) => r.id === to);
+  const fromRow = rows.find((r) => r.id === from);
+  const who = fromRow?.handle;
   const discordText = text(who ? `**${md(who)}**` : "Someone");
   // Unescape Discord markdown backslashes and drop any trailing Arena URL + colon for clean Email / In-App copy.
   const plain = text(who ?? "Someone")
     .replace(/\\([\\*_~`|>#\-[\]()])/g, "$1")
     .replace(/[:\s]*https?:\/\/[^\s]+$/i, "")
     .trim();
+  const testActor = fromRow?.testExpiresAt ? fromRow : targetRow?.testExpiresAt ? targetRow : null;
+  if (testActor) {
+    const { recordTestReaction } = await import("./test-accounts");
+    await recordTestReaction(testActor, "discord", "discord.sendDm", `Simulated coaching notification to ${targetRow?.handle ?? to}: ${plain || discordText}`, {
+      to,
+      from,
+      title: opts.title ?? "Coaching update",
+      body: plain,
+    });
+    return;
+  }
   await notifyUser(to, {
     category: "coaching",
     title: opts.title ?? "Coaching update",

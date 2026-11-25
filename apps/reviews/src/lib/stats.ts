@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, lectures, reviews, trainers } from "@/db";
 import { cached } from "./cache";
 import { CRITERIA, type CriterionKey } from "./criteria";
@@ -33,7 +33,7 @@ async function queryTrainerOverview(semesterId: string, trainerIds: string[]) {
     .from(trainers)
     .leftJoin(lectures, and(eq(lectures.trainerId, trainers.id), eq(lectures.semesterId, semesterId)))
     .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(inArray(trainers.id, trainerIds))
+    .where(and(inArray(trainers.id, trainerIds), isNull(trainers.testExpiresAt)))
     .groupBy(trainers.id)
     .orderBy(asc(trainers.name));
   return rows.map((r) => ({ ...r, averages: toAverages(r) }));
@@ -69,7 +69,7 @@ export async function flaggedLectures(semesterId: string) {
     .from(lectures)
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
     .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(and(eq(lectures.semesterId, semesterId), sql`${lectures.attendance} is not null`))
+    .where(and(eq(lectures.semesterId, semesterId), sql`${lectures.attendance} is not null`, isNull(trainers.testExpiresAt)))
     .groupBy(lectures.id, trainers.name)
     .having(sql`count(${reviews.id}) > ${lectures.attendance} or ${lectures.blockedReviews} > 0`);
 }
@@ -188,13 +188,18 @@ export async function moderationQueue() {
     .from(reviews)
     .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
-    .where(and(hasComment, eq(reviews.commentStatus, "held")))
+    .where(and(hasComment, eq(reviews.commentStatus, "held"), isNull(trainers.testExpiresAt)))
     .orderBy(lectures.heldOn, sql`random()`);
 }
 
 /** Size of the moderation inbox, for the red badge in the admin nav. */
 export const moderationCount = cache(async function moderationCount() {
-  const [{ n }] = await db.select({ n: count() }).from(reviews).where(and(hasComment, eq(reviews.commentStatus, "held")));
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(reviews)
+    .innerJoin(lectures, eq(lectures.id, reviews.lectureId))
+    .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
+    .where(and(hasComment, eq(reviews.commentStatus, "held"), isNull(trainers.testExpiresAt)));
   return n;
 });
 

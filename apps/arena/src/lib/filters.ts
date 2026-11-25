@@ -1,15 +1,15 @@
 import "server-only";
-import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { contests, problems, users } from "@/db";
 import { DIVISIONS, type Position } from "./gitgud";
 
 // Query conditions shared by many modules, so "who is public" and "which
 // problems are fair game" are decided in exactly one place.
 
-/** Members who chose to be seen and aren't banned (their handle may still be unverified). */
-export const notHidden = and(eq(users.hidden, false), eq(users.banned, false));
+/** Members who chose to be seen, aren't banned and aren't ephemeral test accounts. */
+export const notHidden = and(eq(users.hidden, false), eq(users.banned, false), isNull(users.testExpiresAt));
 
-/** Members who may appear anywhere public: verified handle, not hidden, not banned. */
+/** Members who may appear anywhere public: verified handle, not hidden, not banned, not a test account. */
 export const visibleMember = and(isNotNull(users.cfHandle), notHidden);
 
 /**

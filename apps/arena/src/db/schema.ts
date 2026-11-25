@@ -99,9 +99,13 @@ export const users = pgTable(
     // Denormalized max(solves.solved_at) so boards don't have to scan all solves.
     lastSolvedAt: timestamp("last_solved_at", { withTimezone: true }),
 
+    // Ephemeral test accounts (dev & prod sandbox). Null = real member.
+    testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
+    testGroupId: uuid("test_group_id"),
+
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("users_rating_idx").on(t.cfRating)],
+  (t) => [index("users_rating_idx").on(t.cfRating), index("users_test_expires_idx").on(t.testExpiresAt)],
 );
 
 /** Non-student emails an admin has let in (alumni, trainers, other admins). */
@@ -848,6 +852,8 @@ export const trackItems = pgTable(
     announcedAt: timestamp("announced_at", { withTimezone: true }),
     pinned: boolean("pinned").notNull().default(false),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    // Non-null only for sandboxed lectures/items created for or by a test account group.
+    testGroupId: uuid("test_group_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1629,4 +1635,24 @@ export const formTemplates = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
+);
+
+/**
+ * Intercepted side effects from ephemeral test accounts (Discord messages/DMs,
+ * GitHub issues, prod-affecting admin mutations, coaching/duel actions against
+ * real members). Shown in the test-mode drawer instead of touching prod.
+ */
+export const testReactions = pgTable(
+  "test_reactions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testGroupId: uuid("test_group_id").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(), // "discord" | "github" | "admin" | "email" | "training" | "coaching" | "duel"
+    action: text("action").notNull(),
+    summary: text("summary").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("test_reactions_group_idx").on(t.testGroupId, t.at)],
 );

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
-import { requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
+import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
@@ -18,6 +18,7 @@ import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
+import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
@@ -40,6 +41,25 @@ import {
 export type AdminState = { error?: string; ok?: string } | undefined;
 
 const done = () => revalidatePath("/admin");
+
+/**
+ * Ephemeral test accounts never mutate production tables or fire external
+ * Discord/GitHub calls from /admin. Instead, record a test reaction so the
+ * developer can verify the action fired and inspect its payload.
+ */
+async function testIntercept(
+  actor: TestActor,
+  kind: ReactionKind,
+  action: string,
+  summary: string,
+  payload: Record<string, unknown> = {},
+): Promise<AdminState | null> {
+  if (!isTestUser(actor)) return null;
+  await recordTestReaction(actor, kind, action, summary, payload);
+  done();
+  return { ok: `[TEST MODE] Simulated: ${summary}` };
+}
+
 const uuid = z.string().uuid();
 const emailList = (raw: FormDataEntryValue | null) =>
   String(raw ?? "")
@@ -90,6 +110,8 @@ export async function addToAllowlist(_prev: AdminState, form: FormData): Promise
   if ("error" in entry) return entry;
   const { kind, note, expiresAt } = entry;
   if (expiresAt && expiresAt <= new Date()) return { error: "The end date is already in the past." };
+  const sim = await testIntercept(admin, "admin", "allowlist.add", `Add ${emails.length} email(s) as ${kind}`, { emails, kind, note });
+  if (sim) return sim;
   await db
     .insert(allowlist)
     .values(emails.map((email) => ({ email, kind, note, expiresAt, addedBy: admin.id })))
@@ -106,6 +128,8 @@ export async function updateAllowlist(_prev: AdminState, form: FormData): Promis
   const entry = await allowlistEntry(form);
   if ("error" in entry) return entry;
   const { kind, note, expiresAt } = entry;
+  const sim = await testIntercept(admin, "admin", "allowlist.edit", `Update allowlist entry ${email} (${kind})`, { email, kind, note });
+  if (sim) return sim;
   await db.update(allowlist).set({ kind, note, expiresAt }).where(eq(allowlist.email, email));
   // Keep a member who already joined on the same type.
   await db.update(users).set({ kind }).where(and(eq(users.email, email), sql`${users.kind} <> 'student'`));
@@ -118,6 +142,7 @@ export async function updateAllowlist(_prev: AdminState, form: FormData): Promis
 export async function removeFromAllowlist(form: FormData) {
   const admin = await requireAdmin();
   const email = String(form.get("email") ?? "").toLowerCase();
+  if (await testIntercept(admin, "admin", "allowlist.remove", `Remove ${email} from allowlist`, { email })) return;
   await db.delete(allowlist).where(eq(allowlist.email, email));
   await db
     .update(users)
@@ -143,6 +168,8 @@ export async function createKind(_prev: AdminState, form: FormData): Promise<Adm
   const slug = parsed.data.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
   if (!slug) return { error: "Use some letters or numbers in the name." };
   if (await kindExists(slug)) return { error: `There is already a "${slug}" type.` };
+  const sim = await testIntercept(admin, "admin", "kind.create", `Create member type "${parsed.data.label}"`, { slug });
+  if (sim) return sim;
   await db.insert(memberKinds).values({ slug, label: parsed.data.label, description: parsed.data.description || null });
   await logAdmin(admin, "kind.create", slug, parsed.data.label);
   done();
@@ -154,6 +181,8 @@ export async function updateKind(_prev: AdminState, form: FormData): Promise<Adm
   const slug = String(form.get("slug") ?? "");
   const parsed = kindSchema.safeParse({ label: form.get("label"), description: form.get("description") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  const sim = await testIntercept(admin, "admin", "kind.edit", `Rename member type "${slug}" → "${parsed.data.label}"`, { slug });
+  if (sim) return sim;
   await db.update(memberKinds).set({ label: parsed.data.label, description: parsed.data.description || null }).where(eq(memberKinds.slug, slug));
   await logAdmin(admin, "kind.edit", slug, parsed.data.label);
   done();
@@ -172,6 +201,8 @@ export async function deleteKind(_prev: AdminState, form: FormData): Promise<Adm
     db.select({ n: count() }).from(allowlist).where(eq(allowlist.kind, slug)),
   ]);
   if (m.n || a.n) return { error: `Still used by ${m.n} member(s) and ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}. Move them to another type first.` };
+  const sim = await testIntercept(admin, "admin", "kind.delete", `Delete member type "${k.label}"`, { slug });
+  if (sim) return sim;
   await db.delete(memberKinds).where(eq(memberKinds.slug, slug));
   await logAdmin(admin, "kind.delete", slug);
   done();
@@ -206,6 +237,7 @@ export async function updateMember(form: FormData) {
   const [m] = await db.select({ handle: users.cfHandle, email: users.email }).from(users).where(eq(users.id, id));
   if (!m) return;
   const label = m.handle ?? m.email;
+  if (await testIntercept(admin, "admin", `member.${action}`, `Member action ${action} on ${label}`, { id, action })) return;
 
   if (action === "unlink") {
     await db.transaction(async (tx) => {
@@ -252,6 +284,7 @@ export async function setMemberKind(form: FormData) {
   const id = uuid.parse(form.get("id"));
   const kind = String(form.get("kind") ?? "");
   if (!(await kindExists(kind))) return;
+  if (await testIntercept(admin, "admin", "member.kind", `Set member ${id} kind to ${kind}`, { id, kind })) return;
   const [m] = await db.update(users).set({ kind }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
   if (m) await logAdmin(admin, "member.kind", m.handle ?? m.email, kind);
   done();
@@ -264,6 +297,7 @@ export async function setMemberBatch(form: FormData) {
   const year = new Date().getFullYear();
   const batch = raw ? Number(raw) : null;
   if (batch !== null && (!Number.isInteger(batch) || batch < 2000 || batch > year)) return;
+  if (await testIntercept(admin, "admin", "member.batch", `Set member ${id} batch to ${batch ?? "cleared"}`, { id, batch })) return;
   const [m] = await db.update(users).set({ batch }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
   if (m) await logAdmin(admin, "member.batch", m.handle ?? m.email, batch ? String(batch) : "cleared");
   done();
@@ -277,6 +311,8 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
   if (!m) return { error: "That account no longer exists." };
   if (m.id === admin.id) return { error: "You can't delete your own account here." };
   if (String(form.get("confirm") ?? "").trim().toLowerCase() !== m.email) return { error: `Type ${m.email} to confirm.` };
+  const sim = await testIntercept(admin, "admin", "member.delete", `Delete member ${m.cfHandle ?? m.email}`, { id, email: m.email });
+  if (sim) return sim;
   // Their pairs stay in the archive, but end first so their trainees can get a new coach.
   await endPairsOf(id, admin.id);
   await db.delete(users).where(eq(users.id, id));
@@ -292,6 +328,8 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
 export async function setSeasonStart(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireDeveloper();
   const raw = String(form.get("date") ?? "");
+  const sim = await testIntercept(admin, "admin", raw ? "season.set" : "season.reset", raw ? `Set season start to ${raw}` : "Reset season start");
+  if (sim) return sim;
   if (!raw) {
     await db.delete(kv).where(eq(kv.key, "season:start"));
     await logAdmin(admin, "season.reset");
@@ -308,6 +346,8 @@ export async function setSeasonStart(_prev: AdminState, form: FormData): Promise
 
 export async function syncNow(): Promise<AdminState> {
   const admin = await requireDeveloper();
+  const sim = await testIntercept(admin, "admin", "sync.run", "Run full Codeforces sync");
+  if (sim) return sim;
   try {
     const r = await syncAll({ daily: true });
     revalidatePath("/", "layout");
@@ -332,6 +372,8 @@ export async function setAnnouncement(_prev: AdminState, form: FormData): Promis
   const admin = await requireUser();
   if (!(await canAnnounce(admin))) return { error: "Only admins and the head of training can post announcements." };
   if (form.get("clear") === "1") {
+    const sim = await testIntercept(admin, "admin", "announcement.clear", "Clear site-wide announcement");
+    if (sim) return sim;
     await saveAnnouncement(null);
     await logAdmin(admin, "announcement.clear");
     revalidatePath("/", "layout");
@@ -344,6 +386,18 @@ export async function setAnnouncement(_prev: AdminState, form: FormData): Promis
     until = endOfDay(form.get("until"));
   } catch (e) {
     return { error: (e as Error).message };
+  }
+  if (isTestUser(admin)) {
+    const alsoDiscord = form.get("discord") === "1";
+    await recordTestReaction(
+      admin,
+      alsoDiscord ? "discord" : "admin",
+      alsoDiscord ? "announcement.set+discord" : "announcement.set",
+      `Set announcement "${parsed.data.text}"${alsoDiscord ? " + post to #arena-announcements" : ""}`,
+      { ...parsed.data, discord: alsoDiscord, ping: form.get("ping") === "1" },
+    );
+    done();
+    return { ok: `[TEST MODE] Simulated announcement${alsoDiscord ? " + Discord post" : ""}.` };
   }
   await saveAnnouncement({ ...parsed.data, link: parsed.data.link || null, until: until?.toISOString() ?? null });
   await logAdmin(admin, "announcement.set", null, parsed.data.text);
@@ -369,6 +423,8 @@ export async function rerollDaily(_prev: AdminState, form: FormData): Promise<Ad
   const admin = await requireAdmin();
   const tier = Number(form.get("tier"));
   if (!(DAILY_TIERS as readonly number[]).includes(tier)) return { error: "Pick a tier." };
+  const sim = await testIntercept(admin, "admin", "daily.reroll", `Reroll today's Daily Gud tier ${tier}`, { tier });
+  if (sim) return sim;
   const { day } = dailyWindow();
   const [old] = await db.select().from(dailyProblems).where(and(eq(dailyProblems.day, day), eq(dailyProblems.tier, tier)));
   await db.delete(dailySolves).where(and(eq(dailySolves.day, day), eq(dailySolves.tier, tier)));
@@ -384,6 +440,7 @@ export async function rerollDaily(_prev: AdminState, form: FormData): Promise<Ad
 export async function cancelDuelAsAdmin(form: FormData) {
   const admin = await requireAdmin();
   const id = uuid.parse(form.get("id"));
+  if (await testIntercept(admin, "admin", "duel.cancel", `Cancel duel ${id}`, { id })) return;
   const [d] = await db
     .update(duels)
     .set({ status: "cancelled" })
@@ -397,6 +454,7 @@ export async function cancelDuelAsAdmin(form: FormData) {
 export async function cancelMinidivAsAdmin(form: FormData) {
   const admin = await requireAdmin();
   const id = uuid.parse(form.get("id"));
+  if (await testIntercept(admin, "admin", "minidiv.cancel", `Cancel Mini Div ${id}`, { id })) return;
   const [m] = await db
     .update(minidivs)
     .set({ status: "cancelled" })
@@ -423,6 +481,8 @@ export async function createClubBadge(_prev: AdminState, form: FormData): Promis
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
   const slug = parsed.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
   if (!slug) return { error: "Use some letters or numbers in the name." };
+  const sim = await testIntercept(admin, "admin", "badge.save", `Create/update club badge "${parsed.data.name.toUpperCase()}"`, { slug });
+  if (sim) return sim;
   await db
     .insert(clubBadges)
     .values({ slug, ...parsed.data, name: parsed.data.name.toUpperCase() })
@@ -440,6 +500,8 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean);
   if (!handles.length) return { error: "Enter at least one handle." };
+  const sim = await testIntercept(admin, "admin", "badge.award", `Award club badge "${slug}" to ${handles.join(", ")}`, { slug, handles });
+  if (sim) return sim;
   const found = await db
     .select({ id: users.id, handle: users.cfHandle, lower: users.cfHandleLower })
     .from(users)
@@ -462,6 +524,7 @@ export async function revokeClubBadge(form: FormData) {
   const admin = await requireAdmin();
   const slug = z.string().min(1).parse(form.get("slug"));
   const userId = uuid.parse(form.get("userId"));
+  if (await testIntercept(admin, "admin", "badge.revoke", `Revoke club badge "${slug}" from ${userId}`, { slug, userId })) return;
   await db.delete(userBadges).where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, `club:${slug}`)));
   await logAdmin(admin, "badge.revoke", userId, slug);
   done();
@@ -470,6 +533,7 @@ export async function revokeClubBadge(form: FormData) {
 export async function deleteClubBadge(form: FormData) {
   const admin = await requireAdmin();
   const slug = z.string().min(1).parse(form.get("slug"));
+  if (await testIntercept(admin, "admin", "badge.delete", `Delete club badge "${slug}"`, { slug })) return;
   await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
   await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
   await logAdmin(admin, "badge.delete", slug);
@@ -483,8 +547,10 @@ export async function deleteClubBadge(form: FormData) {
 /** Pick the server the bot posts in (from the servers it has been invited to). */
 export async function setDiscordGuild(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
-  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
   const id = String(form.get("guild") ?? "");
+  const sim = await testIntercept(admin, "discord", "discord.server", `Set Discord server to ${id}`, { guildId: id });
+  if (sim) return sim;
+  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
   const guild = (await botGuilds().catch(() => [])).find((g) => g.id === id);
   if (!guild) return { error: "The bot isn't in that server. Invite it first." };
   await saveDiscordConfig({ guildId: guild.id, guildName: guild.name });
@@ -496,6 +562,8 @@ export async function setDiscordGuild(_prev: AdminState, form: FormData): Promis
 /** Create or repair the PXL ARENA channels and their permissions. */
 export async function setupDiscordChannels(): Promise<AdminState> {
   const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "discord", "discord.channels", "Create/repair Discord channels and permissions");
+  if (sim) return sim;
   const config = await getDiscordConfig();
   if (!config.guildId) return { error: "Pick the server first." };
   try {
@@ -512,6 +580,8 @@ export async function saveDiscordEvents(_prev: AdminState, form: FormData): Prom
   const admin = await requireAdmin();
   const events = Object.fromEntries((Object.keys(DISCORD_EVENTS) as DiscordEvent[]).map((k) => [k, form.get(k) === "on"])) as Record<DiscordEvent, boolean>;
   const pings = Object.fromEntries((Object.keys(DISCORD_PINGS) as DiscordPing[]).map((k) => [k, form.get(`ping-${k}`) === "on"])) as Record<DiscordPing, boolean>;
+  const sim = await testIntercept(admin, "discord", "discord.events", "Save Discord event & ping preferences", { events, pings });
+  if (sim) return sim;
   await saveDiscordConfig({ events, pings });
   await logAdmin(admin, "discord.events", null, Object.entries(events).filter(([, v]) => v).map(([k]) => k).join(", ") || "none");
   done();
@@ -522,6 +592,8 @@ export async function sendDiscordTest(_prev: AdminState, form: FormData): Promis
   const admin = await requireAdmin();
   const raw = form.get("where");
   const where = raw === "announce" ? "announce" : raw === "contests" ? "contests" : "arena";
+  const sim = await testIntercept(admin, "discord", "discord.test", `Send test message to #${where}`, { where });
+  if (sim) return sim;
   const ok = await postToDiscord(where, { embeds: [{ title: "✅ PXL is connected", description: `Test message from the Arena admin panel, sent by ${md(admin.cfHandle ?? "an admin")}.`, color: 0x3ddc5f }] });
   return ok ? { ok: `Sent to #${{ arena: "arena", announce: "arena-announcements", contests: "contest-announcements" }[where]}.` } : { error: "Couldn't post. Create the channels first, and check the bot's permissions." };
 }
@@ -529,6 +601,8 @@ export async function sendDiscordTest(_prev: AdminState, form: FormData): Promis
 /** Register (or update) the bot's slash commands on the club server. */
 export async function registerDiscordCommands(): Promise<AdminState> {
   const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "discord", "discord.commands", "Register Discord slash commands");
+  if (sim) return sim;
   try {
     const n = await registerCommands();
     await logAdmin(admin, "discord.commands", null, `${n} commands`);
@@ -541,6 +615,8 @@ export async function registerDiscordCommands(): Promise<AdminState> {
 /** Post (or update) the commands guide in #arena-commands and pin it. */
 export async function publishDiscordGuide(): Promise<AdminState> {
   const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "discord", "discord.guide", "Publish & pin Discord commands guide");
+  if (sim) return sim;
   try {
     const { pinned } = await publishGuide();
     await logAdmin(admin, "discord.guide");
@@ -553,6 +629,8 @@ export async function publishDiscordGuide(): Promise<AdminState> {
 /** Post (or update) the welcome announcement with the 🔔 pings button in #arena-announcements and pin it. */
 export async function publishDiscordWelcome(): Promise<AdminState> {
   const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "discord", "discord.welcome", "Publish & pin Discord welcome message");
+  if (sim) return sim;
   try {
     const { pinned } = await publishWelcome();
     await logAdmin(admin, "discord.welcome");
@@ -573,6 +651,7 @@ export async function saveFeedback(form: FormData) {
   const status = form.get("status");
   if (!isFeedbackStatus(status)) return;
   const reply = String(form.get("reply") ?? "").trim().slice(0, FEEDBACK_LIMITS.reply) || null;
+  if (await testIntercept(me, "admin", "feedback.update", `Set feedback ${id} status to ${status}`, { id, status, reply })) return;
   const row = await updateFeedback(id, status, reply);
   if (row) {
     await logAdmin(me, "feedback.update", row.title.slice(0, 80), `${status}${reply ? `: ${reply.slice(0, 120)}` : ""}`);
@@ -596,8 +675,11 @@ export async function saveFeedback(form: FormData) {
 /** Open a help report as a GitHub issue (admins only). Claims the report first so a double press makes one issue. */
 export async function openFeedbackIssue(_: AdminState, form: FormData): Promise<AdminState> {
   const me = await requireAdmin();
+  const id = uuid.parse(form.get("id"));
+  const sim = await testIntercept(me, "github", "github.openIssue", `Open GitHub issue for feedback ${id}`, { id });
+  if (sim) return sim;
   if (!githubIssuesConfigured()) return { error: "GitHub issues aren't set up (GITHUB_ISSUES_TOKEN)." };
-  const row = await claimFeedbackIssue(uuid.parse(form.get("id")));
+  const row = await claimFeedbackIssue(id);
   if (!row) return { error: "This report already has a GitHub issue." };
   let url: string;
   try {
@@ -621,6 +703,8 @@ export async function openFeedbackIssue(_: AdminState, form: FormData): Promise<
 /** One-time (or repair): create the IDE runner sandbox and install the compilers. Takes a minute or two. */
 export async function prepareIdeRunner(): Promise<AdminState> {
   const admin = await requireDeveloper();
+  const sim = await testIntercept(admin, "admin", "ide.prepare", "Prepare PXL IDE sandbox runner");
+  if (sim) return sim;
   try {
     const info = await prepareRunner();
     await logAdmin(admin, "ide.prepare", null, info.versions.replace(/\n/g, " · "));
@@ -644,6 +728,8 @@ export async function assignTrainers(_prev: AdminState, form: FormData): Promise
   if (!track) return { error: "Pick a track." };
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 20);
   if (!handles.length) return { error: "Enter at least one Codeforces handle." };
+  const sim = await testIntercept(admin, "training", "training.trainers.add", `Assign trainers (${handles.join(", ")}) to ${track.name}`, { track: track.slug, handles });
+  if (sim) return sim;
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
     const semester = await currentSemester();
@@ -662,6 +748,7 @@ export async function removeTrainer(form: FormData) {
   const slug = trackSlug.safeParse(form.get("track"));
   const id = uuid.safeParse(form.get("user"));
   if (!slug.success || !id.success) return;
+  if (await testIntercept(admin, "training", "training.trainers.remove", `Remove trainer ${id.data} from ${slug.data}`, { track: slug.data, userId: id.data })) return;
   const semester = await currentSemester();
   await db
     .delete(trackTrainers)
@@ -684,6 +771,8 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
   if (!track) return { error: "Pick a track." };
   const parsed = trackSettings.safeParse({ description: form.get("description") ?? "", channel: form.get("channel") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
+  const sim = await testIntercept(admin, "training", "training.track.save", `Save track settings for ${track.name}`, { track: track.slug, ...parsed.data });
+  if (sim) return sim;
   await db
     .update(tracks)
     .set({ description: parsed.data.description || null, discordChannelId: parsed.data.channel || null })
@@ -700,6 +789,8 @@ export async function addHeadOfTraining(_prev: AdminState, form: FormData): Prom
   const admin = await requireAdmin();
   const handles = handleList(String(form.get("handles") ?? "")).slice(0, 5);
   if (!handles.length) return { error: "Enter a Codeforces handle." };
+  const sim = await testIntercept(admin, "training", "training.head.add", `Add head(s) of training: ${handles.join(", ")}`, { handles });
+  if (sim) return sim;
   const { found, missing } = await membersByHandles(handles);
   if (found.length) {
     const ids = found.map((f) => f.id);
@@ -718,6 +809,7 @@ export async function removeHeadOfTraining(form: FormData) {
   const admin = await requireAdmin();
   const id = uuid.safeParse(form.get("user"));
   if (!id.success) return;
+  if (await testIntercept(admin, "training", "training.head.remove", `Remove head of training ${id.data}`, { userId: id.data })) return;
   const semester = await currentSemester();
   await db.delete(semesterHeads).where(and(eq(semesterHeads.semesterId, semester.id), eq(semesterHeads.userId, id.data)));
   await logAdmin(admin, "training.head.remove", semester.name, id.data);
@@ -743,6 +835,8 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
   }
   const startsAt = ammanDateTime(`${parsed.data.starts}T00:00`);
   if (!startsAt) return { error: "Pick the day it starts." };
+  const sim = await testIntercept(admin, "admin", "semester.start", `Start new semester "${parsed.data.name}" (${parsed.data.starts})`, parsed.data);
+  if (sim) return sim;
   const r = await startSemester({ name: parsed.data.name, startsAt, copyTrainers: form.get("copyTrainers") === "on", copyHeads: form.get("copyHeads") === "on" });
   if (!r.ok) return { error: r.error };
   await logAdmin(admin, "semester.start", r.semester.name, `after ${r.previous.name}`);

@@ -17,6 +17,7 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
         </Link>
         <Link href="/admin/log" className={link}>☰ ACTIVITY LOG</Link>
         <Link href="/admin/admins" className={link}>☺ ADMINS</Link>
+        <Link href="/admin/test-accounts" className={link}>🧪 TEST ACCOUNTS</Link>
         <span className="ml-auto font-term text-lg">&gt; {me.name}</span>
         <form action={logout}>
           <button className="btn btn-ghost !px-3 !py-2 !text-[10px]">LOGOUT</button>

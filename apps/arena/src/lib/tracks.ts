@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { currentSemester } from "./semesters";
 import {
   db,
@@ -20,7 +20,7 @@ import {
   tracks,
   users,
 } from "@/db";
-import type { User } from "./auth";
+import { currentUser, type User } from "./auth";
 import { SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { lectureXp, trackRank, type TrackKind } from "./track-input";
@@ -42,6 +42,21 @@ export type ProblemStatus = {
   wrong: number;
   solvedAt: Date | null;
 };
+
+async function viewerTestGroup() {
+  try {
+    const me = await currentUser();
+    return me?.testExpiresAt ? (me.testGroupId ?? me.id) : null;
+  } catch {
+    return null;
+  }
+}
+
+const itemVisible = (groupId: string | null) =>
+  groupId ? or(isNull(trackItems.testGroupId), eq(trackItems.testGroupId, groupId)) : isNull(trackItems.testGroupId);
+
+const memberVisible = (groupId: string | null) =>
+  groupId ? or(isNull(users.testExpiresAt), eq(users.testGroupId, groupId)) : isNull(users.testExpiresAt);
 
 export async function allTracks() {
   return db.select().from(tracks).orderBy(asc(tracks.position), asc(tracks.name));
@@ -135,6 +150,7 @@ export async function finishedLectureIds(userId: string, lectureIds: string[]): 
 
 /** For /training: every track with its trainers, live lecture, and published counts in one semester. */
 export async function trackOverview(semesterId: string) {
+  const groupId = await viewerTestGroup();
   const [list, trainers, counts, evergreenResources, students, liveRows] = await Promise.all([
     allTracks(),
     trainersOf(semesterId),
@@ -146,22 +162,23 @@ export async function trackOverview(semesterId: string) {
         last: sql<Date | null>`max(${trackItems.createdAt})`,
       })
       .from(trackItems)
-      .where(and(eq(trackItems.semesterId, semesterId), ne(trackItems.status, "draft")))
+      .where(and(eq(trackItems.semesterId, semesterId), ne(trackItems.status, "draft"), itemVisible(groupId)))
       .groupBy(trackItems.trackSlug, trackItems.kind),
     db
       .select({ slug: trackItems.trackSlug, n: sql<number>`count(*)::int` })
       .from(trackItems)
-      .where(and(eq(trackItems.kind, "resource"), eq(trackItems.evergreen, true), ne(trackItems.semesterId, semesterId), ne(trackItems.status, "draft")))
+      .where(and(eq(trackItems.kind, "resource"), eq(trackItems.evergreen, true), ne(trackItems.semesterId, semesterId), ne(trackItems.status, "draft"), itemVisible(groupId)))
       .groupBy(trackItems.trackSlug),
     db
       .select({ slug: trackStudents.trackSlug, n: sql<number>`count(*)::int` })
       .from(trackStudents)
-      .where(eq(trackStudents.semesterId, semesterId))
+      .innerJoin(users, eq(users.id, trackStudents.userId))
+      .where(and(eq(trackStudents.semesterId, semesterId), memberVisible(groupId)))
       .groupBy(trackStudents.trackSlug),
     db
       .select({ id: trackItems.id, slug: trackItems.trackSlug, title: trackItems.title })
       .from(trackItems)
-      .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), eq(trackItems.status, "live")))
+      .where(and(eq(trackItems.semesterId, semesterId), eq(trackItems.kind, "lecture"), eq(trackItems.status, "live"), itemVisible(groupId)))
       .orderBy(desc(trackItems.updatedAt)),
   ]);
   const liveByTrack = new Map<string, { id: string; title: string }>();
@@ -221,11 +238,12 @@ export async function globalSearchItems(semesterId: string) {
 
 /** A semester's trainers with their handles (one track, or all). */
 export async function trainersOf(semesterId: string, slug?: string) {
+  const groupId = await viewerTestGroup();
   return db
     .select({ trackSlug: trackTrainers.trackSlug, userId: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, email: users.email })
     .from(trackTrainers)
     .innerJoin(users, eq(users.id, trackTrainers.userId))
-    .where(and(eq(trackTrainers.semesterId, semesterId), slug ? eq(trackTrainers.trackSlug, slug) : undefined))
+    .where(and(eq(trackTrainers.semesterId, semesterId), slug ? eq(trackTrainers.trackSlug, slug) : undefined, memberVisible(groupId)))
     .orderBy(asc(users.cfHandleLower));
 }
 
@@ -235,6 +253,7 @@ export async function trainersOf(semesterId: string, slug?: string) {
  * `includeDrafts` is true (trainer panel).
  */
 export async function trackContent(slug: string, semesterId: string, opts?: { includeDrafts?: boolean }) {
+  const groupId = await viewerTestGroup();
   const includeDrafts = opts?.includeDrafts ?? false;
   const statusFilter = includeDrafts ? undefined : ne(trackItems.status, "draft");
 
@@ -243,7 +262,7 @@ export async function trackContent(slug: string, semesterId: string, opts?: { in
       .select({ item: trackItems, author: users.cfHandle })
       .from(trackItems)
       .leftJoin(users, eq(users.id, trackItems.authorId))
-      .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), statusFilter))
+      .where(and(eq(trackItems.trackSlug, slug), eq(trackItems.semesterId, semesterId), statusFilter, itemVisible(groupId)))
       .orderBy(desc(trackItems.pinned), desc(sql`coalesce(${trackItems.happensAt}, ${trackItems.createdAt})`)),
     db
       .select({ item: trackItems, author: users.cfHandle })
@@ -256,6 +275,7 @@ export async function trackContent(slug: string, semesterId: string, opts?: { in
           eq(trackItems.evergreen, true),
           ne(trackItems.semesterId, semesterId),
           ne(trackItems.status, "draft"),
+          itemVisible(groupId),
         ),
       )
       .orderBy(desc(trackItems.pinned), desc(trackItems.createdAt)),
@@ -267,7 +287,8 @@ export async function trackContent(slug: string, semesterId: string, opts?: { in
 }
 
 export async function getItem(id: string) {
-  const [item] = await db.select().from(trackItems).where(eq(trackItems.id, id));
+  const groupId = await viewerTestGroup();
+  const [item] = await db.select().from(trackItems).where(and(eq(trackItems.id, id), itemVisible(groupId)));
   return item ?? null;
 }
 
@@ -520,11 +541,12 @@ export async function allTracksProgress(userId: string, semesterId: string) {
  * and 30 days, total solves and their last solve.
  */
 export async function roster(slug: string, semesterId: string) {
+  const groupId = await viewerTestGroup();
   const students = await db
     .select({ id: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating, addedAt: trackStudents.addedAt })
     .from(trackStudents)
     .innerJoin(users, eq(users.id, trackStudents.userId))
-    .where(and(eq(trackStudents.trackSlug, slug), eq(trackStudents.semesterId, semesterId)))
+    .where(and(eq(trackStudents.trackSlug, slug), eq(trackStudents.semesterId, semesterId), memberVisible(groupId)))
     .orderBy(asc(users.cfHandleLower));
   if (!students.length) return [];
   // ISO strings: raw sql`` can't take Date parameters with this driver.
@@ -850,6 +872,7 @@ export const trainingRoles = cache(async (userId: string, semesterId: string) =>
 
 /** The next upcoming (non-draft) lecture of each track with a future date & time (for /training and the home page). */
 export async function nextLectures(semesterId: string, now: number) {
+  const groupId = await viewerTestGroup();
   const rows = await db
     .select({ id: trackItems.id, slug: trackItems.trackSlug, title: trackItems.title, at: trackItems.happensAt })
     .from(trackItems)
@@ -858,6 +881,7 @@ export async function nextLectures(semesterId: string, now: number) {
         eq(trackItems.semesterId, semesterId),
         eq(trackItems.kind, "lecture"),
         ne(trackItems.status, "draft"),
+        itemVisible(groupId),
         sql`${trackItems.happensAt} > ${new Date(now).toISOString()}::timestamptz`,
       ),
     )

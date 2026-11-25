@@ -48,6 +48,9 @@ export const trainers = pgTable("trainers", {
   // Bumped to log a trainer out everywhere (revoke / password change).
   sessionVersion: integer("session_version").notNull().default(0),
   active: boolean("active").notNull().default(true),
+  // Ephemeral test trainer (null = real trainer).
+  testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
+  testGroupId: uuid("test_group_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -142,6 +145,9 @@ export const admins = pgTable("admins", {
   inviteExpiresAt: timestamp("invite_expires_at", { withTimezone: true }),
   sessionVersion: integer("session_version").notNull().default(0),
   active: boolean("active").notNull().default(true),
+  // Ephemeral test admin (null = real admin).
+  testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
+  testGroupId: uuid("test_group_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -171,6 +177,21 @@ export const auditLog = pgTable(
     index("audit_log_trainer_idx").on(t.trainerId),
     index("audit_log_trainer_at_idx").on(t.trainerId, t.at.desc()),
   ],
+);
+
+/** Intercepted side effects from ephemeral test accounts in Reviews. */
+export const testReactions = pgTable(
+  "test_reactions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    testGroupId: uuid("test_group_id").notNull(),
+    kind: text("kind").notNull(), // "admin" | "email" | "moderation" | "sandbox"
+    action: text("action").notNull(),
+    summary: text("summary").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("reviews_test_reactions_group_idx").on(t.testGroupId, t.at)],
 );
 
 export type Admin = typeof admins.$inferSelect;

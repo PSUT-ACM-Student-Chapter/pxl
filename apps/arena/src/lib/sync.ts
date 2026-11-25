@@ -170,7 +170,7 @@ export async function backfillCoachSubmissions({ traineeId, limit = 2, until = I
     .from(coachings)
     .innerJoin(users, eq(users.id, coachings.traineeId))
     .leftJoin(kv, eq(kv.key, sql`'coaching:subs-backfill:' || ${coachings.id}`))
-    .where(and(isNull(coachings.endedAt), isNull(kv.key), isNotNull(users.cfHandle), traineeId ? eq(users.id, traineeId) : undefined))
+    .where(and(isNull(coachings.endedAt), isNull(kv.key), isNotNull(users.cfHandle), isNull(users.testExpiresAt), traineeId ? eq(users.id, traineeId) : undefined))
     .orderBy(asc(coachings.startedAt))
     .limit(limit);
   let filled = 0;
@@ -270,7 +270,7 @@ async function syncNewSubmissions(member: Member) {
 /** Full import right after a handle is verified. */
 export async function importMember(userId: string) {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
-  if (!u?.cfHandle) return;
+  if (!u?.cfHandle || u.testExpiresAt) return;
   const member = u as Member;
   const [info] = await cf.userInfo([member.cfHandle]);
   await applyInfo(member, info);
@@ -427,7 +427,7 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
       ]);
     }
 
-    const members = (await db.select().from(users).where(isNotNull(users.cfHandle))) as Member[];
+    const members = (await db.select().from(users).where(and(isNotNull(users.cfHandle), isNull(users.testExpiresAt)))) as Member[];
     report.members = members.length;
     const byHandle = new Map(members.map((m) => [m.cfHandle.toLowerCase(), m]));
     const infos = await infoForAll(members.map((m) => m.cfHandle));
@@ -527,7 +527,7 @@ export async function syncIfStale() {
  */
 export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Promise<boolean> {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
-  if (!u?.cfHandle) return false;
+  if (!u?.cfHandle || u.testExpiresAt) return false;
   if (!u.cfSyncedAt) {
     await importMember(u.id); // never imported: one full fetch
     bustTag("sync");
