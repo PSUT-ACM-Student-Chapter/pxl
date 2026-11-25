@@ -720,7 +720,7 @@ export async function deleteBlock(coach: Who, blockId: string): Promise<Result> 
 }
 
 /** Whether `blockId` (if given) is one of the pair's blocks. */
-async function inPair(pairId: string, blockId: string | null | undefined) {
+export async function inPair(pairId: string, blockId: string | null | undefined) {
   if (!blockId) return true;
   const [b] = await db.select({ id: coachBlocks.id }).from(coachBlocks).where(and(eq(coachBlocks.id, blockId), eq(coachBlocks.coachingId, pairId)));
   return Boolean(b);
@@ -816,6 +816,8 @@ export async function editAssignment(coach: Who, assignmentId: string, input: { 
  */
 export async function assignMany(coach: Who, pairId: string, text: string, blockId: string | null, topicId: string | null = null): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can assign problems." };
+  if (!(await inPair(pairId, blockId))) return { error: "That block isn't in their plan." };
+  if (!(await inPlan(pairId, topicId))) return { error: "That topic isn't in their learning plan." };
   const list = parseProblemList(text);
   if (!list.length) return { error: "Paste problem links or IDs." };
   if (list.length > MAX_PROBLEM_LIST) return { error: `Paste up to ${MAX_PROBLEM_LIST} at a time.` };

@@ -1,26 +1,22 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { type ReactNode, useEffect, useState, useTransition } from "react";
 import { dateTimeFmt, hm } from "@/components/format";
 import { UserText } from "@/components/UserText";
 import { sessionTotal } from "@/lib/coach-stats";
 import type { topics, TopicStatus } from "@/lib/coach-topics";
 import { quoteText } from "@/lib/user-text";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteTopicAction, reorderTopicsAction, topicStatusAction } from "../actions";
-import { TopicForm } from "../forms";
+import { deleteTopicAction, moveTopicAction, reorderTopicsAction, topicStatusAction } from "../actions";
+import { type BlockChoice, TopicForm } from "../forms";
+import { TOPIC_STATUS as STATUS } from "./blocks";
 import { type Running, type Session, SessionControl } from "./sessions";
 
-// The learning plan on TOPICS (SPEC-coaching-v2.md, phase 6b).
+// The learning plan on PLAN (and read-only in past history).
 
 type Topic = Awaited<ReturnType<typeof topics>>[number];
 
 const badge = "inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle";
-const STATUS: Record<TopicStatus, { label: string; word: string; className: string }> = {
-  todo: { label: "TO LEARN", word: "To learn", className: "bg-surface" },
-  learning: { label: "LEARNING", word: "Learning", className: "bg-amber" },
-  done: { label: "✓ GOT IT", word: "Got it", className: "bg-phosphor" },
-};
 
 /**
  * A pair's plan in order. `status` lets the trainee and their current coach
@@ -264,3 +260,114 @@ export function SessionLog({ list, now }: { list: Session[]; now: Date }) {
     </details>
   );
 }
+
+/**
+ * One learning-plan topic card inside the unified PLAN view. Renders status,
+ * linked title, note, study sessions, compact status toggles, coach edit panel
+ * (with per-block up/down reordering), and nested problems (`children`).
+ */
+export function TopicCard({
+  pairId,
+  topic: t,
+  index,
+  totalInBlock,
+  status,
+  edit,
+  self = false,
+  running = null,
+  sessions = [],
+  now,
+  allBlocks,
+  traineeReach,
+  discordInviteUrl,
+  children,
+}: {
+  pairId: string;
+  topic: Topic;
+  index: number;
+  totalInBlock: number;
+  status: boolean;
+  edit: boolean;
+  self?: boolean;
+  running?: Running;
+  sessions?: Session[];
+  now?: Date;
+  allBlocks?: BlockChoice;
+  traineeReach?: { total: number; inApp: number; discord: number; emailBackup: number } | null;
+  discordInviteUrl?: string | null;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="space-y-2 border-2 border-line bg-surface p-3 text-sm">
+      <div className="flex flex-wrap items-start gap-2">
+        <span className={`${badge} ${STATUS[t.status].className}`}>{STATUS[t.status].label}</span>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            {t.link ? (
+              <a href={t.link} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
+                <UserText as="span" text={t.title} /> ↗
+              </a>
+            ) : (
+              <UserText as="span" className="font-semibold" text={t.title} />
+            )}
+            {t.total > 0 && (
+              <span className="font-term text-base text-ink/70">
+                {t.done}/{t.total} done
+              </span>
+            )}
+          </div>
+          {t.note && <UserText className="whitespace-pre-wrap text-ink/80" text={t.note} />}
+          {now && <SessionLog list={sessions.filter((s) => s.topicId === t.id)} now={now} />}
+          {t.statusAt && (
+            <p className="text-xs text-ink/70">
+              {STATUS[t.status].word} since {dateTimeFmt.format(t.statusAt)}, set by {t.statusBy ?? "a deleted member"}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {now && <SessionControl what="topic" id={t.id} running={running} self={self} serverNow={now.getTime()} />}
+          {status && (
+            <form action={topicStatusAction} className="flex flex-wrap gap-1">
+              <input type="hidden" name="topic" value={t.id} />
+              {(Object.keys(STATUS) as TopicStatus[])
+                .filter((s) => s !== t.status)
+                .map((s) => (
+                  <button key={s} name="status" value={s} className="chip text-xs">
+                    {STATUS[s].label}
+                  </button>
+                ))}
+            </form>
+          )}
+        </div>
+      </div>
+      {children}
+      {edit && (
+        <details>
+          <summary className="cursor-pointer text-xs text-ink/70 hover:text-ink">Edit topic</summary>
+          <div className="mt-2 space-y-2 border-2 border-line bg-panel p-2.5">
+            <TopicForm pair={pairId} topic={t} choice={allBlocks} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />
+            <div className="flex flex-wrap gap-2">
+              {index > 0 && <MoveButton topic={t.id} by="-1" label="▲ UP" />}
+              {index < totalInBlock - 1 && <MoveButton topic={t.id} by="1" label="▼ DOWN" />}
+              <form action={deleteTopicAction}>
+                <input type="hidden" name="topic" value={t.id} />
+                <ConfirmSubmit message={`Delete the topic ${quoteText(t.title)}?${t.total ? " Its problems stay in the set, tied to no topic." : ""}`}>DELETE</ConfirmSubmit>
+              </form>
+            </div>
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function MoveButton({ topic, by, label }: { topic: string; by: "-1" | "1"; label: string }) {
+  return (
+    <form action={moveTopicAction}>
+      <input type="hidden" name="topic" value={topic} />
+      <input type="hidden" name="by" value={by} />
+      <button className="chip">{label}</button>
+    </form>
+  );
+}
+

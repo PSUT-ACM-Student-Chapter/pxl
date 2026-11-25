@@ -513,16 +513,17 @@ export async function saveTopicAction(_prev: CoachState, form: FormData): Promis
       title: text.min(1, "Name the topic.").max(200, "Keep the title under 200 characters."),
       link: z.string().trim().max(500, "That link is too long."),
       note: text.max(1000, "Keep the note under 1000 characters."),
+      block,
     })
-    .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "" });
+    .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "", block: form.get("block") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic });
+  const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic, blockId: parsed.data.block });
   if ("ok" in r && form.get("notifyTrainee") === "on") {
     const isEdit = Boolean(parsed.data.topic);
     notifyTraineeOfPair(parsed.data.pair, me, {
       title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a learning topic: ${parsed.data.title}`,
-      body: parsed.data.note || "Open your coaching Topics tab to view it.",
-      tab: "topics",
+      body: parsed.data.note || "Open your coaching Plan tab to view it.",
+      tab: "plan",
       form,
     });
   }

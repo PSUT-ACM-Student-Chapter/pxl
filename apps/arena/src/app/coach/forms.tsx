@@ -210,15 +210,15 @@ export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch"
   );
 }
 
-export type TopicChoice = { id: string; title: string }[];
+export type TopicChoice = { id: string; title: string; blockId?: string | null }[];
 
 /** Which learning plan item a new problem practises (nothing shown while the plan is empty). */
-function TopicPicker({ topics }: { topics: TopicChoice }) {
+function TopicPicker({ topics, defaultTopic, onPick }: { topics: TopicChoice; defaultTopic?: string | null; onPick?: (topicId: string) => void }) {
   if (!topics.length) return null;
   return (
     <label className="block">
       <span className="label">Topic</span>
-      <select name="topic" defaultValue="" className="field mt-1 w-auto">
+      <select name="topic" defaultValue={defaultTopic ?? ""} onChange={(e) => onPick?.(e.target.value)} className="field mt-1 w-auto">
         <option value="">No topic</option>
         {topics.map((t) => (
           <option key={t.id} value={t.id} dir="auto">{t.title}</option>
@@ -228,10 +228,30 @@ function TopicPicker({ topics }: { topics: TopicChoice }) {
   );
 }
 
+/** Sync the form's block <select> to the chosen topic's block (clears to "No block" for Backlog topics). */
+function syncBlockToTopic(form: HTMLFormElement | null, topics: TopicChoice, topicId: string) {
+  if (!form || !topicId) return;
+  const topic = topics.find((t) => t.id === topicId);
+  if (!topic) return;
+  const sel = form.elements.namedItem("block");
+  if (!(sel instanceof HTMLSelectElement)) return;
+  const target = topic.blockId ?? "";
+  sel.value = [...sel.options].some((o) => o.value === target) ? target : "";
+}
+
+/** Initial block for AssignForm/AssignListForm: if a topic is pre-selected, match its block (never fall back to active block for Backlog topics). */
+function defaultBlockForTopic(choice: BlockChoice, topics: TopicChoice, defaultTopic?: string | null) {
+  if (!defaultTopic) return choice.picked;
+  const topic = topics.find((t) => t.id === defaultTopic);
+  if (!topic) return choice.picked;
+  return topic.blockId && choice.blocks.some((b) => b.id === topic.blockId) ? topic.blockId : null;
+}
+
 /** The coach adds a problem to a trainee's set (/coach/[handle]). */
-export function AssignForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
+export function AssignForm({ pair, choice, topics, defaultTopic }: { pair: string; choice: BlockChoice; topics: TopicChoice; defaultTopic?: string | null }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const picked = defaultBlockForTopic(choice, topics, defaultTopic);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
@@ -254,8 +274,8 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
           <span className="label">Due (Amman, optional)</span>
           <input name="due" type="datetime-local" className="field mt-1 w-auto" />
         </label>
-        <BlockPicker {...choice} />
-        <TopicPicker topics={topics} />
+        <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />
+        <BlockPicker blocks={choice.blocks} picked={picked} />
       </div>
       <SubmitButton pending={pending}>ASSIGN</SubmitButton>
       <FormResult state={state} />
@@ -298,9 +318,10 @@ export function EditAssignmentForm({ assignment }: { assignment: { id: string; l
 }
 
 /** The coach pastes a list of problems (IDs or links, up to MAX_PROBLEM_LIST) into the set at once. */
-export function AssignListForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
+export function AssignListForm({ pair, choice, topics, defaultTopic }: { pair: string; choice: BlockChoice; topics: TopicChoice; defaultTopic?: string | null }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const picked = defaultBlockForTopic(choice, topics, defaultTopic);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
@@ -320,8 +341,8 @@ export function AssignListForm({ pair, choice, topics }: { pair: string; choice:
         <p className="mt-1 text-xs text-ink/70">&quot;Name | link or ID&quot;, or just the link or ID. Problemset, contest, gym and group links all work.</p>
       </div>
       <div className="flex flex-wrap items-end gap-2">
-        <BlockPicker {...choice} />
-        <TopicPicker topics={topics} />
+        <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />
+        <BlockPicker blocks={choice.blocks} picked={picked} />
         <SubmitButton pending={pending}>ASSIGN ALL</SubmitButton>
       </div>
       <FormResult state={state} />
@@ -493,11 +514,13 @@ export function CheatSheetForm({ body }: { body: string }) {
 export function TopicForm({
   pair,
   topic,
+  choice,
   traineeReach,
   discordInviteUrl,
 }: {
   pair: string;
-  topic?: { id: string; title: string; link: string | null; note: string | null };
+  topic?: { id: string; title: string; link: string | null; note: string | null; blockId?: string | null };
+  choice?: BlockChoice;
   traineeReach?: AudienceReach | null;
   discordInviteUrl?: string | null;
 }) {
@@ -508,10 +531,13 @@ export function TopicForm({
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
       {topic && <input type="hidden" name="topic" value={topic.id} />}
-      <label className="block">
-        <span className="label">Topic</span>
-        <input name="title" dir="auto" required maxLength={200} defaultValue={topic?.title} placeholder="Binary search on the answer" className="field mt-1" />
-      </label>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Topic</span>
+          <input name="title" dir="auto" required maxLength={200} defaultValue={topic?.title} placeholder="Binary search on the answer" className="field mt-1" />
+        </label>
+        {choice && <BlockPicker blocks={choice.blocks} picked={topic ? (topic.blockId ?? null) : choice.picked} />}
+      </div>
       <label className="block">
         <span className="label">Link (optional: a blog, video or lecture)</span>
         <input name="link" type="url" maxLength={500} defaultValue={topic?.link ?? ""} placeholder="https://" className="field mt-1" />

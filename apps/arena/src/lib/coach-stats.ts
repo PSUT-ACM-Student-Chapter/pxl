@@ -633,3 +633,24 @@ export function solveTimeByRating(solved: { rating: number | null; ms: number }[
     .sort((a, b) => a[0] - b[0])
     .map(([band, list]) => ({ band, minutes: Math.round(median(list) / 60_000), n: list.length }));
 }
+
+/**
+ * Previous and next trainee around `current` in a coach's roster (wraps
+ * around), or null when there's nowhere else to go.
+ */
+export function traineeNeighbors(handles: string[], current: string) {
+  if (handles.length < 2) return null;
+  const index = handles.findIndex((h) => h.toLowerCase() === current.toLowerCase());
+  if (index === -1) return null;
+  return {
+    index,
+    prev: handles[(index - 1 + handles.length) % handles.length],
+    next: handles[(index + 1) % handles.length],
+  };
+}
+
+/** Link to a trainee's coaching page, keeping the current query string (tab, progress frame). */
+export function traineeHref(handle: string, query: string) {
+  return `/coach/${encodeURIComponent(handle)}${query ? `?${query}` : ""}`;
+}
+

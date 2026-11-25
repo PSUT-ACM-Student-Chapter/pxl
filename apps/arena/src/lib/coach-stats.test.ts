@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -607,3 +607,20 @@ test("solveTimeByRating: median study minutes per 100-rating band, unrated and u
   );
   assert.deepEqual(solveTimeByRating([]), []);
 });
+
+test("traineeNeighbors: wraps around a coach's roster and matches handles case-insensitively", () => {
+  assert.equal(traineeNeighbors([], "alice"), null);
+  assert.equal(traineeNeighbors(["alice"], "alice"), null);
+  assert.equal(traineeNeighbors(["alice", "bob"], "carol"), null);
+  assert.deepEqual(traineeNeighbors(["alice", "bob"], "alice"), { index: 0, prev: "bob", next: "bob" });
+  assert.deepEqual(traineeNeighbors(["Alice", "bob", "carol"], "alice"), { index: 0, prev: "carol", next: "bob" });
+  assert.deepEqual(traineeNeighbors(["Alice", "bob", "carol"], "bob"), { index: 1, prev: "Alice", next: "carol" });
+  assert.deepEqual(traineeNeighbors(["Alice", "bob", "carol"], "CAROL"), { index: 2, prev: "bob", next: "Alice" });
+});
+
+test("traineeHref: encodes handles and preserves query string", () => {
+  assert.equal(traineeHref("alice", "tab=plan"), "/coach/alice?tab=plan");
+  assert.equal(traineeHref("a b", "tab=progress&frame=7d"), "/coach/a%20b?tab=progress&frame=7d");
+  assert.equal(traineeHref("alice", ""), "/coach/alice");
+});
+

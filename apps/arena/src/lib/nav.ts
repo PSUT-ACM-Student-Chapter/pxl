@@ -163,10 +163,14 @@ export function searchEntries(v: Viewer): SearchEntry[] {
   return list.filter((e) => !seen.has(e.href) && seen.add(e.href));
 }
 
-/** A coaching page's tabs; the trainee themselves (`self`) never gets the coach's NOTES. */
+/** A coaching page's tabs; the trainee themselves (`self`) sees their notebook and feedback on NOTES, never the coach's private notes. */
 function pairTabs(handle: string, who: string, self: boolean): SearchEntry[] {
   return PAIR_MENU.flatMap((g) =>
-    g.items.filter((t) => !self || t.id !== "notes").map((t) => ({ href: `/coach/${enc(handle)}?tab=${t.id}`, label: `${who} · ${t.label}`, hint: t.hint })),
+    g.items.map((t) => ({
+      href: `/coach/${enc(handle)}?tab=${t.id}`,
+      label: `${who} · ${t.label}`,
+      hint: self && t.id === "notes" ? "cheat sheet, study notes and feedback" : t.hint,
+    })),
   );
 }
 

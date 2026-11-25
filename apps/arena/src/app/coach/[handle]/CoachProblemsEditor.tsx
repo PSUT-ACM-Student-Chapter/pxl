@@ -359,9 +359,9 @@ export function CoachProblemsEditor({
                     }}
                   />
 
-                  {(move.length > 0 || plan.length > 0) && (
+                  {((!a.topicId && move.length > 0) || plan.length > 0) && (
                     <div className="flex flex-wrap items-center gap-3 border-t border-line/15 pt-3">
-                      <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />
+                      {!a.topicId && <MoveTo what="assignment" id={a.id} current={a.blockId} list={move} />}
                       <MoveTo what="assignment" id={a.id} current={a.topicId} list={plan.map((t) => ({ id: t.id, name: t.title }))} to="topic" />
                     </div>
                   )}
