@@ -4,7 +4,7 @@ import type { NextConfig } from "next";
 // page may connect there and nowhere else. The page is static, so Next's
 // inline bootstrap scripts need 'unsafe-inline'; nothing a visitor or a third
 // party controls is ever rendered as HTML (code and output are plain text).
-const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run").origin;
+const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL || "https://arena.psutacm.com/api/ide/public-run").origin;
 
 const PYODIDE_ORIGIN = "https://cdn.jsdelivr.net";
 

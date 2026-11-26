@@ -1,6 +1,5 @@
 import "server-only";
 import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
-import { start } from "workflow/api";
 import {
   db,
   duelEvents,
@@ -43,7 +42,6 @@ import {
   type TournamentDifficulty,
   type TournamentFormat,
 } from "./tournament-engine";
-import { tournamentScheduler } from "@/workflows/tournament-scheduler";
 
 export type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -215,12 +213,12 @@ export async function activeTournamentBanner(): Promise<TournamentBanner | null>
   return null;
 }
 
-/** Start the durable Vercel Workflow for a tournament (non-fatal in local dev). */
+/** Process any immediately due tournament slot; future slots are picked up by /api/cron/reminders. */
 async function startScheduler(tournamentId: string) {
   try {
-    await start(tournamentScheduler, [tournamentId]);
+    await processDueTournamentSlots(tournamentId);
   } catch (e) {
-    console.warn("[tournaments] workflow start skipped:", (e as Error).message);
+    console.warn("[tournaments] slot check skipped:", (e as Error).message);
   }
 }
 

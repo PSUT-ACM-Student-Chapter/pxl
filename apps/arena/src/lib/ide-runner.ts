@@ -1,7 +1,6 @@
 import "server-only";
 import { z } from "zod";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
-import { setKv } from "./kv";
 
 // Runs PXL IDE code on a self-hosted Piston container (isolated namespaces,
 // cgroups, no network, per-run CPU/memory/output limits).
@@ -10,7 +9,6 @@ import { setKv } from "./kv";
 // Admins can install/verify the compilers once from /admin → IDE (prepareRunner),
 // or pre-install them in the Piston container.
 
-const READY_KEY = "ide:runner";
 const BUDGET_MS = 45_000;
 const MULTI_INPUT_CONCURRENCY = 2;
 
@@ -110,9 +108,7 @@ export async function prepareRunner(): Promise<RunnerInfo> {
 
   const versions = summarizeRuntimes(await fetchRuntimes(base));
   if (!versions) throw new Error("Compilers installed, but Piston did not report c++, java, and python runtimes.");
-  const info = { readyAt: new Date().toISOString(), versions };
-  await setKv(READY_KEY, JSON.stringify(info));
-  return info;
+  return { readyAt: new Date().toISOString(), versions };
 }
 
 type SingleInputOutcome =

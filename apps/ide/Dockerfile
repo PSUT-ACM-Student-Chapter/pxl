@@ -9,7 +9,7 @@ FROM node:24-bookworm-slim AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ARG NEXT_PUBLIC_RUN_URL
+ARG NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
 ENV NEXT_PUBLIC_RUN_URL=$NEXT_PUBLIC_RUN_URL
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build

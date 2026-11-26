@@ -17,7 +17,7 @@ export async function Ide() {
         </p>
         {status ? (
           <p className="mb-3 font-term text-lg">
-            &gt; ready since {new Date(status.readyAt).toLocaleString("en-GB", { timeZone: "Asia/Amman" })}
+            &gt; runner online
             <span className="block whitespace-pre-line text-base text-ink/75">{status.versions}</span>
           </p>
         ) : (
