@@ -1,0 +1,117 @@
+# PXL Arena production release (arena.psutacm.com):
+# - Runs every 4 hours on a schedule, promoting main → arena-prod branch only if apps/arena changed
+#   since the last release (and only if repo variable ARENA_PROD_PAUSED != 'true').
+# - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
+#   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
+# - Also supports emergency pushes via the "Run workflow" button (workflow_dispatch).
+#
+# Repository secrets: COOLIFY_TOKEN, COOLIFY_ARENA_PROD_WEBHOOK, optional ARENA_DEV_URL.
+# Repository variable (optional freeze switch): ARENA_PROD_PAUSED = 'true'.
+name: arena prod release
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Deploy even if apps/arena has no changes since the last arena-prod release"
+        type: boolean
+        default: false
+      skip_dev_health:
+        description: "Emergency: skip checking dev.arena /api/health before deploying prod"
+        type: boolean
+        default: false
+
+concurrency:
+  group: arena-prod-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_PROD_WEBHOOK }}
+      ARENA_DEV_URL: ${{ secrets.ARENA_DEV_URL }}
+      PAUSED: ${{ vars.ARENA_PROD_PAUSED }}
+    steps:
+      - name: Check release freeze
+        if: github.event_name == 'schedule' && env.PAUSED == 'true'
+        run: echo "::notice::ARENA_PROD_PAUSED is true — skipping scheduled prod release."
+
+      - name: Check secrets
+        id: secrets
+        if: !(github.event_name == 'schedule' && env.PAUSED == 'true')
+        run: |
+          if [ -z "$COOLIFY_TOKEN" ] || [ -z "$COOLIFY_WEBHOOK" ]; then
+            echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_PROD_WEBHOOK aren't set — skipping prod release."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check if apps/arena changed since arena-prod
+        id: diff
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse -q --verify refs/remotes/origin/arena-prod >/dev/null; then
+            echo "No arena-prod branch yet — treating as initial release."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --quiet origin/arena-prod..HEAD -- apps/arena/; then
+            echo "No changes in apps/arena since arena-prod — nothing to release."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/arena/package-lock.json
+
+      - name: Run full Arena checks and build
+        if: steps.diff.outputs.changed == 'true'
+        working-directory: apps/arena
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Verify dev.arena health
+        if: steps.diff.outputs.changed == 'true' && env.ARENA_DEV_URL != '' && inputs.skip_dev_health != true
+        run: |
+          set -euo pipefail
+          curl --fail --max-time 15 -sS "$ARENA_DEV_URL/api/health"
+
+      - name: Advance arena-prod branch to tested commit
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git push -f origin HEAD:refs/heads/arena-prod
+
+      - name: Trigger Coolify deploy (arena prod)
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          curl --fail-with-body -sS -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"

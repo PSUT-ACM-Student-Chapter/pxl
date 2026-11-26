@@ -1,0 +1,41 @@
+# Self-hosted Piston code runner for PXL Arena & PXL IDE.
+# Deploy this as a Docker Compose resource inside Coolify on the internal network only
+# (do NOT attach a public domain). Arena connects to it via IDE_RUNNER_URL=http://pxl-piston:2000.
+#
+# Note: Piston needs `privileged: true` so its internal `isolate` sandbox can create
+# per-job Linux namespaces/cgroups with no network access. Keep this container strictly
+# internal with zero app secrets or database credentials mounted.
+
+services:
+  piston:
+    image: ghcr.io/engineer-man/piston:latest
+    restart: unless-stopped
+    privileged: true
+    cpus: "2.0"
+    mem_limit: 2g
+    pids_limit: 256
+    tmpfs:
+      - /piston/jobs:rw,exec,nosuid,nodev,size=512m
+    volumes:
+      - piston-packages:/piston/packages
+    environment:
+      - PISTON_MAX_PROCESS_COUNT=64
+      - PISTON_MAX_OPEN_FILES=512
+      - PISTON_OUTPUT_MAX_SIZE=65536
+      - PISTON_COMPILE_TIMEOUT=20000
+      - PISTON_RUN_TIMEOUT=5000
+      - PISTON_COMPILE_MEMORY_LIMIT=536870912
+      - PISTON_RUN_MEMORY_LIMIT=1073741824
+    expose:
+      - "2000"
+    networks:
+      coolify:
+        aliases:
+          - pxl-piston
+
+volumes:
+  piston-packages:
+
+networks:
+  coolify:
+    external: true

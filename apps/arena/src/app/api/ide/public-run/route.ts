@@ -48,7 +48,13 @@ export async function POST(request: Request) {
   if (!parsed.success) return reply({ ok: false, error: "That code or input is too big, or something's missing." }, 400);
 
   // The visitor: their network address mixed with the day and the app secret, one way.
-  const ip = (request.headers.get("x-real-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0] ?? "unknown").trim();
+  // Prefer headers set by Cloudflare/Traefik (x-forwarded-for is appended to on the right).
+  const ip = (
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-real-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",").at(-1) ??
+    "unknown"
+  ).trim();
   const today = dayKey(new Date());
   const visitor = hmac(`public-ide:${today}:${ip}`);
 

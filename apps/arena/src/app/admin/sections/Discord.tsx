@@ -46,10 +46,9 @@ export async function Discord() {
                 → your app → <strong>Bot</strong> → <strong>Reset Token</strong>, and copy it. Never paste it in a chat.
               </li>
               <li>
-                In a terminal, in the <code>pxl-arena</code> folder: <code className="bg-surface px-1">vercel env add DISCORD_BOT_TOKEN production</code>, paste the token, and
-                choose <strong>sensitive</strong>.
+                In Coolify → this app → <strong>Environment Variables</strong>, set <code className="bg-surface px-1">DISCORD_BOT_TOKEN</code> to the copied token.
               </li>
-              <li>Redeploy (merge anything, or Actions → CI → Run workflow), then reload this page.</li>
+              <li>Redeploy from Coolify (or Actions → Run workflow), then reload this page.</li>
             </ol>
           </>
         )}

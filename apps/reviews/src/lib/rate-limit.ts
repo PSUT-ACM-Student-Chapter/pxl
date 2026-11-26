@@ -15,11 +15,16 @@ const LIMITS = {
 
 type Scope = keyof typeof LIMITS;
 
-// The visitor's IP as reported by Vercel's proxy. Only ever used inside the
+// The visitor's IP as reported by Cloudflare/Traefik. Only ever used inside the
 // HMAC below, never stored.
 async function network() {
   const h = await headers();
-  return h.get("x-real-ip") || h.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  return (
+    h.get("cf-connecting-ip")?.trim() ||
+    h.get("x-real-ip")?.trim() ||
+    h.get("x-forwarded-for")?.split(",").at(-1)?.trim() ||
+    "local"
+  );
 }
 
 async function bucket(scope: Scope) {

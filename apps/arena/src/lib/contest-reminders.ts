@@ -1,15 +1,15 @@
 // What the PXL bot posts about Codeforces and AtCoder rounds: an announcement
 // when a round first appears (Codeforces doesn't publish when registration
 // opens, so "first seen" is the signal), a morning digest of the rounds
-// starting in the next 24 hours, and a post 1 hour before each round (a
-// durable workflow sleeps until then: src/workflows/round-reminder.ts). Each
-// round is also a Discord scheduled event members can mark "Interested".
+// starting in the next 24 hours, and a post 1 hour before each round (checked
+// every few minutes by /api/cron/reminders). Each round is also a Discord
+// scheduled event members can mark "Interested".
 // Pure, so it can be tested; src/lib/discord.ts does the posting.
 
 export type Round = { key: string; site: "Codeforces" | "AtCoder"; name: string; start: number; durationSec: number; url: string; registerUrl: string };
 
 const HOUR = 3600_000;
-/** The digest goes out with the first job after this hour (Amman); the daily Vercel job runs at 04:00. */
+/** The digest goes out with the first job after this hour (Amman); the daily sync runs at 04:00. */
 export const DIGEST_HOUR = 3;
 
 /** How long before a round the reminder goes out. */
