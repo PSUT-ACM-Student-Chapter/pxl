@@ -70,7 +70,17 @@ export async function runnerStatus(): Promise<RunnerInfo | null> {
   }
 }
 
-/** One-time setup (admin): ensure gcc (C++), Java and Python packages are installed in Piston. */
+function compareSemver(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number(n) || 0);
+  const pb = b.split(".").map((n) => Number(n) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** One-time setup (admin): ensure gcc (C++), Java and Python 3 packages are installed in Piston. */
 export async function prepareRunner(): Promise<RunnerInfo> {
   const base = runnerUrl();
   if (!base) throw new Error("IDE_RUNNER_URL is not set.");
@@ -80,9 +90,11 @@ export async function prepareRunner(): Promise<RunnerInfo> {
   const packages = (await pkgRes.json()) as PistonPackage[];
 
   for (const name of REQUIRED_PACKAGES) {
-    const already = packages.find((p) => p.language === name && p.installed);
-    if (already) continue;
-    const candidate = packages.find((p) => p.language === name);
+    const matching = packages
+      .filter((p) => p.language === name && (name !== "python" || p.language_version.startsWith("3.")))
+      .sort((a, b) => compareSemver(b.language_version, a.language_version));
+    if (matching.some((p) => p.installed)) continue;
+    const candidate = matching[0];
     if (!candidate) throw new Error(`Piston package "${name}" not found in registry.`);
     const install = await fetch(`${base}/api/v2/packages`, {
       method: "POST",

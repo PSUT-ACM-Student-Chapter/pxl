@@ -9,7 +9,6 @@
 services:
   piston:
     image: ghcr.io/engineer-man/piston:latest
-    container_name: pxl-piston
     restart: unless-stopped
     privileged: true
     cpus: "2.0"
@@ -29,6 +28,14 @@ services:
       - PISTON_RUN_MEMORY_LIMIT=1073741824
     expose:
       - "2000"
+    networks:
+      coolify:
+        aliases:
+          - pxl-piston
 
 volumes:
   piston-packages:
+
+networks:
+  coolify:
+    external: true
