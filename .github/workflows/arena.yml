@@ -1,7 +1,8 @@
-# PXL Arena (arena.psutacm.com): checks every push that touches apps/arena, then deploys main to
-# production (migrations first). Runs inside apps/arena.
+# PXL Arena (dev.arena.psutacm.com): checks every push that touches apps/arena, then deploys main
+# to the dev environment via Coolify. Production promotion happens every 4 hours (or on emergency
+# dispatch) in arena-prod.yml.
 #
-# Repository secrets: VERCEL_TOKEN (Vercel team token, shared by every app) and ARENA_DATABASE_URL (the live database, for migrations).
+# Repository secrets: COOLIFY_TOKEN and COOLIFY_ARENA_DEV_WEBHOOK.
 # Without them the deploy is skipped (pushes still pass the checks).
 name: arena
 
@@ -10,20 +11,19 @@ on:
     paths:
       - "apps/arena/**"
       - ".github/workflows/arena.yml"
-  workflow_dispatch: # "Run workflow" button to redeploy main by hand
+  workflow_dispatch: # "Run workflow" button to redeploy dev by hand
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-defaults:
-  run:
-    working-directory: apps/arena
-
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/arena
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,34 +36,20 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-  deploy:
+  deploy-dev:
     needs: check
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     env:
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      ARENA_DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
-      VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
-      VERCEL_PROJECT_ID: prj_BfH71iCrcyGR4Ir0JD3dkYBIXCsf
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_DEV_WEBHOOK }}
     steps:
-      - uses: actions/checkout@v4
       - name: Not set up yet
-        if: env.VERCEL_TOKEN == '' || env.ARENA_DATABASE_URL == ''
-        run: echo "::notice::The deploy secrets for arena aren't set, so this push wasn't deployed (see the top of this file)."
-      - uses: actions/setup-node@v4
-        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/arena/package-lock.json
-      - run: npm ci
-        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
-      - name: Migrate the database
-        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
-        env:
-          DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
-        run: npx drizzle-kit migrate
-      - name: Deploy to production
-        if: env.VERCEL_TOKEN != '' && env.ARENA_DATABASE_URL != ''
-        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
+        if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
+        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_DEV_WEBHOOK aren't set, so dev.arena wasn't deployed."
+      - name: Trigger Coolify deploy (dev.arena)
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        run: |
+          set -euo pipefail
+          curl --fail-with-body -sS -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"

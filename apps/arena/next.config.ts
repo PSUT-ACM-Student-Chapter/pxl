@@ -1,5 +1,4 @@
 import type { NextConfig } from "next";
-import { withWorkflow } from "workflow/next";
 
 // Security headers for every response (pages, API routes, assets). The
 // Content-Security-Policy is set per request in src/proxy.ts (it needs a nonce).
@@ -14,11 +13,11 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   poweredByHeader: false,
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
 };
 
-// withWorkflow compiles "use workflow" / "use step" (the contest reminders in src/workflows).
-export default withWorkflow(nextConfig);
+export default nextConfig;

@@ -1,13 +1,14 @@
-import { drizzle } from "drizzle-orm/postgres-js";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "./schema";
 
-const globalForDb = globalThis as unknown as { sql?: ReturnType<typeof postgres> };
+type ArenaDb = PostgresJsDatabase<typeof schema>;
+const globalForDb = globalThis as unknown as { db?: ArenaDb };
 
-// Preview deployments (every pushed branch) use their own database, so testing
-// a branch can never write into the live data. Never fall back to production.
+// Preview deployments use their own database, so testing a branch can never
+// write into live data. Never fall back to production.
 function databaseUrl() {
-  if (process.env.VERCEL_ENV === "preview") {
+  if (process.env.APP_ENV === "preview" || process.env.VERCEL_ENV === "preview") {
     const url = process.env.PREVIEW_DATABASE_URL;
     if (!url) throw new Error("PREVIEW_DATABASE_URL is not set — refusing to use the production database in a preview");
     return url;
@@ -17,16 +18,24 @@ function databaseUrl() {
   return url;
 }
 
-function client() {
-  const url = databaseUrl();
-  // `prepare: false` keeps us compatible with transaction poolers (Neon, Supabase).
-  // The local PGlite stand-in mixes up replies across connections, so dev uses 1.
-  const max = Number(process.env.DATABASE_POOL_MAX ?? (process.env.NODE_ENV === "production" ? 5 : 1));
-  return postgres(url, { prepare: false, max });
+// Lazily initialized on first query so `next build` can import routes without DATABASE_URL set.
+function getDb(): ArenaDb {
+  if (!globalForDb.db) {
+    const url = databaseUrl();
+    // `prepare: false` keeps us compatible with transaction poolers (Neon, Supabase).
+    // The local PGlite stand-in mixes up replies across connections, so dev uses 1.
+    const max = Number(process.env.DATABASE_POOL_MAX) || (process.env.NODE_ENV === "production" ? 5 : 1);
+    globalForDb.db = drizzle(postgres(url, { prepare: false, max }), { schema });
+  }
+  return globalForDb.db;
 }
 
-const sql = globalForDb.sql ?? client();
-if (process.env.NODE_ENV !== "production") globalForDb.sql = sql;
+export const db: ArenaDb = new Proxy({} as ArenaDb, {
+  get(_target, prop, receiver) {
+    const instance = getDb();
+    const value = Reflect.get(instance, prop, receiver);
+    return typeof value === "function" ? value.bind(instance) : value;
+  },
+});
 
-export const db = drizzle(sql, { schema });
 export * from "./schema";

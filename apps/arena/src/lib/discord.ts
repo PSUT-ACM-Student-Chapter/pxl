@@ -3,8 +3,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
-import { start } from "workflow/api";
-import { roundReminder } from "@/workflows/round-reminder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
 import { getKv, setKv } from "./kv";
@@ -575,7 +573,7 @@ async function upcomingRounds(): Promise<Round[]> {
  */
 async function contestEvents(guildId: string | null) {
   const rounds = await upcomingRounds();
-  const jobs = await Promise.allSettled([announceRounds(rounds), contestDigest(rounds), scheduleReminders(rounds), guildId ? syncRoundEvents(guildId, rounds) : null]);
+  const jobs = await Promise.allSettled([announceRounds(rounds), contestDigest(rounds), sendDueReminders(rounds), guildId ? syncRoundEvents(guildId, rounds) : null]);
   for (const r of jobs) if (r.status === "rejected") console.error("[discord] contests", r.reason);
 }
 
@@ -637,51 +635,50 @@ async function contestDigest(rounds: Round[]) {
   );
 }
 
-/** Start one sleeping reminder per round (once; it follows the round if its time moves). */
-async function scheduleReminders(rounds: Round[]) {
-  const key = (k: string) => `discord:reminder:${k}`;
+/** Post the 1-hour reminder for any upcoming round currently in its reminder window. */
+async function sendDueReminders(rounds: Round[]) {
   const now = Date.now();
-  const due = rounds.filter((r) => r.start > now);
-  if (!due.length) return;
-  const rows = await db.select({ key: kv.key }).from(kv).where(inArray(kv.key, due.map((r) => key(r.key))));
-  const started = new Set(rows.map((r) => r.key));
-  for (const r of due) {
-    if (started.has(key(r.key))) continue;
-    const run = await start(roundReminder, [r.key]);
-    await setKv(key(r.key), run.runId);
-  }
+  const due = rounds.filter((r) => reminderPlan(r, now).kind === "post");
+  for (const r of due) await remindRound(r.key, rounds);
+  return due.length;
+}
+
+/** Lightweight cron entry point (/api/cron/reminders): check for rounds starting within 1 hour. */
+export async function checkRoundReminders(): Promise<number> {
+  if (!discordConfigured()) return 0;
+  const config = await getDiscordConfig();
+  if (!config.events.contests) return 0;
+  const rounds = await upcomingRounds();
+  return sendDueReminders(rounds);
 }
 
 /**
- * One check by a round's reminder (a workflow step): sleep until an hour
- * before, post "starting in 1 hour" (once per start time, so Div. 1 and Div. 2
- * share it), or stop.
+ * Post "starting in 1 hour" for a round (once per start time, so Div. 1 and
+ * Div. 2 share it). Uses atomic claim() so overlapping cron ticks never double-post.
  */
-export async function remindRound(key: string): Promise<{ sleepUntil: number } | null> {
-  if (!discordConfigured()) return null;
+export async function remindRound(key: string, preloaded?: Round[]): Promise<boolean> {
+  if (!discordConfigured()) return false;
   const config = await getDiscordConfig();
-  if (!config.events.contests) return null;
-  const rounds = await upcomingRounds();
+  if (!config.events.contests) return false;
+  const rounds = preloaded ?? (await upcomingRounds());
   const now = Date.now();
   const plan = reminderPlan(rounds.find((r) => r.key === key), now);
-  if (plan.kind === "sleep") return { sleepUntil: plan.until };
-  if (plan.kind === "stop") return null;
+  if (plan.kind !== "post") return false;
   const round = rounds.find((r) => r.key === key)!;
   const together = rounds.filter((r) => r.start === round.start);
-  await once(`contest:hour:${round.start}`, async () => {
-    const sites = [...new Set(together.map((r) => r.site))].join(" & ");
-    const embed: Embed = {
-      title: `🚨 Starting in 1 hour on ${sites}`,
-      url: together.length === 1 ? round.url : `${SITE}/contests`,
-      color: COLOR.signal,
-      description: [...together.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`), "", `Starts ${stamp(round.start, "t")} (${stamp(round.start, "R")})`].join("\n"),
-      footer: { text: "Not registered yet? There's still time. Good luck!" },
-    };
-    const live = liveButton(together);
-    const buttons = [...roundButtons(together).slice(0, 4 - live.length), ...live];
-    await postToDiscord("contests", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
-  });
-  return null;
+  if (!(await claim(`contest:hour:${round.start}`))) return false;
+  const sites = [...new Set(together.map((r) => r.site))].join(" & ");
+  const embed: Embed = {
+    title: `🚨 Starting in 1 hour on ${sites}`,
+    url: together.length === 1 ? round.url : `${SITE}/contests`,
+    color: COLOR.signal,
+    description: [...together.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`), "", `Starts ${stamp(round.start, "t")} (${stamp(round.start, "R")})`].join("\n"),
+    footer: { text: "Not registered yet? There's still time. Good luck!" },
+  };
+  const live = liveButton(together);
+  const buttons = [...roundButtons(together).slice(0, 4 - live.length), ...live];
+  await postToDiscord("contests", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
+  return true;
 }
 
 const EVENTS_KEY = "discord:round-events";

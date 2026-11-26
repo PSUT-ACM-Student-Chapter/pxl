@@ -4,7 +4,7 @@ import { ideUsage } from "@/lib/ide-files";
 import { runnerStatus } from "@/lib/ide-runner";
 import { PrepareRunnerForm } from "../forms";
 
-/** The PXL IDE: the code runner (a Vercel Sandbox) and how much it's used. */
+/** The PXL IDE: the self-hosted code runner (Piston) and how much it's used. */
 export async function Ide() {
   const [status, usage] = await Promise.all([runnerStatus(), ideUsage()]);
   const { today, last30, langs, publicToday, public30 } = usage;
@@ -12,8 +12,8 @@ export async function Ide() {
     <div className="space-y-6">
       <Window title="RUNNER">
         <p className="mb-3 text-sm">
-          Members&apos; code runs in an isolated Vercel Sandbox (its own virtual machine, no internet). It sleeps when nobody is running code and wakes on the next run.
-          Prepare it once; press again if the compilers ever need reinstalling.
+          Members&apos; code runs in a self-hosted Piston sandbox (isolated container, no internet, per-run CPU/memory limits).
+          Prepare it once to install g++, Java and Python; press again if the compilers ever need reinstalling.
         </p>
         {status ? (
           <p className="mb-3 font-term text-lg">
@@ -44,8 +44,7 @@ export async function Ide() {
         </ul>
         <p className="mt-3 text-sm text-ink/75">
           By language (30 days): {langs.map((l) => `${l.language} ${l.n}`).join(" · ") || "none yet"}. Each member can run {LIMITS.runsPerHour} times an hour and{" "}
-          {LIMITS.runsPerDay} a day; the public IDE (ide.psutacm.com) only stops a network past {LIMITS.publicRunsPerHour} runs an hour, so watch its numbers above. The free plan includes 5 hours of sandbox CPU and 5,000 sandbox starts a month; when they run out, the IDE pauses until next
-          month (no charge), for members and the public IDE alike.
+          {LIMITS.runsPerDay} a day; the public IDE (ide.psutacm.com) only stops a network past {LIMITS.publicRunsPerHour} runs an hour, so watch its numbers above.
         </p>
       </Window>
     </div>
