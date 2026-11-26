@@ -1,4 +1,5 @@
-import { and, count, eq, gte, lt } from "drizzle-orm";
+import { count, eq, gte, lt, sql } from "drizzle-orm";
+import { after } from "next/server";
 import { db, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { LIMITS } from "@/lib/ide";
@@ -9,11 +10,12 @@ import { dayKey } from "@/lib/scoring";
 // repo pxl-ide) runs code here, on the Arena's runner, without a login:
 // { language, code, inputs: [{ input, expected? }] }. Only allowed origins can
 // call it (CORS), but scripts can fake an Origin, so each network also gets
-// LIMITS.publicRunsPerHour runs an hour. Each run is recorded anonymously (a
-// daily hash of the network address, never the address) so admins can watch
-// the usage in /admin → IDE.
+// LIMITS.publicRunsPerHour runs an hour (plus a global hourly cap). Each run is
+// recorded anonymously (a daily hash of the network address, never the address)
+// so admins can watch the usage in /admin → IDE.
 
 export const maxDuration = 60;
+const GLOBAL_PUBLIC_RUNS_PER_HOUR = 1200;
 
 /** Sites allowed to call this (comma-separated PUBLIC_IDE_ORIGINS, or ide.psutacm.com). */
 const ORIGINS = (process.env.PUBLIC_IDE_ORIGINS ?? "https://ide.psutacm.com")
@@ -56,15 +58,29 @@ export async function POST(request: Request) {
   const today = dayKey(new Date());
   const visitor = hmac(`public-ide:${today}:${ip}`);
 
-  const [{ n }] = await db.select({ n: count() }).from(publicRuns).where(and(eq(publicRuns.visitor, visitor), gte(publicRuns.at, new Date(Date.now() - 3600_000))));
-  if (n >= LIMITS.publicRunsPerHour) return reply({ ok: false, error: "Too many runs from this network in the last hour. Try again in a bit." }, 429);
+  const [{ mine, total }] = await db
+    .select({
+      mine: sql<number>`count(*) filter (where ${publicRuns.visitor} = ${visitor})`.mapWith(Number),
+      total: count(),
+    })
+    .from(publicRuns)
+    .where(gte(publicRuns.at, new Date(Date.now() - 3600_000)));
+  if (mine >= LIMITS.publicRunsPerHour) return reply({ ok: false, error: "Too many runs from this network in the last hour. Try again in a bit." }, 429);
+  if (total >= GLOBAL_PUBLIC_RUNS_PER_HOUR) return reply({ ok: false, error: "The public runner is at capacity right now. Try again in a bit." }, 429);
 
   const { language, code, inputs } = parsed.data;
   // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
   const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
   const { result, ok, ms } = await timedRun(language, code, inputs);
   await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id));
-  // The admin usage counts look back 30 days; drop older rows now and then.
-  if (Math.random() < 0.02) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+  // The admin usage counts look back 30 days; drop older rows after the response is sent.
+  if (Math.random() < 0.02) {
+    const prune = () => db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+    try {
+      after(prune);
+    } catch {
+      void prune();
+    }
+  }
   return reply(result);
 }

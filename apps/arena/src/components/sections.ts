@@ -53,31 +53,16 @@ export const MANAGE_TABS = {
   trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers and red flags" },
 } as const;
 
-// /coach/<handle>?tab=, grouped for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
+// /coach/<handle>?tab=, for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
 export const PAIR_MENU = [
   {
-    title: "TRAINING",
+    title: "COACHING",
     items: [
-      { id: "next", label: "NEXT", hint: "what to solve now", icon: "▶", color: "bg-signal text-white" },
-      { id: "set", label: "PROBLEM SET", hint: "every problem, by block", icon: "#", color: "bg-sky" },
-      { id: "topics", label: "TOPICS", hint: "the learning plan", icon: "◆", color: "bg-phosphor" },
-      { id: "goals", label: "GOALS", hint: "rating, solves and more", icon: "★", color: "bg-amber" },
-      { id: "rules", label: "RULES", hint: "stretch and minimum rating rules", icon: "!", color: "bg-beige" },
-    ],
-  },
-  {
-    title: "PROGRESS",
-    items: [
-      { id: "overview", label: "OVERVIEW", hint: "rating, activity, difficulty", icon: "↗", color: "bg-acm text-white" },
-      { id: "dashboard", label: "DASHBOARD", hint: "the coach's charts", icon: "▤", color: "bg-navy text-paper" },
-      { id: "history", label: "HISTORY", hint: "past coaches and problems", icon: "↻", color: "bg-panel" },
-    ],
-  },
-  {
-    title: "NOTES",
-    items: [
-      { id: "notebook", label: "NOTEBOOK", hint: "cheat sheet, notes, feedback", icon: "✎", color: "bg-grape text-white" },
-      { id: "notes", label: "NOTES", hint: "the coach's private notes", icon: "≡", color: "bg-crt text-phosphor" },
+      { id: "next", label: "NEXT", hint: "what to work on now", icon: "▶", color: "bg-signal text-white" },
+      { id: "plan", label: "PLAN", hint: "blocks, topics and problems", icon: "#", color: "bg-sky" },
+      { id: "targets", label: "TARGETS", hint: "goals and contest rules", icon: "★", color: "bg-amber" },
+      { id: "progress", label: "PROGRESS", hint: "rating, activity and charts", icon: "↗", color: "bg-acm text-white" },
+      { id: "notes", label: "NOTES", hint: "feedback, notebook and notes", icon: "✎", color: "bg-grape text-white" },
     ],
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
@@ -99,6 +84,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
       { id: "training", label: "TRAINING", hint: "tracks, trainers, channels", icon: "✎", color: "bg-phosphor" },
       { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
       { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
+      { id: "notifications", label: "NOTIFICATIONS", hint: "channels, broadcasts and delivery log", icon: "🔔", color: "bg-amber" },
       { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
       { id: "discord", label: "DISCORD", hint: "the PXL bot and channels", icon: "◆", color: "bg-acm text-white" },
     ],
@@ -107,6 +93,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
     title: "SYSTEM",
     items: [
       { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
+      { id: "test-accounts", label: "TEST ACCOUNTS", hint: "ephemeral sandbox accounts & data", icon: "🧪", color: "bg-grape text-white" },
       { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
       { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
       { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-panel" },

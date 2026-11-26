@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
+import { bustTag, cached } from "./cache";
 import { getKv, setKv } from "./kv";
 import { weekStart } from "./scoring";
 import { notHidden } from "./filters";
@@ -56,9 +57,10 @@ export async function overviewStats() {
         hidden: sql<number>`count(*) filter (where ${users.hidden})::int`,
         admins: sql<number>`count(*) filter (where ${users.isAdmin})::int`,
       })
-      .from(users),
-    db.select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() }).from(solves).where(gte(solves.solvedAt, week)),
-    db.select({ n: count() }).from(users).where(gte(users.createdAt, week)),
+      .from(users)
+      .where(isNull(users.testExpiresAt)),
+    db.select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() }).from(solves).innerJoin(users, eq(users.id, solves.userId)).where(and(gte(solves.solvedAt, week), isNull(users.testExpiresAt))),
+    db.select({ n: count() }).from(users).where(and(gte(users.createdAt, week), isNull(users.testExpiresAt))),
     db
       .select({ n: count(), expired: sql<number>`count(*) filter (where ${allowlist.expiresAt} <= now())::int` })
       .from(allowlist),
@@ -86,7 +88,7 @@ export const MEMBERS_PER_PAGE = 50;
 
 /** Members matching a search (handle, name or email), type and status, one page at a time. */
 export async function searchMembers({ q, kind, status, page }: { q: string; kind: string; status: MemberStatus; page: number }) {
-  const where: (SQL | undefined)[] = [];
+  const where: (SQL | undefined)[] = [isNull(users.testExpiresAt)];
   if (q) {
     const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
     where.push(or(ilike(users.cfHandle, like), ilike(users.name, like), ilike(users.email, like)));
@@ -135,18 +137,28 @@ export async function allowlistEntries() {
 export type Announcement = { text: string; tone: "info" | "warning" | "celebrate"; until: string | null; link: string | null };
 const ANNOUNCEMENT_KEY = "site:announcement";
 
+const loadAnnouncement = cached(
+  async (): Promise<Announcement | null> => {
+    const raw = await getKv(ANNOUNCEMENT_KEY);
+    if (!raw) return null;
+    try {
+      const a = JSON.parse(raw) as Announcement;
+      return a.text ? a : null;
+    } catch {
+      return null;
+    }
+  },
+  ["arena:announcement"],
+  { revalidate: 300, tags: ["announcement"] },
+);
+
 export async function getAnnouncement(): Promise<Announcement | null> {
-  const raw = await getKv(ANNOUNCEMENT_KEY);
-  if (!raw) return null;
-  try {
-    const a = JSON.parse(raw) as Announcement;
-    if (!a.text || (a.until && new Date(a.until) <= new Date())) return null;
-    return a;
-  } catch {
-    return null;
-  }
+  const a = await loadAnnouncement();
+  if (!a || (a.until && new Date(a.until) <= new Date())) return null;
+  return a;
 }
 
 export async function saveAnnouncement(a: Announcement | null) {
   await setKv(ANNOUNCEMENT_KEY, a ? JSON.stringify(a) : "");
+  bustTag("announcement");
 }

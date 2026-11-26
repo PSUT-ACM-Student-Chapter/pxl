@@ -11,8 +11,10 @@ import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
+import { Notifications } from "./sections/Notifications";
 import { Ide } from "./sections/Ide";
 import { Overview } from "./sections/Overview";
+import { TestAccounts } from "./sections/TestAccounts";
 import { Training } from "./sections/Training";
 
 export const metadata: Metadata = { title: "Admin · PXL Arena" };
@@ -56,6 +58,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Badges />
           ) : section === "announce" ? (
             <Announce />
+          ) : section === "notifications" ? (
+            <Notifications />
           ) : section === "games" ? (
             <Games />
           ) : section === "discord" ? (
@@ -64,6 +68,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Ide />
           ) : section === "data" ? (
             <Data admin={me.isAdmin} />
+          ) : section === "test-accounts" ? (
+            <TestAccounts />
           ) : section === "feedback" ? (
             <Feedback admin={me.isAdmin} status={isFeedbackStatus(str(sp.status)) ? (str(sp.status) as FeedbackStatus) : undefined} kind={str(sp.kind) in FEEDBACK_KINDS ? (str(sp.kind) as FeedbackKind) : undefined} />
           ) : section === "log" ? (

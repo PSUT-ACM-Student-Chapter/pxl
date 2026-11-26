@@ -1,11 +1,22 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
-import { db, duelEvents, duels, problems, users } from "@/db";
+import { after } from "next/server";
+import { db, duelEvents, duels, problems, tournamentMatches, users } from "@/db";
 import * as cf from "./cf";
 import { evaluateBadges } from "./badges";
 import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
-import { syncProblems } from "./sync";
+import { memberAuth, syncProblems } from "./sync";
 import { normalProblem } from "./filters";
+import { notifyUser } from "./notify";
+
+/** Run non-critical notification delivery after the response so duel actions/countdowns never stall. */
+function defer(fn: () => Promise<unknown>) {
+  try {
+    after(fn);
+  } catch {
+    void fn();
+  }
+}
 
 export const DURATIONS = [30, 45, 60, 90] as const;
 export const PENDING_MINUTES = 15;
@@ -103,13 +114,29 @@ export async function createChallenge(
       problemRating: fixed?.rating,
     })
     .returning({ id: duels.id });
+
+  const bucket = Math.floor(Date.now() / 600_000);
+  defer(async () => {
+    const [challenger] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, challengerId));
+    const who = challenger?.handle ?? challenger?.name ?? "Someone";
+    await notifyUser(opponent.id, {
+      category: "duels",
+      title: `${who} challenged you to a ${rated ? "rated" : "unrated"} duel!`,
+      body: `Target rating: ${input.targetRating} · Duration: ${input.durationMin} min. You have ${PENDING_MINUTES} minutes to accept.`,
+      url: `/duels/${duel.id}`,
+      actorId: challengerId,
+      // At most one challenge notification per challenger→opponent pair per 10 minutes (prevents create/cancel spam).
+      dedupeKey: `duel:challenge:${challengerId}:${opponent.id}:${bucket}`,
+    });
+  });
+
   return { ok: true, id: duel.id, note };
 }
 
 /** The opponent declines, or the challenger cancels, a challenge that is still pending. */
 export async function respond(duelId: string, userId: string, action: "decline" | "cancel") {
   const isDecline = action === "decline";
-  await db
+  const updated = await db
     .update(duels)
     .set({ status: isDecline ? "declined" : "cancelled" })
     .where(
@@ -118,7 +145,24 @@ export async function respond(duelId: string, userId: string, action: "decline" 
         eq(duels.status, "pending"),
         isDecline ? eq(duels.opponentId, userId) : eq(duels.challengerId, userId),
       ),
-    );
+    )
+    .returning({ challengerId: duels.challengerId });
+
+  if (isDecline && updated.length) {
+    const targetId = updated[0].challengerId;
+    defer(async () => {
+      const [opp] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, userId));
+      const who = opp?.handle ?? opp?.name ?? "Your opponent";
+      await notifyUser(targetId, {
+        category: "duels",
+        title: `${who} declined your duel challenge`,
+        body: "You can challenge someone else on the Duels page.",
+        url: "/duels",
+        actorId: userId,
+        dedupeKey: `duel:declined:${duelId}`,
+      });
+    });
+  }
 }
 
 /** Problem keys either handle has ever submitted to. */
@@ -187,7 +231,7 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
   const startsAt = new Date(Date.now() + COUNTDOWN_SEC * 1000);
   const endsAt = new Date(startsAt.getTime() + duel.durationMin * 60_000);
   const picked = problem;
-  return db.transaction(async (tx) => {
+  const res = await db.transaction(async (tx) => {
     // The check above was seconds ago (Codeforces calls): lock both players, in a fixed order, and check again, so
     // two challenges accepted at once can't both start.
     for (const id of [duel.challengerId, duel.opponentId].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
@@ -212,6 +256,60 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
     if (!updated.length) return { ok: false as const, error: "This challenge is no longer open." };
     return { ok: true as const };
   });
+
+  if (res.ok) {
+    const opp = both.find((u) => u.id === duel.opponentId);
+    const who = opp?.cfHandle ?? opp?.name ?? "Your opponent";
+    defer(async () => {
+      await notifyUser(duel.challengerId, {
+        category: "duels",
+        title: `${who} accepted your duel!`,
+        body: `The ${COUNTDOWN_SEC}s countdown has started — jump into the duel room now.`,
+        url: `/duels/${duelId}`,
+        actorId: duel.opponentId,
+        dedupeKey: `duel:accepted:${duelId}`,
+      });
+    });
+  }
+  return res;
+}
+
+/**
+ * Directly spawn an active Arena duel for a scheduled tournament match.
+ * Supports Codeforces problemset, public Gym, and private CF Group / Polygon mashup problems.
+ */
+export async function spawnTournamentDuel(input: {
+  playerAId: string;
+  playerBId: string;
+  problemKey: string;
+  problemName: string;
+  problemRating: number | null;
+  problemUrl: string;
+  targetRating: number;
+  durationMin: number;
+  rated: boolean;
+  countdownSec?: number;
+}): Promise<Result<{ id: string }>> {
+  const startsAt = new Date(Date.now() + (input.countdownSec ?? COUNTDOWN_SEC) * 1000);
+  const endsAt = new Date(startsAt.getTime() + input.durationMin * 60_000);
+  const [duel] = await db
+    .insert(duels)
+    .values({
+      challengerId: input.playerAId,
+      opponentId: input.playerBId,
+      status: "active",
+      targetRating: input.targetRating,
+      durationMin: input.durationMin,
+      rated: input.rated,
+      problemKey: input.problemKey,
+      problemName: input.problemName,
+      problemRating: input.problemRating,
+      problemUrl: input.problemUrl,
+      startsAt,
+      endsAt,
+    })
+    .returning({ id: duels.id });
+  return { ok: true as const, id: duel.id };
 }
 
 // ---------------------------------------------------------------------------
@@ -257,24 +355,29 @@ export async function pollDuel(duelId: string) {
   if (now < duel.startsAt) return;
 
   const players = await db
-    .select({ id: users.id, handle: users.cfHandle })
+    .select({ id: users.id, handle: users.cfHandle, cfApiKeyEnc: users.cfApiKeyEnc })
     .from(users)
     .where(inArray(users.id, [duel.challengerId, duel.opponentId]));
   const [contestId, index] = duel.problemKey.split("-");
   const from = duel.startsAt.getTime() / 1000;
   const to = duel.endsAt.getTime() / 1000;
+  const isPrivateGroup = Boolean(duel.problemUrl?.includes("/group/"));
+  const clubAuth = cf.clubCfAuth();
 
   for (const p of players) {
     if (!p.handle) continue;
     let subs: cf.CfSubmission[];
     try {
-      subs = await cf.userStatus(p.handle, 1, 20);
+      const auth = clubAuth ?? memberAuth(p);
+      subs = isPrivateGroup
+        ? await cf.contestStatus(Number(contestId), { handle: p.handle, from: 1, count: 20 }, auth)
+        : await cf.userStatus(p.handle, 1, 20, memberAuth(p));
     } catch {
       return; // try again on the next poll
     }
     const relevant = subs.filter(
       (s) =>
-        String(s.problem.contestId) === contestId &&
+        String(s.problem.contestId ?? s.contestId ?? "") === contestId &&
         s.problem.index === index &&
         s.creationTimeSeconds >= from &&
         s.creationTimeSeconds <= to,
@@ -311,6 +414,17 @@ export async function pollDuel(duelId: string) {
     const winnerId = outcome.winner === "a" ? duel.challengerId : outcome.winner === "b" ? duel.opponentId : null;
     await finish(duelId, winnerId, null);
     await duelBadges(duelId);
+    await notifyTournamentHook(duelId);
+  }
+}
+
+/** Notify the tournament engine if this duel belongs to a tournament match (never throws). */
+async function notifyTournamentHook(duelId: string) {
+  try {
+    const { onTournamentDuelFinished } = await import("./tournaments");
+    await onTournamentDuelFinished(duelId);
+  } catch (e) {
+    console.error("[duels] tournament hook failed", duelId, e);
   }
 }
 
@@ -352,17 +466,25 @@ async function duelBadges(duelId: string) {
   await evaluateBadges([d.a, d.b]).catch((e) => console.error("[duels] badges failed", e));
 }
 
-/** Give up: the other player wins (or the duel is cancelled if the problem isn't revealed yet). */
+/** Give up: the other player wins (or the duel is cancelled if the problem isn't revealed yet, except tournament matches). */
 export async function resign(duelId: string, userId: string) {
   const [duel] = await db.select().from(duels).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
   if (!duel || (duel.challengerId !== userId && duel.opponentId !== userId)) return;
-  // Before the problem is revealed, backing out just cancels it.
+  // Before the problem is revealed, backing out cancels casual duels — but tournament matches count as a forfeit.
   if (duel.startsAt && duel.startsAt > new Date()) {
-    await db.update(duels).set({ status: "cancelled" }).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
-    return;
+    const [tm] = await db
+      .select({ id: tournamentMatches.id })
+      .from(tournamentMatches)
+      .where(eq(tournamentMatches.duelId, duelId))
+      .limit(1);
+    if (!tm) {
+      await db.update(duels).set({ status: "cancelled" }).where(and(eq(duels.id, duelId), eq(duels.status, "active")));
+      return;
+    }
   }
   await finish(duelId, userId === duel.challengerId ? duel.opponentId : duel.challengerId, userId);
   await duelBadges(duelId);
+  await notifyTournamentHook(duelId);
 }
 
 /** Poll every active duel whose page nobody is watching (called by the sync job). */
@@ -428,7 +550,10 @@ export async function duelView(duelId: string) {
     serverNow: now.getTime(),
     startsAt: duel.startsAt?.getTime() ?? null,
     endsAt: duel.endsAt?.getTime() ?? null,
-    problem: revealed && duel.problemKey ? { key: duel.problemKey, name: duel.problemName, rating: duel.problemRating } : null,
+    problem:
+      revealed && duel.problemKey
+        ? { key: duel.problemKey, name: duel.problemName, rating: duel.problemRating, url: duel.problemUrl ?? cf.problemUrl(duel.problemKey) }
+        : null,
     winner: duel.winnerId === a.id ? ("a" as const) : duel.winnerId === b.id ? ("b" as const) : null,
     resigned: duel.resignedBy === a.id ? ("a" as const) : duel.resignedBy === b.id ? ("b" as const) : null,
     sides: {

@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { Flash } from "@/components/Flash";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
+import { TestAccountsClient } from "@/app/admin/sections/TestAccountsClient";
 import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
 
 const ERRORS: Record<string, string> = {
@@ -38,15 +39,21 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       </Window>
 
       {devLogin && (
-        <Window title="DEV_LOGIN (local only)" className="w-full max-w-md">
-          <form action="/auth/dev" method="post" className="space-y-3">
-            <label className="label block" htmlFor="email">Email</label>
-            <input id="email" name="email" type="email" required className="field" placeholder={`you@${STUDENT_DOMAIN}`} />
-            <label className="label block" htmlFor="name">Name</label>
-            <input id="name" name="name" className="field" placeholder="Test Student" />
-            <button className="btn btn-ghost w-full">SIGN IN (DEV)</button>
-          </form>
-        </Window>
+        <>
+          <Window title="DEV_LOGIN (local only)" className="w-full max-w-md">
+            <form action="/auth/dev" method="post" className="space-y-3">
+              <label className="label block" htmlFor="email">Email</label>
+              <input id="email" name="email" type="email" required className="field" placeholder={`you@${STUDENT_DOMAIN}`} />
+              <label className="label block" htmlFor="name">Name</label>
+              <input id="name" name="name" className="field" placeholder="Test Student" />
+              <button className="btn btn-ghost w-full">SIGN IN (DEV)</button>
+            </form>
+          </Window>
+
+          <Window title="EPHEMERAL TEST ACCOUNT (local dev)" className="w-full max-w-4xl">
+            <TestAccountsClient kinds={[]} tracks={[]} compact />
+          </Window>
+        </>
       )}
     </div>
   );

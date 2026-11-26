@@ -138,13 +138,17 @@ export function downloadName(title: string, language: Language, code: string) {
 
 /**
  * The problem key (`1754-A`) in a Codeforces problem link, or null. Accepts
- * problemset and contest links (any codeforces.com mirror), with or without
- * https://, and a bare "1754A" too.
+ * problemset, contest and gym links (any codeforces.com mirror), with or without
+ * https://, bare IDs ("1754A", "1754-A", "1754/A", "1754 A"), and the
+ * `"Name | <link or ID>"` format used across the platform.
  */
 export function problemFromLink(link: string) {
-  const s = link.trim();
+  const trimmed = link.trim();
+  const bar = trimmed.lastIndexOf("|");
+  const s = bar >= 0 ? trimmed.slice(bar + 1).trim() : trimmed;
   const url =
-    /codeforces\.com\/(?:problemset\/problem|contest)\/(\d{1,6})\/(?:problem\/)?([A-Za-z]\d?)\b/i.exec(s) ?? /^(\d{1,6})\s*-?\s*([A-Za-z]\d?)$/.exec(s);
+    /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:problemset\/problem|contest|gym)\/(\d{1,6})(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s) ??
+    /^(\d{1,6})\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
   return url ? `${url[1]}-${url[2].toUpperCase()}` : null;
 }
 

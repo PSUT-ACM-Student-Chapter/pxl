@@ -114,7 +114,7 @@ export async function sessionChecks() {
     .leftJoin(coachAssignments, eq(coachAssignments.id, coachSessions.assignmentId))
     .leftJoin(solves, and(eq(solves.userId, coachings.traineeId), eq(solves.problemKey, coachAssignments.problemKey)))
     .leftJoin(coachTopics, eq(coachTopics.id, coachSessions.topicId))
-    .where(isNull(coachSessions.endedAt));
+    .where(and(isNull(coachSessions.endedAt), isNull(users.testExpiresAt)));
   const now = new Date();
   const stop = (id: string, at: Date, auto: boolean) =>
     db.update(coachSessions).set({ endedAt: at, autoStopped: auto, checkSentAt: null }).where(and(eq(coachSessions.id, id), isNull(coachSessions.endedAt)));

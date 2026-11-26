@@ -210,6 +210,13 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "COMPETE · TOURNAMENTS",
+    title: "Knockout & Swiss brackets",
+    text: "Club tournaments with Open and Beginners / Div 2 brackets. Register during the window, get auto-seeded by Codeforces rating, and watch matches automatically spawn Arena duels with adaptive Easy, Medium, and Hard problems.",
+    path: "/tournaments",
+    targets: ["tournaments-list"],
+  },
+  {
     section: "COMMUNITY · SCOREBOARDS",
     title: "Four scoreboards",
     text: "GIT GUD points (this week, month or all time), Codeforces rating, streaks and duels. Pick your batch at the top right to race your own year.",
@@ -290,6 +297,14 @@ const STEPS: Step[] = [
     text: "Your batch (needed for the batch boards), hiding yourself from public pages, and your Codeforces handle above.",
     path: "/me",
     targets: ["me-settings", "me-handle"],
+    member: true,
+  },
+  {
+    section: "YOU · NOTIFICATIONS",
+    title: "Notifications",
+    text: "Choose which updates reach you in-app, via Discord DM, or by email — and mute individual tracks anytime. Your inbox is always under the bell icon at the top.",
+    path: "/me",
+    targets: ["me-notifications"],
     member: true,
   },
   {
