@@ -46,7 +46,7 @@ jobs:
 
       - name: Check secrets
         id: secrets
-        if: !(github.event_name == 'schedule' && env.PAUSED == 'true')
+        if: github.event_name != 'schedule' || env.PAUSED != 'true'
         run: |
           if [ -z "$COOLIFY_TOKEN" ] || [ -z "$COOLIFY_WEBHOOK" ]; then
             echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_PROD_WEBHOOK aren't set — skipping prod release."
@@ -114,4 +114,4 @@ jobs:
         if: steps.diff.outputs.changed == 'true'
         run: |
           set -euo pipefail
-          curl --fail-with-body -sS -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
