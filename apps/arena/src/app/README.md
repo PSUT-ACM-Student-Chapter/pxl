@@ -30,7 +30,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/minidiv/<id>` | `minidiv/[id]/page.tsx` | optional | Lobby / live round (`MinidivRoom.tsx` polls `/api/minidiv/<id>`) |
 | `/live` | `live/page.tsx` | no | Live Codeforces round view (`LiveTerminal.tsx` polls `/api/live`) |
 | `/contests` | `contests/page.tsx` | no | Upcoming Codeforces / AtCoder / Mini Div contests + calendar links |
-| `/ide`, `/ide/<id>`, `/ide/s/<token>`, `/ide/open?problem=` | `ide/` | required (shared links: anyone) | PXL IDE: your files, the editor (CodeMirror), a shared read-only file, and "Open in PXL IDE" for a problem |
+| `/ide`, `/ide/*` | `next.config.ts` | — | Redirects to the standalone PXL IDE (`ide.psutacm.com`) |
 | `/link/discord` | `link/discord/page.tsx` | required | Opened from the PXL bot's private `/link` message: connects the Discord account to the signed-in member |
 | `/wrapup` | `wrapup/page.tsx` + `Report.tsx` | no | Every weekly wrap-up as a month of weeks with their headlines; `?month=YYYY-MM` picks the month (back to the first member's join), `?week=YYYY-MM-DD` opens that week's full wrap-up in a dialog |
 | `/ratings` | `ratings/page.tsx` | no | Rating changes after every rated round PSUT played: rank-ups, rank drops and everyone's delta; `?round=<contest id>` picks the round (newest by default) |

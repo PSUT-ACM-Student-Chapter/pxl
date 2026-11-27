@@ -21,7 +21,7 @@ The panel shows one tool at a time, picked with `?section=` from the panel at th
 | CLUB | `discord` | Connect the PXL Discord bot step by step: token, invite, server, create/repair the channels and permissions, events to post, test messages | `sections/Discord.tsx` |
 | SYSTEM | `overview` | Numbers at a glance, things that need attention, latest admin actions | `sections/Overview.tsx` |
 | SYSTEM | `data` | Sync with Codeforces now, season start, link to monthly backups, members CSV | `sections/Data.tsx` |
-| SYSTEM | `ide` | PXL IDE: prepare / repair the code runner (installs compilers in the sandbox), runs and files stats | `sections/Ide.tsx` |
+| SYSTEM | `ide` | PXL IDE (`ide.psutacm.com`): prepare / repair the code runner (installs compilers in the sandbox) and run usage stats | `sections/Ide.tsx` |
 | SYSTEM | `log` | The activity log, filterable by action | `sections/Log.tsx` |
 
 Other files:

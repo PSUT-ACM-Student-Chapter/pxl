@@ -68,9 +68,6 @@ export function QuestBox({ t }: { t: Today }) {
         <Link href="/gitgud" className="btn">
           ✔ I SOLVED IT
         </Link>
-        <Link href={`/ide/open?problem=${t.quest.key}`} className="btn btn-ghost">
-          ⌨ CODE IT
-        </Link>
       </div>
     </div>
   );

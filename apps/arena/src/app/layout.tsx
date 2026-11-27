@@ -50,6 +50,7 @@ export const metadata: Metadata = {
 
 // The anonymous lecture-review app, same chapter, deliberately separate (see README "Privacy rules").
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
+const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com";
 
 async function incomingChallenges(userId: string) {
   const [{ n }] = await db
@@ -126,6 +127,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         }
       : null,
     reviewsUrl: REVIEWS_URL,
+    ideUrl: IDE_URL,
   };
   const groups = navGroups(viewer);
   const account = accountItems(viewer);

@@ -21,7 +21,6 @@ import {
   addProblems,
   addStudents,
   cloneFromSemester,
-  createLectureIdeTemplate,
   deleteTrackTemplate,
   saveItem,
   saveReviewUrl,
@@ -262,9 +261,6 @@ export function ItemForm({
   const [body, setBody] = useState(initial?.body ?? "");
   const [previewMode, setPreviewMode] = useState<"write" | "split" | "preview">("split");
   const [liveCodeUrl, setLiveCodeUrl] = useState(initial?.liveCodeUrl ?? "");
-  const [ideEditUrl, setIdeEditUrl] = useState<string | null>(null);
-  const [ideBusy, setIdeBusy] = useState(false);
-  const [ideErr, setIdeErr] = useState<string | null>(null);
   const [customTemplates, setCustomTemplates] = useState<SavedTemplate[]>(savedTemplates);
   const [savingTplOpen, setSavingTplOpen] = useState(false);
   const [editingTplId, setEditingTplId] = useState<string | null>(null);
@@ -285,7 +281,6 @@ export function ItemForm({
         setTitle("");
         setBody("");
         setLiveCodeUrl("");
-        setIdeEditUrl(null);
         if (createdId && onCreated) onCreated(createdId);
       }, 0);
       return () => clearTimeout(t);
@@ -299,19 +294,6 @@ export function ItemForm({
     const t = setTimeout(() => setStatus(initialStatus), 0);
     return () => clearTimeout(t);
   }, [initialStatus]);
-
-  const generateIde = async () => {
-    setIdeBusy(true);
-    setIdeErr(null);
-    const res = await createLectureIdeTemplate(title || "Lecture Starter");
-    setIdeBusy(false);
-    if (res.ok) {
-      setLiveCodeUrl(res.shareUrl);
-      setIdeEditUrl(res.editUrl);
-    } else {
-      setIdeErr(res.error);
-    }
-  };
 
   const showDiscordCheck = !initial && discord && ((kind === "lecture" && status !== "draft") || kind === "announcement");
 
@@ -717,38 +699,19 @@ export function ItemForm({
         </div>
       </div>
 
-      {/* Live Code Template with 1-click Generator (Review link lives in its own Reviews tab) */}
+      {/* Live Code Template URL (Review link lives in its own Reviews tab) */}
       {kind === "lecture" && (
         <div className="space-y-1.5 border-2 border-line/40 bg-beige/15 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="label block" htmlFor={`live-code-${p}`}>Live code / starter template URL <span className="font-normal normal-case text-ink/70">(optional)</span></label>
-            <button
-              type="button"
-              onClick={generateIde}
-              disabled={ideBusy}
-              className="chip cursor-pointer"
-            >
-              {ideBusy ? "GENERATING…" : "⚡ GENERATE PXL IDE"}
-            </button>
-          </div>
+          <label className="label block" htmlFor={`live-code-${p}`}>Live code / starter template URL <span className="font-normal normal-case text-ink/70">(optional)</span></label>
           <input
             id={`live-code-${p}`}
             name="liveCodeUrl"
             type="url"
             value={liveCodeUrl}
             onChange={(e) => setLiveCodeUrl(e.target.value)}
-            placeholder="https://arena.psutacm.com/ide/s/…"
+            placeholder="https://ide.psutacm.com/#…"
             className="field font-mono text-sm"
           />
-          {ideEditUrl && (
-            <p className="text-xs text-acm-dark">
-              ✓ Template created!{" "}
-              <a href={ideEditUrl} target="_blank" rel="noreferrer noopener" className="font-semibold underline">
-                Open in PXL IDE to edit the code ↗
-              </a>
-            </p>
-          )}
-          {ideErr && <p className="text-xs text-signal">{ideErr}</p>}
         </div>
       )}
 

@@ -4,7 +4,7 @@
 
 | Folder | Site | What it is | Docs |
 | --- | --- | --- | --- |
-| [`apps/arena`](apps/arena) | https://arena.psutacm.com | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, training, the IDE, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
+| [`apps/arena`](apps/arena) | https://arena.psutacm.com | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, training, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
 | [`apps/reviews`](apps/reviews) | https://reviews.psutacm.com | PXL Reviews: anonymous lecture reviews for trainers | [README](apps/reviews/README.md) |
 | [`apps/site`](apps/site) | https://psutacm.com | The chapter's landing page: story, committees, contests | [README](apps/site/README.md) |
 | [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (code runs on the Arena) | [README](apps/ide/README.md) |

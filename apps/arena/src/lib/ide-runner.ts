@@ -1,5 +1,7 @@
 import "server-only";
+import { count, gte, sql } from "drizzle-orm";
 import { z } from "zod";
+import { db, publicRuns } from "@/db";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
 
 // Runs PXL IDE code on a self-hosted Piston container (isolated namespaces,
@@ -275,7 +277,7 @@ async function runLocally(language: Language, code: string, inputs: { input: str
 }
 
 // ---------------------------------------------------------------------------
-// For the run endpoints (/api/ide/run for members, /api/ide/public-run)
+// For the run endpoint (/api/ide/public-run) and /admin → IDE stats
 // ---------------------------------------------------------------------------
 
 /** What a run endpoint takes: { language, code, inputs: [{ input, expected? }] }, at most `maxInputs` inputs. */
@@ -298,4 +300,28 @@ export async function timedRun(language: Language, code: string, inputs: { input
   const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs);
   const ok = result.ok && result.runs.every((r) => r.verdict === "ok" || r.verdict === "accepted");
   return { result, ok, ms: Date.now() - started };
+}
+
+/** Public IDE (ide.psutacm.com) runs in the last day and 30 days, by language (admin stats). */
+export async function ideUsage() {
+  const dayIso = new Date(Date.now() - 86400_000).toISOString();
+  const month = new Date(Date.now() - 30 * 86400_000);
+  const [[totals], langs] = await Promise.all([
+    // Visitors are a daily hash, so "visitors" is per day.
+    db
+      .select({
+        todayN: sql<number>`count(*) filter (where ${publicRuns.at} >= ${dayIso}::timestamptz)::int`,
+        todayVisitors: sql<number>`count(distinct ${publicRuns.visitor}) filter (where ${publicRuns.at} >= ${dayIso}::timestamptz)::int`,
+        monthN: count(),
+        monthMs: sql<number>`coalesce(sum(${publicRuns.ms}), 0)::int`,
+      })
+      .from(publicRuns)
+      .where(gte(publicRuns.at, month)),
+    db.select({ language: publicRuns.language, n: count() }).from(publicRuns).where(gte(publicRuns.at, month)).groupBy(publicRuns.language),
+  ]);
+  return {
+    today: { n: totals.todayN, visitors: totals.todayVisitors },
+    last30: { n: totals.monthN, ms: totals.monthMs },
+    langs,
+  };
 }

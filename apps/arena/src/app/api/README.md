@@ -5,8 +5,8 @@
 | `/api/cron/sync` | GET | `Authorization: Bearer $CRON_SECRET` | none | The scheduler entry point: `syncAll()` (light, or full with `?daily=1`), then polls unwatched duels and Mini Divs, refreshes the contest list and sweeps the last finished round for `/live`, posts rounds whose ratings came out (`newRatedRounds`), then `discordTick()` (Discord posts, the morning contest digest, round events). Called by GitHub Actions every 30 min and Vercel Cron daily. `maxDuration = 120` |
 | `/api/graph/<chart>?handle=` | GET | public (hidden members 404) | `s-maxage=600` (60 when Codeforces didn't answer) | A chart as a PNG for the PXL bot's `/graph` and the profile's MORE CHARTS (kinds in `lib/graph-kinds.ts`). A member's: `rating`, `perf`, `extreme`, `speed`, `difficulty`, `scatter`, `curve`, `tags`, `activity`, `howgud` (`extreme` and `speed` make one Codeforces call). No handle: `distrib` (PSUT's rating spread). `visualrank?contest=<id>`: a round's rating change by place, PSUT marked (`s-maxage=3600`). Drawn with `plot.ts` |
 | `/api/discord/interactions` | POST | Discord signature (Ed25519) | — | The PXL bot's slash commands and buttons |
-| `/api/search?q=` | GET | anyone (your files only when signed in) | — | Command palette results: `{ members, problems, files }` |
-| `/api/ide/run` | POST | member, same origin, run limits | — | Runs PXL IDE code in the sandbox: `{ language, code, inputs: [{ input, expected? }] }` |
+| `/api/search?q=` | GET | anyone | — | Command palette results: `{ members, problems }` |
+| `/api/ide/public-run` | POST | CORS (`ide.psutacm.com`), per-network hourly limit | — | Runs standalone PXL IDE (`ide.psutacm.com`) code in the sandbox: `{ language, code, inputs: [{ input, expected? }] }` |
 | `/api/live` | GET | public | CDN `s-maxage=3` | Data for `/live`; each call may advance the live poller by a few members (at most every ~4 s overall) |
 | `/api/duels/<id>` | GET | signed in | `no-store` | Duel state for `LiveDuel.tsx`; may poll Codeforces (at most every ~6 s per duel) |
 | `/api/minidiv/<id>` | GET | public (viewer-aware) | `no-store` | Mini Div state; may start/poll/finish the round (at most every ~5 s per round) |

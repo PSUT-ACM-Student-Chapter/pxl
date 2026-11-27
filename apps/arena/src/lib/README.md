@@ -18,11 +18,11 @@ database or network access and are safe to import from client components and uni
 | `../workflows/round-reminder.ts` | A durable workflow per contest round: sleeps until 1 hour before, then posts the reminder (`remindRound` in `discord.ts`); follows moved rounds, drops cancelled ones |
 | `stalk.ts` | What someone has solved (members from the database, any other handle live from Codeforces) for `/stalk` and the bot's `/stalk` |
 | `nav.ts` | The top bar's sections, the account menu and the command palette's page list, built per viewer in one place so search finds every page and tab they can open (`nav.test.ts`) |
-| `search.ts` | The command palette's search: members, problems (by name, key or link) and your IDE files |
+| `search.ts` | The command palette's search: members and problems (by name, key or link) |
 | `today.ts` | The home page's "Today" for a member: Daily Gud, gitgud, week, streak, level, open duels, next round |
 | `feedback.ts` | Help: saving add-on ideas and bug reports (5 a day per member), the member's own list, the admin inbox and status/reply updates |
 | `github-issues.ts` | /admin → FEEDBACK → OPEN AS GITHUB ISSUE: the issue for a report (no sender details, @mentions defused) and the GitHub call |
-| `ide.ts`, `ide-runner.ts`, `ide-files.ts`, `ide-samples.ts`, `ide-diagnostics.ts` | PXL IDE: languages, templates and limits (shared with the browser); running code in the Vercel Sandbox (and a local dev runner); saved files, sharing, shared problem samples and usage stats; reading sample tests out of a pasted Codeforces page; turning compiler and runtime messages into per-line problems |
+| `ide.ts`, `ide-runner.ts` | PXL IDE backend for `ide.psutacm.com`: languages, templates and limits; running code in the Piston sandbox (and a local dev runner) and usage stats |
 | `sync.ts` | Getting Codeforces data into the DB: light sync (one `user.info` for everyone, then new submissions only for recently-online members), daily problemset refresh, one-member refresh/import |
 | `kv.ts` | The small `kv` table: `getKv` / `setKv` for settings, caches and "posted once" markers, and `tryLock` / `unlock` |
 | `atcoder.ts` / `atcoder-parse.ts` | Upcoming AtCoder contests, scraped from atcoder.jp at most every 3 h (no API exists). The parser is pure and tested against `__fixtures__/atcoder-contests.html` |
