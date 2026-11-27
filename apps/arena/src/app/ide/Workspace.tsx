@@ -504,6 +504,21 @@ export function Workspace({
               >
                 {running === "tests" ? "TESTING…" : "✔ TESTS"}
               </button>
+              <button
+                type="button"
+                onClick={() => void toggleShare()}
+                aria-pressed={Boolean(share)}
+                className={`chip inline-flex items-center gap-1.5 ${share ? "!bg-phosphor !text-navy" : ""}`}
+                title={share ? "Sharing is on — click to stop sharing" : "Share a read-only link"}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                  <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                  <circle cx="12" cy="4.5" r="1.75" />
+                  <circle cx="4" cy="8" r="1.75" />
+                  <circle cx="12" cy="11.5" r="1.75" />
+                </svg>
+                <span>{share ? "SHARED" : "SHARE"}</span>
+              </button>
               <button type="button" onClick={togglePresent} className="chip hidden sm:inline-flex" title="Presentation mode for projectors (Alt+P)">
                 PRESENT
               </button>
@@ -537,9 +552,6 @@ export function Workspace({
                       <path d="M8 2.5V10M4.5 6.5L8 10l3.5-3.5M2.5 11.5v2h11v-2" />
                     </svg>
                     <span className="truncate">Download {downloadName(title, language, code)}</span>
-                  </button>
-                  <button type="button" onClick={() => { closeFileMenu(); void toggleShare(); }} className="block w-full px-3 py-2 text-left text-sm hover:bg-sky/60">
-                    {share ? "✕ Stop sharing" : "🔗 Share a read-only link"}
                   </button>
                   <button type="button" onClick={() => { closeFileMenu(); void appendCheatSheet(); }} className="block w-full px-3 py-2 text-left text-sm hover:bg-sky/60">
                     ＋ Append to cheat sheet

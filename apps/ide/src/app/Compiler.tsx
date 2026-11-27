@@ -563,7 +563,6 @@ export function Compiler() {
         <FileMenu
           onNew={addFile}
           onUpload={() => uploadRef.current?.click()}
-          onShare={share}
           onDownload={download}
           onReset={() => setPendingReset(true)}
           onDelete={() => setPendingDelete(file)}
@@ -623,6 +622,20 @@ export function Compiler() {
             </>
           ) : (
             <>
+              <button
+                type="button"
+                onClick={share}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor"
+                title="Copy a share link to this file (Alt+S)"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                  <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                  <circle cx="12" cy="4.5" r="1.75" />
+                  <circle cx="4" cy="8" r="1.75" />
+                  <circle cx="12" cy="11.5" r="1.75" />
+                </svg>
+                <span>share</span>
+              </button>
               <button
                 type="button"
                 onClick={togglePresent}
