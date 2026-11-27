@@ -5,17 +5,19 @@ import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { LANGUAGES } from "@/lib/ide";
 import { sharedFile } from "@/lib/ide-files";
+import { publicIdeUrl } from "@/lib/ide-share";
 import { copySharedAction } from "../../actions";
 import { Editor } from "../../Editor";
 
 export const metadata: Metadata = { title: "Shared code · PXL IDE" };
 
-/** A file someone shared: read-only, and copyable into your own files. */
+/** A file someone shared: read-only, and copyable into your own files or opened in ide.psutacm.com. */
 export default async function SharedCode({ params }: PageProps<"/ide/s/[token]">) {
   const { token } = await params;
   const [shared, user] = await Promise.all([sharedFile(token), currentUser()]);
   if (!shared) notFound();
   const f = shared.file;
+  const publicUrl = await publicIdeUrl({ name: f.title, language: f.language, code: f.code, input: f.stdin });
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -23,7 +25,10 @@ export default async function SharedCode({ params }: PageProps<"/ide/s/[token]">
         <span className="font-term text-lg text-ink/75">
           by {shared.owner} · {LANGUAGES[f.language].label} · read-only
         </span>
-        <span className="ml-auto">
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          <a href={publicUrl} target="_blank" rel="noreferrer noopener" className="btn btn-ghost">
+            OPEN IN PXL IDE ↗
+          </a>
           {user?.cfHandle ? (
             <form action={copySharedAction}>
               <input type="hidden" name="token" value={token} />

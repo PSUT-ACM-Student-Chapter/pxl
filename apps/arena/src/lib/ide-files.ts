@@ -1,40 +1,92 @@
 import "server-only";
-import { and, count, desc, eq, gte, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
-import { codeFiles, codeRuns, db, problemSamples, problems, publicRuns, users } from "@/db";
+import { coaches, codeFiles, codeRuns, db, problemSamples, problems, publicRuns, trackTrainers, users } from "@/db";
 import { type Language, LIMITS, TEMPLATES } from "./ide";
 
 // PXL IDE files: each belongs to one member. A file can be shared as a
-// read-only link (/ide/s/<token>), which anyone signed in can copy. A
-// problem's sample tests, once one member imports them, fill everyone's file.
+// read-only link (/ide/s/<token>), which anyone signed in can copy, or
+// published as a club template by coaches/trainers/admins. Deleting moves a
+// file to trash (deletedAt) for 30 days so it can be restored before expiry.
 
 export type CodeFile = typeof codeFiles.$inferSelect;
 export type Test = { input: string; expected: string };
+export const TRASH_TTL_DAYS = 30;
+export const TEMPLATE_KINDS = ["template", "trick", "cheatsheet", "starter"] as const;
+export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
+export const isTemplateKind = (v: unknown): v is TemplateKind => typeof v === "string" && (TEMPLATE_KINDS as readonly string[]).includes(v);
 
 export async function listFiles(userId: string) {
   return db
-    .select({ id: codeFiles.id, title: codeFiles.title, language: codeFiles.language, problemKey: codeFiles.problemKey, updatedAt: codeFiles.updatedAt, shared: codeFiles.shareToken })
+    .select({
+      id: codeFiles.id,
+      title: codeFiles.title,
+      language: codeFiles.language,
+      problemKey: codeFiles.problemKey,
+      updatedAt: codeFiles.updatedAt,
+      shared: codeFiles.shareToken,
+      templateKind: codeFiles.templateKind,
+    })
     .from(codeFiles)
-    .where(eq(codeFiles.userId, userId))
+    .where(and(eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt)))
     .orderBy(desc(codeFiles.updatedAt))
     .limit(200);
 }
 
+export async function listTrash(userId: string) {
+  const cutoff = new Date(Date.now() - TRASH_TTL_DAYS * 86_400_000);
+  return db
+    .select({
+      id: codeFiles.id,
+      title: codeFiles.title,
+      language: codeFiles.language,
+      deletedAt: codeFiles.deletedAt,
+    })
+    .from(codeFiles)
+    .where(and(eq(codeFiles.userId, userId), isNotNull(codeFiles.deletedAt), gte(codeFiles.deletedAt, cutoff)))
+    .orderBy(desc(codeFiles.deletedAt))
+    .limit(50);
+}
+
 export async function getFile(id: string, userId: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
-  const [f] = await db.select().from(codeFiles).where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId)));
+  const [f] = await db.select().from(codeFiles).where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt)));
   return f ?? null;
 }
 
+export async function getUserTemplates(userId: string): Promise<Partial<Record<Language, string>>> {
+  const [u] = await db.select({ ideTemplates: users.ideTemplates }).from(users).where(eq(users.id, userId)).limit(1);
+  return u?.ideTemplates ?? {};
+}
+
+export async function saveUserTemplate(userId: string, language: Language, code: string | null) {
+  const trimmed = code?.trim() ? code.slice(0, LIMITS.codeChars) : null;
+  const nextExpr =
+    trimmed === null
+      ? sql`${users.ideTemplates} - ${language}`
+      : sql`${users.ideTemplates} || ${JSON.stringify({ [language]: trimmed })}::jsonb`;
+  const [u] = await db
+    .update(users)
+    .set({ ideTemplates: nextExpr })
+    .where(eq(users.id, userId))
+    .returning({ ideTemplates: users.ideTemplates });
+  return u?.ideTemplates ?? {};
+}
+
 export async function createFile(userId: string, input: { title: string; language: Language; problemKey?: string | null; code?: string; stdin?: string; tests?: Test[] }) {
+  let code = input.code;
+  if (code === undefined) {
+    const custom = await getUserTemplates(userId);
+    code = custom[input.language] ?? TEMPLATES[input.language];
+  }
   const [f] = await db
     .insert(codeFiles)
     .values({
       userId,
       title: input.title.slice(0, 80) || "Untitled",
       language: input.language,
-      code: input.code ?? TEMPLATES[input.language],
-      stdin: input.stdin ?? "",
+      code: code.slice(0, LIMITS.codeChars),
+      stdin: (input.stdin ?? "").slice(0, LIMITS.inputChars),
       tests: input.tests ?? [],
       problemKey: input.problemKey ?? null,
     })
@@ -47,7 +99,7 @@ export async function fileForProblem(userId: string, problemKey: string, languag
   const [existing] = await db
     .select({ id: codeFiles.id })
     .from(codeFiles)
-    .where(and(eq(codeFiles.userId, userId), eq(codeFiles.problemKey, problemKey)))
+    .where(and(eq(codeFiles.userId, userId), eq(codeFiles.problemKey, problemKey), isNull(codeFiles.deletedAt)))
     .orderBy(desc(codeFiles.updatedAt))
     .limit(1);
   if (existing) return existing.id;
@@ -67,22 +119,88 @@ export async function saveFile(id: string, userId: string, data: { title: string
       tests,
       updatedAt: new Date(),
     })
-    .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId)));
+    .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt)));
 }
 
-export async function deleteFile(id: string, userId: string) {
-  await db.delete(codeFiles).where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId)));
+/** Soft-delete a file into trash so the member can restore it if needed; prunes expired trash on the write path. */
+export async function trashFile(id: string, userId: string) {
+  const cutoff = new Date(Date.now() - TRASH_TTL_DAYS * 86_400_000);
+  await Promise.all([
+    db
+      .update(codeFiles)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt))),
+    db.delete(codeFiles).where(and(eq(codeFiles.userId, userId), isNotNull(codeFiles.deletedAt), lt(codeFiles.deletedAt, cutoff))),
+  ]);
 }
 
-/** Turn the read-only share link on (returns its token) or off. */
+export async function restoreFile(id: string, userId: string) {
+  await db
+    .update(codeFiles)
+    .set({ deletedAt: null, updatedAt: new Date() })
+    .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNotNull(codeFiles.deletedAt)));
+}
+
+/** Permanently remove a file that is already in trash. */
+export async function purgeFile(id: string, userId: string) {
+  await db.delete(codeFiles).where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNotNull(codeFiles.deletedAt)));
+}
+
+export async function emptyTrash(userId: string) {
+  await db.delete(codeFiles).where(and(eq(codeFiles.userId, userId), isNotNull(codeFiles.deletedAt)));
+}
+
+/** Turn the read-only share link on (returns its token; idempotent if already shared) or off. */
 export async function setSharing(id: string, userId: string, on: boolean) {
-  const token = on ? randomBytes(12).toString("base64url") : null;
+  const freshToken = on ? randomBytes(12).toString("base64url") : null;
   const [f] = await db
     .update(codeFiles)
-    .set({ shareToken: token })
-    .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId)))
+    .set(on ? { shareToken: sql`coalesce(${codeFiles.shareToken}, ${freshToken})` } : { shareToken: null, templateKind: null })
+    .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt)))
     .returning({ token: codeFiles.shareToken });
   return f?.token ?? null;
+}
+
+/** Admins, trainers and approved coaches can publish an IDE file to the club templates library. */
+export async function canPublishTemplate(user: { id: string; isAdmin: boolean }) {
+  if (user.isAdmin) return true;
+  const [[trainer], [coach]] = await Promise.all([
+    db.select({ id: trackTrainers.userId }).from(trackTrainers).where(eq(trackTrainers.userId, user.id)).limit(1),
+    db.select({ id: coaches.userId }).from(coaches).where(and(eq(coaches.userId, user.id), isNotNull(coaches.approvedAt), isNull(coaches.leftAt))).limit(1),
+  ]);
+  return Boolean(trainer || coach);
+}
+
+/** Publish (or unpublish) an IDE file as a club template; publishing ensures it has a share token too. */
+export async function setTemplateKind(id: string, userId: string, kind: TemplateKind | null) {
+  const existing = await getFile(id, userId);
+  if (!existing) return null;
+  const shareToken = kind ? existing.shareToken ?? randomBytes(12).toString("base64url") : existing.shareToken;
+  const [f] = await db
+    .update(codeFiles)
+    .set({ templateKind: kind, shareToken })
+    .where(and(eq(codeFiles.id, id), eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt)))
+    .returning({ templateKind: codeFiles.templateKind, shareToken: codeFiles.shareToken });
+  return f ?? null;
+}
+
+/** Club templates, tricks, cheat sheets and starters published by coaches/trainers. */
+export async function listTemplates() {
+  return db
+    .select({
+      id: codeFiles.id,
+      title: codeFiles.title,
+      language: codeFiles.language,
+      templateKind: codeFiles.templateKind,
+      shareToken: codeFiles.shareToken,
+      updatedAt: codeFiles.updatedAt,
+      owner: users.cfHandle,
+    })
+    .from(codeFiles)
+    .innerJoin(users, eq(users.id, codeFiles.userId))
+    .where(and(isNotNull(codeFiles.templateKind), isNotNull(codeFiles.shareToken), isNull(codeFiles.deletedAt)))
+    .orderBy(desc(codeFiles.updatedAt))
+    .limit(100);
 }
 
 export async function sharedFile(token: string) {
@@ -91,8 +209,21 @@ export async function sharedFile(token: string) {
     .select({ file: codeFiles, owner: users.cfHandle })
     .from(codeFiles)
     .innerJoin(users, eq(users.id, codeFiles.userId))
-    .where(eq(codeFiles.shareToken, token));
+    .where(and(eq(codeFiles.shareToken, token), isNull(codeFiles.deletedAt)));
   return f ?? null;
+}
+
+/** Batch-load shared files by their /ide/s/<token> tokens (for embedding in lectures and coach feedback). */
+export async function sharedFilesByTokens(tokens: string[]) {
+  const valid = tokens.filter((t) => /^[A-Za-z0-9_-]{16}$/.test(t)).slice(0, 12);
+  if (!valid.length) return [];
+  const rows = await db
+    .select({ file: codeFiles, owner: users.cfHandle })
+    .from(codeFiles)
+    .innerJoin(users, eq(users.id, codeFiles.userId))
+    .where(and(inArray(codeFiles.shareToken, valid), isNull(codeFiles.deletedAt)));
+  const byToken = new Map(rows.map((r) => [r.file.shareToken!, r]));
+  return valid.map((t) => byToken.get(t)).filter((r): r is NonNullable<typeof r> => Boolean(r));
 }
 
 /** The shared sample tests for a problem, if someone imported them. */

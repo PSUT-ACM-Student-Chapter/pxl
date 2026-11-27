@@ -497,6 +497,14 @@ export function NotebookForm({ note }: { note?: { id: string; problemKey: string
 export function CheatSheetForm({ body }: { body: string }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveTraineeNoteAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const onUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked || picked.size > 512_000) return;
+    const text = (await picked.text()).slice(0, 20000);
+    const area = ref.current?.elements.namedItem("body");
+    if (area instanceof HTMLTextAreaElement) area.value = text;
+  };
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="kind" value="cheatsheet" />
@@ -504,7 +512,13 @@ export function CheatSheetForm({ body }: { body: string }) {
         <span className="label">Cheat sheet</span>
         <textarea name="body" dir="auto" maxLength={20000} rows={8} defaultValue={body} placeholder="Tricks, formulas and patterns you keep needing" className="field mt-1 font-mono text-sm" />
       </label>
-      <SubmitButton pending={pending}>SAVE CHEAT SHEET</SubmitButton>
+      <div className="flex flex-wrap items-center gap-2">
+        <SubmitButton pending={pending}>SAVE CHEAT SHEET</SubmitButton>
+        <label className="chip cursor-pointer">
+          ⇧ UPLOAD FILE
+          <input type="file" accept=".cpp,.cc,.cxx,.h,.hpp,.c,.java,.py,.txt" className="hidden" onChange={onUpload} />
+        </label>
+      </div>
       <FormResult state={state} />
     </form>
   );

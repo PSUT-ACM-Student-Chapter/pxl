@@ -105,6 +105,9 @@ export const users = pgTable(
     testExpiresAt: timestamp("test_expires_at", { withTimezone: true }),
     testGroupId: uuid("test_group_id"),
 
+    // Personal IDE starter templates by language ({ cpp?: string, java?: string, python?: string }).
+    ideTemplates: jsonb("ide_templates").$type<Partial<Record<"cpp" | "java" | "python", string>>>().notNull().default({}),
+
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("users_rating_idx").on(t.cfRating), index("users_test_expires_idx").on(t.testExpiresAt)],
@@ -319,10 +322,19 @@ export const codeFiles = pgTable(
     problemKey: text("problem_key"),
     // Set when the member shares a read-only link (/ide/s/<token>).
     shareToken: text("share_token").unique(),
+    // When set, this file is published to the club templates library (coaches/trainers/admins).
+    templateKind: text("template_kind").$type<"template" | "trick" | "cheatsheet" | "starter">(),
+    // Soft-delete timestamp (null = active file, non-null = in trash and restorable).
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("code_files_user_idx").on(t.userId, t.updatedAt)],
+  (t) => [
+    index("code_files_user_idx").on(t.userId, t.updatedAt),
+    index("code_files_templates_idx")
+      .on(t.updatedAt)
+      .where(sql`${t.templateKind} is not null and ${t.shareToken} is not null and ${t.deletedAt} is null`),
+  ],
 );
 
 /**
