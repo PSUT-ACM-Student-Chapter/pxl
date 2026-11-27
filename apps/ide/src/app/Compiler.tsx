@@ -3,16 +3,17 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Jump } from "@/components/Editor";
+import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
+import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
-import { FileMenu } from "@/components/FileMenu";
-import { IdeTimer } from "@/components/IdeTimer";
 import { Pxl } from "@/components/Pxl";
-
-const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), { ssr: false });
-import { LANGUAGES, type Language, type RunResult, TEMPLATES, isLanguage, sameOutput } from "@/lib/ide";
+import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, isLanguage, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
 import { decodeShare, encodeShare } from "@/lib/share";
+
+const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), { ssr: false });
+const MAX_UPLOAD_BYTES = 512_000;
 
 // PXL IDE, the standalone online compiler: files live in this browser
 // (localStorage), code runs on PXL Arena's sandboxed runner (no login, no
@@ -20,16 +21,35 @@ import { decodeShare, encodeShare } from "@/lib/share";
 
 const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
 const STORE = "pxl-ide:files";
+const TRASH = "pxl-ide:trash";
 const ACTIVE = "pxl-ide:active";
+const CUSTOM_TEMPLATES = "pxl-ide:templates";
 const MAX_FILES = 30;
+const MAX_TRASH = 20;
+const TRASH_TTL_DAYS = 30;
+const TRASH_TTL_MS = TRASH_TTL_DAYS * 86_400_000;
 const PANEL = "pxl-ide:panel";
+const EXPLORER_WIDTH = "pxl-ide:explorer-width";
+const EXPLORER_OPEN = "pxl-ide:explorer-open";
+const PRESENT_SIZE = "pxl-ide:present-size";
+const DEFAULT_PRESENT_SIZE = 24;
 /** The input/output panel stays between 280px and 60% of the window. */
 const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof window === "undefined" ? 1600 : window.innerWidth) * 0.6));
+const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 170), 380));
+const clampFont = (n: number) => Math.min(Math.max(Math.round(n), 16), 36);
 
 type File = { id: string; name: string; language: Language; code: string; input: string; expected: string };
+type TrashedFile = File & { deletedAt: number };
 
 const newId = () => Math.random().toString(36).slice(2, 10);
-const blank = (language: Language = "cpp", name = "main"): File => ({ id: newId(), name, language, code: TEMPLATES[language], input: "", expected: "" });
+const blank = (language: Language = "cpp", name = "main", starter?: string): File => ({
+  id: newId(),
+  name,
+  language,
+  code: starter ?? TEMPLATES[language],
+  input: "",
+  expected: "",
+});
 
 /** Saved files, or null when there are none (or storage is blocked). */
 function load(): { files: File[]; active: string } | null {
@@ -40,6 +60,32 @@ function load(): { files: File[]; active: string } | null {
     return { files: files.map((f) => ({ ...f, input: f.input ?? "", expected: f.expected ?? "" })), active: files.some((f) => f.id === active) ? active! : files[0].id };
   } catch {
     return null;
+  }
+}
+
+function loadTrash(now = Date.now()): TrashedFile[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(TRASH) ?? "[]") as TrashedFile[] | null;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((f) => f && typeof f.id === "string" && isLanguage(f.language) && typeof f.deletedAt === "number" && now - f.deletedAt < TRASH_TTL_MS)
+      .slice(0, MAX_TRASH);
+  } catch {
+    return [];
+  }
+}
+
+function loadCustomTemplates(): Partial<Record<Language, string>> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_TEMPLATES) ?? "{}") as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object") return {};
+    const out: Partial<Record<Language, string>> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (isLanguage(k) && typeof v === "string" && v.trim()) out[k] = v.slice(0, LIMITS.codeChars);
+    }
+    return out;
+  } catch {
+    return {};
   }
 }
 
@@ -54,15 +100,30 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
 
 export function Compiler() {
   const [files, setFiles] = useState<File[]>(() => [blank()]);
+  const [trash, setTrash] = useState<TrashedFile[]>([]);
+  const [customTemplates, setCustomTemplates] = useState<Partial<Record<Language, string>>>({});
   const [activeId, setActiveId] = useState<string>(files[0].id);
   const [ready, setReady] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<{ language: Language; data: RunResult } | null>(null);
   const [jump, setJump] = useState<Jump | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<"delete" | "reset" | null>(null);
+  const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
+  const [pendingReset, setPendingReset] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<File | null>(null);
+  const [autoTimer, setAutoTimer] = useState(false);
+  const [timerStart, setTimerStart] = useState(0);
+  const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
   const [showExpected, setShowExpected] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const uploadRef = useRef<HTMLInputElement>(null);
+  // Presentation mode for live-coding on a projector: hides chrome, enlarges code, collapses I/O until needed.
+  const [presenting, setPresenting] = useState(false);
+  const [presentSize, setPresentSize] = useState(DEFAULT_PRESENT_SIZE);
+  const [showIo, setShowIo] = useState(true);
+  const [showExplorer, setShowExplorer] = useState(true);
+  const [explorerWidth, setExplorerWidth] = useState(224);
   // The input/output panel's width in px (desktop), dragged with the separator and remembered.
   const [panel, setPanel] = useState(420);
   const file = files.find((f) => f.id === activeId) ?? files[0];
@@ -71,7 +132,8 @@ export function Compiler() {
   useEffect(() => {
     const t = setTimeout(async () => {
       const saved = load();
-      let list = saved?.files ?? [blank()];
+      const savedTemplates = loadCustomTemplates();
+      let list = saved?.files ?? [blank("cpp", "main", savedTemplates.cpp)];
       let active = saved?.active ?? list[0].id;
       const shared = await decodeShare(window.location.hash);
       if (shared) {
@@ -79,13 +141,22 @@ export function Compiler() {
         list = [...list, f].slice(-MAX_FILES);
         active = f.id;
         history.replaceState(null, "", window.location.pathname);
-        setNote(`Opened the shared file "${shared.name}". It's saved in this browser now.`);
+        setNote({ text: `Opened the shared file "${shared.name}". It's saved in this browser now.` });
       }
       setFiles(list);
+      setTrash(loadTrash());
+      setCustomTemplates(savedTemplates);
       setActiveId(active);
       try {
         const w = Number(localStorage.getItem(PANEL));
         if (w) setPanel(clampPanel(w));
+        const ew = Number(localStorage.getItem(EXPLORER_WIDTH));
+        if (ew) setExplorerWidth(clampExplorer(ew));
+        const eo = localStorage.getItem(EXPLORER_OPEN);
+        if (eo === "0") setShowExplorer(false);
+        const fs = Number(localStorage.getItem(PRESENT_SIZE));
+        if (fs) setPresentSize(clampFont(fs));
+        if (localStorage.getItem(AUTO_TIMER_KEY) === "1") setAutoTimer(true);
       } catch {}
       setReady(true);
     }, 0);
@@ -99,8 +170,13 @@ export function Compiler() {
     const save = () => {
       try {
         localStorage.setItem(STORE, JSON.stringify(files));
+        localStorage.setItem(TRASH, JSON.stringify(trash));
+        localStorage.setItem(CUSTOM_TEMPLATES, JSON.stringify(customTemplates));
         localStorage.setItem(ACTIVE, activeId);
         localStorage.setItem(PANEL, String(Math.round(panel)));
+        localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
+        localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
+        localStorage.setItem(AUTO_TIMER_KEY, autoTimer ? "1" : "0");
       } catch {}
     };
     // Phones often background a tab without a pagehide, so going hidden saves too.
@@ -113,55 +189,204 @@ export function Compiler() {
       window.removeEventListener("pagehide", save);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [files, activeId, panel, ready]);
+  }, [files, trash, customTemplates, activeId, panel, explorerWidth, showExplorer, autoTimer, ready]);
+
+  // Auto-dismiss status toasts so the user never has to click "ok".
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), note.undoId ? 7000 : 4500);
+    return () => clearTimeout(t);
+  }, [note]);
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
-    const move = (ev: PointerEvent) => setPanel(clampPanel(window.innerWidth - ev.clientX));
+    const move = (ev: PointerEvent) => {
+      const w = window.innerWidth - ev.clientX;
+      if (w < 160) {
+        setShowIo(false);
+        up();
+        return;
+      }
+      setPanel(clampPanel(w));
+    };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
       document.body.style.cursor = "";
     };
     document.body.style.cursor = "col-resize";
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
+
+  const startExplorerResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const move = (ev: PointerEvent) => {
+      if (ev.clientX < 110) {
+        setShowExplorer(false);
+        up();
+        return;
+      }
+      setExplorerWidth(clampExplorer(ev.clientX));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const starterFor = useCallback((lang: Language) => customTemplates[lang] ?? TEMPLATES[lang], [customTemplates]);
 
   const update = useCallback((patch: Partial<File>) => setFiles((fs) => fs.map((f) => (f.id === activeId ? { ...f, ...patch } : f))), [activeId]);
 
   const switchTo = (id: string) => {
     setActiveId(id);
     setResult(null);
-    setConfirm(null);
+    setPendingReset(false);
+    setTimerPrompt(null);
     setRenaming(false);
   };
 
-  const addFile = () => {
-    if (files.length >= MAX_FILES) return setNote(`That's ${MAX_FILES} files: delete one first.`);
-    const f = blank(file.language, `file${files.length + 1}`);
-    setFiles([...files, f]);
-    switchTo(f.id);
+  const [renameDraft, setRenameDraft] = useState("");
+  const startRename = (name: string) => {
+    setRenameDraft(name);
+    setRenaming(true);
+  };
+  const commitRename = () => {
+    setRenaming(false);
+    const parsed = parseFileName(renameDraft);
+    if (!parsed.ok) {
+      setNote({ text: `Unsupported extension ".${parsed.ext}". Use .cpp, .java, or .py (or no extension).` });
+      return;
+    }
+    const nextName = parsed.base.slice(0, 40) || "untitled";
+    if (parsed.language && parsed.language !== file.language) {
+      const untouched = !file.code.trim() || file.code === starterFor(file.language) || Object.values(TEMPLATES).includes(file.code);
+      update({ name: nextName, language: parsed.language, ...(untouched ? { code: starterFor(parsed.language) } : {}) });
+      setResult(null);
+      setNote({ text: `Switched "${nextName}" to ${LANGUAGES[parsed.language].label}.` });
+    } else {
+      update({ name: nextName });
+    }
   };
 
-  const removeFile = () => {
-    const rest = files.filter((f) => f.id !== file.id);
-    const next = rest.length ? rest : [blank()];
-    setFiles(next);
-    switchTo(next[Math.max(0, files.findIndex((f) => f.id === file.id) - 1)]?.id ?? next[0].id);
+  const addFile = () => {
+    if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
+    const f = blank(file.language, `file${files.length + 1}`, starterFor(file.language));
+    setFiles([...files, f]);
+    switchTo(f.id);
+    if (!presenting) {
+      setShowExplorer(true);
+      startRename(f.name);
+    }
+    if (autoTimer) {
+      setTimerStart((n) => n + 1);
+      setNote({ text: `Started "${f.name}" from your template — timer is running.` });
+    } else {
+      setTimerPrompt(f.name);
+    }
   };
+
+  const saveDefaultTemplate = () => {
+    setCustomTemplates((m) => ({ ...m, [file.language]: file.code }));
+    setNote({ text: `Saved as your default ${LANGUAGES[file.language].label} starter template.` });
+  };
+
+  const resetDefaultTemplate = () => {
+    setCustomTemplates((m) => {
+      const next = { ...m };
+      delete next[file.language];
+      return next;
+    });
+    setNote({ text: `Reset your default ${LANGUAGES[file.language].label} starter template.` });
+  };
+
+  const importLocalFile = async (picked: globalThis.File) => {
+    if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
+    if (picked.size > MAX_UPLOAD_BYTES) return setNote({ text: `File is too large (max ${Math.round(MAX_UPLOAD_BYTES / 1024)} KB).` });
+    const parsed = parseFileName(picked.name, { requireFile: true });
+    if (!parsed.ok) {
+      setNote({ text: `Unsupported file type ".${parsed.ext}". Only C++ (.cpp), Java (.java), and Python (.py) files are supported.` });
+      return;
+    }
+    const raw = await picked.text();
+    const code = raw.slice(0, LIMITS.codeChars);
+    const language = parsed.language ?? file.language;
+    const base = parsed.base.slice(0, 40) || "uploaded";
+    const f: File = { id: newId(), name: base, language, code, input: "", expected: "" };
+    setFiles((fs) => [...fs, f]);
+    switchTo(f.id);
+    setNote({ text: `Uploaded "${picked.name}" (${LANGUAGES[language].label}).` });
+  };
+
+  const removeFile = (target: File) => {
+    const trashed: TrashedFile = { ...target, deletedAt: Date.now() };
+    setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
+    const rest = files.filter((f) => f.id !== target.id);
+    const next = rest.length ? rest : [blank(target.language, "main", starterFor(target.language))];
+    setFiles(next);
+    if (target.id === activeId) {
+      switchTo(next[Math.max(0, files.findIndex((f) => f.id === target.id) - 1)]?.id ?? next[0].id);
+    }
+    setPendingDelete(null);
+    setNote({ text: `Moved "${target.name || "untitled"}" to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
+  };
+
+  const restoreFromTrash = (id: string) => {
+    const item = trash.find((t) => t.id === id);
+    if (!item) return;
+    if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
+    const { deletedAt: _, ...restoredBase } = item;
+    void _;
+    const restored: File = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
+    setTrash((t) => t.filter((x) => x.id !== id));
+    setFiles((fs) => [...fs, restored]);
+    switchTo(restored.id);
+    setNote({ text: `Restored "${restored.name || "untitled"}".` });
+  };
+
+  const purgeFromTrash = (id: string) => setTrash((t) => t.filter((x) => x.id !== id));
+  const emptyTrash = () => setTrash([]);
 
   // A new language swaps in its starter code, unless you've written something.
   const changeLanguage = (language: Language) => {
-    const untouched = !file.code.trim() || Object.values(TEMPLATES).includes(file.code);
-    update({ language, ...(untouched ? { code: TEMPLATES[language] } : {}) });
+    const untouched = !file.code.trim() || file.code === starterFor(file.language) || Object.values(TEMPLATES).includes(file.code);
+    update({ language, ...(untouched ? { code: starterFor(language) } : {}) });
     setResult(null);
   };
+
+  const togglePresent = useCallback(() => {
+    const next = !presenting;
+    setPresenting(next);
+    setShowIo(!next);
+    if (next) {
+      setRenaming(false);
+      setPendingReset(false);
+    }
+  }, [presenting]);
+
+  const stepFont = (delta: number) =>
+    setPresentSize((s) => {
+      const next = clampFont(s + delta);
+      try {
+        localStorage.setItem(PRESENT_SIZE, String(next));
+      } catch {}
+      return next;
+    });
 
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
 
   const run = useCallback(async () => {
     if (running) return;
+    setShowIo(true);
     const expected = showExpected && file.expected.trim() ? file.expected : undefined;
     const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
     const cachedRun = lastRunRef.current;
@@ -203,21 +428,58 @@ export function Compiler() {
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
     try {
       await navigator.clipboard.writeText(url);
-      setNote("Link copied. Anyone who opens it gets a copy of this file (the code is in the link itself; nothing is uploaded).");
+      setNote({ text: "Share link copied to clipboard." });
     } catch {
-      setNote(`Copy this link: ${url}`);
+      setNote({ text: `Copy this link: ${url}` });
     }
   };
 
   const download = () => {
-    const ext = LANGUAGES[file.language].file.split(".").pop();
-    const name = file.language === "java" ? "Main.java" : `${file.name.replace(/[^\w.-]+/g, "_") || "main"}.${ext}`;
+    const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([file.code], { type: "text/plain" }));
-    a.download = name;
+    a.href = url;
+    a.download = downloadName(file.name, file.language, file.code);
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  // Browser-safe Alt+* shortcuts (use e.code so macOS Option+letter works too) + Escape for modals.
+  const shortcuts = useRef({ addFile, share, download, togglePresent });
+  useEffect(() => {
+    shortcuts.current = { addFile, share, download, togglePresent };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowTrash(false);
+        setPendingReset(false);
+        setPendingDelete(null);
+        return;
+      }
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.code === "KeyP") {
+        e.preventDefault();
+        shortcuts.current.togglePresent();
+      } else if (e.code === "KeyB") {
+        e.preventDefault();
+        setShowExplorer((v) => !v);
+      } else if (e.code === "KeyJ") {
+        e.preventDefault();
+        setShowIo((v) => !v);
+      } else if (e.code === "KeyN") {
+        e.preventDefault();
+        shortcuts.current.addFile();
+      } else if (e.code === "KeyS") {
+        e.preventDefault();
+        void shortcuts.current.share();
+      } else if (e.code === "KeyD") {
+        e.preventDefault();
+        shortcuts.current.download();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
   const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
@@ -266,166 +528,575 @@ export function Compiler() {
 
   const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
 
+  const ioVisible = showIo;
+
   return (
     // The whole window, like a desktop editor: title bar, explorer, editor, input/output, status bar.
-    <div className="flex min-h-dvh flex-col bg-[var(--code-bg)] text-ink md:h-dvh md:overflow-hidden">
-      <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:.8rem;white-space:pre-wrap}`}</style>
+    <div
+      className="flex min-h-dvh flex-col bg-[var(--code-bg)] text-ink md:h-dvh md:overflow-hidden"
+      style={{ "--out-size": presenting ? "1rem" : "0.8rem" } as React.CSSProperties}
+    >
+      <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:var(--out-size,.8rem);white-space:pre-wrap}`}</style>
 
       {/* Title bar */}
       <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
         <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
           {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
           <Pxl size={22} animate={false} />
-          <span className="font-pixel hidden text-[9px] lg:inline">
-            PXL <span className="text-phosphor">IDE</span>
-          </span>
+          {!presenting && (
+            <span className="font-pixel hidden text-[9px] lg:inline">
+              PXL <span className="text-phosphor">IDE</span>
+            </span>
+          )}
         </a>
+        {presenting && (
+          <span className="max-w-44 truncate font-mono text-sm font-semibold text-phosphor" title={file.name || "untitled"}>
+            {file.name || "untitled"}
+          </span>
+        )}
         <label className="sr-only" htmlFor="file-lang">Language</label>
         <select id="file-lang" value={file.language} onChange={(e) => changeLanguage(e.target.value as Language)} className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper">
           {(Object.keys(LANGUAGES) as Language[]).map((l) => (
             <option key={l} value={l}>{LANGUAGES[l].label}</option>
           ))}
         </select>
-        <FileMenu onShare={share} onDownload={download} />
+        <FileMenu
+          onNew={addFile}
+          onUpload={() => uploadRef.current?.click()}
+          onShare={share}
+          onDownload={download}
+          onReset={() => setPendingReset(true)}
+          onDelete={() => setPendingDelete(file)}
+          onOpenTrash={() => setShowTrash(true)}
+          trashCount={trash.length}
+        />
+        <ThemeMenu />
+        <PrefsMenu
+          onSaveTemplate={saveDefaultTemplate}
+          onResetTemplate={resetDefaultTemplate}
+          hasCustomTemplate={Boolean(customTemplates[file.language])}
+          languageLabel={langShort(file.language)}
+          autoTimer={autoTimer}
+          onToggleAutoTimer={() => setAutoTimer((v) => !v)}
+        />
+        <input
+          ref={uploadRef}
+          type="file"
+          accept=".cpp,.cc,.cxx,.h,.hpp,.c,.java,.py"
+          className="hidden"
+          onChange={(e) => {
+            const picked = e.target.files?.[0];
+            if (picked) void importLocalFile(picked);
+            e.target.value = "";
+          }}
+        />
         <span className="ml-auto flex items-center gap-2 font-term text-lg sm:gap-3">
-          <IdeTimer fileId={file.id} className="h-8 shrink-0 border-2 max-sm:hidden border-paper/40 px-2 tabular-nums hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor" />
-          <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
-            {running ? "RUNNING…" : "▶ RUN"}
-          </button>
-          <a href="https://arena.psutacm.com" className="hidden hover:text-phosphor md:inline">arena ↗</a>
+          {presenting ? (
+            <>
+              <span className="flex items-center border-2 border-paper/40" role="group" aria-label="Editor font size">
+                <button type="button" onClick={() => stepFont(-2)} disabled={presentSize <= 16} aria-label="Decrease font size" className="h-7 px-2 hover:text-phosphor disabled:opacity-40">
+                  A−
+                </button>
+                <span className="border-x border-paper/30 px-2 font-mono text-xs tabular-nums">{presentSize}px</span>
+                <button type="button" onClick={() => stepFont(2)} disabled={presentSize >= 36} aria-label="Increase font size" className="h-7 px-2 hover:text-phosphor disabled:opacity-40">
+                  A+
+                </button>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowIo((v) => !v)}
+                aria-pressed={showIo}
+                className="h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor"
+                title="Show or hide input and output (Alt+J)"
+              >
+                I/O
+              </button>
+              <button type="button" onClick={share} className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor sm:inline-flex sm:items-center" title="Copy a link to this file (Alt+S)">
+                share
+              </button>
+              <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
+                {running ? "RUNNING…" : "▶ RUN"}
+              </button>
+              <button type="button" onClick={togglePresent} className="h-8 shrink-0 border-2 border-phosphor px-2 font-pixel text-[9px] text-phosphor hover:bg-phosphor hover:text-navy" title="Exit presentation mode (Alt+P)">
+                ✕ EXIT
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={togglePresent}
+                className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor sm:inline-flex sm:items-center"
+                title="Presentation mode for projectors (Alt+P)"
+              >
+                present
+              </button>
+              <IdeTimer fileId={file.id} startSignal={timerStart} className="h-8 shrink-0 border-2 max-sm:hidden border-paper/40 px-2 tabular-nums hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor" />
+              <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
+                {running ? "RUNNING…" : "▶ RUN"}
+              </button>
+              <a href="https://arena.psutacm.com" className="hidden hover:text-phosphor md:inline">arena ↗</a>
+            </>
+          )}
         </span>
       </header>
 
+      {timerPrompt && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line bg-phosphor/40 px-3 py-1.5 text-sm text-ink">
+          <span>
+            Started <strong className="font-mono">&ldquo;{timerPrompt}&rdquo;</strong> from your starter template — start the timer?
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setTimerStart((n) => n + 1);
+              setTimerPrompt(null);
+            }}
+            className="border-2 border-line bg-surface px-2 py-0.5 font-mono text-xs font-semibold hover:bg-acm hover:text-white"
+          >
+            ⏱ Start timer
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAutoTimer(true);
+              setTimerStart((n) => n + 1);
+              setTimerPrompt(null);
+              setNote({ text: "Auto-start timer enabled. Toggle anytime in ⚙ Prefs." });
+            }}
+            className="border-2 border-line bg-surface px-2 py-0.5 font-mono text-xs hover:bg-acm hover:text-white"
+          >
+            Always auto-start
+          </button>
+          <button type="button" onClick={() => setTimerPrompt(null)} className="ml-auto px-1.5 text-sm text-ink/70 hover:text-ink" aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
+
       {note && (
-        <p role="status" className="shrink-0 border-b-2 border-line bg-sky px-3 py-1 text-sm break-all text-ink">
-          {note}{" "}
-          <button type="button" onClick={() => setNote(null)} className="underline">ok</button>
-        </p>
+        <div
+          role="status"
+          className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
+        >
+          <span className="min-w-0 flex-1 break-words">{note.text}</span>
+          {note.undoId && (
+            <button
+              type="button"
+              onClick={() => restoreFromTrash(note.undoId!)}
+              className="shrink-0 border-2 border-phosphor px-2 py-0.5 font-mono text-xs font-semibold text-phosphor hover:bg-phosphor hover:text-navy"
+            >
+              Undo
+            </button>
+          )}
+          <button type="button" onClick={() => setNote(null)} className="shrink-0 px-1 text-base leading-none text-paper/70 hover:text-paper" aria-label="Dismiss notification">
+            ×
+          </button>
+        </div>
+      )}
+
+      {pendingReset && (
+        <div role="dialog" aria-modal="true" aria-label="Reset file to starter template" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingReset(false)}>
+          <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">RESET TO TEMPLATE?</h2>
+            <p className="mt-3 text-sm leading-relaxed">
+              Are you sure you want to reset <strong className="font-mono">&ldquo;{file.name || "untitled"}&rdquo;</strong> back to your{" "}
+              {customTemplates[file.language] ? "saved default" : "built-in"} {LANGUAGES[file.language].label} template?
+            </p>
+            <p className="mt-1.5 text-xs text-ink/75">Your current code in this file will be replaced.</p>
+            <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
+              <button type="button" onClick={() => setPendingReset(false)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  update({ code: starterFor(file.language) });
+                  setPendingReset(false);
+                }}
+                className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
+              >
+                Reset file
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showTrash && (
+        <div role="dialog" aria-modal="true" aria-label="Trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setShowTrash(false)}>
+          <div className="max-h-[80dvh] w-full max-w-md overflow-y-auto border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between gap-2 border-b-2 border-line/30 pb-2">
+              <h2 className="font-pixel text-[10px] tracking-widest">TRASH ({trash.length})</h2>
+              <div className="flex items-center gap-3 font-mono text-xs">
+                {trash.length > 0 && (
+                  <button type="button" onClick={emptyTrash} className="text-signal hover:underline">
+                    empty trash
+                  </button>
+                )}
+                <button type="button" onClick={() => setShowTrash(false)} className="font-semibold hover:underline">
+                  close
+                </button>
+              </div>
+            </div>
+            <p className="pt-2 text-xs text-ink/70">Deleted files are kept for {TRASH_TTL_DAYS} days, then cleared automatically.</p>
+            {trash.length === 0 ? (
+              <p className="py-6 text-center font-mono text-sm text-ink/70">Trash is empty.</p>
+            ) : (
+              <ul className="divide-y divide-line/20 pt-2">
+                {trash.map((t) => (
+                  <li key={t.id} className="flex items-center gap-2 py-2 font-mono text-sm">
+                    <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(t.language)}</span>
+                    <span className="min-w-0 flex-1 truncate">{t.name || "untitled"}</span>
+                    <button type="button" onClick={() => restoreFromTrash(t.id)} className="border-2 border-line bg-surface px-2 py-0.5 text-xs hover:bg-acm hover:text-white">
+                      restore
+                    </button>
+                    <button type="button" onClick={() => purgeFromTrash(t.id)} className="px-1 text-xs text-signal hover:underline" aria-label={`Delete ${t.name || "untitled"} forever`}>
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {pendingDelete && (
+        <div role="dialog" aria-modal="true" aria-label="Move file to trash" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingDelete(null)}>
+          <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">MOVE TO TRASH?</h2>
+            <p className="mt-3 text-sm leading-relaxed">
+              Are you sure you want to remove <strong className="font-mono">&ldquo;{pendingDelete.name || "untitled"}&rdquo;</strong>?
+            </p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              It won&apos;t be lost — it will stay in <strong>Trash</strong> at the bottom so you can restore it anytime.
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
+              <button type="button" onClick={() => setPendingDelete(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => removeFile(pendingDelete)}
+                className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
+              >
+                Move to trash
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* Explorer (desktop) */}
-        <aside aria-label="Files" className="hidden w-52 shrink-0 flex-col border-r-2 border-line/40 bg-panel md:flex">
-          <div className="flex items-center justify-between px-3 py-2">
-            <span className="font-pixel text-[8px] tracking-widest text-ink/70">EXPLORER</span>
-            <button type="button" onClick={addFile} className="px-1 text-lg leading-none hover:text-acm" aria-label="New file" title="New file">＋</button>
-          </div>
-          <ul className="min-h-0 flex-1 overflow-y-auto">
-            {files.map((f) => (
-              <li key={f.id}>
-                {f.id === file.id && renaming ? (
-                  <input
-                    autoFocus
-                    value={f.name}
-                    maxLength={40}
-                    onChange={(e) => update({ name: e.target.value })}
-                    onBlur={() => setRenaming(false)}
-                    onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && setRenaming(false)}
-                    aria-label="File name"
-                    className="w-full border-y-2 border-acm bg-[var(--code-bg)] px-3 py-1 font-mono text-sm outline-none"
-                  />
-                ) : (
+        {!presenting && !showExplorer && (
+          <button
+            type="button"
+            onClick={() => setShowExplorer(true)}
+            className="hidden w-8 shrink-0 flex-col items-center justify-start gap-2 border-r-2 border-line/40 bg-panel pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm md:flex"
+            aria-label="Show file explorer"
+            title="Show file explorer (Alt+B)"
+          >
+            <span className="font-mono text-base leading-none">›</span>
+            <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">FILES</span>
+          </button>
+        )}
+        {!presenting && showExplorer && (
+          <>
+            <aside
+              aria-label="Files"
+              className="hidden shrink-0 flex-col bg-panel md:flex md:w-[var(--explorer)]"
+              style={{ "--explorer": `${explorerWidth}px` } as React.CSSProperties}
+            >
+              <div className="flex items-center justify-between gap-1 border-b border-line/20 px-3 py-2">
+                <span className="font-pixel text-[8px] tracking-widest text-ink/70">EXPLORER</span>
+                <span className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => switchTo(f.id)}
-                    onDoubleClick={() => { switchTo(f.id); setRenaming(true); }}
-                    aria-current={f.id === file.id ? "true" : undefined}
-                    title="Double-click to rename"
-                    className={`flex w-full items-center gap-2 px-3 py-1 text-left font-mono text-sm ${f.id === file.id ? "bg-acm/20 font-semibold" : "hover:bg-ink/5"}`}
+                    onClick={() => uploadRef.current?.click()}
+                    className="inline-flex items-center gap-1 border border-line/50 bg-surface px-1.5 py-0.5 font-mono text-[11px] hover:border-acm hover:text-acm"
+                    aria-label="Upload file"
+                    title="Upload a file from your computer"
                   >
-                    <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(f.language)}</span>
-                    <span className="truncate">{f.name || "untitled"}</span>
+                    <UploadIcon className="h-3 w-3" />
+                    <span>upload</span>
                   </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          <div className="flex items-center gap-3 border-t-2 border-line/30 px-3 py-2 font-mono text-xs">
-            <button type="button" onClick={() => setRenaming(true)} className="hover:text-acm hover:underline">rename</button>
-            {confirm === "reset" ? (
-              <button type="button" onClick={() => { update({ code: TEMPLATES[file.language] }); setConfirm(null); }} className="font-semibold text-signal underline">reset?</button>
-            ) : (
-              <button type="button" onClick={() => setConfirm("reset")} className="hover:text-acm hover:underline" title="Back to the starter code">reset</button>
-            )}
-            {confirm === "delete" ? (
-              <button type="button" onClick={() => { removeFile(); setConfirm(null); }} className="font-semibold text-signal underline">delete?</button>
-            ) : (
-              <button type="button" onClick={() => setConfirm("delete")} className="hover:text-signal hover:underline">delete</button>
-            )}
-          </div>
-        </aside>
+                  <button
+                    type="button"
+                    onClick={addFile}
+                    className="inline-flex h-6 w-6 items-center justify-center border border-line/50 bg-surface text-sm leading-none hover:border-acm hover:text-acm"
+                    aria-label="New file"
+                    title="New file (Alt+N)"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowExplorer(false)}
+                    className="inline-flex h-6 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm"
+                    aria-label="Collapse file explorer"
+                    title="Collapse file explorer (Alt+B)"
+                  >
+                    ‹
+                  </button>
+                </span>
+              </div>
+              <ul className="min-h-0 flex-1 overflow-y-auto py-1">
+                {files.map((f) => (
+                  <li key={f.id} className="group">
+                    {f.id === file.id && renaming ? (
+                      <input
+                        autoFocus
+                        onFocus={(e) => e.currentTarget.select()}
+                        value={renameDraft}
+                        maxLength={40}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onBlur={commitRename}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") commitRename();
+                          if (e.key === "Escape") setRenaming(false);
+                        }}
+                        aria-label="File name"
+                        className="w-full border-y-2 border-acm bg-[var(--code-bg)] px-3 py-1 font-mono text-sm outline-none"
+                      />
+                    ) : (
+                      <div className={`flex items-center ${f.id === file.id ? "bg-acm/20 font-semibold" : "hover:bg-ink/5"}`}>
+                        <button
+                          type="button"
+                          onClick={() => switchTo(f.id)}
+                          onDoubleClick={() => { switchTo(f.id); startRename(f.name); }}
+                          aria-current={f.id === file.id ? "true" : undefined}
+                          title="Double-click to rename (tip: .cpp, .java, .py sets language)"
+                          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left font-mono text-sm"
+                        >
+                          <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(f.language)}</span>
+                          <span className="truncate">{f.name || "untitled"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDelete(f)}
+                          aria-label={`Move ${f.name || "untitled"} to trash`}
+                          title="Move to trash"
+                          className="mr-1.5 flex h-6 w-6 shrink-0 items-center justify-center font-mono text-sm text-ink/45 opacity-70 hover:bg-signal/15 hover:text-signal hover:opacity-100 group-hover:opacity-100"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <div className="flex items-center justify-between border-t-2 border-line/30 px-3 py-2 font-mono text-xs">
+                <span className="flex items-center gap-3">
+                  <button type="button" onClick={() => startRename(file.name)} className="hover:text-acm hover:underline">rename</button>
+                  <button type="button" onClick={() => setPendingReset(true)} className="hover:text-acm hover:underline" title="Reset this file back to your starter template">reset</button>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTrash(true)}
+                  className="inline-flex items-center gap-1.5 border border-line/40 bg-surface px-2 py-1 text-ink/85 hover:border-acm hover:text-acm"
+                  aria-label={`Open trash (${trash.length} deleted files)`}
+                  title="View and restore deleted files"
+                >
+                  <TrashIcon className="h-3.5 w-3.5" />
+                  <span>Trash</span>
+                  {trash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{trash.length}</span>}
+                </button>
+              </div>
+            </aside>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the file explorer"
+              aria-valuenow={Math.round(explorerWidth)}
+              tabIndex={0}
+              onPointerDown={startExplorerResize}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight") setExplorerWidth((w) => clampExplorer(w + 20));
+                if (e.key === "ArrowLeft") setExplorerWidth((w) => clampExplorer(w - 20));
+              }}
+              className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
+            />
+          </>
+        )}
 
         {/* Editor with its tabs */}
-        <section aria-label="Editor" className="flex min-h-[55dvh] min-w-0 flex-1 flex-col md:min-h-0">
-          <div role="tablist" aria-label="Open files" className="flex shrink-0 overflow-x-auto border-b-2 border-line/40 bg-panel">
-            {files.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                role="tab"
-                aria-selected={f.id === file.id}
-                onClick={() => switchTo(f.id)}
-                className={`shrink-0 border-r-2 border-line/30 px-3 py-1.5 font-mono text-sm ${f.id === file.id ? "-mb-0.5 border-b-2 border-b-[var(--code-bg)] bg-[var(--code-bg)] font-semibold" : "text-ink/70 hover:bg-ink/5"}`}
-              >
-                {f.name || "untitled"}
-                <span className="ml-1.5 text-xs text-acm">{langShort(f.language)}</span>
-              </button>
-            ))}
-            <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
-          </div>
+        <section
+          aria-label="Editor"
+          className={`flex min-h-[55dvh] min-w-0 flex-1 flex-col md:min-h-0 ${dragging ? "ring-4 ring-inset ring-acm" : ""}`}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDragging(false);
+            const picked = e.dataTransfer.files?.[0];
+            if (picked) void importLocalFile(picked);
+          }}
+        >
+          {(!presenting || files.length > 1) && (
+            <div role="tablist" aria-label="Open files" className="flex shrink-0 overflow-x-auto border-b-2 border-line/40 bg-panel">
+              {files.map((f) => (
+                <div
+                  key={f.id}
+                  className={`flex shrink-0 items-center border-r-2 border-line/30 ${f.id === file.id ? "-mb-0.5 border-b-2 border-b-[var(--code-bg)] bg-[var(--code-bg)] font-semibold" : "text-ink/70 hover:bg-ink/5"}`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={f.id === file.id}
+                    onClick={() => switchTo(f.id)}
+                    className="py-1.5 pl-3 pr-1.5 font-mono text-sm"
+                  >
+                    {f.name || "untitled"}
+                    <span className="ml-1.5 text-xs text-acm">{langShort(f.language)}</span>
+                  </button>
+                  {!presenting && (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete(f)}
+                      aria-label={`Move ${f.name || "untitled"} to trash`}
+                      title="Move to trash"
+                      className="mr-1.5 flex h-5 w-5 items-center justify-center font-mono text-sm text-ink/45 hover:bg-signal/15 hover:text-signal"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+              {!presenting && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => uploadRef.current?.click()}
+                    className="inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+                    aria-label="Upload file"
+                    title="Upload file"
+                  >
+                    <UploadIcon className="h-3.5 w-3.5" />
+                    <span>upload</span>
+                  </button>
+                  <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
+                </>
+              )}
+            </div>
+          )}
           <div className="min-h-0 flex-1">
-            <Editor docId={file.id} value={file.code} language={file.language} onChange={(code) => update({ code })} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} />
+            <Editor docId={file.id} value={file.code} language={file.language} onChange={(code) => update({ code })} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} fontSize={presenting ? presentSize : 15} />
           </div>
         </section>
 
         {/* Drag to resize (desktop) */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize the input and output panel"
-          aria-valuenow={Math.round(panel)}
-          tabIndex={0}
-          onPointerDown={startResize}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowLeft") setPanel((w) => clampPanel(w + 24));
-            if (e.key === "ArrowRight") setPanel((w) => clampPanel(w - 24));
-          }}
-          className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
-        />
+        {ioVisible && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the input and output panel"
+            aria-valuenow={Math.round(panel)}
+            tabIndex={0}
+            onPointerDown={startResize}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") setPanel((w) => clampPanel(w + 24));
+              if (e.key === "ArrowRight") setPanel((w) => clampPanel(w - 24));
+            }}
+            className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
+          />
+        )}
 
         {/* Input and output */}
-        <section aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0" style={{ "--panel": `${panel}px` } as React.CSSProperties}>
-          <div className="flex shrink-0 flex-col gap-1 border-b-2 border-line/30 p-2">
-            <div className="flex items-center justify-between">
-              <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
-              <label className="flex items-center gap-1.5 text-xs">
-                <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} /> compare with expected
-              </label>
+        {!ioVisible && (
+          <button
+            type="button"
+            onClick={() => setShowIo(true)}
+            className="hidden w-8 shrink-0 flex-col items-center justify-start gap-2 border-l-2 border-line/40 bg-panel pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm md:flex"
+            aria-label="Show input and output panel"
+            title="Show input & output (Alt+J)"
+          >
+            <span className="font-mono text-base leading-none">‹</span>
+            <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
+          </button>
+        )}
+        {ioVisible && (
+          <section aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0" style={{ "--panel": `${panel}px` } as React.CSSProperties}>
+            <div className="flex shrink-0 flex-col gap-1 border-b-2 border-line/30 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
+                <span className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} /> compare with expected
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowIo(false)}
+                    className="hidden h-5 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex"
+                    aria-label="Collapse input and output panel"
+                    title="Collapse I/O panel (Alt+J)"
+                  >
+                    ›
+                  </button>
+                </span>
+              </div>
+              <textarea id="stdin" value={file.input} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`} />
+              {showExpected && (
+                <>
+                  <label htmlFor="expected" className="sr-only">Expected output</label>
+                  <textarea id="expected" value={file.expected} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`} />
+                </>
+              )}
             </div>
-            <textarea id="stdin" value={file.input} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className="w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
-            {showExpected && (
-              <>
-                <label htmlFor="expected" className="sr-only">Expected output</label>
-                <textarea id="expected" value={file.expected} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" className="w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
-              </>
-            )}
-          </div>
-          <div aria-live="polite" className="min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
-            <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
-            {output}
-          </div>
-        </section>
+            <div aria-live="polite" className="min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
+              <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
+              {output}
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Status bar */}
-      <footer className="flex h-6 shrink-0 items-center gap-3 overflow-hidden bg-acm px-3 font-mono text-xs whitespace-nowrap text-white">
-        <span>{LANGUAGES[file.language].label}</span>
-        <span className="hidden sm:inline">Ctrl/⌘+Enter run</span>
-        <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in this browser</span>
-        <span className="ml-auto hidden lg:inline">sandbox: 5 s per run · no internet</span>
-        <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
-      </footer>
+      {!presenting && (
+        <footer className="flex h-6 shrink-0 items-center gap-3 overflow-hidden bg-acm px-3 font-mono text-xs whitespace-nowrap text-white">
+          <span>{LANGUAGES[file.language].label}</span>
+          <span className="hidden sm:inline">Ctrl/⌘+Enter run</span>
+          <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in this browser</span>
+          <button
+            type="button"
+            onClick={() => setShowTrash(true)}
+            className="ml-auto inline-flex items-center gap-1 hover:underline"
+            title="Open Trash"
+          >
+            <TrashIcon className="h-3.5 w-3.5" />
+            <span>Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
+          </button>
+          <span className="hidden lg:inline">· sandbox: 5 s per run · no internet</span>
+          <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
+        </footer>
+      )}
     </div>
+  );
+}
+
+function UploadIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className={className} aria-hidden="true">
+      <path d="M8 10V2.5M4.5 6L8 2.5 11.5 6M2.5 11.5v2h11v-2" />
+    </svg>
+  );
+}
+
+function TrashIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" className={className} aria-hidden="true">
+      <path d="M2.5 4.5h11M6 4.5V2.5h4v2M4 4.5l.7 9h6.6l.7-9M6.5 7v4M9.5 7v4" />
+    </svg>
   );
 }
 

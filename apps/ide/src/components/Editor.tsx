@@ -53,7 +53,7 @@ const tabKeys = keymap.of([
 
 // Colors come from CSS variables (globals.css: --code-*), so the editor follows light/dark mode.
 const theme = EditorView.theme({
-  "&": { fontSize: "15px", backgroundColor: "var(--code-bg)", color: "var(--color-ink)", height: "100%" },
+  "&": { backgroundColor: "var(--code-bg)", color: "var(--color-ink)", height: "100%" },
   ".cm-content": { fontFamily: "var(--font-plex-mono), ui-monospace, monospace", caretColor: "var(--color-ink)" },
   ".cm-cursor": { borderLeftColor: "var(--color-ink)" },
   ".cm-gutters": { backgroundColor: "var(--color-panel)", color: "var(--code-muted)", borderRight: "2px solid var(--color-line)" },
@@ -88,6 +88,8 @@ function span(doc: Text, d: Pick<Diagnostic, "line" | "col">) {
 
 export type Jump = { line: number; col: number | null; n: number };
 
+const fontTheme = (px: number) => EditorView.theme({ "&": { fontSize: `${px}px` } });
+
 export function Editor({
   docId,
   value,
@@ -99,6 +101,7 @@ export function Editor({
   diagnostics,
   jump,
   onSelection,
+  fontSize = 15,
 }: {
   /** Optional tab/file id: swapping it preserves per-file undo history without recreating EditorView. */
   docId?: string;
@@ -114,12 +117,15 @@ export function Editor({
   jump?: Jump | null;
   /** The highlighted text whenever it changes ("" when nothing is selected). */
   onSelection?: (text: string) => void;
+  /** Editor text size in px (default 15; larger in presentation mode). */
+  fontSize?: number;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
   const states = useRef(new Map<string, EditorState>());
   const activeDoc = useRef<string | undefined>(docId);
+  const size = useRef(new Compartment());
   // Latest callbacks without re-creating the editor.
   const cb = useRef({ onChange, onRun, onSelection });
   useEffect(() => {
@@ -138,6 +144,7 @@ export function Editor({
         indentUnit.of("    "),
         lang.current.of([]),
         theme,
+        size.current.of(fontTheme(fontSize)),
         syntaxHighlighting(highlight),
         EditorState.readOnly.of(readOnly),
         EditorView.contentAttributes.of({ "aria-label": label }),
@@ -173,6 +180,10 @@ export function Editor({
     const next = saved && saved.doc.toString() === value ? saved : createState.current(value);
     v.setState(next);
   }, [docId, value]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: size.current.reconfigure(fontTheme(fontSize)) });
+  }, [fontSize, docId]);
 
   useEffect(() => {
     let current = true;

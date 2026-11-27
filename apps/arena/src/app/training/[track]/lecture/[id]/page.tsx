@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { EmbeddedCode } from "@/components/EmbeddedCode";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
+import { sharedFilesByTokens } from "@/lib/ide-files";
+import { extractShareTokens } from "@/lib/ide-share";
 import { getSemester, semesterQuery } from "@/lib/semesters";
 import { canManage, finishedLectureIds, getItem, getTrack, problemsForItems, resourcesForLecture, sortLectures, studentProblemStatuses, trackContent } from "@/lib/tracks";
 import { toggleLectureDone } from "../../../actions";
@@ -28,7 +31,7 @@ export async function generateMetadata({ params }: PageProps<"/training/[track]/
   return { title: found ? `${found.item.title} · ${found.track.name} · PXL Arena` : "Lecture · PXL Arena" };
 }
 
-/** One lecture: clean header, Mark Finished button, quick action strip, tabbed Notes / Training Arena / Resources, and prev/next navigation. */
+/** One lecture: clean header, Mark Finished button, quick action strip, tabbed Notes / Training Arena / Resources, embedded IDE code, and prev/next navigation. */
 export default async function LecturePage({ params }: PageProps<"/training/[track]/lecture/[id]">) {
   const me = await requireUser();
   const { track: slug, id } = await params;
@@ -42,11 +45,13 @@ export default async function LecturePage({ params }: PageProps<"/training/[trac
   if ((item.status === "draft" || isUpcoming(item)) && !manage) notFound();
 
   const q = semesterQuery(semester);
-  const [content, probs, attachedResources, doneSet] = await Promise.all([
+  const tokens = extractShareTokens(item.body, item.liveCodeUrl, ...item.links.map((l) => l.url));
+  const [content, probs, attachedResources, doneSet, embedded] = await Promise.all([
     trackContent(track.slug, semester.id, { includeDrafts: manage }),
     problemsForItems([item.id]),
     resourcesForLecture(item.id),
     finishedLectureIds(me.id, [item.id]),
+    sharedFilesByTokens(tokens),
   ]);
   const finished = doneSet.has(item.id);
   const statusesMap = await studentProblemStatuses(me.id, probs);
@@ -231,6 +236,16 @@ export default async function LecturePage({ params }: PageProps<"/training/[trac
           </button>
         </form>
       </div>
+
+      {embedded.length > 0 && (
+        <Window title={`LECTURE_CODE (${embedded.length})`}>
+          <div className="space-y-4">
+            {embedded.map((e) => (
+              <EmbeddedCode key={e.file.id} file={e.file} owner={e.owner} canCopy={Boolean(me.cfHandle)} />
+            ))}
+          </div>
+        </Window>
+      )}
 
       {/* Previous / Next lecture navigation */}
       {(prev || next) && (

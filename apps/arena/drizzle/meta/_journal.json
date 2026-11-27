@@ -344,6 +344,13 @@
       "when": 1795743596165,
       "tag": "0048_home_layout",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1795746885562,
+      "tag": "0049_ide_trash_and_templates",
+      "breakpoints": true
     }
   ]
 }

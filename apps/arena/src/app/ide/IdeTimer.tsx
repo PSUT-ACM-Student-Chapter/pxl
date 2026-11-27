@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { currentTimer, timerKey, timerTotal, toggleTimer, type TimerState } from "@/lib/ide";
 
 // The same file in PXL Arena (src/app/ide/IdeTimer.tsx) and the PXL IDE
 // (src/components/IdeTimer.tsx): keep the two in step.
+
+export const AUTO_TIMER_KEY = "pxl-ide:auto-timer";
 
 /**
  * ⏱ start/stop for the open file, showing today's total (Amman day). Kept in
@@ -12,9 +14,10 @@ import { currentTimer, timerKey, timerTotal, toggleTimer, type TimerState } from
  * the network. shortcut: a stretch running past midnight counts on the day it
  * started (currentTimer); split it at midnight if anyone asks.
  */
-export function IdeTimer({ fileId, className = "" }: { fileId: string; className?: string }) {
+export function IdeTimer({ fileId, className = "", startSignal = 0 }: { fileId: string; className?: string; startSignal?: number }) {
   const [timer, setTimer] = useState<{ key: string; t: TimerState } | null>(null);
   const [now, setNow] = useState(0);
+  const seenSignal = useRef(startSignal);
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -31,6 +34,24 @@ export function IdeTimer({ fileId, className = "" }: { fileId: string; className
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, [running]);
+
+  // Allow parent IDE to start the timer (e.g. from the "Start timer?" prompt or auto-start on new file).
+  useEffect(() => {
+    if (!startSignal || startSignal === seenSignal.current) return;
+    seenSignal.current = startSignal;
+    const id = setTimeout(() => {
+      const n = Date.now();
+      const { key, t } = load(fileId, n);
+      if (t.since !== null) return;
+      const next = toggleTimer(t, n);
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {}
+      setTimer({ key, t: next });
+      setNow(n);
+    }, 0);
+    return () => clearTimeout(id);
+  }, [startSignal, fileId]);
 
   const toggle = () => {
     const n = Date.now();
