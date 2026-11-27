@@ -39,6 +39,7 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 * `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev.arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com` — **mark as Build Variable in Coolify**
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
+* `ALLOWLIST_ONLY` — set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
 * `DISCORD_BOT_TOKEN` — live PXL bot on `arena-prod`; separate **PXL Dev** test bot on `arena-dev`
 
 ### `reviews`
