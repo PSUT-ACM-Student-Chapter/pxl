@@ -1,8 +1,18 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import {
+  DEFAULT_HOME_LAYOUT,
+  HOME_BLOCK_META,
+  type HomeBlockId,
+  type HomeLayoutConfig,
+  moveHomeBlock,
+  sameHomeLayout,
+  shiftHomeBlock,
+  toggleHomeBlock,
+} from "@/lib/home-blocks";
 import {
   addHeadOfTraining,
   startNewSemester,
@@ -20,6 +30,7 @@ import {
   publishDiscordWelcome,
   registerDiscordCommands,
   rerollDaily,
+  saveHomeLayout,
   saveTrackSettings,
   saveDiscordEvents,
   sendDiscordTest,
@@ -532,6 +543,121 @@ export function NewSemesterForm({ suggested, current }: { suggested: string; cur
         <input id="sem-confirm" name="confirm" required autoComplete="off" className="field" />
       </Field>
       <SubmitButton>▶ START THE NEW SEMESTER</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Drag, shift, or hide/show the home-page blocks to set the global default layout. */
+export function HomeLayoutForm({ current }: { current: HomeLayoutConfig }) {
+  const [layout, setLayout] = useState<HomeLayoutConfig>(current);
+  const [dragging, setDragging] = useState<HomeBlockId | null>(null);
+  const [over, setOver] = useState<HomeBlockId | null>(null);
+  const [state, action] = useActionState<AdminState, FormData>(saveHomeLayout, undefined);
+  const hiddenSet = new Set(layout.hidden);
+  const isBuiltIn = sameHomeLayout(layout, DEFAULT_HOME_LAYOUT);
+
+  return (
+    <form action={action} className="space-y-4">
+      <input type="hidden" name="layout" value={JSON.stringify(layout)} />
+      <ol className="space-y-2">
+        {layout.order.map((id, idx) => {
+          const meta = HOME_BLOCK_META[id];
+          const isHidden = hiddenSet.has(id);
+          const isDropTarget = dragging !== null && over === id && dragging !== id;
+          return (
+            <li
+              key={id}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", id);
+                setDragging(id);
+              }}
+              onDragOver={(e) => {
+                if (!dragging) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (over !== id) setOver(id);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (!dragging || dragging === id) return;
+                setLayout((prev) => ({ ...prev, order: moveHomeBlock(prev.order, dragging, id) }));
+                setDragging(null);
+                setOver(null);
+              }}
+              onDragEnd={() => {
+                setDragging(null);
+                setOver(null);
+              }}
+              className={`flex cursor-grab flex-wrap items-center gap-3 border-2 border-line p-3 select-none active:cursor-grabbing ${
+                isHidden ? "bg-panel/60 opacity-65" : "bg-surface"
+              } ${dragging === id ? "opacity-40" : ""} ${
+                isDropTarget ? "outline-3 outline-dashed outline-amber outline-offset-2" : ""
+              }`}
+            >
+              <span className="font-sans text-sm text-ink/45" aria-hidden>
+                ⋮⋮
+              </span>
+              <span className="grid h-7 w-7 shrink-0 place-items-center border-2 border-line bg-sky font-pixel text-[9px]">
+                {idx + 1}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`font-pixel text-[9px] text-title ${isHidden ? "line-through" : ""}`}>
+                    {meta.label.toUpperCase()}
+                  </span>
+                  <span className="border border-line/40 px-1 font-mono text-[10px] text-ink/70">
+                    {meta.span === "full" ? "full width" : "card"}
+                  </span>
+                </div>
+                <div className="text-xs text-ink/75">{meta.hint}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setLayout((prev) => ({ ...prev, hidden: toggleHomeBlock(prev.hidden, id) }))}
+                  aria-pressed={!isHidden}
+                  className={`chip ${isHidden ? "chip-danger" : ""}`}
+                >
+                  {isHidden ? "HIDDEN" : "VISIBLE"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout((prev) => ({ ...prev, order: shiftHomeBlock(prev.order, id, -1) }))}
+                  disabled={idx === 0}
+                  aria-label={`Move ${meta.label} up`}
+                  className="chip"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout((prev) => ({ ...prev, order: shiftHomeBlock(prev.order, id, 1) }))}
+                  disabled={idx === layout.order.length - 1}
+                  aria-label={`Move ${meta.label} down`}
+                  className="chip"
+                >
+                  ▼
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="flex flex-wrap items-center gap-2">
+        <SubmitButton>SAVE GLOBAL LAYOUT</SubmitButton>
+        {!isBuiltIn && (
+          <button
+            type="button"
+            onClick={() => setLayout({ order: [...DEFAULT_HOME_LAYOUT.order], hidden: [] })}
+            className="chip"
+          >
+            ↺ ORIGINAL LAYOUT
+          </button>
+        )}
+      </div>
       <FormResult state={state} />
     </form>
   );

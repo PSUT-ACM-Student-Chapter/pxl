@@ -3,9 +3,13 @@ import { NotificationList, type NotificationListItem } from "@/components/Notifi
 import { Window } from "@/components/Window";
 import { markAllRead } from "../notifications/actions";
 
-export function RecentNotifications({ items, unread }: { items: NotificationListItem[]; unread: number }) {
+export function recentNotificationsTitle(unread: number) {
+  return `LATEST_UPDATES.LOG${unread > 0 ? ` (${unread} NEW)` : ""}`;
+}
+
+export function RecentNotificationsBody({ items, unread }: { items: NotificationListItem[]; unread: number }) {
   return (
-    <Window title={`LATEST_UPDATES.LOG${unread > 0 ? ` (${unread} NEW)` : ""}`}>
+    <>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-ink/70">Your latest coaching, training, duel, and club updates.</p>
         <div className="flex flex-wrap items-center gap-2">
@@ -33,6 +37,14 @@ export function RecentNotifications({ items, unread }: { items: NotificationList
       ) : (
         <NotificationList items={items} compact />
       )}
+    </>
+  );
+}
+
+export function RecentNotifications({ items, unread }: { items: NotificationListItem[]; unread: number }) {
+  return (
+    <Window title={recentNotificationsTitle(unread)}>
+      <RecentNotificationsBody items={items} unread={unread} />
     </Window>
   );
 }

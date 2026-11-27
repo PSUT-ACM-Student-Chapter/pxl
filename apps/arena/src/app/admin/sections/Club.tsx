@@ -3,11 +3,11 @@ import { and, asc, count, desc, eq, inArray, like } from "drizzle-orm";
 import Link from "next/link";
 import { clubBadges, dailySolves, db, duels, minidivs, userBadges, users } from "@/db";
 import { Window } from "@/components/Window";
-import { getAnnouncement } from "@/lib/admin";
+import { getAnnouncement, getGlobalHomeLayout } from "@/lib/admin";
 import { ensureDaily } from "@/lib/daily";
 import { dayKey } from "@/lib/scoring";
 import { cancelDuelAsAdmin, cancelMinidivAsAdmin, deleteClubBadge, revokeClubBadge } from "../actions";
-import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, RerollForm } from "../forms";
+import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, HomeLayoutForm, RerollForm } from "../forms";
 import { dateTimeFmt } from "@/components/format";
 
 /** Club badges for real chapter events: create, award, revoke, delete. */
@@ -88,6 +88,25 @@ export async function Announce() {
           <p className="mb-4 font-term text-xl text-ink/70">&gt; no announcement right now.</p>
         )}
         <AnnouncementForm current={a && { text: a.text, tone: a.tone, link: a.link ?? "", until: a.until ? dayKey(new Date(a.until)) : "" }} />
+      </Window>
+    </div>
+  );
+}
+
+/** The committee's global default order and visibility for home-page blocks. */
+export async function HomeLayout() {
+  const current = await getGlobalHomeLayout();
+  return (
+    <div className="space-y-6">
+      <Window title="HOME_LAYOUT.CFG">
+        <p className="mb-4 text-sm">
+          Drag blocks (or use ▲ ▼) and toggle <strong>VISIBLE / HIDDEN</strong> to control what appears on the main screen by default. Visitors and members who haven&apos;t customized their own layout see this configuration; members can still reorder or toggle blocks just for themselves. You can also arrange blocks directly on the{" "}
+          <Link href="/" className="underline">
+            home page
+          </Link>{" "}
+          and click <strong>SET AS GLOBAL DEFAULT</strong>.
+        </p>
+        <HomeLayoutForm current={current} />
       </Window>
     </div>
   );

@@ -75,6 +75,8 @@ export const users = pgTable(
     showcase: text("showcase").array().notNull().default([]),
     // The shop's cosmetics this member wears, by slot ({ frame: "frame-gold", … }; see shop-catalog.ts).
     equipped: jsonb("equipped").$type<Record<string, string>>().notNull().default({}),
+    // Custom home-page block order and hidden blocks (null = follow the committee's global layout in kv).
+    homeLayout: jsonb("home_layout").$type<{ order: string[]; hidden: string[] }>(),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
     badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
 

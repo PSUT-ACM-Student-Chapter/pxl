@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
 import { bustTag, cached } from "./cache";
+import { DEFAULT_HOME_LAYOUT, type HomeLayoutConfig, normalizeHomeLayout } from "./home-blocks";
 import { getKv, setKv } from "./kv";
 import { weekStart } from "./scoring";
 import { notHidden } from "./filters";
@@ -161,4 +162,40 @@ export async function getAnnouncement(): Promise<Announcement | null> {
 export async function saveAnnouncement(a: Announcement | null) {
   await setKv(ANNOUNCEMENT_KEY, a ? JSON.stringify(a) : "");
   bustTag("announcement");
+}
+
+// ---------------------------------------------------------------------------
+// Global home-page layout: block order & visibility set by the committee,
+// overridden per member in users.home_layout.
+// ---------------------------------------------------------------------------
+
+const HOME_LAYOUT_KEY = "site:home-layout";
+
+const loadGlobalHomeLayout = cached(
+  async (): Promise<HomeLayoutConfig> => {
+    const raw = await getKv(HOME_LAYOUT_KEY);
+    if (!raw) return DEFAULT_HOME_LAYOUT;
+    try {
+      return normalizeHomeLayout(JSON.parse(raw));
+    } catch {
+      return DEFAULT_HOME_LAYOUT;
+    }
+  },
+  ["arena:home-layout"],
+  { revalidate: 300, tags: ["home-layout"] },
+);
+
+export async function getGlobalHomeLayout(): Promise<HomeLayoutConfig> {
+  return loadGlobalHomeLayout();
+}
+
+export async function saveGlobalHomeLayout(layout: HomeLayoutConfig) {
+  await setKv(HOME_LAYOUT_KEY, JSON.stringify(layout));
+  bustTag("home-layout");
+}
+
+export async function saveGlobalHomeLayoutAsAdmin(admin: Admin, layout: HomeLayoutConfig) {
+  await saveGlobalHomeLayout(layout);
+  const detail = `order: ${layout.order.join(", ")}${layout.hidden.length ? ` · hidden: ${layout.hidden.join(", ")}` : ""}`;
+  await logAdmin(admin, "home.layout", null, detail);
 }

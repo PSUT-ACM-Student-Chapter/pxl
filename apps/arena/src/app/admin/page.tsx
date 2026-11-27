@@ -5,7 +5,7 @@ import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
 import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus } from "@/lib/feedback";
 import { DEVELOPER_SECTIONS, requireDeveloper } from "@/lib/auth";
 import { Access, Kinds } from "./sections/Access";
-import { Announce, Badges, Games } from "./sections/Club";
+import { Announce, Badges, Games, HomeLayout } from "./sections/Club";
 import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
@@ -58,6 +58,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             <Badges />
           ) : section === "announce" ? (
             <Announce />
+          ) : section === "home" ? (
+            <HomeLayout />
           ) : section === "notifications" ? (
             <Notifications />
           ) : section === "games" ? (

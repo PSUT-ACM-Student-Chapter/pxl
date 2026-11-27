@@ -337,6 +337,13 @@
       "when": 1795631088368,
       "tag": "0047_ephemeral_test_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1795743596165,
+      "tag": "0048_home_layout",
+      "breakpoints": true
     }
   ]
 }
