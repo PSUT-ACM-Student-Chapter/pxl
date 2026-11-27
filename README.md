@@ -4,26 +4,40 @@
 
 | Folder | Site | What it is | Docs |
 | --- | --- | --- | --- |
-| [`apps/arena`](apps/arena) | https://arena.psutacm.com | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, training, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
-| [`apps/reviews`](apps/reviews) | https://reviews.psutacm.com | PXL Reviews: anonymous lecture reviews for trainers | [README](apps/reviews/README.md) |
+| [`apps/arena`](apps/arena) | https://arena.psutacm.com (staging: https://dev.arena.psutacm.com) | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, tournaments, coaching, training management, event forms, notifications, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
+| [`apps/reviews`](apps/reviews) | https://reviews.psutacm.com | PXL Reviews: anonymous lecture reviews for trainers & committee | [README](apps/reviews/README.md) |
 | [`apps/site`](apps/site) | https://psutacm.com | The chapter's landing page: story, committees, contests | [README](apps/site/README.md) |
-| [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (code runs on the Arena) | [README](apps/ide/README.md) |
+| [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's Piston runner) | [README](apps/ide/README.md) |
+| [`infra/`](infra) | — | Self-hosted VPS deployment guide (Coolify + Docker) and internal Piston runner Compose stack | [DEPLOY](infra/DEPLOY.md) |
 
-Each app is a separate Next.js project with its own `package.json`, lockfile, database (Arena and Reviews) and Vercel
-project. They never share a database or logins. Until 2026-11 they were four repos (`pxl-arena`, `pxl-reviews`,
-`psutacm-site`, `pxl-ide`); their full history is here under each folder.
+Each app is a separate Next.js (`output: "standalone"`) project with its own `package.json`, lockfile, `Dockerfile`, `/api/health` probe, and Coolify application. Arena (`arena_prod`, `arena_dev`) and Reviews (`reviews_prod`) each have their own PostgreSQL 16 database on the VPS's internal Docker network — they never share a database or logins. Until 2026-11 they were four separate repos on Vercel (`pxl-arena`, `pxl-reviews`, `psutacm-site`, `pxl-ide`); their full history is here under each folder, and they now run self-hosted on our VPS via **Coolify**.
+
+## Architecture & VPS Hosting
+
+All four apps and their backing services run on a single VPS managed by **Coolify** (Traefik reverse proxy + automatic HTTPS + Docker):
+
+- **5 Coolify apps:** `arena-prod`, `arena-dev`, `reviews`, `site`, `ide` (each built from its `Dockerfile` with **Auto Deploy OFF**).
+- **2 internal services (never exposed publicly):** `pxl-postgres` (PostgreSQL 16) and `pxl-piston` (self-hosted Piston sandbox for C++, Java, and Python execution).
+- **Zero-downtime startup migrations:** Arena and Reviews run `scripts/migrate.mjs` (Drizzle migrations guarded by a Postgres advisory lock) when the container boots, before `server.js` starts listening. If a migration fails, the container exits before `/api/health` passes and Traefik keeps serving the previous healthy container.
+- **Scheduled jobs:** Coolify Scheduled Tasks on `arena-prod` run the 30-minute Codeforces sync, daily 01:00 UTC full sync, and 5-minute 1-hour round reminders (replacing Vercel Cron & Vercel Workflow).
+
+See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environment variables, scheduled tasks, and Piston setup.
 
 ## Which folder do I need?
 
 - Work inside the app's folder: `cd apps/arena && npm install && npm run dev` (each README has the full setup).
-- The IDE runs code through the Arena: to try ▶ Run locally, run `apps/arena` too (see `apps/ide/README.md`).
+- Arena and Reviews run locally against **PGlite** (no Docker needed: port 5434 for Arena, 5433 for Reviews) and never connect to production.
+- The standalone IDE runs Python in-browser via Pyodide and sends C++/Java to the Arena's `/api/ide/public-run`: to try C++/Java locally, run `apps/arena` too (see `apps/ide/README.md`).
 - Small text or data edits (a committee photo, a typo): press `.` on github.com to edit in the browser and open a PR.
 
-## Making a change
+## Making a change (CI/CD)
 
-Branch → PR → CI passes → merge (only when the person you're working for says so). A merge to `main` deploys **only the
-apps whose folders changed**, each through its own workflow in [`.github/workflows/`](.github/workflows/README.md). The
-rules everyone follows are in [`CLAUDE.md`](CLAUDE.md); each app's `CLAUDE.md` adds its own.
+Branch → PR → CI passes → merge (only when the person you're working for says so). GitHub Actions acts as the deploy gatekeeper in [`.github/workflows/`](.github/workflows/README.md):
+
+- **Reviews, Site, IDE:** merging to `main` runs `lint`, `typecheck`, and `test`, then triggers that app's Coolify deploy webhook (only for apps whose folder changed).
+- **Arena (`dev` → daily `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev.arena.psutacm.com`**. Once daily at **01:00 UTC (04:00 Amman)** — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) runs a full build + checks `dev.arena`'s `/api/health`, fast-forwards the `arena-prod` branch to the tested commit, and triggers Coolify to deploy **`arena.psutacm.com`**.
+
+The rules everyone follows are in [`CLAUDE.md`](CLAUDE.md); each app's `CLAUDE.md` adds its own.
 
 ## To-do
 

@@ -11,6 +11,9 @@ Who may join is decided in `admit()` (`src/lib/auth.ts`): any `@std.psut.edu.jo`
 on the admin allowlist (alumni, trainers), and the bootstrap admins in `ADMIN_EMAILS`. Banned accounts are refused.
 New users land on `/me` to verify their Codeforces handle.
 
-Google setup: Google Cloud Console → APIs & Services → Credentials → OAuth client (Web), redirect URI
-`https://arena.psutacm.com/auth/google/callback`, scopes `openid email profile`. Its id/secret are the
-`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` env vars.
+Google setup: Google Cloud Console → APIs & Services → Credentials → OAuth client (Web), redirect URIs
+`https://arena.psutacm.com/auth/google/callback` and `https://dev.arena.psutacm.com/auth/google/callback`,
+scopes `openid email profile`. Its id/secret are the `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` env vars.
+
+Ephemeral test-account impersonation (`/admin?section=test-accounts`) is handled in `src/lib/auth.ts`
+(`startTestSession` / `restoreReturnSession`, using a signed `arena_return_session` cookie).

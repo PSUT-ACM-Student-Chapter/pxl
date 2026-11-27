@@ -13,8 +13,9 @@ share a layout but don't appear in the URL. `[name]` is a URL parameter.
 | `/r/<code>` | `r/[code]/page.tsx` + `ReviewForm.tsx` | students with a pass | The review form (or "closed" / "already reviewed" / "enter the code") |
 | `/thanks` | `thanks/page.tsx` | anyone | After submitting |
 | `/privacy` | `privacy/page.tsx` | anyone | What is and isn't stored — the public promise to students |
-| `/export` | `export/route.ts` | admins, trainers | CSV download; `?portal=admin\|trainer[&trainer=<id>][&lecture=<id>]` |
+| `/export` | `export/route.ts` | admins, trainers | CSV download; `?portal=admin\|trainer[&trainer=<id>][&lecture=<id>][&semester=<slug>]` |
 | `/invite/<token>` | `invite/[token]/` | invited trainer | Choose a password (one-time link) |
+| `/api/health` | `api/health/route.ts` | Docker / Coolify | Container readiness check (`SELECT 1` against Postgres) |
 | `/trainer/…` | [`trainer/`](trainer/README.md) | trainers | Trainer portal |
 | `/admin/…` | [`admin/`](admin/README.md) | committee | Admin panel |
 
@@ -22,10 +23,10 @@ share a layout but don't appear in the URL. `[name]` is a URL parameter.
 
 | File | What it is |
 | --- | --- |
-| `layout.tsx` | Root layout: fonts, header ("staff login"), footer, metadata |
+| `layout.tsx` | Root layout: fonts, header ("staff login"), `<TestModeBanner />`, `<LookFx />` (seasonal effects), footer, metadata |
 | `globals.css` | Tailwind v4 theme (chapter colours, pixel fonts) and the retro classes: `.window`, `.btn`, `.field`, `.crt`, `.checker`… |
 | `actions.ts` | Student Server Actions: `joinLecture` (check a typed live code) and `submitReview` (validation, pass check, duplicate check, comment filter, attendance cap) |
-| `lecture-actions.ts` | Lecture Server Actions shared by admins and trainers: create, close/reopen, attendance, live code + QR, delete, report a comment |
+| `lecture-actions.ts` | Lecture Server Actions shared by admins and trainers: create, close/reopen, attendance, live code batch + QR, delete, report a comment |
 | `error.tsx`, `not-found.tsx` | Friendly error and 404 pages |
 | `icon.svg`, `favicon.ico`, `apple-icon.png` | Browser tab / home-screen icons (the amber PXL face) |
 

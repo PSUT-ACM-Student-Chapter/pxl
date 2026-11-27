@@ -1,18 +1,19 @@
 # PXL Reviews — ACM PSUT Anonymous Lecture Reviews
 
-**Live:** https://reviews.psutacm.com · **Repo:** `PSUT-ACM-Student-Chapter/pxl-reviews` (private)
+**Live:** https://reviews.psutacm.com · **Monorepo:** `PSUT-ACM-Student-Chapter/pxl` (`apps/reviews`)
 
 Anonymous feedback for the **PSUT ACM Student Chapter** problem-solving trainings.
 After each lecture the trainer shows a short code / QR; students rate the session in under a minute,
 and the committee gets real per-trainer statistics. Everything can be downloaded as a spreadsheet (CSV).
 
-It is one of three chapter apps, each with its own repo, Vercel project and database:
+It is one of four chapter apps in this monorepo, each with its own Coolify app, `Dockerfile`, and (where needed) separate PostgreSQL database on the VPS:
 
-| App | URL | Repo |
+| App | URL | Folder |
 | --- | --- | --- |
-| Landing page | https://psutacm.com | `psutacm-site` |
-| PXL Arena (Codeforces leaderboards, duels) | https://arena.psutacm.com | `pxl-arena` |
-| **PXL Reviews** (this repo) | https://reviews.psutacm.com | `pxl-reviews` |
+| Landing page | https://psutacm.com | `apps/site` |
+| PXL Arena (Codeforces leaderboards, duels, coaching, training) | https://arena.psutacm.com | `apps/arena` |
+| **PXL Reviews** (this app) | https://reviews.psutacm.com | `apps/reviews` |
+| PXL IDE (online compiler) | https://ide.psutacm.com | `apps/ide` |
 
 The apps never share a database or logins (see [Anonymity](#anonymity--what-is-and-isnt-stored)).
 
@@ -147,32 +148,33 @@ never log student reviews in the activity log, and never connect this app to the
 
 | Layer | What | Version (package.json) |
 | --- | --- | --- |
-| Framework | **Next.js** App Router, Server Components, Server Actions | 16.3.8 |
+| Framework | **Next.js** App Router (`output: "standalone"`), Server Components, Server Actions | 16.3.8 |
 | UI | **React** + **Tailwind CSS** v4 (theme in `src/app/globals.css`) | 19.2.8 / 4 |
-| Database | **PostgreSQL** on **Neon** (free plan), via the **Drizzle ORM** and the `postgres` (postgres.js) driver | drizzle-orm 0.45, drizzle-kit 0.31, postgres 3.4 |
+| Database | **PostgreSQL 16** (`pxl-postgres` on the VPS's internal Docker network), via **Drizzle ORM** and `postgres` (postgres.js) | drizzle-orm 0.45, drizzle-kit 0.31, postgres 3.4 |
 | Validation | **zod** | 4 |
 | Comment filter | **obscenity** (English dataset) + our own Arabic/Franco matcher | 0.4 |
 | QR codes | **qrcode** (rendered as SVG on the server) | 1.5 |
 | Local database | **PGlite** (Postgres compiled to WebAssembly — no Docker needed) | 0.5 |
 | Tests | Node's built-in test runner via **tsx** | — |
-| Hosting | **Vercel** Hobby (free), region `fra1` (Frankfurt), set in `vercel.json` | — |
-| CI/CD, cron | **GitHub Actions** (`.github/workflows/`) | — |
-| Domain | `psutacm.com` at **Porkbun** | — |
+| Hosting | Self-hosted on VPS via **Coolify** (`Dockerfile`, `/api/health`) | Node 24 |
+| CI/CD, backups | **GitHub Actions** (`.github/workflows/reviews.yml`, `reviews-backup.yml`) → Coolify webhook | — |
+| Domain | `psutacm.com` at **Porkbun** (HTTPS via Coolify's Traefik proxy) | — |
 
 ---
 
 ## Architecture
 
-There is no separate backend: everything runs inside the Next.js app on Vercel.
+There is no separate backend: everything runs inside the Next.js standalone container on the VPS.
 
 - **Pages** are React Server Components in `src/app/`. They query the database directly through
-  `src/lib/*` helpers and render HTML on the server. Only interactive pieces (forms, the live code,
-  the progress chart) are client components (`"use client"`).
+  `src/lib/*` helpers (with `unstable_cache` / `revalidateTag` in `src/lib/cache.ts`) and render HTML on the server.
+  Only interactive pieces (forms, the live code, progress & attendance charts, seasonal effects) are client components (`"use client"`).
 - **Mutations** are **Server Actions** (`src/app/actions.ts`, `src/app/lecture-actions.ts`,
-  `src/app/admin/actions.ts`, `src/app/trainer/actions.ts`). A Server Action is a public POST endpoint,
+  `src/app/admin/actions.ts`, `src/app/admin/test-actions.ts`, `src/app/trainer/actions.ts`). A Server Action is a public POST endpoint,
   so **every action checks permissions itself** (`requireAdmin`, `requireTrainer`, `requireLectureScope`)
   — never rely on the page or layout having checked.
-- **Two Route Handlers**: `/j/<code>` (where the projector QR points) and `/export` (CSV downloads).
+- **Route Handlers**: `/j/<code>` (where the projector QR points), `/export` (CSV downloads, with optional `?semester=<slug>`),
+  and `/api/health` (container readiness check).
 - **Auth** (`src/lib/auth.ts`): admins and trainers have email + password accounts. A session is a signed
   cookie (`acm_admin`, 12 h / `acm_trainer`, 7 days) containing the account id and a `session_version`;
   bumping the version in the database logs that person out everywhere. Invite links carry a random token
@@ -180,10 +182,17 @@ There is no separate backend: everything runs inside the Next.js app on Vercel.
 - **Students** never log in. Entering the live code sets a signed 45-minute pass cookie (`acm_pass`) for
   that lecture; a random anonymous id cookie (`acm_anon`) is used only to block double reviews.
 - **Live codes** (`src/lib/live-code.ts`) are not stored: they are an HMAC of the lecture id and the
-  current 30-second window, so any server instance can recompute and check them.
+  current 30-second window. `liveCodeBatch` pre-generates 30 codes (15 minutes) so `LiveCode.tsx` rotates QR codes
+  locally and only requests a fresh batch when needed.
 - **Admin vs trainer views share components.** Lecture pages, the trainer dashboard and the projector
   view live in `src/components/portal/` and take a `portal` prop (`"admin"` or `"trainer"`) that decides
   links and which login is required (`src/lib/access.ts`).
+- **Admin panel tabs:** `▣ DASHBOARD` (alerts, `SemesterNav`, weekly & per-semester `AttendanceChart`, trainers table,
+  `SemesterForms`), `⚑ NEEDS REVIEW` (`/admin/moderation`), `☰ ACTIVITY LOG` (`/admin/log`), `☺ ADMINS` (`/admin/admins`),
+  and `🧪 TEST ACCOUNTS` (`/admin/test-accounts`).
+- **Ephemeral sandboxed test accounts (`/admin/test-accounts`):** Admins can generate temporary test admins or
+  trainers seeded with sample lectures and reviews, switch into them with one click (`TestModeBanner` at the top to
+  return), and inspect intercepted production mutations in `test_reactions` without polluting real data.
 - **Secrets:** `APP_SECRET` keys every HMAC (cookies, invite tokens, live codes, submission keys,
   rate-limit buckets). Changing it logs everyone out, invalidates open invite links and live codes, and
   lets a browser review an already-reviewed lecture again — only rotate it if it leaked.
@@ -191,8 +200,9 @@ There is no separate backend: everything runs inside the Next.js app on Vercel.
 Data model (`src/db/schema.ts`):
 
 ```
-trainers 1──* lectures 1──* reviews        admins        audit_log (who did what)
-                                            rate_limits   (hashed, short-lived counters)
+semesters 1──* lectures 1──* reviews     admins          audit_log (who did what)
+trainers  1──* lectures                  rate_limits     (hashed, short-lived counters)
+                                         test_reactions  (sandboxed test-admin side effects)
 ```
 
 ---
@@ -202,33 +212,34 @@ trainers 1──* lectures 1──* reviews        admins        audit_log (who 
 | Path | What it is |
 | --- | --- |
 | [`src/`](src/README.md) | All application code |
-| [`src/app/`](src/app/README.md) | Routes (pages, layouts, route handlers) and Server Actions |
-| [`src/app/admin/`](src/app/admin/README.md) | Committee panel, admin login, admin invites, admin actions |
+| [`src/app/`](src/app/README.md) | Routes (pages, layouts, route handlers incl. `/api/health`) and Server Actions |
+| [`src/app/admin/`](src/app/admin/README.md) | Committee panel, admin login, admin invites, test accounts, admin actions |
 | [`src/app/trainer/`](src/app/trainer/README.md) | Trainer portal, trainer login, trainer actions |
-| [`src/components/`](src/components/README.md) | Shared UI (PXL mascot, windows, buttons, meters) |
+| [`src/components/`](src/components/README.md) | Shared UI (PXL mascot, windows, buttons, meters, `AttendanceChart`, `SemesterNav`, `TestModeBanner`, `LookFx`) |
 | [`src/components/portal/`](src/components/portal/README.md) | Screens shared by the admin panel and the trainer portal |
-| [`src/lib/`](src/lib/README.md) | Business logic: auth, access checks, stats, trend, moderation, CSV, rate limits |
+| [`src/lib/`](src/lib/README.md) | Business logic: auth, access checks, stats, cache, semesters, trend, moderation, CSV, rate limits, test accounts |
 | [`src/db/`](src/db/README.md) | Drizzle schema (the source of truth for tables) and the database client |
-| [`drizzle/`](drizzle/README.md) | Generated SQL migrations — committed, applied by CI on merge |
-| [`.github/workflows/`](../../.github/workflows/README.md) | CI + deploy, monthly database backup |
+| [`drizzle/`](drizzle/README.md) | Generated SQL migrations — committed, applied on container startup by `scripts/migrate.mjs` |
+| `scripts/migrate.mjs` | Startup migration runner guarded by a Postgres advisory lock |
+| `Dockerfile`, `.dockerignore` | Multi-stage Node 24 standalone image for Coolify (`node scripts/migrate.mjs && exec node server.js`) |
+| [`.github/workflows/`](../../.github/workflows/README.md) | CI + Coolify deploy webhook, monthly database backup |
 | `public/` | Static files served as-is (currently empty; the site icons live in `src/app/`) |
 | `drizzle.config.ts` | drizzle-kit settings (schema path, migrations folder, `DATABASE_URL`) |
-| `next.config.ts` | Next.js config — only `allowedDevOrigins` for testing on a phone |
-| `vercel.json` | Vercel settings: functions run in `fra1` (Frankfurt, next to the Neon database) |
-| `.vercelignore` | Files never uploaded to Vercel (local secrets, local database, `node_modules`) |
+| `next.config.ts` | Standalone output and `allowedDevOrigins` for testing on a phone |
 | `.env.example` | Template for `.env.local` (names only, no real values) |
 | `eslint.config.mjs`, `tsconfig.json`, `postcss.config.mjs` | Lint, TypeScript and Tailwind/PostCSS config |
-| `AGENTS.md`, `CLAUDE.md` | Notes for AI coding assistants (written by `next dev`) |
+| `AGENTS.md`, `CLAUDE.md` | Notes for AI coding assistants |
 
 ---
 
 ## Local development
 
-Requirements: Node.js 22+ (CI uses 24) and npm.
+Requirements: Node.js 22+ (CI and Docker use 24) and npm.
 
 ```bash
+cd apps/reviews
 npm install
-cp .env.example .env.local      # then fill APP_SECRET and ADMIN_PASSWORD
+cp .env.example .env.local      # set APP_SECRET, ADMIN_PASSWORD, and local DATABASE_URL
 npm run db:local                # terminal 1: local Postgres (PGlite) on :5433, no Docker needed
 npm run db:migrate              # create the tables in the local database
 npm run dev                     # terminal 2: http://localhost:3000
@@ -236,20 +247,11 @@ npm run dev                     # terminal 2: http://localhost:3000
 
 - `APP_SECRET`: any random 32+ character string (`openssl rand -base64 32`).
 - `DATABASE_URL` for the local database: `postgres://postgres:postgres@localhost:5433/postgres`.
-- **Never point local development at production.** If your `.env.local` was created with
-  `vercel env pull`, it contains the live `DATABASE_URL` / `DATABASE_URL_UNPOOLED`. Override both when
-  running locally:
-
-  ```bash
-  L=postgres://postgres:postgres@localhost:5433/postgres
-  DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run dev
-  ```
-
+- **Never point local development at production.** Always use the local PGlite URL on port 5433.
 - First visit `/admin/login` → the one-time setup form (uses `ADMIN_PASSWORD`). Create a trainer →
   create a lecture → **▶ PRESENT** shows the live code and QR.
-- To test from a phone on the same Wi-Fi, put your LAN IP (`ipconfig getifaddr en0`) in
-  `allowedDevOrigins` in `next.config.ts` and open the admin page via that IP, so the QR points at your
-  machine.
+- To test from a phone on the same Wi-Fi, put your LAN IP in `allowedDevOrigins` in `next.config.ts` and open the
+  admin page via that IP, so the QR points at your machine.
 - The local PGlite server mixes up replies across connections, so local dev uses a pool of 1
   (`DATABASE_POOL_MAX`). That's expected.
 
@@ -260,12 +262,12 @@ Useful scripts:
 | `npm run dev` | Dev server with hot reload |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Generates Next's route types, then `tsc --noEmit` |
-| `npm test` | Unit tests in `src/lib/*.test.ts` (comment filter stress test, trend logic) |
+| `npm test` | Unit tests in `src/lib/*.test.ts` (moderation, trend, criteria, db-errors, semester-slug, test-presets) |
 | `npm run db:local` | Local Postgres (PGlite) on port 5433, data kept in `.pglite/` |
 | `npm run db:generate` | Create a migration from changes to `src/db/schema.ts` |
 | `npm run db:migrate` | Apply pending migrations to `DATABASE_URL` |
 | `npm run db:studio` | Browse the database in the browser (Drizzle Studio) |
-| `npm run build` | Production build (needs a reachable database URL) |
+| `npm run build` | Production build |
 
 Run `npm run lint && npm run typecheck && npm test` before pushing — CI runs exactly these.
 
@@ -273,29 +275,30 @@ Run `npm run lint && npm run typecheck && npm test` before pushing — CI runs e
 
 ## Environment variables
 
-Set in Vercel → project `acm-anonymous-reviews` → Settings → Environment Variables (and in
-`.env.local` for local development). Values are secrets; never commit them.
+Set in Coolify → project `pxl` → app `reviews` → Environment Variables (and in `.env.local` for local development).
+Values are secrets; never commit them. See [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for the full VPS setup.
 
 | Name | Required | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | yes | Postgres connection string (pooled). Set automatically by the Neon integration. |
-| `DATABASE_URL_UNPOOLED` | — | Direct (non-pooled) connection, set by the Neon integration; handy for manual migrations and `pg_dump`. |
+| `DATABASE_URL` | yes | Postgres connection string (`postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod` on the internal Docker network). |
 | `APP_SECRET` | yes | 32+ random characters; key for every HMAC (see [Architecture](#architecture)). |
 | `ADMIN_PASSWORD` | first setup | Shared password for creating the very first admin account. Ignored once an admin exists. |
-| `NEXT_PUBLIC_APP_URL` | yes in prod | `https://reviews.psutacm.com` — used to build QR and invite links. Falls back to the request's host. |
-| `PREVIEW_DATABASE_URL` | for previews | Separate database for preview deployments. Previews refuse to start without it, so they can never touch live data. |
+| `NEXT_PUBLIC_APP_URL` | yes in prod | `https://reviews.psutacm.com` — used to build QR and invite links. **Mark as Build Variable in Coolify.** |
+| `DATABASE_POOL_MAX` | — | Connections per container (default 5 in production, 1 locally; set `10` on VPS). |
+| `APP_ENV` / `PREVIEW_DATABASE_URL` | for previews | When `APP_ENV=preview`, forces `PREVIEW_DATABASE_URL` so previews can never touch live data. |
+| `SKIP_MIGRATIONS` | — | Set to `1` to skip `scripts/migrate.mjs` on container startup. |
 | `RATE_LIMIT_REVIEWS` | — | Reviews per network per 10 min (default 120). |
 | `RATE_LIMIT_BAD_CODES` | — | Wrong codes per network per 10 min (default 40). |
 | `RATE_LIMIT_BAD_LOGINS` | — | Failed logins per network per 15 min (default 10). |
 | `CODE_ROTATE_SECONDS` | — | How often the live code changes (default 30). |
-| `DATABASE_POOL_MAX` | — | Connections per server instance (default 5 in production, 1 locally). |
 
 GitHub repository secrets (Settings → Secrets and variables → Actions):
 
 | Name | Used by | Purpose |
 | --- | --- | --- |
-| `VERCEL_TOKEN` | `reviews.yml` | Lets GitHub Actions deploy to Vercel. A Vercel token for the team; **expires yearly**. |
-| `REVIEWS_DATABASE_URL` | `reviews.yml`, `reviews-backup.yml` | Production database URL, for migrations on deploy and the monthly dump. |
+| `COOLIFY_TOKEN` | `reviews.yml` | Coolify API token (`deploy` permission), shared by all apps. |
+| `COOLIFY_REVIEWS_WEBHOOK` | `reviews.yml` | Deploy webhook URL for the `reviews` Coolify app. |
+| `REVIEWS_DATABASE_URL` | `reviews-backup.yml` | Optional database URL if running off-VPS GitHub Actions `pg_dump` backups. |
 
 ---
 
@@ -312,84 +315,75 @@ To change the database:
    what you meant.
 3. `npm run db:migrate` against your **local** database and test.
 4. Commit the schema change and the generated files together, open a PR.
-5. On merge to `main`, CI applies the migration to production **before** deploying the new code.
+5. On merge to `main`, Coolify builds the new container and runs `node scripts/migrate.mjs` (guarded by a Postgres
+   advisory lock) on startup **before** `server.js` starts listening.
 
 Rules:
 
 - **Never edit or delete a migration that has been merged** — production already ran it. Fix mistakes
   with a new migration.
-- **Keep migrations backwards compatible**: for about a minute the old code runs against the new schema.
+- **Keep migrations backwards compatible**: the old container keeps serving traffic while the new container boots.
   Add columns/tables (nullable or with a default) freely; to rename or drop something, first ship code
   that no longer uses it, then remove it in a later PR.
-- A failed migration is rolled back and stops the deploy, so the live site keeps running the old version.
-- Previews have their own database; migrate it by hand if you use previews:
-  `vercel env run -e preview -- sh -c 'DATABASE_URL="$PREVIEW_DATABASE_URL_UNPOOLED" npx drizzle-kit migrate'`.
+- If a migration fails, the new container exits before `/api/health` passes and Traefik keeps serving the previous
+  healthy container with zero downtime.
 
 ---
 
 ## Making a change: branch → PR → merge
 
-Anyone in the GitHub organization with write access to this repo can ship a change:
+Anyone in the GitHub organization with write access to `pxl` can ship a change:
 
 ```bash
 git switch main && git pull
 git switch -c my-change          # work on a branch, never directly on main
+cd apps/reviews
 # …edit, then check locally:
 npm run lint && npm run typecheck && npm test
 git push -u origin my-change     # CI checks the branch
 ```
 
-Open a pull request on GitHub. The **CI / check** result shows on the PR; fix anything red. When it's
-green and someone has looked at it, **merge** — that's all. Merging to `main` runs the migrations and
-deploys to https://reviews.psutacm.com within a few minutes (watch it under the repo's **Actions** tab).
-
-Note: the GitHub free plan can't *enforce* branch protection on private repos, so pushing directly to
-`main` is technically possible — please don't; it deploys immediately.
-
-There are no automatic preview URLs per branch (see below). To try a branch on a real URL, someone with
-Vercel access can run `vercel deploy` (without `--prod`) from the branch; it uses the preview database.
+Open a pull request on GitHub. The **reviews / check** result shows on the PR; fix anything red. When it's
+green and someone has looked at it, **merge** — that's all. Merging to `main` triggers Coolify to build, migrate on
+startup, and roll out https://reviews.psutacm.com within a few minutes (watch it under the repo's **Actions** tab and
+Coolify's deployment logs).
 
 ---
 
 ## CI & deployment
 
-`.github/workflows/reviews.yml` (repo root) runs on every push to every branch:
+`.github/workflows/reviews.yml` (repo root) runs on every push touching `apps/reviews/**`:
 
 | Job | When | Steps |
 | --- | --- | --- |
 | `check` | every push | `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` |
-| `deploy` | push/merge to `main`, after `check` passes | `npm ci` → `drizzle-kit migrate` (production) → `vercel deploy --prod` |
+| `deploy` | push/merge to `main`, after `check` passes | POSTs to `COOLIFY_REVIEWS_WEBHOOK` with `COOLIFY_TOKEN` |
 
-Why GitHub Actions and not Vercel's own Git integration: the repo is a **private repo owned by a GitHub
-organization**, and Vercel's free Hobby plan can't auto-deploy those. The workflow uploads the code with
-the Vercel CLI instead; Vercel still builds it with the environment variables from its dashboard. If the
-Vercel build fails, the site keeps serving the previous deployment.
+Coolify has **Auto Deploy OFF**, so GitHub Actions gates every release. When triggered, Coolify builds
+`apps/reviews/Dockerfile`, runs `scripts/migrate.mjs` on boot, verifies `/api/health`, and swaps Traefik traffic
+with zero downtime.
 
-The **Run workflow** button (Actions → CI) on `main` redeploys by hand. Rolling back: Vercel dashboard
-→ Deployments → pick the previous one → *Promote to Production* (then revert the bad commit on `main`).
+The **Run workflow** button (Actions → reviews) on `main` redeploys by hand. Rolling back: pick the previous
+deployment in Coolify (then revert the bad commit on `main`).
 
 ---
 
 ## Backups
 
-- **Monthly:** `.github/workflows/reviews-backup.yml` dumps the live database on the 1st of each month (03:00 UTC)
-  and keeps each dump for 90 days (GitHub → Actions → *Database backup* → a run → *Artifacts*). Use
-  **Run workflow** for an on-demand backup (do this before any risky migration).
-- **Neon** also keeps a short point-in-time history (restore from the Neon console).
+- **VPS / Coolify:** Configure scheduled PostgreSQL backups directly on `pxl-postgres` in Coolify (recommended, since
+  Postgres is private on the internal Docker network).
+- **GitHub Actions (optional):** `.github/workflows/reviews-backup.yml` runs a monthly `pg_dump` (1st of each month,
+  03:29 UTC, kept 90 days) if `REVIEWS_DATABASE_URL` is configured and reachable.
 - **Restore:** `pg_restore --clean --no-owner -d "<database url>" acm-reviews-YYYY-MM-DD.dump`.
-- The dump contains trainer/admin emails and password hashes, so only repo collaborators should have
-  access to it.
+- The dump contains trainer/admin emails and password hashes, so only trusted maintainers should have access to it.
 
 ---
 
 ## Domain & DNS
 
-- `psutacm.com` is registered at **Porkbun**. DNS for this app: a `CNAME` record `reviews` →
-  the Vercel target shown in Vercel → project → Settings → Domains.
-- Vercel issues and renews the HTTPS certificate automatically.
-- The old address `acm-anonymous-reviews.vercel.app` permanently redirects (308) to
-  `reviews.psutacm.com`, keeping the path, so old QR codes and links still work.
-- If the domain ever changes: add it in Vercel → Domains, update `NEXT_PUBLIC_APP_URL`, redeploy.
+- `psutacm.com` is registered at **Porkbun**. DNS for this app points `reviews.psutacm.com` to the VPS IP.
+- Coolify's Traefik proxy issues and renews the Let's Encrypt HTTPS certificate automatically.
+- If the domain ever changes: update it in Coolify, update `NEXT_PUBLIC_APP_URL` (Build Variable), and redeploy.
 
 ---
 
@@ -399,19 +393,17 @@ Everything the app depends on, and what the next technical lead needs access to:
 
 | Service | What lives there | Hand-over |
 | --- | --- | --- |
-| **GitHub** org `PSUT-ACM-Student-Chapter` | This repo, Actions, secrets, backups | Add the new committee to the org and give them write (and one person admin) on the repo |
-| **Vercel** team (project `acm-anonymous-reviews`) | Hosting, env vars, domains, deployment history | Invite the new lead to the Vercel team, or transfer the project to a chapter-owned team |
-| **Neon** (via the Vercel Marketplace) | The production (and preview) Postgres databases | Comes with the Vercel team/project; check the Neon console access |
-| **Porkbun** | `psutacm.com` registration and DNS (shared by all three apps) | Make sure auto-renew is on and the account is chapter-owned, with 2FA |
+| **GitHub** org `PSUT-ACM-Student-Chapter` | The `pxl` monorepo, Actions, secrets | Add the new committee to the org and give them write (and one person admin) on the repo |
+| **VPS & Coolify** (project `pxl`, app `reviews` + `pxl-postgres`) | Hosting, env vars, domains, PostgreSQL 16 database, logs, backups | Give the new lead Coolify admin access and VPS SSH access |
+| **Porkbun** | `psutacm.com` registration and DNS (shared by all four apps) | Make sure auto-renew is on and the account is chapter-owned, with 2FA |
 
 Each year:
 
-- [ ] **Rotate `VERCEL_TOKEN`** before it expires (Vercel → Account → Tokens → create one for the team,
-      then update the secret in all three repos). Deploys fail with "missing token value" when it's gone.
+- [ ] Verify `COOLIFY_TOKEN` and webhooks are working in GitHub Actions secrets.
 - [ ] Add the new committee as **admins** in the app (Admins → invite) and remove people who left.
 - [ ] Deactivate trainers who stopped training (don't delete them — their history stays in the stats).
-- [ ] Check the domain renewal date at Porkbun.
-- [ ] Download a backup (Actions → Database backup → Run workflow) and keep it somewhere safe.
+- [ ] Check the domain renewal date at Porkbun and VPS billing/renewal.
+- [ ] Verify a fresh database backup can be restored.
 
 ---
 
@@ -434,6 +426,9 @@ their history stays), confirm. The old semester stays one click away in the **SE
 dashboard and on each trainer's page (theirs too), with its stats, attendance plot and ⇩ CSV. Then add the
 new trainers. Re-activating a trainer later keeps all their past semesters.
 
+**Test safely without touching real data** — `/admin/test-accounts` → spin up a temporary test admin or trainer with
+seeded lectures and reviews, switch into it with one click, and return via the top banner.
+
 **Export data** — every view has **⇩ CSV** (see table below).
 
 **Change the offensive-word lists** — edit `src/lib/moderation-words.ts` (instructions at the top of the
@@ -444,14 +439,15 @@ file), run `npm test` (it checks thousands of disguised spellings and a corpus o
 then `CRITERIA` in `src/lib/criteria.ts`, `ReviewInput` in `src/app/actions.ts`, and the CSV columns
 follow automatically. Old reviews will have no value for a new question, so make the column nullable.
 
-**Restore a backup** — see [Backups](#backups). Try it on the preview database first.
+**Restore a backup** — see [Backups](#backups).
 
 ### Exporting reviews
 
 | Where | What you get |
 | --- | --- |
-| Admin dashboard → *Download all reviews* | Every review from every trainer |
-| Admin → a trainer → *Download CSV* | That trainer's reviews |
+| Admin dashboard → *Download CSV* (current semester) | That semester's reviews from every trainer (`?semester=<slug>`) |
+| Admin dashboard → *EVERY SEMESTER* | Every review from every trainer across all semesters |
+| Admin → a trainer → *Download CSV* | That trainer's reviews (filtered by selected semester or all) |
 | Trainer portal → *Download CSV* | The trainer's own reviews only |
 | Any lecture page → *CSV* | That lecture's reviews |
 
@@ -467,14 +463,14 @@ spreadsheet formula. Downloads are recorded in the activity log.
 | Symptom | Cause / fix |
 | --- | --- |
 | CI **check** is red | Open the run (Actions tab) and read the failing step. Run the same commands locally: `npm run lint && npm run typecheck && npm test`. |
-| CI deploy: `You defined "--token", but it's missing a value` | The `VERCEL_TOKEN` secret is missing or expired. Create a new token and update the secret. |
-| CI deploy fails at **Migrate the database** | The migration SQL failed and was rolled back; nothing was deployed. Fix it with a new migration (don't edit merged ones). |
-| Site shows the old version after a merge | Check the Actions run finished; then Vercel → Deployments for a failed build (build errors are shown there). |
-| `PREVIEW_DATABASE_URL is not set` | A preview deployment without a preview database. Add the variable to Vercel's Preview environment. |
-| `APP_SECRET must be set (32+ chars)` | Missing or too short in the environment the app runs in. |
+| CI deploy fails calling Coolify webhook | Check `COOLIFY_TOKEN` and `COOLIFY_REVIEWS_WEBHOOK` in GitHub Actions secrets. |
+| Container fails on startup / `/api/health` never passes | Check Coolify container logs — `scripts/migrate.mjs` likely failed on a migration or Postgres is unreachable on the Docker network. Previous healthy container stays live. |
+| Site shows the old version after a merge | Check the Actions run finished, then check Coolify → `reviews` → Deployments for build or healthcheck errors. |
+| `PREVIEW_DATABASE_URL is not set` | `APP_ENV=preview` is set without `PREVIEW_DATABASE_URL`. |
+| `APP_SECRET must be set (32+ chars)` | Missing or too short in the Coolify environment variables. |
 | Students: "That code isn't valid" | Codes change every 30 s — type the one on screen now. Also check the lecture has an attendance count and is still open (auto-closes after 30 min; reopen it). |
 | Students: "already has as many reviews as there were students present" | The attendance count is too low — raise it on the lecture page. |
 | Students: "Too many reviews from this network" | Many students behind one Wi-Fi IP; wait 10 min or raise `RATE_LIMIT_REVIEWS`. |
 | A trainer can't log in | Check they are *Active* and have a password (Access panel says ACTIVE); otherwise send a new invite link. Too many failed attempts locks the network for 15 min. |
-| Lost every admin account | While no *active* admin exists, `/admin/login` shows the first-time setup form again (needs `ADMIN_PASSWORD` in Vercel). Use an email that isn't already in the `admins` table. If admins exist but nobody can log in, another admin can send a reset link from *Admins*. |
+| Lost every admin account | While no *active* admin exists, `/admin/login` shows the first-time setup form again (needs `ADMIN_PASSWORD` in Coolify). Use an email that isn't already in the `admins` table. If admins exist but nobody can log in, another admin can send a reset link from *Admins*. |
 | Local dev errors connecting to the database | Is `npm run db:local` running? Is `DATABASE_URL` pointing at `localhost:5433`? |
