@@ -1,15 +1,34 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db, solves, users } from "@/db";
+import { cached } from "./cache";
 import * as cf from "./cf";
 import { notHidden } from "./filters";
 
 // TLE's ;stalk: what has someone solved? Members come from our database;
-// any other Codeforces handle is fetched live (one API call). Used by /stalk
-// and the PXL bot's /stalk.
+// any other Codeforces handle is fetched live (cached 30 minutes so paging and
+// filter clicks don't re-download the handle's full submission history). Used
+// by /stalk and the PXL bot's /stalk.
 
 export type Solve = { key: string; name: string; rating: number | null; tags: string[]; at: Date };
 export type StalkSort = "recent" | "hardest";
+
+type SerializedSolve = Omit<Solve, "at"> & { at: number };
+
+const cachedExternalStalk = cached(
+  async (lower: string): Promise<{ handle: string; rating: number | null; solves: SerializedSolve[] }> => {
+    const [info] = await cf.userInfo([lower]);
+    const subs = await cf.userStatus(info.handle);
+    const first = new Map<string, SerializedSolve>();
+    for (const s of subs.filter((x) => x.verdict === "OK" && x.problem.contestId).sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds)) {
+      const key = cf.problemKey(s.problem);
+      if (!first.has(key)) first.set(key, { key, name: s.problem.name, rating: s.problem.rating ?? null, tags: s.problem.tags ?? [], at: s.creationTimeSeconds * 1000 });
+    }
+    return { handle: info.handle, rating: info.rating ?? null, solves: [...first.values()] };
+  },
+  ["stalk-external"],
+  { revalidate: 1800 },
+);
 
 export async function stalk(handle: string): Promise<{ handle: string; rating: number | null; member: boolean; solves: Solve[] } | { error: string }> {
   const [m] = await db.select().from(users).where(and(eq(users.cfHandleLower, handle.toLowerCase()), notHidden));
@@ -24,14 +43,8 @@ export async function stalk(handle: string): Promise<{ handle: string; rating: n
     };
   }
   try {
-    const [info] = await cf.userInfo([handle]);
-    const subs = await cf.userStatus(info.handle);
-    const first = new Map<string, Solve>();
-    for (const s of subs.filter((x) => x.verdict === "OK" && x.problem.contestId).sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds)) {
-      const key = cf.problemKey(s.problem);
-      if (!first.has(key)) first.set(key, { key, name: s.problem.name, rating: s.problem.rating ?? null, tags: s.problem.tags ?? [], at: new Date(s.creationTimeSeconds * 1000) });
-    }
-    return { handle: info.handle, rating: info.rating ?? null, member: false, solves: [...first.values()] };
+    const data = await cachedExternalStalk(handle.toLowerCase());
+    return { handle: data.handle, rating: data.rating, member: false, solves: data.solves.map((s) => ({ ...s, at: new Date(s.at) })) };
   } catch (e) {
     return { error: cf.missingHandle(e) ? `No Codeforces user called "${handle}".` : "Codeforces didn't answer. Try again in a minute." };
   }

@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, count, desc, eq, inArray, like, notInArray, sql } from "drizzle-orm";
+import { cache } from "react";
 import { dailyProblems, dailySolves, db, problems, solves, users } from "@/db";
 import * as cf from "./cf";
 import { DAILY_TIERS, dailyNumber, dailyWindow } from "./scoring";
@@ -10,9 +11,14 @@ import { NEWEST_POOL, normalProblem, notHidden, pickRandom } from "./filters";
 // yet. Solving it within the 24-hour window ranks you by time after release;
 // the first PSUT solver of each tier takes FIRST BLOOD.
 
+const ensureDailyToday = cache(() => ensureDailyFor(new Date()));
 
 /** Today's four problems, picking them on first use. */
-export async function ensureDaily(now = new Date()) {
+export async function ensureDaily(now?: Date) {
+  return now ? ensureDailyFor(now) : ensureDailyToday();
+}
+
+async function ensureDailyFor(now: Date) {
   const { day } = dailyWindow(now);
   const existing = await db.select().from(dailyProblems).where(eq(dailyProblems.day, day));
   if (existing.length === DAILY_TIERS.length) return { day, problems: sortTiers(existing) };
