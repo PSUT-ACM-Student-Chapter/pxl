@@ -12,11 +12,19 @@ const securityHeaders = [
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 ];
 
+const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com";
+
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
+  },
+  async redirects() {
+    return [
+      { source: "/ide", destination: IDE_URL, permanent: false },
+      { source: "/ide/:path*", destination: IDE_URL, permanent: false },
+    ];
   },
 };
 

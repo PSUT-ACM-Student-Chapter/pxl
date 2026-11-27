@@ -21,10 +21,10 @@ database or network access and are safe to import from client components and uni
 | `level.ts` | Arena level from all-time GP and next Codeforces rank |
 | `stalk.ts` | Solved list for members (DB) or any handle (live CF) |
 | `nav.ts` | Top bar sections, account menu, notification unread count, and command palette pages built per viewer (`nav.test.ts`) |
-| `search.ts` | Command palette search: members, problems and your IDE files |
+| `search.ts` | Command palette search: members and problems |
 | `today.ts`, `home-blocks.ts` | Home page's "Today" data and **pure** draggable/customizable home-block registry, normalization and ordering |
 | `feedback.ts`, `github-issues.ts` | `/help` reports (5/day), admin inbox/replies, and `OPEN AS GITHUB ISSUE` integration |
-| `ide.ts`, `ide-runner.ts`, `ide-files.ts`, `ide-samples.ts`, `ide-diagnostics.ts`, `ide-share.ts` | PXL IDE: languages/limits; self-hosted **Piston** runner (`IDE_RUNNER_URL`, plus `IDE_LOCAL_RUNNER=1` dev fallback); saved files with 30-day trash, personal & club templates, and `public_runs` stats; Codeforces sample import; compiler/runtime line diagnostics; share tokens & standalone `ide.psutacm.com` deflate URLs |
+| `ide.ts`, `ide-runner.ts` | PXL IDE backend for `ide.psutacm.com`: languages/limits; self-hosted **Piston** runner (`IDE_RUNNER_URL`, plus `IDE_LOCAL_RUNNER=1` dev fallback) and `public_runs` usage stats |
 | `sync.ts` | Codeforces sync: light sync, daily problemset refresh, one-member refresh/import |
 | `kv.ts` | Small `kv` table: `getKv` / `setKv` for settings, caches, "posted once" markers, and `tryLock` / `unlock` |
 | `atcoder.ts`, `atcoder-parse.ts` | Upcoming AtCoder contests scraped at most every 3 h (parser is pure and tested) |

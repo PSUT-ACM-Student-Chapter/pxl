@@ -5,11 +5,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { matchPages, type SearchEntry } from "@/lib/nav";
 
 // Ctrl/⌘+K (or the search button): jump to any page or tab you can open
-// (lib/nav.ts), member, problem or your IDE files by typing. Arrow keys move, Enter opens, Escape closes.
+// (lib/nav.ts), member or problem by typing. Arrow keys move, Enter opens, Escape closes.
 
 type Result = { href: string; label: string; hint: string; group: string };
 type DirectoryEntry = { handle: string; name: string; rating: number | null; batch: number | null };
-type Found = { members: { handle: string; rating: number | null }[]; problems: { key: string; name: string; rating: number | null }[]; files: { id: string; title: string; language: string }[] };
+type Found = { members: { handle: string; rating: number | null }[]; problems: { key: string; name: string; rating: number | null }[] };
+
+const cfProblemHref = (key: string) => {
+  const [contest, index] = key.split("-");
+  return Number(contest) >= 100000
+    ? `https://codeforces.com/gym/${contest}/problem/${index}`
+    : `https://codeforces.com/problemset/problem/${contest}/${index}`;
+};
 
 const DIR_KEY = "pxl:directory:v1";
 const DIR_TTL_MS = 5 * 60_000;
@@ -104,9 +111,8 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
       : (found?.members ?? []);
     return [
       ...pageHits,
-      ...(found?.files ?? []).map((f) => ({ href: `/ide/${f.id}`, label: f.title, hint: `your ${f.language} file`, group: "Your IDE files" })),
       ...memberHits.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
-      ...(found?.problems ?? []).map((p) => ({ href: `/ide/open?problem=${p.key}`, label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open in PXL IDE`, group: "Problems" })),
+      ...(found?.problems ?? []).map((p) => ({ href: cfProblemHref(p.key), label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open on Codeforces ↗`, group: "Problems" })),
     ];
   }, [q, found, pages, directory]);
 
@@ -115,6 +121,7 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
     dialog.current?.close();
     // "#tour" starts PXL's tour instead of opening a page.
     if (r.href === "#tour") document.dispatchEvent(new Event("pxl:tour"));
+    else if (r.href.startsWith("http")) window.open(r.href, "_blank", "noopener,noreferrer");
     else router.push(r.href);
   };
 
@@ -152,14 +159,14 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
           aria-expanded="true"
           aria-controls="palette-results"
           aria-activedescendant={results[active] ? `palette-${active}` : undefined}
-          aria-label="Search pages, members, problems and your files"
+          aria-label="Search pages, members and problems"
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
             setActive(0);
           }}
           onKeyDown={onKeyDown}
-          placeholder="Search pages, members, problems, your files…"
+          placeholder="Search pages, members, problems…"
           className="min-w-0 flex-1 bg-transparent py-3 font-sans text-base outline-none"
         />
         <kbd className="border border-ink/40 px-1 font-sans text-xs text-ink/70">esc</kbd>

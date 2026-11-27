@@ -8,8 +8,7 @@
 | `/api/graph/<chart>?handle=` | GET | public (hidden members 404) | `s-maxage=600` (60 when Codeforces didn't answer) | A chart as a PNG for the PXL bot's `/graph` and the profile's MORE CHARTS (kinds in `lib/graph-kinds.ts`). A member's: `rating`, `perf`, `extreme`, `speed`, `difficulty`, `scatter`, `curve`, `tags`, `activity`, `howgud` (`extreme` and `speed` make one Codeforces call). No handle: `distrib` (PSUT's rating spread). `visualrank?contest=<id>`: a round's rating change by place, PSUT marked (`s-maxage=3600`). Drawn with `plot.ts` |
 | `/api/discord/interactions` | POST | Discord signature (Ed25519) | — | The PXL bot's slash commands and buttons |
 | `/api/directory` | GET | public | cached | Public member directory for client-side search (`CommandPalette` and Find a Player) |
-| `/api/search?q=` | GET | anyone (your files only when signed in) | — | Command palette results: `{ members, problems, files }` |
-| `/api/ide/run` | POST | member, same origin, run limits | — | Runs PXL IDE code on the self-hosted **Piston** runner (`IDE_RUNNER_URL`): `{ language, code, inputs: [{ input, expected? }] }` |
+| `/api/search?q=` | GET | anyone | — | Command palette results: `{ members, problems }` |
 | `/api/ide/public-run` | POST / OPTIONS | CORS (`PUBLIC_IDE_ORIGINS`), per-network & global hourly limits | — | Public Piston runner endpoint for standalone `ide.psutacm.com`; logs anonymous daily HMAC in `public_runs`. `maxDuration = 60` |
 | `/api/notifications/unsubscribe` | GET / POST | HMAC-signed token | none | Per-category email unsubscribe: `GET` shows confirmation form; `POST` handles RFC 8058 one-click JSON or browser form |
 | `/api/live` | GET | public | `s-maxage=3` | Data for `/live`; each call may advance the live poller by a few members (at most every ~4 s overall) |

@@ -24,6 +24,7 @@ export type Viewer = {
   dailyDot: boolean;
   hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
   reviewsUrl: string;
+  ideUrl: string;
 };
 
 /** A top-bar section; `match`: the paths that mark it current (also the phone tab's), besides its items. */
@@ -38,7 +39,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "practice",
       icon: "▶",
-      match: ["/daily", "/hiit", "/gitgud", "/ide", "/gifts"],
+      match: ["/daily", "/hiit", "/gitgud", "/gifts"],
       items: [
         { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
         {
@@ -52,7 +53,7 @@ export function navGroups(v: Viewer): NavGroup[] {
           dot: Boolean(v.hiit?.dot),
         },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
-        { href: "/ide", label: "PXL IDE", hint: "write, run and test your code" },
+        { href: v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).
         ...(v.handle && v.gifts.show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }] : []),
       ],

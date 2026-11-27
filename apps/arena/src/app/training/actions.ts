@@ -8,7 +8,6 @@ import { db, trackItems, trackLectureDone, trackProblemChecks, trackProblems, tr
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { postLecture, postTrackAnnouncement, SITE } from "@/lib/discord";
-import { createFile, setSharing } from "@/lib/ide-files";
 import { notifyMany } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
 import { recordTestReaction } from "@/lib/test-accounts";
@@ -279,33 +278,6 @@ export async function saveReviewUrl(_prev: TrainingState, form: FormData): Promi
   await logAdmin(ctx.user, "training.review_url", ctx.track.slug, `${item.title}${url ? "" : " (cleared)"}`);
   refresh(ctx.track.slug, item.id);
   return { ok: url ? "Student review link saved." : "Review link cleared." };
-}
-
-/** Generate a shared PXL IDE C++ starter file for a lecture so trainers can fill Live Code URL in one click. */
-export async function createLectureIdeTemplate(title: string): Promise<{ ok: true; shareUrl: string; editUrl: string } | { ok: false; error: string }> {
-  const user = await requireUser();
-  const cleanTitle = (title.trim() || "Lecture Starter").slice(0, 80);
-  const starter = [
-    "#include <bits/stdc++.h>",
-    "using namespace std;",
-    "",
-    `// ${cleanTitle}`,
-    "int main() {",
-    "  ios::sync_with_stdio(false);",
-    "  cin.tie(nullptr);",
-    "",
-    "  return 0;",
-    "}",
-    "",
-  ].join("\n");
-  try {
-    const id = await createFile(user.id, { title: cleanTitle, language: "cpp", code: starter });
-    const token = await setSharing(id, user.id, true);
-    if (!token) return { ok: false, error: "Could not create a share link for the IDE file." };
-    return { ok: true, shareUrl: `${SITE}/ide/s/${token}`, editUrl: `/ide/${id}` };
-  } catch {
-    return { ok: false, error: "Could not generate an IDE template right now." };
-  }
 }
 
 /** Attach or detach an existing track resource to/from a lecture. */

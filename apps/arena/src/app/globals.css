@@ -344,14 +344,11 @@ summary.chip::-webkit-details-marker {
 .pxl-outfit {
   display: none;
 }
-/* The dock sits above the phone tab bar, and stays out of the IDE. */
+/* The dock sits above the phone tab bar. */
 @media (max-width: 767px) {
   :root {
     --lookfx-bottom: 4.5rem;
   }
-}
-:root:has(.ide-workspace) .lookfx-dock {
-  display: none;
 }
 /* April Fools: the big headings can't sit still. */
 @media (prefers-reduced-motion: no-preference) {
@@ -437,18 +434,8 @@ summary.chip::-webkit-details-marker {
   --heat-4: #0b1f4b;
 }
 
-/* The PXL IDE editor's colors (Editor.tsx). */
 :root {
   --code-bg: #fffdf7;
-  --code-muted: #6b6e80;
-  --code-keyword: #7a2fa8;
-  --code-type: #0b6b8f;
-  --code-string: #a3361f;
-  --code-number: #116644;
-  --code-comment: #6b6e80;
-  --code-function: #1d4fbf;
-  --code-meta: #9a5b00;
-  --code-def: #13162b;
 }
 
 /* ───────────────────────── Dark mode ─────────────────────────
@@ -481,15 +468,6 @@ summary.chip::-webkit-details-marker {
   --rank-master: #ffad52;
   --rank-gm: #ff7070;
   --code-bg: #0d1124;
-  --code-muted: #8e93ad;
-  --code-keyword: #d6a0ff;
-  --code-type: #66d4f4;
-  --code-string: #f5a97f;
-  --code-number: #90e3a9;
-  --code-comment: #8e93ad;
-  --code-function: #93b8ff;
-  --code-meta: #ffc970;
-  --code-def: #e7e9f3;
   --chart-label: #a7abc2;
   --chart-grid: rgb(231 233 243 / 0.08);
   --chart-cursor: rgb(231 233 243 / 0.4);
@@ -568,15 +546,6 @@ summary.chip::-webkit-details-marker {
     --rank-master: #ffad52;
     --rank-gm: #ff7070;
     --code-bg: #0d1124;
-    --code-muted: #8e93ad;
-    --code-keyword: #d6a0ff;
-    --code-type: #66d4f4;
-    --code-string: #f5a97f;
-    --code-number: #90e3a9;
-    --code-comment: #8e93ad;
-    --code-function: #93b8ff;
-    --code-meta: #ffc970;
-    --code-def: #e7e9f3;
     --chart-label: #a7abc2;
     --chart-grid: rgb(231 233 243 / 0.08);
     --chart-cursor: rgb(231 233 243 / 0.4);
@@ -640,21 +609,6 @@ summary.chip::-webkit-details-marker {
     --color-acm-dark: #005f91;
     color: var(--color-ink);
   }
-}
-
-/* ───────────────────────── PXL IDE: full screen ─────────────────────────
- * A file in the IDE always gets the whole screen: the site's top bar, footer
- * and tab bar step aside (the IDE has its own bar with a way back).
- */
-:root:has(.ide-workspace) :is(.site-header, .site-footer, .checker, .announcement, .mobile-tabs) {
-  display: none;
-}
-:root:has(.ide-workspace) main {
-  max-width: none;
-  padding: 0.75rem 1rem;
-}
-:root:has(.ide-workspace) body {
-  padding-bottom: 0;
 }
 
 /* The checker strip under the top bar takes the look's colors (last, so it

@@ -308,10 +308,6 @@ export function GitGud({
         >
           ↻ REROLL {quest.rerolls === 0 ? "(loses ×1.25)" : `(max now ${nextReroll.total} GP)`}
         </button>
-        {/* A plain link (no prefetch): opening makes the file the first time. */}
-        <a href={`/ide/open?problem=${encodeURIComponent(quest.problemKey)}`} className="btn btn-ghost">
-          ⌨ OPEN IN PXL IDE
-        </a>
         <Link href={`/duels?problem=${encodeURIComponent(quest.problemKey)}`} className="btn btn-ghost">
           ⚔ DUEL A FRIEND ON THIS
         </Link>

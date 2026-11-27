@@ -8,8 +8,7 @@ import type { Gift } from "@/lib/gifts";
 // box dressed one of three ways (a red bow, a wreath and garland with lights,
 // or blue snowflakes), after the falling-gifts sketch. The more they solve this
 // month, the more fall: one per solve, up to MAX. Follows the ❄ effects
-// switch; none with reduced motion or in the IDE. The pile of all of them is
-// on /gifts.
+// switch; none with reduced motion. The pile of all of them is on /gifts.
 
 const MAX = 30;
 
@@ -62,7 +61,6 @@ export function FallingGifts({ on: initiallyOn }: { on: boolean }) {
 @keyframes gift-fall{to{transform:translateY(calc(100vh + 120px))}}
 @keyframes gift-sway{from{transform:translateX(calc(var(--sway) * -.5)) rotate(-10deg)}to{transform:translateX(calc(var(--sway) * .5)) rotate(10deg)}}
 @media (prefers-reduced-motion:reduce){.falling-gifts{display:none}}
-:root:has(.ide-workspace) .falling-gifts{display:none}
 `}</style>
       {falling.map((code, i) => {
         const h = hash(`${code}:${i}`);

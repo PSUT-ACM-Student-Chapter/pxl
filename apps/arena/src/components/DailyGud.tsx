@@ -64,9 +64,6 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
                 <a href={problemHref(t.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
                   {t.problemKey.replace("-", "")} · {t.problemName} ↗
                 </a>
-                <a href={`/ide/open?problem=${encodeURIComponent(t.problemKey)}`} className="chip self-start">
-                  ⌨ OPEN IN PXL IDE
-                </a>
                 <p className="font-term text-lg">
                   {first ? (
                     <>

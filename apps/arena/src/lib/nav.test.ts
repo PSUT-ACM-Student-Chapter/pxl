@@ -16,6 +16,7 @@ const member: Viewer = {
   replies: 0,
   dailyDot: false,
   reviewsUrl: "https://reviews.example/",
+  ideUrl: "https://ide.example",
 };
 const allSections = ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id));
 const admin: Viewer = { ...member, adminSections: allSections, adminLabel: "committee tools", coaching: { hasCoach: true, trainees: ["petr"], manager: true } };

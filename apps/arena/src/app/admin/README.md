@@ -24,7 +24,7 @@ The panel shows one tool at a time, picked with `?section=` from the panel at th
 | SYSTEM | `overview` | Numbers at a glance, things that need attention, latest admin actions | `sections/Overview.tsx` |
 | SYSTEM | `test-accounts` | Spin up ephemeral sandboxed test accounts (6 preset templates or custom config, TTL 15 m–24 h, companion coach/trainee/duel accounts, 1-click impersonation with return cookie, purge expired) | `sections/TestAccounts.tsx`, `TestAccountsClient.tsx` |
 | SYSTEM | `data` | Sync with Codeforces now, season start, link to monthly backups, members CSV (admins only) | `sections/Data.tsx` |
-| SYSTEM | `ide` | PXL IDE: self-hosted **Piston** runner status (`IDE_RUNNER_URL`) & **Prepare Runner** (installs `gcc`, `java`, `python`), plus 30-day usage stats for both member runs (`code_runs`) and standalone `ide.psutacm.com` runs (`public_runs`) | `sections/Ide.tsx` |
+| SYSTEM | `ide` | PXL IDE (`ide.psutacm.com`): self-hosted **Piston** runner status (`IDE_RUNNER_URL`) & **Prepare Runner** (installs `gcc`, `java`, `python`), plus 30-day usage stats (`public_runs`) | `sections/Ide.tsx` |
 | SYSTEM | `log` | The activity log, filterable by action | `sections/Log.tsx` |
 
 Other files:
