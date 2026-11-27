@@ -6,11 +6,12 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
-import { logAdmin, saveAnnouncement } from "@/lib/admin";
+import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
+import { parseHomeLayout } from "@/lib/home-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
@@ -955,6 +956,25 @@ export async function previewBroadcastReachAction(input: {
     forceEmail: input.forceEmail,
     onlyChannels: input.onlyChannels.length ? input.onlyChannels : undefined,
   });
+}
+
+/** Save the committee's global default order and visibility for home-page blocks. */
+export async function saveHomeLayout(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(form.get("layout") ?? ""));
+  } catch {
+    return { error: "Invalid home layout." };
+  }
+  const parsed = parseHomeLayout(raw);
+  if (!parsed) return { error: "Invalid home layout." };
+  const intercepted = await testIntercept(admin, "admin", "home.layout", "Save global home layout", parsed);
+  if (intercepted) return intercepted;
+  await saveGlobalHomeLayoutAsAdmin(admin, parsed);
+  revalidatePath("/");
+  done();
+  return { ok: "Global home layout saved. Visitors and members without a personal override will see this layout." };
 }
 
 

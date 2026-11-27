@@ -5,6 +5,8 @@ import { Window } from "@/components/Window";
 import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";
 import { weekdayTimeFmt } from "@/components/format";
+import { type HomeBlockId, type HomeLayoutConfig, normalizeHomeLayout } from "@/lib/home-blocks";
+import { type HomeBlockEntry, HomeBlocks } from "./HomeBlocks";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
 function nextUp(t: Today) {
@@ -44,58 +46,78 @@ function GettingStarted({ t }: { t: Today }) {
   );
 }
 
-/** A (refined retro): a short greeting, the one thing to do next, then today's cards. */
-export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; greeting?: string }) {
+/** A (refined retro): a short greeting, the one thing to do next, then today's customizable blocks. */
+export function TodayRetro({
+  handle,
+  t,
+  greeting,
+  globalLayout,
+  userLayout,
+  isAdmin,
+  updatesBlock,
+  liveFeedBlock,
+}: {
+  handle: string;
+  t: Today;
+  greeting?: string;
+  globalLayout: HomeLayoutConfig;
+  userLayout: { order: string[]; hidden: string[] } | null;
+  isAdmin: boolean;
+  updatesBlock: HomeBlockEntry;
+  liveFeedBlock: HomeBlockEntry;
+}) {
   const next = nextUp(t);
-  return (
-    <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
-            TODAY, {handle.toUpperCase()}
-          </h1>
-          <p className="font-term text-xl text-acm-dark">
-            &gt; {t.streak ? `${t.streak}-day streak. keep it alive.` : "start a streak: solve anything today."} level {t.level.level}, {t.gp} GP all time.
-          </p>
-          {greeting && <p className="font-term text-xl text-title">PXL: {greeting}</p>}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <TourButton />
-          <Link href={next.href} className="btn btn-danger">
-            {next.label}
-          </Link>
-        </div>
-      </div>
-      {t.hiit && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-grape/15 px-4 py-3 shadow-[4px_4px_0_0_var(--color-shadow)]">
-          <div className="min-w-0">
-            <span className="inline-block border-2 border-line bg-grape px-1.5 py-0.5 font-pixel text-[8px] text-white">
-              🌙 {t.hiit.name.toUpperCase()}
-            </span>
-            {t.hiit.dayNumber > 0 ? (
-              <p className="mt-1 text-sm font-semibold">
-                Day #{t.hiit.dayNumber}/{t.hiit.totalDays}: {t.hiit.title}{" "}
-                {t.hiit.solvedToday && <span className="ml-1 inline-block border border-line bg-phosphor px-1 font-pixel text-[8px]">✓ DONE</span>}
-              </p>
-            ) : (
-              <p className="mt-1 text-sm font-semibold">Starts {t.hiit.startsOn} — {t.hiit.subtitle}</p>
-            )}
-          </div>
-          <Link href="/hiit" className={t.hiit.solvedToday ? "btn btn-ghost" : "btn"}>
-            {t.hiit.solvedToday ? "VIEW HIIT ▶" : "SOLVE TODAY'S HIIT ▶"}
-          </Link>
-        </div>
-      )}
-      {!(t.firstSteps.daily && t.firstSteps.gitgud) && <GettingStarted t={t} />}
-      <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
-        <Window title={`DAILY GUD #${t.daily.number} · ${dailyDone(t)}/4`}>
+  const initialLayout = userLayout ? normalizeHomeLayout(userLayout, globalLayout) : globalLayout;
+
+  const blocks: Partial<Record<HomeBlockId, HomeBlockEntry>> = {
+    ...(t.hiit
+      ? {
+          hiit: {
+            title: `🌙 ${t.hiit.name.toUpperCase()}`,
+            className: "bg-grape/10",
+            content: (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  {t.hiit.dayNumber > 0 ? (
+                    <p className="text-sm font-semibold">
+                      Day #{t.hiit.dayNumber}/{t.hiit.totalDays}: {t.hiit.title}{" "}
+                      {t.hiit.solvedToday && (
+                        <span className="ml-1 inline-block border border-line bg-phosphor px-1 font-pixel text-[8px]">
+                          ✓ DONE
+                        </span>
+                      )}
+                    </p>
+                  ) : (
+                    <p className="text-sm font-semibold">
+                      Starts {t.hiit.startsOn} — {t.hiit.subtitle}
+                    </p>
+                  )}
+                </div>
+                <Link href="/hiit" className={t.hiit.solvedToday ? "btn btn-ghost" : "btn"}>
+                  {t.hiit.solvedToday ? "VIEW HIIT ▶" : "SOLVE TODAY'S HIIT ▶"}
+                </Link>
+              </div>
+            ),
+          },
+        }
+      : {}),
+    daily: {
+      title: `DAILY GUD #${t.daily.number} · ${dailyDone(t)}/4`,
+      content: (
+        <>
           <DailyList t={t} />
           <p className="mt-3 text-xs text-ink/75">New problems in {until(t.daily.end)}.</p>
-        </Window>
-        <Window title="YOUR GITGUD">
-          <QuestBox t={t} />
-        </Window>
-        <Window title="THIS WEEK">
+        </>
+      ),
+    },
+    gitgud: {
+      title: "YOUR GITGUD",
+      content: <QuestBox t={t} />,
+    },
+    week: {
+      title: "THIS WEEK",
+      content: (
+        <>
           <p className="font-pixel text-2xl text-title">{t.week.gp} GP</p>
           <p className="mt-1 text-sm">
             {t.week.rank ? (
@@ -115,17 +137,52 @@ export function TodayRetro({ handle, t, greeting }: { handle: string; t: Today; 
           <div className="mt-3">
             <LevelMeter t={t} />
           </div>
-        </Window>
-        <Window title="DUELS">
-          <DuelList t={t} />
-        </Window>
-        <Window title="NEXT ROUND">
-          <NextRound t={t} />
-        </Window>
-        <Window title={`TRAINING · ${t.training.semester.toUpperCase()}`}>
-          <TrainingBox t={t} />
-        </Window>
+        </>
+      ),
+    },
+    duels: {
+      title: "DUELS",
+      content: <DuelList t={t} />,
+    },
+    "next-round": {
+      title: "NEXT ROUND",
+      content: <NextRound t={t} />,
+    },
+    training: {
+      title: `TRAINING · ${t.training.semester.toUpperCase()}`,
+      content: <TrainingBox t={t} />,
+    },
+    updates: updatesBlock,
+    "live-feed": liveFeedBlock,
+  };
+
+  return (
+    <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
+            TODAY, {handle.toUpperCase()}
+          </h1>
+          <p className="font-term text-xl text-acm-dark">
+            &gt; {t.streak ? `${t.streak}-day streak. keep it alive.` : "start a streak: solve anything today."} level {t.level.level}, {t.gp} GP all time.
+          </p>
+          {greeting && <p className="font-term text-xl text-title">PXL: {greeting}</p>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <TourButton />
+          <Link href={next.href} className="btn btn-danger">
+            {next.label}
+          </Link>
+        </div>
       </div>
+      {!(t.firstSteps.daily && t.firstSteps.gitgud) && <GettingStarted t={t} />}
+      <HomeBlocks
+        blocks={blocks}
+        initialLayout={initialLayout}
+        globalLayout={globalLayout}
+        initialCustomized={userLayout !== null}
+        isAdmin={isAdmin}
+      />
     </section>
   );
 }

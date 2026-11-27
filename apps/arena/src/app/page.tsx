@@ -3,6 +3,7 @@ import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
 import { Window } from "@/components/Window";
+import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
@@ -14,31 +15,53 @@ import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
 import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
-import { RecentNotifications } from "./_home/RecentNotifications";
+import { RecentNotifications, RecentNotificationsBody, recentNotificationsTitle } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
 
 // Signed-in members land on "Today" (their Daily Gud, HIIT, gitgud, training, week, duels).
 // Everyone else gets who we are, HIIT + Training spotlights, and where to go.
 export default async function Home() {
-  const [user, ticker, members, live, unlocks, look, publicHiit, trackList] = await Promise.all([
+  const [user, ticker, live, unlocks, look, globalLayout] = await Promise.all([
     currentUser(),
     recentSolves(20),
-    memberCount(),
     cachedLiveContests(),
     recentUnlocks(8),
     currentLook(),
-    hiitSpotlight(),
-    allTracks(),
+    getGlobalHomeLayout(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
-  const [today, recentNotifs, unreadNotifs] = await Promise.all([
-    user?.cfHandle ? todayFor(user.id) : null,
+  const isVerifiedMember = Boolean(user?.cfHandle);
+
+  const [today, recentNotifs, unreadNotifs, members, publicHiit, trackList] = await Promise.all([
+    isVerifiedMember ? todayFor(user!.id) : null,
     user ? listNotifications(user.id, { limit: 5 }) : [],
     user ? unreadNotificationCount(user.id) : 0,
+    isVerifiedMember ? 0 : memberCount(),
+    isVerifiedMember ? null : hiitSpotlight(),
+    isVerifiedMember ? [] : allTracks(),
   ]);
+
+  const hiddenGlobal = new Set(globalLayout.hidden);
+  const publicSections = globalLayout.order.filter(
+    (id): id is "hiit" | "training" | "updates" | "live-feed" =>
+      !hiddenGlobal.has(id) &&
+      (id === "hiit" || id === "training" || id === "live-feed" || (id === "updates" && Boolean(user))),
+  );
+
+  // Group adjacent hiit/training spotlight cards into a 2-column row; full-width sections stand alone.
+  const publicRows: (("hiit" | "training")[] | "updates" | "live-feed")[] = [];
+  for (const id of publicSections) {
+    if (id === "hiit" || id === "training") {
+      const prev = publicRows[publicRows.length - 1];
+      if (Array.isArray(prev)) prev.push(id);
+      else publicRows.push([id]);
+    } else {
+      publicRows.push(id);
+    }
+  }
 
   return (
     <div className="space-y-10">
@@ -49,9 +72,25 @@ export default async function Home() {
       )}
 
       {today && user?.cfHandle ? (
-        <TodayRetro handle={user.cfHandle} t={today} greeting={greeting} />
+        <TodayRetro
+          handle={user.cfHandle}
+          t={today}
+          greeting={greeting}
+          globalLayout={globalLayout}
+          userLayout={user.homeLayout}
+          isAdmin={user.isAdmin}
+          updatesBlock={{
+            title: recentNotificationsTitle(unreadNotifs),
+            content: <RecentNotificationsBody items={recentNotifs} unread={unreadNotifs} />,
+          }}
+          liveFeedBlock={{
+            title: "LIVE_FEED.LOG",
+            bodyClassName: "p-0",
+            content: <Ticker items={ticker} unlocks={unlocks} limit={20} />,
+          }}
+        />
       ) : (
-        <div className="space-y-8">
+        <>
           <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
             <div className="space-y-5">
               <h1 className="font-pixel text-xl leading-relaxed text-title sm:text-2xl">
@@ -94,60 +133,67 @@ export default async function Home() {
             </div>
           </section>
 
-          {/* Public HIIT + Training Lectures Spotlight */}
-          <div className="grid gap-5 md:grid-cols-2">
-            <Window title="🌙 HIIT · QUESTION A DAY">
-              <div className="space-y-3 text-sm">
-                {publicHiit ? (
-                  <>
-                    <p className="font-semibold">
-                      {publicHiit.name} — {publicHiit.subtitle}
-                    </p>
-                    <p className="text-ink/80">
-                      {publicHiit.dayNumber > 0
-                        ? `Day #${publicHiit.dayNumber}/${publicHiit.totalDays}: ${publicHiit.title}`
-                        : `Starts ${publicHiit.startsOn} — daily curated problems, hints & streak board.`}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-ink/80">
-                    &ldquo;A question a day keeps the moon away&rdquo; — our semesterly daily problem campaign with hints, next-day editorials, and streaks.
-                  </p>
+          {publicRows.map((row) =>
+            Array.isArray(row) ? (
+              <div key={row.join("-")} className={`grid gap-5 ${row.length > 1 ? "md:grid-cols-2" : ""}`}>
+                {row.map((id) =>
+                  id === "hiit" ? (
+                    <Window key="hiit" title="🌙 HIIT · QUESTION A DAY">
+                      <div className="space-y-3 text-sm">
+                        {publicHiit ? (
+                          <>
+                            <p className="font-semibold">
+                              {publicHiit.name} — {publicHiit.subtitle}
+                            </p>
+                            <p className="text-ink/80">
+                              {publicHiit.dayNumber > 0
+                                ? `Day #${publicHiit.dayNumber}/${publicHiit.totalDays}: ${publicHiit.title}`
+                                : `Starts ${publicHiit.startsOn} — daily curated problems, hints & streak board.`}
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-ink/80">
+                            &ldquo;A question a day keeps the moon away&rdquo; — our semesterly daily problem campaign with hints, next-day editorials, and streaks.
+                          </p>
+                        )}
+                        <Link href="/hiit" className="btn px-3.5 py-1.5 text-xs">
+                          {publicHiit ? "OPEN TODAY'S HIIT ▶" : "VIEW HIIT ARCHIVE ▶"}
+                        </Link>
+                      </div>
+                    </Window>
+                  ) : (
+                    <Window key="training" title="📚 TRAINING LECTURES">
+                      <div className="space-y-3 text-sm">
+                        <p className="text-ink/80">
+                          Structured tracks from your first loop to regional contests: live notes, starter code, progressive hints, and XP progression.
+                        </p>
+                        {trackList.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {trackList.map((tr) => (
+                              <span key={tr.slug} className="border-2 border-line bg-beige/60 px-2 py-0.5 font-pixel text-[8px]">
+                                L{Math.max(0, tr.position - 1)} · {tr.name.toUpperCase()}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <Link href="/training" className="btn btn-ghost px-3.5 py-1.5 text-xs">
+                          EXPLORE TRACKS &amp; LECTURES ▶
+                        </Link>
+                      </div>
+                    </Window>
+                  ),
                 )}
-                <Link href="/hiit" className="btn px-3.5 py-1.5 text-xs">
-                  {publicHiit ? "OPEN TODAY'S HIIT ▶" : "VIEW HIIT ARCHIVE ▶"}
-                </Link>
               </div>
-            </Window>
-
-            <Window title="📚 TRAINING LECTURES">
-              <div className="space-y-3 text-sm">
-                <p className="text-ink/80">
-                  Structured tracks from your first loop to regional contests: live notes, starter code, progressive hints, and XP progression.
-                </p>
-                {trackList.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {trackList.map((tr) => (
-                      <span key={tr.slug} className="border-2 border-line bg-beige/60 px-2 py-0.5 font-pixel text-[8px]">
-                        L{Math.max(0, tr.position - 1)} · {tr.name.toUpperCase()}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <Link href="/training" className="btn btn-ghost px-3.5 py-1.5 text-xs">
-                  EXPLORE TRACKS &amp; LECTURES ▶
-                </Link>
-              </div>
-            </Window>
-          </div>
-        </div>
+            ) : row === "updates" ? (
+              <RecentNotifications key="updates" items={recentNotifs} unread={unreadNotifs} />
+            ) : (
+              <Window key="live-feed" title="LIVE_FEED.LOG" bodyClassName="p-0">
+                <Ticker items={ticker} unlocks={unlocks} limit={20} />
+              </Window>
+            ),
+          )}
+        </>
       )}
-
-      {user && <RecentNotifications items={recentNotifs} unread={unreadNotifs} />}
-
-      <Window title="LIVE_FEED.LOG" bodyClassName="p-0">
-        <Ticker items={ticker} unlocks={unlocks} limit={20} />
-      </Window>
     </div>
   );
 }
