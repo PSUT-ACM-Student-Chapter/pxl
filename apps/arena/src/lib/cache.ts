@@ -18,7 +18,7 @@ export function cached<A extends unknown[], R>(
     try {
       return await wrapped(...args);
     } catch (e) {
-      if (e instanceof Error && e.message.includes("incrementalCache")) return fn(...args);
+      if (e instanceof Error && (e.message.includes("incrementalCache") || e.message.includes("over 2MB"))) return fn(...args);
       throw e;
     }
   };

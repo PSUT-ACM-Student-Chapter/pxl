@@ -18,8 +18,8 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
   const sp = await searchParams;
   const from = typeof sp.from === "string" && sp.from.startsWith("/") && !sp.from.startsWith("/help") ? sp.from.slice(0, 200) : "";
   const mine = await myFeedback(me.id);
-  // Seeing this page clears the "new reply" dot in the top bar.
-  if (mine.some((f) => f.reply)) await markHelpSeen(me.id);
+  // Seeing this page clears the "new reply" dot in the top bar (skip the write if already seen).
+  if (mine.some((f) => f.reply && (!me.helpSeenAt || f.updatedAt > me.helpSeenAt))) await markHelpSeen(me.id);
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-4">
