@@ -2,10 +2,11 @@
 
 The landing page of the **ACM PSUT Student Chapter** (Princess Sumaya University for Technology, Amman), live at
 **https://psutacm.com**. It introduces the chapter, its programs, results, history and committees, and links to the
-chapter's two apps, which share the same PXL pixel-art style:
+chapter's apps, which share the same PXL pixel-art style:
 
-- [PXL Arena](https://arena.psutacm.com): Codeforces scoreboards, duels and contests (repo `pxl-arena`).
-- [PXL Reviews](https://reviews.psutacm.com): anonymous lecture reviews (repo `pxl-reviews`).
+- [PXL Arena](https://arena.psutacm.com): Codeforces scoreboards, duels, tournaments, coaching, training and contests (`apps/arena`).
+- [PXL Reviews](https://reviews.psutacm.com): anonymous lecture reviews (`apps/reviews`).
+- [PXL IDE](https://ide.psutacm.com): open online compiler (`apps/ide`).
 
 Its content was carried over from the chapter's previous website, [psutsc.acm.org](https://psutsc.acm.org/), which is
 hosted by ACM and can't be changed from here.
@@ -31,23 +32,23 @@ committee, timeline or other content, jump to [Updating content each year](#upda
 
 | Part | What | Version |
 | --- | --- | --- |
-| Framework | [Next.js](https://nextjs.org) App Router, TypeScript | `next` 16.3.8 |
+| Framework | [Next.js](https://nextjs.org) App Router (`output: "standalone"`), TypeScript | `next` 16.3.8 |
 | UI | React | 19.2.8 |
 | Styling | Tailwind CSS v4 (theme tokens in `src/app/globals.css`) | 4 |
 | Fonts | Press Start 2P (pixel titles), VT323 (terminal text), IBM Plex Mono (body), self-hosted by `next/font` | |
 | Data | None. All content is in `src/data/`, plus a live read of the Arena's public contest calendar | |
-| Hosting | Vercel, Hobby (free) plan | |
-| CI / deploys | GitHub Actions (`.github/workflows/site.yml` (repo root)) | Node 24 |
+| Hosting | Self-hosted on VPS via **Coolify** (`Dockerfile` + `/api/health`) | Node 24 |
+| CI / deploys | GitHub Actions (`.github/workflows/site.yml` at repo root) → Coolify webhook | Node 24 |
 | Domain | `psutacm.com`, registered at Porkbun | |
 
-There is **no database, no login and no secrets** in this repo. That keeps it cheap, fast and hard to break.
+There is **no database, no login and no secrets** in this app. That keeps it cheap, fast and hard to break.
 
 > **Note for coding agents and new devs:** Next.js 16 changed some APIs. Check `node_modules/next/dist/docs/`
 > before relying on older Next.js knowledge (see `AGENTS.md`).
 
 ## How the page is built
 
-The whole site is **one page**, `src/app/page.tsx`, prerendered as static HTML and served from Vercel's CDN.
+The whole site is **one page**, `src/app/page.tsx`, prerendered and served by the Next.js standalone container on the VPS.
 It renders these sections in order. Each one is a component in `src/components/sections/`:
 
 | # | Section | Component | Anchor | Content comes from |
@@ -63,11 +64,11 @@ It renders these sections in order. Each one is a component in `src/components/s
 | 9 | Join + FAQ | `Join.tsx` | `#join` | `FAQ` and `SOCIAL` in `site.ts` |
 | 10 | Say hi | `Contact.tsx` | `#contact` | `SOCIAL`, `MAP_URL` in `site.ts` |
 
-The header, footer and `<head>` metadata (title, description, social preview image) are in `src/app/layout.tsx`.
+The header, footer, `<LookFx />` (seasonal PXL outfits, drifting sprites, sound dock) and `<head>` metadata (title, description, social preview image) are in `src/app/layout.tsx`.
 
 **"Next rounds" is live.** `src/lib/upcoming.ts` downloads `https://arena.psutacm.com/api/contests.ics` (the Arena's
 public calendar of Codeforces, AtCoder and PSUT Mini Div rounds) and shows the next five. The page has
-`revalidate = 900`, so Vercel rebuilds it in the background at most every 15 minutes. Two safety rules:
+`revalidate = 3600`, so Next.js refreshes it in the background at most once an hour. Two safety rules:
 
 - If the Arena is down or takes more than 5 seconds, the list is simply empty, and the page still works.
 - Links from the feed are only used if they are `https://` links to `codeforces.com`, `atcoder.jp` or
@@ -81,13 +82,14 @@ Everything else is static: change a data file, merge, and the site is rebuilt wi
 | Path | What's in it |
 | --- | --- |
 | [`src/`](src/README.md) | All the code and content |
-| [`src/app/`](src/app/README.md) | The page, layout, global CSS, icons, `robots.txt` and `sitemap.xml` |
-| [`src/components/`](src/components/README.md) | Reusable pieces (window, PXL mascot, cards) and the page sections |
+| [`src/app/`](src/app/README.md) | The page, layout, global CSS, `/api/health`, icons, `robots.txt` and `sitemap.xml` |
+| [`src/components/`](src/components/README.md) | Reusable pieces (window, PXL mascot, `LookFx`, cards) and the page sections |
 | [`src/data/`](src/data/README.md) | **The content.** Edit these files to change what the site says |
-| [`src/lib/`](src/lib/README.md) | The Arena calendar reader |
+| [`src/lib/`](src/lib/README.md) | The Arena calendar reader (`upcoming.ts`) and holiday FX (`look-fx.ts`) |
 | [`public/`](public/README.md) | Photos, logos and `security.txt`, served as-is |
-| [`.github/workflows/`](../../.github/workflows/README.md) | CI: checks every push, deploys `main` |
-| `next.config.ts` | Security headers (CSP etc.), see [Security headers](#security-headers) |
+| `Dockerfile`, `.dockerignore` | Multi-stage Node 24 standalone image for Coolify with `/api/health` check |
+| [`.github/workflows/`](../../.github/workflows/README.md) | CI: checks every push, triggers Coolify deploy on `main` |
+| `next.config.ts` | Standalone output, security headers (CSP etc.), 30-day cache headers on images |
 | `package.json` | Dependencies and scripts |
 | `AGENTS.md`, `CLAUDE.md` | Notes for AI coding agents |
 | `eslint.config.mjs`, `postcss.config.mjs`, `tsconfig.json` | Tooling config, rarely needs changes |
@@ -97,8 +99,8 @@ Everything else is static: change a data file, merge, and the site is rebuilt wi
 You need [Node.js](https://nodejs.org) 24 (or 22+) and git.
 
 ```bash
-git clone https://github.com/PSUT-ACM-Student-Chapter/psutacm-site.git
-cd psutacm-site
+git clone https://github.com/PSUT-ACM-Student-Chapter/pxl.git
+cd pxl/apps/site
 npm install
 npm run dev            # http://localhost:3000, reloads as you edit
 ```
@@ -119,43 +121,29 @@ No `.env` file is needed. The site has no secrets.
 2. Make the change, check it with `npm run dev`, then commit and push the branch.
 3. GitHub Actions checks the branch (lint + types). The result shows on the commit and on the pull request.
 4. Open a pull request into `main` and ask another committee member to look at it.
-5. **Merge.** The CI workflow checks `main` again and deploys it. The site updates about 1–2 minutes after the merge.
+5. **Merge.** The CI workflow checks `main` again and triggers the Coolify deploy webhook. The site updates once the
+   container builds and passes `/api/health` (usually 1–2 minutes).
 
 Small content fixes can also be made straight in GitHub's web editor (pencil icon on a file → "Commit changes" →
 choose "create a new branch" → open the pull request).
 
-If a deploy fails, the live site keeps serving the previous version, so a bad merge can't take the site down.
-Fix forward with another PR, or use **Instant Rollback** in the Vercel dashboard.
+If a build or healthcheck fails, Traefik keeps serving the previous healthy container, so a bad merge can't take the
+site down. Fix forward with another PR, or roll back to the previous deployment in Coolify.
 
 ## Deploys and CI
 
-Everything is in [`.github/workflows/site.yml` (repo root)](../../.github/workflows/README.md):
+Everything is in [`.github/workflows/site.yml` (repo root)](../../.github/workflows/README.md) and
+[`infra/DEPLOY.md`](../../infra/DEPLOY.md):
 
 | Event | What runs |
 | --- | --- |
-| Push to any branch | `check` job: `npm ci`, `npm run lint`, `npm run typecheck` |
-| Push or merge to `main` | `check`, then `deploy`: `vercel deploy --prod` with the Vercel CLI |
+| Push to any branch touching `apps/site/**` | `check` job: `npm ci`, `npm run lint`, `npm run typecheck` |
+| Push or merge to `main` touching `apps/site/**` | `check`, then `deploy`: POSTs to `COOLIFY_SITE_WEBHOOK` with `COOLIFY_TOKEN` |
 | "Run workflow" button (Actions tab) | Same as a push to the chosen branch. On `main` it redeploys |
 
-**Why GitHub Actions and not Vercel's own GitHub integration?** The repo is private and owned by the
-`PSUT-ACM-Student-Chapter` GitHub organization. Vercel's free Hobby plan can't auto-deploy private repos owned by an
-organization, and it also blocks deploys from commits by people who aren't on the Vercel team. Uploading with the
-Vercel CLI from Actions avoids both, so **any member with write access can merge and the site updates**. Vercel still
-builds the code itself.
-
-The workflow needs one **repository secret**, `VERCEL_TOKEN` (Settings → Secrets and variables → Actions). It's a
-Vercel access token for the Vercel team that owns the project. The Vercel team and project IDs are written in the
-workflow file itself; they aren't secret.
-
-**The token expires.** The current one was created in October 2026; check its expiry date at
-https://vercel.com/account/settings/tokens and put it in the committee calendar. When deploys start failing with an
-authentication error, create a new token there (scope: the team that owns the `psutacm-site` project) and replace the secret:
-
-```bash
-gh secret set VERCEL_TOKEN -R PSUT-ACM-Student-Chapter/psutacm-site   # paste the token when asked
-```
-
-The same token is also used by the `pxl-arena` and `pxl-reviews` repos, so update it there too.
+Coolify builds `apps/site/Dockerfile` with **Auto Deploy OFF**, so GitHub Actions gates every release. The workflow
+needs two repository secrets (`COOLIFY_TOKEN` and `COOLIFY_SITE_WEBHOOK` in GitHub → Settings → Secrets and variables
+→ Actions).
 
 ## Security headers
 
@@ -185,16 +173,17 @@ Security reports go to the contacts in `public/.well-known/security.txt`.
 
 | Name | Type | Points to | Used by |
 | --- | --- | --- | --- |
-| `psutacm.com` (apex) | A | `216.198.79.1` and `64.29.17.1` | this site on Vercel |
-| `www` | CNAME | Vercel (`ef40077a8fc752e1.vercel-dns-017.com`) | Vercel redirects `www.psutacm.com` to `psutacm.com` |
-| `arena` | CNAME | Vercel | PXL Arena |
-| `reviews` | CNAME | Vercel | PXL Reviews |
+| `psutacm.com` (apex) | A | VPS IP | this site on Coolify |
+| `www` | A / CNAME | VPS IP / `psutacm.com` | redirects `www.psutacm.com` to `psutacm.com` |
+| `arena`, `dev.arena` | A / CNAME | VPS IP | PXL Arena (prod & dev) |
+| `reviews` | A / CNAME | VPS IP | PXL Reviews |
+| `ide` | A / CNAME | VPS IP | PXL IDE |
 | apex | MX | `fwd1.porkbun.com`, `fwd2.porkbun.com` | Porkbun email forwarding |
 | apex | TXT | `v=spf1 include:_spf.porkbun.com ~all` | SPF for the forwarded mail |
 
-Vercel issues and renews the HTTPS certificates automatically. In the Vercel project the domains are under
-Settings → Domains. Still recommended: a `_dmarc` TXT record `v=DMARC1; p=reject;` (stops others sending mail as
-`@psutacm.com`), and **auto-renew + domain lock** turned on at Porkbun. If the domain lapses, all three sites go down.
+Coolify's Traefik proxy issues and renews the Let's Encrypt HTTPS certificates automatically. Still recommended: a
+`_dmarc` TXT record `v=DMARC1; p=reject;` (stops others sending mail as `@psutacm.com`), and **auto-renew + domain
+lock** turned on at Porkbun. If the domain lapses, all four sites go down.
 
 ## Accounts and hand-over checklist
 
@@ -202,11 +191,10 @@ The site depends on these accounts. Each new president or technical lead should 
 outgoing one should hand it over **before** they graduate:
 
 - [ ] **GitHub:** owner of the `PSUT-ACM-Student-Chapter` organization. New committee members get added to the org
-      and to a team with write access to this repo.
-- [ ] **Vercel:** member of the Vercel team that owns the `psutacm-site`, `pxl-arena` and `pxl-reviews` projects
-      (currently a personal Hobby team; moving it to a club-owned account is recommended).
+      and to a team with write access to `pxl`.
+- [ ] **VPS & Coolify:** admin access to the Coolify panel (project `pxl`, app `site`) and SSH access to the VPS.
 - [ ] **Porkbun:** login for the `psutacm.com` domain, with auto-renew on and a payment method that won't expire.
-- [ ] **`VERCEL_TOKEN`** secret: note its expiry date in the committee calendar.
+- [ ] **`COOLIFY_TOKEN`** secret: ensure it's active in GitHub Actions secrets.
 - [ ] **`security.txt`** expiry (see below).
 - [ ] Social accounts linked from the site (`SOCIAL` in `src/data/site.ts`).
 
@@ -218,12 +206,12 @@ component to update it. Make the change on a branch, check it with `npm run dev`
 
 ### New committee
 
-1. **Member photos:** square JPGs, **320 × 320 px**, named `public/committee/{year}-{first}-{last}.jpg` in lower-case
-   with dashes, e.g. `public/committee/2026-sara-haddad.jpg`. Crop to the face; keep each file small (under ~60 KB).
-   On a Mac: `sips -Z 320 photo.jpg` after cropping square.
-2. **Group photo:** a wide JPG, about **1368 × 600 px**, saved as `public/photos/committee-{year}.jpg`
-   (e.g. `committee-2026.jpg`), plus a WebP copy next to it, which is what the page shows (about half the size):
-   `cwebp -q 80 committee-2026.jpg -o committee-2026.webp` (`brew install webp`). The Team section picks it by year.
+1. **Member photos:** square WebP images, **320 × 320 px**, named `public/committee/{year}-{first}-{last}.webp` in
+   lower-case with dashes, e.g. `public/committee/2026-sara-haddad.webp`. Crop to the face; keep each file small
+   (under ~40 KB): `cwebp -q 80 photo.jpg -o 2026-sara-haddad.webp`.
+2. **Group photo:** a wide WebP image, about **1368 × 600 px**, saved as `public/photos/committee-{year}.webp`
+   (e.g. `committee-2026.webp`): `cwebp -q 80 committee-2026.jpg -o committee-2026.webp` (`brew install webp`). The
+   Team section picks it by year.
 3. **`src/data/committees.json`:** add a new object **at the end** of the list. The last entry is always shown as
    the current committee; all earlier ones move to PAST_COMMITTEES.LOG automatically.
 
@@ -294,9 +282,9 @@ Run `npm run dev` and look at the section you changed on a phone-sized window to
 | Problem | Likely cause |
 | --- | --- |
 | CI check fails on `typecheck` or `lint` | A typo in a data file, often a missing comma, quote or bracket. The log names the file and line |
-| Deploy job fails with an auth/token error | `VERCEL_TOKEN` expired or was deleted. See [Deploys and CI](#deploys-and-ci) |
-| Deploy succeeded but the site didn't change | Hard-refresh (Cmd/Ctrl + Shift + R). Check the latest deployment under Vercel → Deployments |
-| "Next rounds" is empty | The Arena is down or has no upcoming contests. The page still works and refreshes within 15 minutes |
+| Deploy job fails with an auth/token error | `COOLIFY_TOKEN` or `COOLIFY_SITE_WEBHOOK` is missing or revoked. See [Deploys and CI](#deploys-and-ci) |
+| Deploy succeeded but the site didn't change | Hard-refresh (Cmd/Ctrl + Shift + R). Check the latest build logs in Coolify (`site` app) |
+| "Next rounds" is empty | The Arena is down or has no upcoming contests. The page still works and refreshes within 1 hour |
 | An image or embed doesn't show, console says "Refused to load" | The CSP blocks other origins. See [Security headers](#security-headers) |
 | A committee photo is missing | The `photo` path in `committees.json` doesn't match the file name in `public/committee/` (case matters) |
-| The site is down for everyone | Check the domain hasn't expired at Porkbun and the DNS records above are unchanged |
+| The site is down for everyone | Check the container status in Coolify and verify the domain hasn't expired at Porkbun |

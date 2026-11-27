@@ -4,9 +4,10 @@ The Next.js App Router folder. Every file here has a special meaning to Next.js,
 
 | File | What it does |
 | --- | --- |
-| `page.tsx` | The home page, and the only page. Lists the sections in order (each one is in `src/components/sections/`), fetches the upcoming contests, and sets `revalidate = 900`: the page is static but rebuilt in the background at most every 15 minutes |
-| `layout.tsx` | Wraps every page: `<html>`, fonts, `<head>` metadata (title, description, Open Graph/Twitter preview using `public/photos/img4.jpg`), the sticky navy header with section links and the ARENA button, and the footer |
+| `page.tsx` | The home page, and the only page. Lists the sections in order (each one is in `src/components/sections/`), fetches the upcoming contests, and sets `revalidate = 3600`: the page is static but rebuilt in the background at most once an hour |
+| `layout.tsx` | Wraps every page: `<html>`, fonts, `<head>` metadata (title, description, Open Graph/Twitter preview using `public/photos/img4.jpg`), the sticky navy header with section links and the ARENA button, `<LookFx />` (seasonal effects), and the footer |
 | `globals.css` | Tailwind v4 import, the **theme tokens** (`@theme`: colours and fonts, e.g. `bg-navy`, `text-acm`, `font-pixel`), and the shared pixel-art classes (`.window`, `.crt`, `.btn`, `.marquee`, `.pixel-frame`, `.lift`, …). Animations are turned off for visitors with "reduce motion" on |
+| `api/health/route.ts` | Container readiness endpoint (`GET /api/health` → `{ ok: true }`) used by Docker and Coolify |
 | `icon.svg` | Browser tab icon (the blue PXL face) |
 | `favicon.ico` | The same icon for older browsers (16/32/48 px) |
 | `apple-icon.png` | 180 × 180 icon for iPhone/iPad home screens |

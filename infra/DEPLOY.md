@@ -77,9 +77,9 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
   * `COOLIFY_REVIEWS_WEBHOOK` — Deploy webhook URL from `reviews`
   * `COOLIFY_SITE_WEBHOOK` — Deploy webhook URL from `site`
   * `COOLIFY_IDE_WEBHOOK` — Deploy webhook URL from `ide`
-  * `ARENA_DEV_URL` — `https://dev.arena.psutacm.com` *(optional: lets the 4-hour release verify dev health before promoting to prod)*
+  * `ARENA_DEV_URL` — `https://dev.arena.psutacm.com` *(optional: lets the daily release verify dev health before promoting to prod)*
 * **Variables (optional):**
-  * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the 4-hour Arena prod auto-releases.
+  * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the daily Arena prod auto-releases.
 
 ---
 

@@ -2,30 +2,28 @@
 
 | File | What |
 | --- | --- |
-| `schema.ts` | Every table, enum and index, defined with Drizzle. **The source of truth** for the database: change it, then generate a migration (see [`drizzle/`](../../drizzle/README.md)) |
-| `index.ts` | Creates the `db` client (postgres.js, `prepare: false` for Neon's pooler) and re-exports the schema, so code imports both from `@/db`. Preview deployments must use `PREVIEW_DATABASE_URL` and never fall back to production |
+| `schema.ts` | Every table, enum and index (53 tables), defined with Drizzle. **The source of truth** for the database: change it, then generate a migration (see [`drizzle/`](../../drizzle/README.md)) |
+| `index.ts` | Creates the `db` client (postgres.js, `prepare: false`, pool size via `DATABASE_POOL_MAX`, default 5 prod / 1 dev) and re-exports the schema, so code imports both from `@/db`. When `APP_ENV=preview` (or `VERCEL_ENV=preview`), enforces `PREVIEW_DATABASE_URL` and never falls back to production |
 
 ## Tables
 
-| Table | Holds |
+| Table(s) | Holds |
 | --- | --- |
-| `users` | Accounts: Google email/name, kind (student/alumni/trainer), admin/developer/head-of-training/hidden/banned flags, session version, Codeforces handle + cached profile + sync cursor, encrypted API key, quest combo, duel rating/record, badge showcase |
-| `allowlist` | Non-student emails admins let in |
-| `handle_checks` | Open "submit a compile error" verifications (one per user) |
-| `problems` | The Codeforces problemset (refreshed daily) |
-| `contests` | Finished Codeforces rounds (start, length) for upsolving and in-round badges |
-| `solves` | One row per problem a member solved (first AC), with points fixed at that time |
-| `rating_changes` | Members' Codeforces rating history |
-| `duels`, `duel_events` | Duels and every judged submission during them |
-| `quests` | GIT GUD quests and their GP |
-| `daily_problems`, `daily_solves` | Daily Gud problems per day/tier and who solved them when |
-| `trainings` | Training ladder runs |
-| `minidivs`, `minidiv_players`, `minidiv_problems`, `minidiv_events` | Mini Div contests |
+| `users`, `member_kinds`, `allowlist`, `handle_checks` | Accounts (Google email/name, kind, admin/developer/committee/hidden/banned flags, session version, CF handle/cache/API key, Discord ID, `home_layout`, `notify_prefs`, `ide_templates`, `equipped`, `test_expires_at` / `test_group_id`), custom member types, non-PSUT allowlist, and CE handle verifications |
+| `problems`, `problem_ratings`, `problem_tries`, `contests`, `solves`, `rating_changes` | Codeforces problemset, coach-shared Gym/Group rating estimates, attempted-unsolved tries, finished rounds, first-AC solves with points, and rating history |
+| `duels`, `duel_events` | 1v1 CPC duels and judged submissions during them |
+| `quests`, `daily_problems`, `daily_solves`, `trainings` | GIT GUD quests, Daily Gud drops/solves, and historical training ladder runs |
+| `minidivs`, `minidiv_players`, `minidiv_problems`, `minidiv_events` | Member-hosted Mini Div mashup contests |
+| `tournaments`, `tournament_players`, `tournament_problems`, `tournament_matches` | Knockout & Swiss tournaments, auto-seeded brackets, curated problem banks, and scheduled matches |
+| `hiit_editions`, `hiit_days`, `hiit_checks` | Seasonal HIIT daily problem campaigns, hints/editorials, and participant checks |
 | `live_events` | Members' submissions in official rounds, for `/live` (kept 60 days) |
-| `user_badges`, `club_badges`, `weekly_results` | Earned badges, committee badges, weekly/monthly top 3 |
-| `semesters`, `semester_heads` | Training semesters (exactly one current; the rest are the archive) and each semester's head(s) of training. `current_semester_id()` (SQL, migration 0018) is the default semester for new training rows |
-| `tracks`, `track_trainers`, `track_students`, `track_items` | Training tracks (levels 0–2; permanent), and per semester: who trains each, each trainer's students, and the lectures/resources/announcements (links only) |
-| `kv` | Small key/value store: sync timestamps, locks, caches, season start |
+| `user_badges`, `club_badges`, `weekly_results`, `purchases` | Earned badges, committee badges, weekly/monthly top 3, and cosmetic shop purchases |
+| `semesters`, `semester_heads`, `tracks`, `track_trainers`, `track_students`, `track_items`, `track_lecture_done`, `track_problems`, `track_problem_checks`, `track_templates` | Semester archive, heads of training, 3 tracks, draft/scheduled/live/published lectures & resources, attached problems/hints/checks, completion ticks, and Markdown templates |
+| `coaches`, `coach_pool`, `coach_stars`, `coach_offers`, `coachings`, `coaching_renewals`, `coach_blocks`, `coach_submissions`, `coach_rules`, `coach_assignments`, `coach_hints`, `coach_goals`, `coach_topics`, `trainee_notes`, `coach_feedback`, `coach_charts`, `coach_sessions` | Full coaching subsystem: roster, pool/stars/offers, pairs & semester renewals, 2–4 week blocks, cached trainee submissions, training rules, problem assignments & hints, goals, learning-plan topics, trainee notebook, feedback, custom dashboard charts, and timed study sessions |
+| `code_files`, `problem_samples`, `code_runs`, `public_runs` | PXL IDE saved files (with 30-day soft-delete `deleted_at` and club `template_kind`), shared problem samples, member run logs, and anonymous `ide.psutacm.com` public run counts |
+| `forms`, `form_responses`, `form_templates` | Custom event/registration forms, responses, and reusable form templates |
+| `notifications`, `notification_batches`, `reminder_rules` | In-app notifications, admin broadcast delivery batches, and smart reminder automation rules |
+| `feedback`, `admin_log`, `test_reactions`, `kv` | `/help` reports, admin audit log, sandboxed test-account intercepted side effects, and key/value settings/locks/caches |
 
 Every timestamp is `timestamptz` (stored in UTC); "days" and "weeks" are computed in Amman time in
 `src/lib/scoring.ts`. Browse the data with `npm run db:studio` (Drizzle Studio) against a local database.
