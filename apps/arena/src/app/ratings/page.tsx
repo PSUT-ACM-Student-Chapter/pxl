@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Empty } from "@/components/Empty";
 import { Pxl } from "@/components/Pxl";
+import { RoundStoryChart } from "@/components/RoundStoryChart";
 import { Window } from "@/components/Window";
 import { profileUrl } from "@/lib/cf";
 import { ratedRounds, roundResult } from "@/lib/rated-rounds";
@@ -52,16 +53,8 @@ export default async function RatingsPage({ searchParams }: PageProps<"/ratings"
               </p>
             </Window>
 
-            <Window title="BY_PLACE.PNG" bodyClassName="p-0">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`/api/graph/visualrank?contest=${result.contestId}`}
-                alt={`Rating change by place in ${result.contestName}, PSUT members marked`}
-                loading="lazy"
-                width={1000}
-                height={520}
-                className="h-auto w-full"
-              />
+            <Window title="ROUND_BREAKDOWN.EXE">
+              <RoundStoryChart members={result.deltas} />
             </Window>
 
             {result.promotions.length > 0 && (
@@ -76,35 +69,6 @@ export default async function RatingsPage({ searchParams }: PageProps<"/ratings"
                 <Moves moves={result.drops} />
               </Window>
             )}
-
-            <Window title="EVERYONE.TXT">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="text-left font-pixel text-[8px] text-ink/70">
-                    <th className="py-1 pr-2">PLACE</th>
-                    <th className="py-1 pr-2">MEMBER</th>
-                    <th className="py-1 pr-2 text-right">RATING</th>
-                    <th className="py-1 text-right">Δ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y-2 divide-ink/10">
-                  {result.deltas.map((m) => (
-                    <tr key={m.handle}>
-                      <td className="py-1.5 pr-2 font-term text-lg">#{m.rank}</td>
-                      <td className="max-w-0 truncate py-1.5 pr-2">
-                        <Link href={`/u/${encodeURIComponent(m.handle)}`} className="font-semibold hover:underline" style={{ color: rankInk(m.newRating) }}>
-                          {m.handle}
-                        </Link>
-                      </td>
-                      <td className="py-1.5 pr-2 text-right font-term text-lg whitespace-nowrap">
-                        {m.oldRating} → {m.newRating}
-                      </td>
-                      <td className={`py-1.5 text-right font-pixel text-[9px] ${m.delta > 0 ? "text-acm-dark" : m.delta < 0 ? "text-signal" : ""}`}>{signed(m.delta)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </Window>
           </div>
 
           <Window title="ROUNDS.LOG" bodyClassName="p-3">

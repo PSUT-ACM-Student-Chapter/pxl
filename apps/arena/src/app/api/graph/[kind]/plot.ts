@@ -1,7 +1,11 @@
 import { RANKS } from "@/lib/scoring";
 
-// A small SVG plotter for the /graph charts that need axes (lines and dots),
-// drawn as an <img> inside the ImageResponse like the rating chart.
+// Pure-geometry SVG plotter for /api/graph/<kind> PNGs.
+// IMPORTANT: Never put <text> inside the returned SVG! Next.js ImageResponse
+// (Satori + resvg) renders <img src="data:image/svg+xml;base64,..."> without
+// Satori's bundled font, turning every SVG <text> glyph into tofu boxes (□□□)
+// on Linux/Vercel. Instead, buildPlot returns exact coordinates for all ticks,
+// axis titles, and point labels so route.tsx renders them as Satori JSX.
 
 export type Series = {
   points: [number, number][];
@@ -12,7 +16,7 @@ export type Series = {
   opacity?: number;
 };
 
-type PlotOptions = {
+export type PlotOptions = {
   w?: number;
   h?: number;
   series: Series[];
@@ -27,38 +31,120 @@ type PlotOptions = {
   yPad?: number;
   /** A horizontal reference line (e.g. Δ = 0). */
   zero?: boolean;
+  /** Optional axis titles. */
+  xLabel?: string;
+  yLabel?: string;
 };
 
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+export type PlacedLabel = { x: number; y: number; text: string; color: string };
 
-export function plotSvg({ w = 940, h = 400, series, xTicks, yStep, bands = false, labels = [], yPad, zero = false }: PlotOptions) {
+export type PlotLayout = {
+  w: number;
+  h: number;
+  svg: string;
+  yTicks: { y: number; label: string }[];
+  xTicks: { x: number; label: string }[];
+  labels: PlacedLabel[];
+  xLabel?: string;
+  yLabel?: string;
+  padLeft: number;
+  padBottom: number;
+};
+
+type Box = { x: number; y: number; w: number; h: number };
+
+const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+/** Place point labels without overlapping each other or clipping outside the plot. */
+function placeLabels(
+  raw: { px: number; py: number; text: string; color: string }[],
+  bounds: { left: number; right: number; top: number; bottom: number },
+) {
+  const placed: { box: Box; px: number; py: number; text: string; color: string; nudged: boolean }[] = [];
+  for (const item of raw) {
+    const bw = Math.max(40, item.text.length * 9 + 12);
+    const bh = 20;
+    const clampX = (v: number) => Math.max(bounds.left, Math.min(bounds.right - bw, v));
+    const clampY = (v: number) => Math.max(bounds.top, Math.min(bounds.bottom - bh, v));
+    const candidates: [number, number, boolean][] = [
+      [item.px + 8, item.py - bh - 4, false],
+      [item.px - bw - 8, item.py - bh - 4, false],
+      [item.px + 8, item.py + 6, false],
+      [item.px - bw - 8, item.py + 6, false],
+      [item.px + 8, item.py - bh - 26, true],
+      [item.px + 8, item.py + 28, true],
+      [item.px - bw - 8, item.py - bh - 26, true],
+      [item.px - bw - 8, item.py + 28, true],
+      [item.px + 8, item.py - bh - 48, true],
+      [item.px + 8, item.py + 50, true],
+    ];
+    let chosen: { box: Box; nudged: boolean } | null = null;
+    for (const [cx, cy, nudged] of candidates) {
+      const box = { x: clampX(cx), y: clampY(cy), w: bw, h: bh };
+      if (!placed.some((p) => overlaps(p.box, box))) {
+        chosen = { box, nudged };
+        break;
+      }
+    }
+    if (!chosen) continue;
+    placed.push({ ...chosen, px: item.px, py: item.py, text: item.text, color: item.color });
+  }
+  return placed;
+}
+
+export function buildPlot({ w = 940, h = 400, series, xTicks, yStep, bands = false, labels = [], yPad, zero = false, xLabel, yLabel }: PlotOptions): PlotLayout {
   const all = series.flatMap((s) => s.points);
   const xs = all.map((p) => p[0]);
   const ys = all.map((p) => p[1]);
   const pad = yPad ?? Math.max(yStep / 2, (Math.max(...ys) - Math.min(...ys)) * 0.1);
   const lo = Math.min(...ys, zero ? 0 : Infinity) - pad;
-  const hi = Math.max(...ys, zero ? 0 : -Infinity) + pad;
+  const hi = Math.max(Math.max(...ys, zero ? 0 : -Infinity) + pad, lo + 1);
   const x0 = Math.min(...xs);
   const x1 = Math.max(Math.max(...xs), x0 + 1);
-  const x = (v: number) => 60 + ((v - x0) / (x1 - x0)) * (w - 80);
-  const y = (v: number) => 10 + (1 - (v - lo) / (hi - lo)) * (h - 40);
+
+  const padLeft = yLabel ? 78 : 60;
+  const padRight = 20;
+  const padTop = 12;
+  const padBottom = xLabel ? 48 : 30;
+  const plotW = w - padLeft - padRight;
+  const plotH = h - padTop - padBottom;
+
+  const x = (v: number) => padLeft + ((v - x0) / (x1 - x0)) * plotW;
+  const y = (v: number) => padTop + (1 - (v - lo) / (hi - lo)) * plotH;
+
   const out: string[] = [];
   if (bands) {
     RANKS.forEach((k, i) => {
       const top = Math.min(hi, RANKS[i + 1]?.min ?? 5000);
       const bottom = Math.max(lo, k.min);
-      if (top > bottom) out.push(`<rect x="60" y="${y(top)}" width="${w - 80}" height="${y(bottom) - y(top)}" fill="${k.color}" fill-opacity="0.14"/>`);
+      if (top > bottom) out.push(`<rect x="${padLeft}" y="${y(top).toFixed(1)}" width="${plotW}" height="${(y(bottom) - y(top)).toFixed(1)}" fill="${k.color}" fill-opacity="0.14"/>`);
     });
   }
-  for (let v = Math.ceil(lo / yStep) * yStep; v <= hi; v += yStep) {
-    out.push(`<line x1="60" x2="${w - 20}" y1="${y(v)}" y2="${y(v)}" stroke="#13162b" stroke-opacity="0.08"/>`);
-    out.push(`<text x="54" y="${y(v) + 5}" font-size="15" text-anchor="end" fill="#5b5f73">${v}</text>`);
+
+  const placedYTicks: { y: number; label: string }[] = [];
+  let step = Math.max(1, yStep);
+  while ((hi - lo) / step > 12) step *= 2;
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    const py = y(v);
+    out.push(`<line x1="${padLeft}" x2="${w - padRight}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" stroke="#13162b" stroke-opacity="0.09"/>`);
+    placedYTicks.push({ y: py, label: String(v) });
   }
-  if (zero) out.push(`<line x1="60" x2="${w - 20}" y1="${y(0)}" y2="${y(0)}" stroke="#13162b" stroke-opacity="0.45" stroke-width="1.5"/>`);
+  if (zero) {
+    const py0 = y(0);
+    out.push(`<line x1="${padLeft}" x2="${w - padRight}" y1="${py0.toFixed(1)}" y2="${py0.toFixed(1)}" stroke="#13162b" stroke-opacity="0.45" stroke-width="1.5"/>`);
+  }
+
+  const placedXTicks: { x: number; label: string }[] = [];
   for (const t of xTicks) {
     if (t.at < x0 || t.at > x1) continue;
-    out.push(`<text x="${x(t.at)}" y="${h - 6}" font-size="15" text-anchor="middle" fill="#5b5f73">${esc(t.label)}</text>`);
+    const px = x(t.at);
+    out.push(`<line x1="${px.toFixed(1)}" x2="${px.toFixed(1)}" y1="${h - padBottom}" y2="${h - padBottom + 5}" stroke="#13162b" stroke-opacity="0.3"/>`);
+    placedXTicks.push({ x: px, label: t.label });
   }
+
+  // Axis frame lines
+  out.push(`<line x1="${padLeft}" x2="${w - padRight}" y1="${h - padBottom}" y2="${h - padBottom}" stroke="#13162b" stroke-opacity="0.25" stroke-width="1.5"/>`);
+
   for (const s of series) {
     const color = (v: number) => (typeof s.color === "string" ? s.color : s.color(v));
     if (s.line && s.points.length > 1) {
@@ -72,10 +158,31 @@ export function plotSvg({ w = 940, h = 400, series, xTicks, yStep, bands = false
       }
     }
   }
-  for (const l of labels) {
-    out.push(`<text x="${x(l.x) + 8}" y="${y(l.y) - 8}" font-size="16" font-weight="700" fill="${l.color}" stroke="white" stroke-width="3" paint-order="stroke">${esc(l.text)}</text>`);
+
+  const placedLabels = placeLabels(
+    labels.map((l) => ({ px: x(l.x), py: y(l.y), text: l.text, color: l.color })),
+    { left: padLeft + 4, right: w - padRight - 4, top: padTop + 2, bottom: h - padBottom - 4 },
+  );
+  for (const l of placedLabels) {
+    if (l.nudged) {
+      const cx = l.box.x + l.box.w / 2;
+      const cy = l.box.y + l.box.h / 2;
+      out.push(`<line x1="${l.px.toFixed(1)}" y1="${l.py.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="#13162b" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="3 2"/>`);
+    }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${out.join("")}</svg>`;
+
+  return {
+    w,
+    h,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${out.join("")}</svg>`,
+    yTicks: placedYTicks,
+    xTicks: placedXTicks,
+    labels: placedLabels.map((l) => ({ x: l.box.x, y: l.box.y, text: l.text, color: l.color })),
+    xLabel,
+    yLabel,
+    padLeft,
+    padBottom,
+  };
 }
 
 /** Year ticks between two times (ms). */

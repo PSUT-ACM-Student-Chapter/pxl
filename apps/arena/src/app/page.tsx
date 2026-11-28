@@ -7,6 +7,8 @@ import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
+import { problemUrl } from "@/lib/cf";
+import { serverNow } from "@/lib/clock";
 import { cachedLiveContests } from "@/lib/live";
 import { LOOKS } from "@/lib/looks";
 import { listNotifications, unreadNotificationCount } from "@/lib/notify";
@@ -21,16 +23,19 @@ import { TodayRetro } from "./_home/TodayRetro";
 // Signed-in members land on "Today" (their Daily Gud, HIIT, gitgud, training, week, duels).
 // Everyone else gets who we are, HIIT + Training spotlights, and where to go.
 export default async function Home() {
-  const [user, ticker, live, unlocks, look, globalLayout] = await Promise.all([
+  const [user, ticker, live, unlocks, look, globalLayout, now] = await Promise.all([
     currentUser(),
     recentSolves(20),
     cachedLiveContests(),
     recentUnlocks(8),
     currentLook(),
     getGlobalHomeLayout(),
+    serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
+  const tickerItems = ticker.map((s) => ({ ...s, solvedAt: s.solvedAt.getTime(), url: problemUrl(s.problemKey) }));
+  const unlockItems = unlocks.map((u) => ({ ...u, at: u.at.getTime() }));
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
   const isVerifiedMember = Boolean(user?.cfHandle);
@@ -84,9 +89,8 @@ export default async function Home() {
             content: <RecentNotificationsBody items={recentNotifs} unread={unreadNotifs} />,
           }}
           liveFeedBlock={{
-            title: "LIVE_FEED.LOG",
-            bodyClassName: "p-0",
-            content: <Ticker items={ticker} unlocks={unlocks} limit={20} />,
+            title: "RECENT_ACTIVITY.LOG",
+            content: <Ticker items={tickerItems} unlocks={unlockItems} now={now} />,
           }}
         />
       ) : (
@@ -187,8 +191,8 @@ export default async function Home() {
             ) : row === "updates" ? (
               <RecentNotifications key="updates" items={recentNotifs} unread={unreadNotifs} />
             ) : (
-              <Window key="live-feed" title="LIVE_FEED.LOG" bodyClassName="p-0">
-                <Ticker items={ticker} unlocks={unlocks} limit={20} />
+              <Window key="live-feed" title="RECENT_ACTIVITY.LOG">
+                <Ticker items={tickerItems} unlocks={unlockItems} now={now} />
               </Window>
             ),
           )}

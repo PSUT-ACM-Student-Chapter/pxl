@@ -40,7 +40,9 @@ export const GP_PERIODS = { day: { label: "Today", board: "gg-day" }, week: { la
 export const PROFILE_TABS = [
   { id: "overview", label: "OVERVIEW", icon: "☺", hint: "badges, stats and showcase" },
   { id: "progress", label: "PROGRESS", icon: "▲", hint: "rating, solves and charts" },
-  { id: "history", label: "HISTORY", icon: "◷", hint: "every solve, duel and round" },
+  { id: "history", label: "HISTORY", icon: "◷", hint: "rating, performance and difficulty charts" },
+  { id: "solves", label: "SOLVES", icon: "✓", hint: "filterable solves, WAs, pace and consistency" },
+  { id: "contests", label: "CONTESTS", icon: "⚔", hint: "contest speed, divisions, ICPC teams and verdict DNA" },
 ] as const;
 
 // /coach?tab= and /coach/manage?tab=.

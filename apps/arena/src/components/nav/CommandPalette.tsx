@@ -100,7 +100,8 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   }, [q, directory]);
 
   const results = useMemo<Result[]>(() => {
-    const term = q.trim().toLowerCase();
+    const raw = q.trim();
+    const term = raw.toLowerCase();
     const pageHits = matchPages(pages, term).map((p) => ({ ...p, group: "Pages" }));
     if (term.length < 2) return pageHits;
     const memberHits = directory
@@ -109,9 +110,13 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
           .sort((a, b) => a.handle.length - b.handle.length || (b.rating ?? -1) - (a.rating ?? -1))
           .slice(0, 6)
       : (found?.members ?? []);
+    const cfHandle = raw.replace(/^@/, "");
+    const cfOk = /^[A-Za-z0-9_.-]{3,24}$/.test(cfHandle);
+    const exactMember = memberHits.some((m) => m.handle.toLowerCase() === cfHandle.toLowerCase());
     return [
       ...pageHits,
       ...memberHits.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
+      ...(cfOk && !exactMember ? [{ href: `/u/${encodeURIComponent(cfHandle)}`, label: cfHandle, hint: "scout Codeforces handle (live)", group: "Codeforces" }] : []),
       ...(found?.problems ?? []).map((p) => ({ href: cfProblemHref(p.key), label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open on Codeforces ↗`, group: "Problems" })),
     ];
   }, [q, found, pages, directory]);
