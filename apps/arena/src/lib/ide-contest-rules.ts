@@ -360,6 +360,30 @@ function buildNgrams(tokens: string[], k = 5): Map<string, number> {
   return map;
 }
 
+function diceSimilarity(
+  gA: Map<string, number>,
+  totalA: number,
+  gB: Map<string, number>,
+  totalB: number,
+  minSimilarity = 0,
+): number {
+  if (totalA === 0 || totalB === 0) return 0;
+  const denom = totalA + totalB;
+  // O(1) upper-bound check: even if the smaller set is a 100% subset of the larger,
+  // can it reach minSimilarity?
+  const maxPossible = Math.min(totalA, totalB);
+  if (minSimilarity > 0 && Math.round((2 * maxPossible * 100) / denom) < minSimilarity) {
+    return 0;
+  }
+  const [small, large] = gA.size <= gB.size ? [gA, gB] : [gB, gA];
+  let intersection = 0;
+  for (const [gram, countSmall] of small.entries()) {
+    const countLarge = large.get(gram);
+    if (countLarge) intersection += Math.min(countSmall, countLarge);
+  }
+  return Math.min(100, Math.round((2 * intersection * 100) / denom));
+}
+
 /** Returns normalized token 5-gram Sørensen–Dice similarity in [0, 100]. */
 export function computeCodeSimilarity(codeA: string, codeB: string): number {
   const tokA = tokenizeNormalized(codeA);
@@ -367,17 +391,7 @@ export function computeCodeSimilarity(codeA: string, codeB: string): number {
   if (tokA.length < 12 || tokB.length < 12) return 0;
   const gA = buildNgrams(tokA, 5);
   const gB = buildNgrams(tokB, 5);
-  let totalA = 0;
-  let totalB = 0;
-  let intersection = 0;
-  for (const c of gA.values()) totalA += c;
-  for (const c of gB.values()) totalB += c;
-  if (totalA === 0 || totalB === 0) return 0;
-  for (const [gram, countA] of gA.entries()) {
-    const countB = gB.get(gram);
-    if (countB) intersection += Math.min(countA, countB);
-  }
-  return Math.min(100, Math.round((2 * intersection * 100) / (totalA + totalB)));
+  return diceSimilarity(gA, tokA.length - 4, gB, tokB.length - 4);
 }
 
 export type SimilarityPair = {
@@ -393,29 +407,55 @@ export function findSimilarFinalCodes(
   entries: { userId: string; handle: string | null; name: string; fileName: string; language: string; code: string }[],
   minSimilarity = 60,
 ): SimilarityPair[] {
-  const eligible = entries.filter((e) => e.code.replace(/\s+/g, "").length >= 120);
-  const pairs: SimilarityPair[] = [];
-  for (let i = 0; i < eligible.length; i++) {
-    for (let j = i + 1; j < eligible.length; j++) {
-      const a = eligible[i];
-      const b = eligible[j];
-      if (a.userId === b.userId) continue;
-      if (a.language.toLowerCase() !== b.language.toLowerCase()) continue;
-      const sim = computeCodeSimilarity(a.code, b.code);
-      if (sim >= minSimilarity) {
-        pairs.push({
-          userA: { userId: a.userId, handle: a.handle, name: a.name, fileName: a.fileName },
-          userB: { userId: b.userId, handle: b.handle, name: b.name, fileName: b.fileName },
-          language: a.language,
-          similarity: sim,
-          codeA: a.code,
-          codeB: b.code,
-        });
+  // 1. Pre-tokenize and build 5-gram maps ONCE per entry, grouped by language.
+  type Prepared = {
+    entry: (typeof entries)[number];
+    grams: Map<string, number>;
+    totalGrams: number;
+  };
+  const byLang = new Map<string, Prepared[]>();
+  for (const entry of entries) {
+    if (entry.code.replace(/\s+/g, "").length < 120) continue;
+    const tokens = tokenizeNormalized(entry.code);
+    if (tokens.length < 12) continue;
+    const grams = buildNgrams(tokens, 5);
+    const totalGrams = Math.max(1, tokens.length - 4);
+    const lang = entry.language.toLowerCase();
+    const list = byLang.get(lang) ?? [];
+    list.push({ entry, grams, totalGrams });
+    byLang.set(lang, list);
+  }
+
+  // 2. Compare within each language group, keeping only the highest-similarity pair per (userA, userB).
+  const bestByUserPair = new Map<string, SimilarityPair>();
+  for (const group of byLang.values()) {
+    for (let i = 0; i < group.length; i++) {
+      const a = group[i];
+      for (let j = i + 1; j < group.length; j++) {
+        const b = group[j];
+        if (a.entry.userId === b.entry.userId) continue;
+        const sim = diceSimilarity(a.grams, a.totalGrams, b.grams, b.totalGrams, minSimilarity);
+        if (sim < minSimilarity) continue;
+        const [u1, u2] = a.entry.userId < b.entry.userId ? [a.entry, b.entry] : [b.entry, a.entry];
+        const key = `${u1.userId}:${u2.userId}`;
+        const prev = bestByUserPair.get(key);
+        if (!prev || sim > prev.similarity) {
+          bestByUserPair.set(key, {
+            userA: { userId: u1.userId, handle: u1.handle, name: u1.name, fileName: u1.fileName },
+            userB: { userId: u2.userId, handle: u2.handle, name: u2.name, fileName: u2.fileName },
+            language: u1.language,
+            similarity: sim,
+            codeA: u1.code,
+            codeB: u2.code,
+          });
+        }
       }
     }
   }
-  pairs.sort((x, y) => y.similarity - x.similarity);
-  return pairs.slice(0, 30);
+
+  return Array.from(bestByUserPair.values())
+    .sort((x, y) => y.similarity - x.similarity)
+    .slice(0, 30);
 }
 
 export type ArchivedParticipant = {

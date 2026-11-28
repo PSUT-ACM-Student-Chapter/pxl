@@ -182,8 +182,10 @@ int main() {
 
   const pairs = findSimilarFinalCodes([
     { userId: "u1", handle: "alice", name: "Alice", fileName: "A.cpp", language: "cpp", code: solA },
+    { userId: "u1", handle: "alice", name: "Alice", fileName: "A_copy.cpp", language: "cpp", code: solA },
     { userId: "u2", handle: "bob", name: "Bob", fileName: "A.cpp", language: "cpp", code: solB },
     { userId: "u3", handle: "carol", name: "Carol", fileName: "A.cpp", language: "cpp", code: unrelated },
+    { userId: "u4", handle: "dave", name: "Dave", fileName: "A.py", language: "python", code: solA },
   ]);
   assert.equal(pairs.length, 1);
   assert.equal(pairs[0].userA.handle, "alice");

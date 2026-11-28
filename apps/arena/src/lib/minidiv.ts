@@ -77,10 +77,15 @@ export async function leaveMinidiv(id: string, userId: string) {
 
 /** The host cancels before the start. */
 export async function cancelMinidiv(id: string, userId: string) {
-  await db
+  const cancelled = await db
     .update(minidivs)
     .set({ status: "cancelled" })
-    .where(and(eq(minidivs.id, id), eq(minidivs.hostId, userId), eq(minidivs.status, "lobby")));
+    .where(and(eq(minidivs.id, id), eq(minidivs.hostId, userId), eq(minidivs.status, "lobby")))
+    .returning({ id: minidivs.id });
+  if (cancelled.length) {
+    const { endContestSessionForTarget } = await import("./ide-contest");
+    await endContestSessionForTarget({ minidivId: id }).catch(() => {});
+  }
 }
 
 /**
@@ -93,14 +98,21 @@ export async function forceStartMinidiv(id: string, by: { id: string; isAdmin: b
   if (md.hostId !== by.id && !by.isAdmin) return { ok: false, error: "Only the host or an admin can start it early." };
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(minidivPlayers).where(eq(minidivPlayers.minidivId, id));
   if (n < 1) return { ok: false, error: "Nobody is in the lobby." };
+  const now = new Date();
   const [moved] = await db
     .update(minidivs)
-    .set({ startsAt: new Date() })
+    .set({ startsAt: now })
     .where(and(eq(minidivs.id, id), eq(minidivs.status, "lobby")))
     .returning();
   if (!moved) return { ok: false, error: "This Mini Div isn't in the lobby anymore." };
   const started = await startIfDue(moved);
-  if (started.status === "cancelled") return { ok: false, error: "Couldn't find enough problems none of you solved, so it was cancelled." };
+  if (started.status === "cancelled") {
+    const { endContestSessionForTarget } = await import("./ide-contest");
+    await endContestSessionForTarget({ minidivId: id }).catch(() => {});
+    return { ok: false, error: "Couldn't find enough problems none of you solved, so it was cancelled." };
+  }
+  const { syncContestWindowForTarget } = await import("./ide-contest");
+  await syncContestWindowForTarget({ minidivId: id }, now, md.durationMin).catch(() => {});
   return { ok: true };
 }
 

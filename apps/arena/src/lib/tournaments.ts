@@ -1040,6 +1040,9 @@ export async function recordMatchOutcome(
       await evaluateBadges(participants.map((p) => p.userId)).catch((e) =>
         console.error("[tournaments] badge eval failed", e),
       );
+
+      const { endContestSessionForTarget } = await import("./ide-contest");
+      await endContestSessionForTarget({ tournamentId: t.id }).catch(() => {});
     }
   }
 

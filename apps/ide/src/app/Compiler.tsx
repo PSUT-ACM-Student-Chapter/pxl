@@ -220,7 +220,7 @@ export function Compiler() {
       if (!trimmed.trim()) return;
       const fileKey = `${target.id}:${target.name}`;
       const hash = hashClipboardText(trimmed);
-      if (lastSnapshotHashRef.current.get(fileKey) === hash && reason === "periodic") return;
+      if (lastSnapshotHashRef.current.get(fileKey) === hash && (reason === "periodic" || reason === "run")) return;
       lastSnapshotHashRef.current.set(fileKey, hash);
       snapshotQueueRef.current.push({
         fileName: target.name || "main.cpp",

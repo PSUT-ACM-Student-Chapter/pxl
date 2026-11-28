@@ -523,6 +523,8 @@ async function finish(duelId: string, winnerId: string | null, resignedBy: strin
       .where(eq(users.id, cb.id));
     await tx.update(duels).set({ challengerDelta: delta.a, opponentDelta: delta.b }).where(eq(duels.id, duelId));
   });
+  const { endContestSessionForTarget } = await import("./ide-contest");
+  await endContestSessionForTarget({ duelId }).catch(() => {});
 }
 
 /** New duel badges for both players (never blocks the duel itself). */

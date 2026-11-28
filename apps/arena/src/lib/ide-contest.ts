@@ -961,29 +961,29 @@ export async function getContestAuditDetail(sessionId: string) {
     }
   }
 
-  const pRows = await db
-    .select({
-      participant: ideContestParticipants,
-      user: { id: users.id, name: users.name, email: users.email, cfHandle: users.cfHandle },
-    })
-    .from(ideContestParticipants)
-    .innerJoin(users, eq(users.id, ideContestParticipants.userId))
-    .where(eq(ideContestParticipants.sessionId, sessionId))
-    .orderBy(desc(ideContestParticipants.suspicionScore), asc(ideContestParticipants.joinedAt));
-
-  const eRows = await db
-    .select()
-    .from(ideContestEvents)
-    .where(eq(ideContestEvents.sessionId, sessionId))
-    .orderBy(desc(ideContestEvents.createdAt))
-    .limit(5000);
-
-  const sRows = await db
-    .select()
-    .from(ideContestSnapshots)
-    .where(eq(ideContestSnapshots.sessionId, sessionId))
-    .orderBy(asc(ideContestSnapshots.createdAt))
-    .limit(3000);
+  const [pRows, eRows, sRows] = await Promise.all([
+    db
+      .select({
+        participant: ideContestParticipants,
+        user: { id: users.id, name: users.name, email: users.email, cfHandle: users.cfHandle },
+      })
+      .from(ideContestParticipants)
+      .innerJoin(users, eq(users.id, ideContestParticipants.userId))
+      .where(eq(ideContestParticipants.sessionId, sessionId))
+      .orderBy(desc(ideContestParticipants.suspicionScore), asc(ideContestParticipants.joinedAt)),
+    db
+      .select()
+      .from(ideContestEvents)
+      .where(eq(ideContestEvents.sessionId, sessionId))
+      .orderBy(desc(ideContestEvents.createdAt))
+      .limit(5000),
+    db
+      .select()
+      .from(ideContestSnapshots)
+      .where(eq(ideContestSnapshots.sessionId, sessionId))
+      .orderBy(asc(ideContestSnapshots.createdAt))
+      .limit(3000),
+  ]);
 
   const eventsByP = new Map<string, ScoredEvent[]>();
   for (const e of eRows) {
@@ -1149,6 +1149,35 @@ export async function getStrictModeContext(target: { minidivId?: string; duelId?
     strictMode: true,
     verifiedUserIds: new Set(rows.map((r) => r.userId)),
   };
+}
+
+/** Keep a linked Contest Mode session's window in sync when a Mini Div is force-started early. */
+export async function syncContestWindowForTarget(target: { minidivId: string }, startsAt: Date, durationMinutes: number) {
+  const endsAt = new Date(startsAt.getTime() + Math.min(Math.max(Math.round(durationMinutes), 10), 1440) * 60_000);
+  const updated = await db
+    .update(ideContestSessions)
+    .set({ startsAt, endsAt })
+    .where(and(eq(ideContestSessions.targetMinidivId, target.minidivId), eq(ideContestSessions.status, "active")))
+    .returning({ id: ideContestSessions.id });
+  if (updated.length > 0) bustTag("ide-contests");
+}
+
+/** End any active Contest Mode session linked to a finished/cancelled Mini Div, Duel, or Tournament. */
+export async function endContestSessionForTarget(target: { minidivId?: string; duelId?: string; tournamentId?: string }) {
+  const cond = target.minidivId
+    ? eq(ideContestSessions.targetMinidivId, target.minidivId)
+    : target.duelId
+      ? eq(ideContestSessions.targetDuelId, target.duelId)
+      : target.tournamentId
+        ? eq(ideContestSessions.targetTournamentId, target.tournamentId)
+        : null;
+  if (!cond) return;
+  const updated = await db
+    .update(ideContestSessions)
+    .set({ status: "ended", endsAt: new Date() })
+    .where(and(cond, eq(ideContestSessions.status, "active")))
+    .returning({ id: ideContestSessions.id });
+  if (updated.length > 0) bustTag("ide-contests");
 }
 
 export async function reviewParticipant(input: {
