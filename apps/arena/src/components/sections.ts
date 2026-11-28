@@ -47,12 +47,16 @@ export const PROFILE_TABS = [
 
 // /coach?tab= and /coach/manage?tab=.
 export const COACHING_TABS = {
-  trainee: { label: "GET COACHED", icon: "🎯", hint: "join the pool, star coaches, your coach" },
-  coach: { label: "COACH", icon: "🧑‍🏫", hint: "volunteer, your trainees, the pool" },
+  trainee: { label: "GET COACHED", icon: "🎯", hint: "your coach, offers, pool and available coaches" },
+  coach: { label: "COACH DASHBOARD", icon: "🧑‍🏫", hint: "all your trainees at a glance, triage and quick links" },
+  pool: { label: "THE POOL", icon: "🏊", hint: "students looking for a coach and your sent offers" },
+  settings: { label: "COACH SETTINGS", icon: "⚙", hint: "volunteer, capacity, bio and coaching status" },
 } as const;
 export const MANAGE_TABS = {
-  tree: { label: "TREE", icon: "🌳", hint: "approve coaches, pair members, who coaches whom" },
-  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers and red flags" },
+  overview: { label: "OVERVIEW", icon: "◉", hint: "club coaching health, approvals, red flags and pool" },
+  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers, filters and red flags" },
+  coaches: { label: "COACHES & POOL", icon: "🧑‍🏫", hint: "approve coaches, manage caps, pair members and pool" },
+  tree: { label: "TREE", icon: "🌳", hint: "who coaches whom across the club" },
 } as const;
 
 // /coach/<handle>?tab=, for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
