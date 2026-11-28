@@ -6,6 +6,8 @@ import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
+import { problemUrl } from "@/lib/cf";
+import { serverNow } from "@/lib/clock";
 import { cachedLiveContests } from "@/lib/live";
 import { LOOKS } from "@/lib/looks";
 import { syncIfStale } from "@/lib/sync";
@@ -17,13 +19,14 @@ import { TodayRetro } from "./_home/TodayRetro";
 // Everyone else gets who we are and where to go. Both end
 // with what PSUT is solving right now.
 export default async function Home() {
-  const [user, ticker, members, live, unlocks, look] = await Promise.all([
+  const [user, ticker, members, live, unlocks, look, now] = await Promise.all([
     currentUser(),
     recentSolves(20),
     memberCount(),
     cachedLiveContests(),
     recentUnlocks(8),
     currentLook(),
+    serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
@@ -85,8 +88,12 @@ export default async function Home() {
         </section>
       )}
 
-      <Window title="LIVE_FEED.LOG" bodyClassName="p-0">
-        <Ticker items={ticker} unlocks={unlocks} limit={20} />
+      <Window title="RECENT_ACTIVITY.LOG">
+        <Ticker
+          items={ticker.map((s) => ({ ...s, solvedAt: s.solvedAt.getTime(), url: problemUrl(s.problemKey) }))}
+          unlocks={unlocks.map((u) => ({ ...u, at: u.at.getTime() }))}
+          now={now}
+        />
       </Window>
     </div>
   );

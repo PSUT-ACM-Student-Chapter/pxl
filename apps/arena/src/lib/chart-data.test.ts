@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { buildPlot } from "../app/api/graph/[kind]/plot";
 import { extremes, gitgudDeltas, performances, ratingBands, solveCurve, solveSpeeds, thin } from "./chart-data";
 
 test("performance undoes the new-account boosts, then old + 4 × delta", () => {
@@ -50,4 +51,26 @@ test("solve curve, gitgud deltas, rating bands and thinning", () => {
   assert.equal(deltas.find((d) => d.delta === 0)?.n, 1);
   assert.deepEqual(ratingBands([1210, 1290, 1450, null]), [{ band: 1200, n: 2 }, { band: 1300, n: 0 }, { band: 1400, n: 1 }]);
   assert.deepEqual(thin([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 4), [1, 4, 7, 10]);
+});
+
+test("buildPlot emits pure-geometry SVG (no <text>) and separates overlapping labels", () => {
+  const layout = buildPlot({
+    zero: true,
+    yStep: 100,
+    xLabel: "Global place",
+    yLabel: "Rating Δ",
+    xTicks: [{ at: 100, label: "#100" }, { at: 500, label: "#500" }],
+    series: [{ points: [[100, 120], [105, 122], [500, -80]], color: "#0085ca" }],
+    labels: [
+      { x: 100, y: 120, text: "alice_psut", color: "#008000" },
+      { x: 105, y: 122, text: "bob_psut", color: "#03a89e" },
+    ],
+  });
+  assert.equal(layout.svg.includes("<text"), false);
+  assert.equal(layout.labels.length, 2);
+  const [a, b] = layout.labels;
+  const separated = Math.abs(a.x - b.x) > 30 || Math.abs(a.y - b.y) >= 20;
+  assert.equal(separated, true);
+  assert.ok(layout.yTicks.length >= 2);
+  assert.equal(layout.xTicks.length, 2);
 });

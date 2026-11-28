@@ -7,7 +7,9 @@ import { Tabs } from "@/components/Tabs";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
+import { type TraineePulse, traineePulses } from "@/lib/coach-pulse";
 import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, renewalQuestions, sentOffers } from "@/lib/coaching";
+import { signed } from "@/lib/rating-moves";
 import { ConfirmSubmit } from "../training/forms";
 import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
 import { AcceptOffer, OfferForm, PoolForm, VolunteerForm } from "./forms";
@@ -35,6 +37,9 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
     coaching ? sentOffers(me.id) : new Map<string, string>(),
     coaching ? myTrainees(me.id) : [],
   ]);
+  const pulses: Map<string, TraineePulse> = coaching
+    ? await traineePulses(trainees.map((t) => t.traineeId).filter((id): id is string => Boolean(id)))
+    : new Map();
   const freeSlots = row ? row.capacity - trainees.length : 0;
 
   return (
@@ -198,18 +203,67 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
             <p className="font-term text-xl text-ink/70">&gt; no trainees yet. send an offer to someone in the pool.</p>
           ) : (
             <ul className="divide-y-2 divide-ink/10">
-              {trainees.map((t) => (
-                <li key={t.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-                  <span className="min-w-0 flex-1">
-                    {t.handle ? <Handle handle={t.handle} rating={t.rating} /> : "deleted member"} <span className="text-ink/70">{t.rating ?? "unrated"}</span>
-                  </span>
-                  {t.handle && <Link href={`/coach/${encodeURIComponent(t.handle)}`} className="chip">MANAGE ▶</Link>}
-                  <form action={endPairAction}>
-                    <input type="hidden" name="pair" value={t.id} />
-                    <ConfirmSubmit message={`Stop coaching ${t.handle ?? "them"}? They go back to the pool.`}>END</ConfirmSubmit>
-                  </form>
-                </li>
-              ))}
+              {trainees.map((t) => {
+                const pulse = t.traineeId ? pulses.get(t.traineeId) : undefined;
+                const maxWk = pulse ? Math.max(1, ...pulse.weeks) : 1;
+                const inactive = pulse ? pulse.daysSinceLast === null || pulse.daysSinceLast >= 7 : false;
+                const lowSolo = pulse?.soloShare != null && pulse.soloShare < 0.5;
+                return (
+                  <li key={t.id} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {t.handle ? <Handle handle={t.handle} rating={t.rating} /> : "deleted member"}
+                        <span className="text-ink/70">{t.rating ?? "unrated"}</span>
+                        {inactive && (
+                          <span className="border border-signal/60 bg-signal/15 px-1.5 py-0.5 font-pixel text-[8px] text-signal">
+                            {pulse?.daysSinceLast == null ? "NO SOLVES 6W" : `INACTIVE ${pulse.daysSinceLast}D`}
+                          </span>
+                        )}
+                        {pulse?.threeDrops && (
+                          <span className="border border-signal/60 bg-signal/15 px-1.5 py-0.5 font-pixel text-[8px] text-signal">3× DROP</span>
+                        )}
+                        {lowSolo && (
+                          <span className="border border-amber/80 bg-amber/20 px-1.5 py-0.5 font-pixel text-[8px] text-ink">
+                            SOLO {Math.round(pulse!.soloShare! * 100)}%
+                          </span>
+                        )}
+                        {pulse && !inactive && !pulse.threeDrops && !lowSolo && (
+                          <span className="border border-phosphor/70 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">ON TRACK</span>
+                        )}
+                      </div>
+                      {pulse && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-term text-base text-ink/75">
+                          <span>{pulse.solves30d} solves (30d)</span>
+                          {pulse.soloShare != null && <span>{Math.round(pulse.soloShare * 100)}% solo</span>}
+                          {pulse.recentDelta != null && (
+                            <span className={pulse.recentDelta >= 0 ? "text-acm-dark" : "text-signal"}>
+                              last 3 rounds: {signed(pulse.recentDelta)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {pulse && (
+                      <div className="flex h-7 items-end gap-0.5" title={`Solves per week (last 6 weeks): ${pulse.weeks.join(", ")}`} aria-label="Last 6 weeks activity">
+                        {pulse.weeks.map((n, idx) => (
+                          <span
+                            key={idx}
+                            className="block w-2 rounded-t-[2px] border border-line/40 bg-acm"
+                            style={{ height: `${n ? Math.max(18, Math.round((n / maxWk) * 100)) : 10}%`, opacity: n ? 1 : 0.2 }}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {t.handle && <Link href={`/coach/${encodeURIComponent(t.handle)}`} className="chip">MANAGE ▶</Link>}
+                    <form action={endPairAction}>
+                      <input type="hidden" name="pair" value={t.id} />
+                      <ConfirmSubmit message={`Stop coaching ${t.handle ?? "them"}? They go back to the pool.`}>END</ConfirmSubmit>
+                    </form>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Window>

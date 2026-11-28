@@ -1,6 +1,7 @@
 import Link from "next/link";
+import { ClubHealthCharts } from "@/components/ClubHealthCharts";
 import { Window } from "@/components/Window";
-import { overviewStats, recentAdminLog } from "@/lib/admin";
+import { clubAnalytics, overviewStats, recentAdminLog } from "@/lib/admin";
 import { lastSyncedLabel } from "@/lib/boards";
 import { newFeedbackCount } from "@/lib/feedback";
 import { serverNow } from "@/lib/clock";
@@ -11,8 +12,9 @@ import { LogList } from "./Log";
 /** Numbers at a glance, things that need attention, and the latest admin actions. Links only to sections `allowed` (developers see fewer). */
 export async function Overview({ allowed }: { allowed: (section: string) => boolean }) {
   const semester = await currentSemester();
-  const [s, synced, log, newFeedback, heads, trackList, now] = await Promise.all([
+  const [s, analytics, synced, log, newFeedback, heads, trackList, now] = await Promise.all([
     overviewStats(),
+    clubAnalytics(),
     lastSyncedLabel(),
     recentAdminLog({ limit: 8 }),
     newFeedbackCount(),
@@ -71,6 +73,8 @@ export async function Overview({ allowed }: { allowed: (section: string) => bool
           );
         })}
       </ul>
+
+      <ClubHealthCharts data={analytics} />
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="NEEDS_ATTENTION">

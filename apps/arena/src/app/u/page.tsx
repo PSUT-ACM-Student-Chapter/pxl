@@ -71,8 +71,8 @@ export default async function FindPlayersPage({ searchParams }: PageProps<"/u">)
           {cfHandleOk && !players.some((p) => p.handle.toLowerCase() === cfHandleOk.toLowerCase()) && (
             <p className="mt-4 flex flex-wrap items-center gap-2 border-t-2 border-ink/10 pt-3 text-sm">
               Looking for Codeforces user <strong>{cfHandleOk}</strong>?
-              <Link href={`/stalk?handle=${encodeURIComponent(cfHandleOk)}`} className="chip">
-                SEE WHAT THEY SOLVED ▶
+              <Link href={`/u/${encodeURIComponent(cfHandleOk)}`} className="chip">
+                SCOUT PROFILE ▶
               </Link>
             </p>
           )}

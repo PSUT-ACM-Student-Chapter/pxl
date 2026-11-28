@@ -57,13 +57,18 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   }, [q]);
 
   const results = useMemo<Result[]>(() => {
-    const term = q.trim().toLowerCase();
+    const raw = q.trim();
+    const term = raw.toLowerCase();
     const pageHits = matchPages(pages, term).map((p) => ({ ...p, group: "Pages" }));
     if (term.length < 2 || !found) return pageHits;
+    const cfHandle = raw.replace(/^@/, "");
+    const cfOk = /^[A-Za-z0-9_.-]{3,24}$/.test(cfHandle);
+    const exactMember = found.members.some((m) => m.handle.toLowerCase() === cfHandle.toLowerCase());
     return [
       ...pageHits,
       ...found.files.map((f) => ({ href: `/ide/${f.id}`, label: f.title, hint: `your ${f.language} file`, group: "Your IDE files" })),
       ...found.members.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
+      ...(cfOk && !exactMember ? [{ href: `/u/${encodeURIComponent(cfHandle)}`, label: cfHandle, hint: "scout Codeforces handle (live)", group: "Codeforces" }] : []),
       ...found.problems.map((p) => ({ href: `/ide/open?problem=${p.key}`, label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open in PXL IDE`, group: "Problems" })),
     ];
   }, [q, found, pages]);
