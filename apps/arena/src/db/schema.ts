@@ -18,6 +18,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { FormAnswers, FormSchema } from "../lib/form-schema";
+import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -1670,3 +1671,105 @@ export const testReactions = pgTable(
   },
   (t) => [index("test_reactions_group_idx").on(t.testGroupId, t.at)],
 );
+
+// ---------------------------------------------------------------------------
+// PXL IDE Contest Mode: monitored sessions, verified participants, granular
+// anti-cheat events, and compact gzip-archived audits.
+// ---------------------------------------------------------------------------
+
+export const ideContestSessions = pgTable(
+  "ide_contest_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    scope: text("scope", { enum: ["global", "users", "track", "minidiv"] }).notNull().default("users"),
+    targetUserIds: uuid("target_user_ids").array().notNull().default([]),
+    targetTrackSlug: text("target_track_slug"),
+    targetSemesterId: uuid("target_semester_id").references(() => semesters.id, { onDelete: "set null" }),
+    targetMinidivId: uuid("target_minidiv_id").references(() => minidivs.id, { onDelete: "set null" }),
+    joinCode: text("join_code").notNull().unique(),
+    status: text("status", { enum: ["active", "ended", "archived"] }).notNull().default("active"),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    retentionDays: integer("retention_days").notNull().default(14),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ide_contest_sessions_status_ends_idx").on(t.status, t.endsAt),
+    index("ide_contest_sessions_minidiv_idx").on(t.targetMinidivId),
+  ],
+);
+
+export const ideContestParticipants = pgTable(
+  "ide_contest_participants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientInstanceIds: text("client_instance_ids").array().notNull().default([]),
+    ipHashes: text("ip_hashes").array().notNull().default([]),
+    deviceCount: integer("device_count").notNull().default(1),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    suspicionScore: integer("suspicion_score").notNull().default(0),
+    verdict: text("verdict", { enum: ["green", "yellow", "red"] }).$type<IdeContestVerdict>().notNull().default("green"),
+    summary: jsonb("summary").$type<ParticipantAuditSummary | null>(),
+    reviewStatus: text("review_status", { enum: ["pending", "cleared", "confirmed"] }).notNull().default("pending"),
+    reviewNote: text("review_note"),
+    reviewedById: uuid("reviewed_by_id").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("ide_contest_participants_session_user_uidx").on(t.sessionId, t.userId),
+    index("ide_contest_participants_session_verdict_idx").on(t.sessionId, t.verdict, t.suspicionScore),
+    index("ide_contest_participants_user_idx").on(t.userId),
+  ],
+);
+
+export const ideContestEvents = pgTable(
+  "ide_contest_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+    participantId: uuid("participant_id")
+      .notNull()
+      .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    severity: text("severity", { enum: ["info", "low", "medium", "high", "critical"] }).notNull().default("info"),
+    points: integer("points").notNull().default(0),
+    meta: jsonb("meta").$type<IdeContestEventMeta>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ide_contest_events_participant_idx").on(t.participantId, t.createdAt),
+    index("ide_contest_events_session_idx").on(t.sessionId, t.createdAt),
+  ],
+);
+
+/** Compact gzipped audit archive stored after retentionDays elapses; granular events are pruned to save space. */
+export const ideContestArchives = pgTable("ide_contest_archives", {
+  sessionId: uuid("session_id")
+    .primaryKey()
+    .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+  archivedAt: timestamp("archived_at", { withTimezone: true }).notNull().defaultNow(),
+  participantCount: integer("participant_count").notNull().default(0),
+  eventCount: integer("event_count").notNull().default(0),
+  redCount: integer("red_count").notNull().default(0),
+  yellowCount: integer("yellow_count").notNull().default(0),
+  greenCount: integer("green_count").notNull().default(0),
+  rawBytes: integer("raw_bytes").notNull().default(0),
+  compressedBytes: integer("compressed_bytes").notNull().default(0),
+  payloadGzip: text("payload_gzip").notNull(),
+});
+

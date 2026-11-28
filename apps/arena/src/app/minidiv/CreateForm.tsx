@@ -22,7 +22,15 @@ function localInput(d: Date) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export function CreateForm({ counts, durations }: { counts: readonly number[]; durations: readonly number[] }) {
+export function CreateForm({
+  counts,
+  durations,
+  canEnableContestMode = false,
+}: {
+  counts: readonly number[];
+  durations: readonly number[];
+  canEnableContestMode?: boolean;
+}) {
   const [state, action] = useActionState<MinidivState, FormData>(create, undefined);
   const [mode, setMode] = useState<"rating" | "letters">("rating");
   const byLetter = mode === "letters";
@@ -111,6 +119,17 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
           </select>
         </div>
       </div>
+      {canEnableContestMode && (
+        <label className="flex items-start gap-2.5 border-2 border-line bg-surface p-3 text-sm">
+          <input type="checkbox" name="enableIdeContestMode" value="1" className="mt-1" />
+          <span>
+            <strong className="font-mono">Enable PXL IDE Contest Mode</strong>
+            <span className="block text-xs text-ink/75">
+              Automatically track all players in this Mini Div when they open PXL IDE (locks uploads &amp; builds a Red/Yellow/Green audit).
+            </span>
+          </span>
+        </label>
+      )}
       {byLetter && (
         <p className="font-term text-lg text-ink/75">
           &gt; each letter is that letter from a random round of the division (a random Div. 1–4 per letter if mixed), unsolved by every player. Easy/hard versions (C1 + C2) come as a pair.

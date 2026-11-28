@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classifyPasteSource, hashClipboardText, parseArenaAuthHash } from "./contest-mode";
+
+test("parseArenaAuthHash extracts token and optional join code", () => {
+  assert.deepEqual(parseArenaAuthHash("#arena-auth=abc.def&contest=xy1234"), {
+    token: "abc.def",
+    joinCode: "XY1234",
+  });
+  assert.equal(parseArenaAuthHash("#v1:something"), null);
+});
+
+test("classifyPasteSource distinguishes internal, cross-tab IDE, and external pastes", () => {
+  const text = "for (int i = 0; i < n; i++) cin >> a[i];";
+  const h = hashClipboardText(text);
+  const now = 1_000_000;
+
+  assert.equal(
+    classifyPasteSource(text, {
+      tabId: "tab-1",
+      ownHashes: new Set([h]),
+      crossTabRecords: [],
+      now,
+    }),
+    "internal_paste",
+  );
+
+  assert.equal(
+    classifyPasteSource(text, {
+      tabId: "tab-2",
+      ownHashes: new Set(),
+      crossTabRecords: [{ hash: h, tabId: "tab-1", at: now - 5_000 }],
+      now,
+    }),
+    "cross_tab_ide_paste",
+  );
+
+  assert.equal(
+    classifyPasteSource(text, {
+      tabId: "tab-2",
+      ownHashes: new Set(),
+      crossTabRecords: [],
+      now,
+    }),
+    "external_paste",
+  );
+});

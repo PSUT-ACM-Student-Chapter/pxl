@@ -34,6 +34,7 @@ import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
 import { unreadNotificationCount } from "@/lib/notify";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
+import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
@@ -79,7 +80,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -96,9 +97,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
+    user ? activeContestCount().catch(() => 0) : 0,
+    user ? findActiveContestForUser(user.id).catch(() => null) : null,
   ]);
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
+  const contestModeManager = Boolean(user?.isAdmin || user?.isCommittee || training?.head || (training?.trains.length ?? 0) > 0);
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
@@ -111,6 +115,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
     coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
     formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
+    contestModeManager,
+    activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,
     live: live.map((c) => c.name),
     incoming,
@@ -264,6 +270,19 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               at: r.at.toISOString(),
             }))}
           />
+        )}
+        {studentContest && (
+          <aside aria-label="Active IDE Contest Mode" className="announcement border-b-[3px] border-line bg-signal text-white">
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
+              <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-white" aria-hidden />
+              <span className="min-w-0 flex-1">
+                IDE Contest Mode is active: <strong>{studentContest.title}</strong>
+              </span>
+              <a href="/api/ide/launch" target="_blank" rel="noopener noreferrer" className="chip">
+                OPEN PXL IDE (VERIFIED) ↗
+              </a>
+            </p>
+          </aside>
         )}
         {announcement && (
           // Set by admins in /admin → ANNOUNCEMENT.

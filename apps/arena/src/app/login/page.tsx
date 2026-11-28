@@ -13,9 +13,16 @@ const ERRORS: Record<string, string> = {
   setup: "Google sign-in isn't configured on this server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
 };
 
+function safeNext(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  return s.startsWith("/") && !s.startsWith("//") && !s.includes("\\") ? s : null;
+}
+
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  if (await currentUser()) redirect("/");
-  const { e } = await searchParams;
+  const { e, next: nextRaw } = await searchParams;
+  const next = safeNext(nextRaw);
+  if (await currentUser()) redirect(next ?? "/");
   const error = typeof e === "string" ? ERRORS[e] : undefined;
   const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
 
@@ -29,7 +36,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
             handle and you&apos;re in.
           </p>
           {error && <Flash>{error}</Flash>}
-          <a href="/auth/google" className="btn w-full">
+          <a href={next ? `/auth/google?next=${encodeURIComponent(next)}` : "/auth/google"} className="btn w-full">
             ▶ SIGN IN WITH GOOGLE
           </a>
           <p className="text-xs text-ink/70">
@@ -42,6 +49,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         <>
           <Window title="DEV_LOGIN (local only)" className="w-full max-w-md">
             <form action="/auth/dev" method="post" className="space-y-3">
+              {next && <input type="hidden" name="next" value={next} />}
               <label className="label block" htmlFor="email">Email</label>
               <input id="email" name="email" type="email" required className="field" placeholder={`you@${STUDENT_DOMAIN}`} />
               <label className="label block" htmlFor="name">Name</label>
