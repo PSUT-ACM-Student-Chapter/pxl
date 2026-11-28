@@ -9,7 +9,7 @@ import { giftSeason, isDecember, monthGifts } from "@/lib/gifts";
 export const metadata: Metadata = { title: "Gift pile · PXL Arena" };
 
 // Who designed the gifts (her Arena profile and Discord name).
-const DESIGNER = { name: "Sara", handle: "SKO_1", discord: "@SKO" };
+const DESIGNER = { name: "Sarah Al-Kayid", handle: "SKO_1", discord: "@SKO" };
 
 const monthFmt = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 
