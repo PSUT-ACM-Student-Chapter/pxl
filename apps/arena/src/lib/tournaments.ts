@@ -1052,7 +1052,7 @@ export async function cancelTournament(tournamentId: string): Promise<Result> {
 }
 
 // ---------------------------------------------------------------------------
-// Scheduled Slot Processor (called by Vercel Workflow and cron safety net)
+// Scheduled Slot Processor (called by /api/cron/reminders and /api/cron/sync)
 // ---------------------------------------------------------------------------
 
 export async function processDueTournamentSlots(

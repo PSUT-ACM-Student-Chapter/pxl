@@ -15,7 +15,7 @@ import { isFreeVerdict, solvePoints } from "./scoring";
 //  - Light sync (≤ every 15 min, triggered by page views or the external
 //    scheduler): ONE user.info call for everyone, then submissions only for
 //    members who were online on Codeforces since we last looked.
-//  - Daily sync (Vercel cron): also refreshes the problemset.
+//  - Daily sync (daily cron): also refreshes the problemset.
 // Everything is incremental, so a typical run is 1–10 API calls.
 
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
