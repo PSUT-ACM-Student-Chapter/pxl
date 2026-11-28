@@ -15,8 +15,8 @@ import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 
 export const maxDuration = 120;
 
-// Called by Vercel Cron once a day (with ?daily=1) and by the free GitHub
-// Actions schedule every 3 hours during active Amman hours. Both send `Authorization: Bearer $CRON_SECRET`.
+// Called by Coolify Scheduled Tasks every 30 minutes (light) and daily at 01:00 UTC
+// (with ?daily=1). Sends `Authorization: Bearer $CRON_SECRET`.
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";

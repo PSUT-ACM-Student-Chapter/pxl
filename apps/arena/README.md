@@ -219,7 +219,7 @@ No auth framework, no UI component library, no state library: everything is plai
   | Page view, data older than 15 min | Background light sync (after the response, via `after()`) |
   | Coolify Scheduled Task on `arena-prod`, `*/30 * * * *` | `GET /api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, study sessions, expired test-account purge) |
   | Coolify Scheduled Task on `arena-prod`, `0 1 * * *` | `GET /api/cron/sync?daily=1` (+ problemset refresh, everyone's badges, old live events cleanup) |
-  | Coolify Scheduled Task on `arena-prod`, `*/5 * * * *` | `GET /api/cron/reminders` (1-hour Discord contest reminders + due tournament slots — replaces Vercel Workflow) |
+  | Coolify Scheduled Task on `arena-prod`, `*/5 * * * *` | `GET /api/cron/reminders` (1-hour Discord contest reminders + due tournament slots) |
   | Opening a profile or coaching tracker (`/coach/<handle>`), older than 5 min | `POST /api/refresh/<handle>` refreshes that one member (`?soon=1` for CHECK NOW, max once/min) |
   | Viewing a duel / Mini Div / `/live` | Polls the players' latest submissions (rate-limited per round) |
 
@@ -388,7 +388,7 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 | --- | --- | --- | --- |
 | Codeforces sync | `*/30 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, test-account cleanup) |
 | Daily full sync | `0 1 * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync?daily=1` (problemset refresh, everyone's badges, old live events cleanup) |
-| 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` (replaces Vercel Workflow) |
+| 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` |
 | Arena prod release | `0 1 * * *` | `.github/workflows/arena-prod.yml` | Promotes `main` → `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
 | Legacy fallback sync | `11 6,9,12,15,18,21 * * *` | `.github/workflows/arena-sync.yml` | Disable once Coolify's `*/30` task is active |
 | Database backup | Scheduled in Coolify (or 1st of month `03:17 UTC`) | Coolify `pxl-postgres` / `.github/workflows/arena-backup.yml` | `pg_dump` backups |

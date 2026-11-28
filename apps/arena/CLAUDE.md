@@ -9,12 +9,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Never commit or push to `main`. One branch per change, named after it (`shop`, `minidiv-solo`…).
 - After the checks and the ponytail review below (started by the person you're working for), open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
-- A merge to `main` deploys to production through CI (`.github/workflows/arena.yml` (repo root)): migrations first, then the deploy.
-  Never deploy by hand (`vercel deploy --prod`), and never push to `main` to "just fix" something.
+- A merge to `main` deploys through CI (`.github/workflows/arena.yml` (repo root)). Never deploy by hand, and never push to `main` to "just fix" something.
 - After merging, watch the CI run until `deploy` succeeds, and check the live page.
-- Vercel checks who made the **merge commit**: only members of the Vercel team can deploy. If a teammate who isn't
-  on it merges, Vercel blocks the deploy ("commit author doesn't have permission") and CI times out at `Building…`.
-  Re-running doesn't help (same commit), so a team member merges, and the next merge they make deploys the change.
 
 ## Before every PR
 - `npm run lint`, `npm run typecheck` (route types + `tsc`), `npm test` (`src/lib/*.test.ts`).
@@ -27,8 +23,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## Local development
 - `npm run db:local` (PGlite on :5434), then
   `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-kit migrate` and `npm run dev`.
-- **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live `DATABASE_URL`:
-  override it as above. Previews use `PREVIEW_DATABASE_URL`, never production's.
+- **Never point a local copy at production.** Always override `DATABASE_URL` to point at local PGlite as above.
+  Previews use `PREVIEW_DATABASE_URL`, never production's.
 - `DEV_LOGIN=1` gives "sign in as any email" on /login (dev only). `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
 - Discord: test against a fake server (`DISCORD_API_BASE=http://localhost:5999`, `DISCORD_BOT_TOKEN=fake`), never the club's.
 - Throwaway scripts go in `.tmp-test/` inside the repo (so `@/` resolves) and are deleted afterwards.
@@ -41,10 +37,9 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Anything that deletes data: run the backup first (`gh workflow run arena-backup.yml`) and say so in the PR.
 
 ## Commits, secrets, accounts
-- Commit as your GitHub account (`git config user.email <id>+<login>@users.noreply.github.com`): Vercel refuses to
-  deploy commits from unknown emails.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
-- External accounts (Vercel, Neon, Discord, Google, GitHub org) and what to hand over: `HANDOVER.md`.
+- Commit as your GitHub account (`git config user.email <id>+<login>@users.noreply.github.com`).
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
+- External accounts (Coolify/VPS, Discord, Google, GitHub org) and what to hand over: `HANDOVER.md`.
 
 ## Code conventions that bite
 - Match the surrounding code: comment density, naming, plain-English UI text.

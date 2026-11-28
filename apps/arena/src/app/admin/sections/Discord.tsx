@@ -145,10 +145,9 @@ export async function Discord() {
       <Step n={5} title="WHAT TO POST, WHO TO PING" done={Boolean(config.arenaChannelId)}>
         <DiscordEventsForm events={config.events} labels={DISCORD_EVENTS} pings={config.pings} pingLabels={DISCORD_PINGS} />
         <p className="text-xs text-ink/75">
-          Posts go out with the sync (Vercel&apos;s daily job at 04:00 Amman and the GitHub schedule every ~30 minutes); first bloods right away
+          Posts go out with the sync (the scheduled sync every 30 minutes and daily job at 04:00 Amman); first bloods right away
           when someone presses ✔. Rounds: 📣 when a round is announced (Codeforces doesn&apos;t publish when registration opens, so this is the first moment we
-          can know), a ☀ digest of the day&apos;s rounds each morning, 🚨 1 hour before each round (a
-          sleeping Vercel Workflow per round wakes it on time), and each round as a Discord event in the next 14 days: members who mark it
+          can know), a ☀ digest of the day&apos;s rounds each morning, 🚨 1 hour before each round (checked every 5 minutes), and each round as a Discord event in the next 14 days: members who mark it
           &quot;Interested&quot; get Discord&apos;s own reminder when it starts. Announcements are posted from ANNOUNCEMENT with &quot;Also post in
           #arena-announcements&quot;.
         </p>

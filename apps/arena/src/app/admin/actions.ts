@@ -551,7 +551,7 @@ export async function setDiscordGuild(_prev: AdminState, form: FormData): Promis
   const id = String(form.get("guild") ?? "");
   const sim = await testIntercept(admin, "discord", "discord.server", `Set Discord server to ${id}`, { guildId: id });
   if (sim) return sim;
-  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
+  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN to the environment first." };
   const guild = (await botGuilds().catch(() => [])).find((g) => g.id === id);
   if (!guild) return { error: "The bot isn't in that server. Invite it first." };
   await saveDiscordConfig({ guildId: guild.id, guildName: guild.name });

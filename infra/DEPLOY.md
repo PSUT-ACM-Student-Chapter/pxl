@@ -35,7 +35,7 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)
 * `DATABASE_POOL_MAX` — `15`
 * `IDE_RUNNER_URL` — `http://pxl-piston:2000`
-* `APP_SECRET` — **keep identical to Vercel on `arena-prod`**; generate a **new** one for `arena-dev`
+* `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
 * `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev.arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com` — **mark as Build Variable in Coolify**
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
@@ -55,7 +55,7 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 
 ## 3. Coolify Scheduled Tasks (on `arena-prod` only)
 
-Add 3 Scheduled Tasks inside Coolify on **`arena-prod`** (replaces Vercel Cron, Vercel Workflow, and `.github/workflows/arena-sync.yml` — do **not** run these on `arena-dev` so you don't double-hit Codeforces):
+Add 3 Scheduled Tasks inside Coolify on **`arena-prod`** (replaces `.github/workflows/arena-sync.yml` — do **not** run these on `arena-dev` so you don't double-hit Codeforces):
 
 | Task | Schedule (UTC) | Command |
 | --- | --- | --- |

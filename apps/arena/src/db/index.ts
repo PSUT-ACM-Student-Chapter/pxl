@@ -8,7 +8,7 @@ const globalForDb = globalThis as unknown as { db?: ArenaDb };
 // Preview deployments use their own database, so testing a branch can never
 // write into live data. Never fall back to production.
 function databaseUrl() {
-  if (process.env.APP_ENV === "preview" || process.env.VERCEL_ENV === "preview") {
+  if (process.env.APP_ENV === "preview") {
     const url = process.env.PREVIEW_DATABASE_URL;
     if (!url) throw new Error("PREVIEW_DATABASE_URL is not set — refusing to use the production database in a preview");
     return url;
