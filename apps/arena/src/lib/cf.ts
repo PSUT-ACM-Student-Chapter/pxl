@@ -38,7 +38,8 @@ export type CfSubmission = {
   creationTimeSeconds: number;
   relativeTimeSeconds: number;
   problem: CfProblem;
-  author: { participantType: string; members: { handle: string }[] };
+  author: { participantType: string; members: { handle: string }[]; teamName?: string };
+  programmingLanguage?: string;
   verdict?: string;
   passedTestCount: number;
 };
@@ -140,6 +141,29 @@ export async function userInfo(handles: string[]) {
 /** A member's submissions, newest first. Signed with their API key when given (private groups/gyms). */
 export async function userStatus(handle: string, from = 1, count?: number, auth?: ApiKey) {
   return call<CfSubmission[]>("user.status", count ? { handle, from, count } : { handle }, auth);
+}
+
+/**
+ * Submissions in one contest (public, Gym, or private Group/Polygon mashup when
+ * signed with a manager's API key).
+ */
+export async function contestStatus(
+  contestId: number,
+  opts: { handle?: string; from?: number; count?: number } = {},
+  auth?: ApiKey,
+) {
+  const params: Record<string, string | number | boolean> = { contestId };
+  if (opts.handle) params.handle = opts.handle;
+  if (opts.from != null) params.from = opts.from;
+  if (opts.count != null) params.count = opts.count;
+  return call<CfSubmission[]>("contest.status", params, auth);
+}
+
+/** Optional committee CF API key (env) for reading private CF Group / Polygon mashup verdicts. */
+export function clubCfAuth(): ApiKey | undefined {
+  const key = process.env.CF_CLUB_API_KEY?.trim();
+  const secret = process.env.CF_CLUB_API_SECRET?.trim();
+  return key && secret ? { key, secret } : undefined;
 }
 
 /** Every rated contest the handle took part in, oldest first. */

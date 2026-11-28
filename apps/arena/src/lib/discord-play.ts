@@ -78,7 +78,6 @@ async function questView(m: Member, note?: string): Promise<Reply> {
         button("I solved it", `quest:solve:${m.id}`, 3, "✔️"),
         button("Reroll", `quest:reroll:${m.id}`, 2, "🔁"),
         button("Abandon", `quest:abandon:${m.id}`, 4, "✖️"),
-        linkButton("Code it", `${SITE}/ide/open?problem=${encodeURIComponent(q.problemKey)}`),
       ),
     ],
   };
@@ -124,7 +123,6 @@ async function gimmeView(m: Member, from: number, to: number, topic: string, ski
       row(
         button("Make it my gitgud", `gimme:quest:${m.id}:${pick.key}`, 1, "🚩"),
         button("Another", again(m.id, from, to, topic, pick.key), 2, "🔁"),
-        linkButton("Code it", `${SITE}/ide/open?problem=${encodeURIComponent(pick.key)}`),
       ),
     ],
   };

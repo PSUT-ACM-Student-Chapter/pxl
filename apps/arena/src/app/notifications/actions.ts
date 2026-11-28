@@ -1,0 +1,111 @@
+"use server";
+
+import { and, eq, isNull } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { coachings, db } from "@/db";
+import { logAdmin } from "@/lib/admin";
+import { requireAdmin, requireUser } from "@/lib/auth";
+import { markAllNotificationsRead, markNotificationRead } from "@/lib/notify";
+import { isReminderKind, type ReminderKind } from "@/lib/reminder-messages";
+import { runReminderAutomations, upsertReminderRule } from "@/lib/reminders";
+import { currentSemester } from "@/lib/semesters";
+import { canManage } from "@/lib/tracks";
+
+const uuid = z.string().uuid();
+
+export async function markRead(form: FormData) {
+  const user = await requireUser();
+  const parsed = uuid.safeParse(form.get("id"));
+  if (!parsed.success) return;
+  await markNotificationRead(user.id, parsed.data);
+  revalidatePath("/notifications");
+  revalidatePath("/", "layout");
+}
+
+export async function markAllRead() {
+  const user = await requireUser();
+  await markAllNotificationsRead(user.id);
+  revalidatePath("/notifications");
+  revalidatePath("/", "layout");
+}
+
+export type ReminderFormState = { error?: string; ok?: string } | undefined;
+
+const ruleInput = z.object({
+  kind: z.string().refine(isReminderKind, "Unknown reminder type."),
+  scopeId: z.string().trim().min(1).max(80),
+  enabled: z.boolean(),
+  threshold: z.coerce.number().int().min(1).max(90),
+  cooldownHours: z.coerce.number().int().min(6).max(336),
+  customNote: z.string().trim().max(300).optional(),
+});
+
+const UUID_SCOPED_KINDS = new Set<ReminderKind>([
+  "coach_block_unsolved",
+  "coach_inactive",
+  "tournament_unregistered",
+  "hiit_streak_risk",
+]);
+
+async function canConfigureRule(user: Awaited<ReturnType<typeof requireUser>>, kind: ReminderKind, scopeId: string): Promise<boolean> {
+  if (UUID_SCOPED_KINDS.has(kind) && !uuid.safeParse(scopeId).success) return false;
+  if (user.isAdmin) return true;
+  if (kind === "coach_block_unsolved" || kind === "coach_inactive") {
+    const [pair] = await db
+      .select({ coachId: coachings.coachId })
+      .from(coachings)
+      .where(and(eq(coachings.id, scopeId), isNull(coachings.endedAt)));
+    return pair?.coachId === user.id;
+  }
+  if (kind === "track_lecture_incomplete") {
+    const sem = await currentSemester();
+    return canManage(user, scopeId, sem);
+  }
+  return false;
+}
+
+/** Save a smart reminder automation rule (enforcing role & scope ownership). */
+export async function saveReminderRuleAction(_prev: ReminderFormState, form: FormData): Promise<ReminderFormState> {
+  const user = await requireUser();
+  const parsed = ruleInput.safeParse({
+    kind: form.get("kind"),
+    scopeId: form.get("scopeId"),
+    enabled: form.get("enabled") === "on",
+    threshold: form.get("threshold"),
+    cooldownHours: form.get("cooldownHours"),
+    customNote: String(form.get("customNote") ?? ""),
+  });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+
+  const allowed = await canConfigureRule(user, parsed.data.kind, parsed.data.scopeId);
+  if (!allowed) return { error: "You don't have permission to configure reminders here." };
+
+  await upsertReminderRule({
+    kind: parsed.data.kind,
+    scopeId: parsed.data.scopeId,
+    createdBy: user.id,
+    enabled: parsed.data.enabled,
+    cooldownHours: parsed.data.cooldownHours,
+    threshold: parsed.data.threshold,
+    customNote: parsed.data.customNote,
+  });
+
+  if (user.isAdmin) {
+    await logAdmin(user, "reminders.save", `${parsed.data.kind}:${parsed.data.scopeId}`, `enabled=${parsed.data.enabled}`);
+  }
+  revalidatePath("/admin");
+  revalidatePath("/coach/[handle]", "page");
+  revalidatePath("/training/[track]/manage", "page");
+  return { ok: parsed.data.enabled ? "Smart reminder saved & active." : "Reminder paused." };
+}
+
+/** Admin-only manual trigger for testing or running reminder automations immediately. */
+export async function runRemindersNowAction(): Promise<ReminderFormState> {
+  const admin = await requireAdmin();
+  const res = await runReminderAutomations();
+  await logAdmin(admin, "reminders.run", null, `checked=${res.rulesChecked} notified=${res.notified}`);
+  revalidatePath("/admin");
+  revalidatePath("/", "layout");
+  return { ok: `Checked ${res.rulesChecked} active rule${res.rulesChecked === 1 ? "" : "s"} — notified ${res.notified} recipient${res.notified === 1 ? "" : "s"}.` };
+}

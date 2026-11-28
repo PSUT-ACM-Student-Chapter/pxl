@@ -2,13 +2,14 @@ import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { ImageResponse } from "next/og";
 import { db, problems, quests, ratingChanges, solves, users } from "@/db";
 import { profile } from "@/lib/boards";
+import { cached } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { type ContestSub, extremes, gitgudDeltas, performances, ratingBands, solveCurve, solveSpeeds, thin } from "@/lib/chart-data";
 import { visibleMember } from "@/lib/filters";
-import { addDaysKey, dayKey, RANKS, rankColor, weekStart } from "@/lib/scoring";
+import { addDaysKey, dayKey, rankColor, weekStart } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { tagColor } from "@/lib/tag-colors";
-import { plotSvg, yearTicks } from "./plot";
+import { buildPlot, type PlotLayout, yearTicks } from "./plot";
 
 // GET /api/graph/<kind>?handle=<cf handle> — a member's chart as a PNG, for the
 // PXL bot's /graph command (Discord shows it inside the message). Same data
@@ -70,38 +71,104 @@ function Bars({ data, every = 1 }: { data: { label: string; value: number; color
   );
 }
 
-function ratingSvg(points: { at: number; rating: number }[]) {
-  const w = 940;
-  const h = 400;
-  const lo = Math.min(...points.map((p) => p.rating)) - 100;
-  const hi = Math.max(...points.map((p) => p.rating)) + 100;
-  const t0 = points[0].at;
-  const t1 = Math.max(points.at(-1)!.at, t0 + 1);
-  const x = (t: number) => 50 + ((t - t0) / (t1 - t0)) * (w - 70);
-  const y = (r: number) => 10 + (1 - (r - lo) / (hi - lo)) * (h - 40);
-  // Rank color bands behind the line, like Codeforces.
-  const bands = RANKS.map((k, i) => {
-    const top = Math.min(hi, RANKS[i + 1]?.min ?? 5000);
-    const bottom = Math.max(lo, k.min);
-    if (top <= bottom) return "";
-    return `<rect x="50" y="${y(top)}" width="${w - 70}" height="${y(bottom) - y(top)}" fill="${k.color}" fill-opacity="0.14"/>`;
-  }).join("");
-  const ticks = [];
-  for (let r = Math.ceil(lo / 200) * 200; r <= hi; r += 200) ticks.push(`<text x="44" y="${y(r) + 5}" font-size="15" text-anchor="end" fill="#5b5f73">${r}</text><line x1="50" x2="${w - 20}" y1="${y(r)}" y2="${y(r)}" stroke="#13162b" stroke-opacity="0.08"/>`);
-  const path = points.map((p, i) => `${i ? "L" : "M"}${x(p.at).toFixed(1)},${y(p.rating).toFixed(1)}`).join(" ");
-  const dots = points.map((p) => `<circle cx="${x(p.at)}" cy="${y(p.rating)}" r="4.5" fill="${rankColor(p.rating)}" stroke="white" stroke-width="2"/>`).join("");
-  const years = [];
-  for (let yr = new Date(t0).getUTCFullYear() + 1; yr <= new Date(t1).getUTCFullYear(); yr++) {
-    const t = Date.UTC(yr, 0, 1);
-    years.push(`<text x="${x(t)}" y="${h - 6}" font-size="15" text-anchor="middle" fill="#5b5f73">${yr}</text>`);
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${bands}${ticks.join("")}<path d="${path}" fill="none" stroke="#13162b" stroke-width="2.5"/>${dots}${years.join("")}</svg>`;
-}
-
-/** An SVG chart from plotSvg inside a Frame. */
-function Plot({ svg }: { svg: string }) {
-  // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
-  return <img src={`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`} width={940} height={400} />;
+/** Pure-geometry SVG underneath + Satori JSX text on top (avoids resvg tofu boxes). */
+function Plot({ layout }: { layout: PlotLayout }) {
+  const { w, h, svg, yTicks, xTicks, labels, xLabel, yLabel, padLeft, padBottom } = layout;
+  return (
+    <div style={{ position: "relative", width: w, height: h, display: "flex" }}>
+      {/* eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text */}
+      <img src={`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`} width={w} height={h} />
+      {yTicks.map((t, i) => (
+        <span
+          key={`y-${i}`}
+          style={{
+            position: "absolute",
+            left: 0,
+            top: Math.round(t.y - 9),
+            width: padLeft - 8,
+            display: "flex",
+            justifyContent: "flex-end",
+            fontSize: 14,
+            color: "#5b5f73",
+          }}
+        >
+          {t.label}
+        </span>
+      ))}
+      {xTicks.map((t, i) => (
+        <span
+          key={`x-${i}`}
+          style={{
+            position: "absolute",
+            left: Math.round(t.x - 45),
+            top: h - padBottom + 8,
+            width: 90,
+            display: "flex",
+            justifyContent: "center",
+            fontSize: 14,
+            color: "#5b5f73",
+          }}
+        >
+          {t.label}
+        </span>
+      ))}
+      {xLabel && (
+        <span
+          style={{
+            position: "absolute",
+            left: padLeft,
+            top: h - 18,
+            width: w - padLeft - 20,
+            display: "flex",
+            justifyContent: "center",
+            fontSize: 13,
+            fontWeight: 700,
+            color: "#13162b",
+          }}
+        >
+          {xLabel}
+        </span>
+      )}
+      {yLabel && (
+        <span
+          style={{
+            position: "absolute",
+            left: -42,
+            top: Math.round((h - padBottom) / 2 - 8),
+            width: 110,
+            display: "flex",
+            justifyContent: "center",
+            fontSize: 13,
+            fontWeight: 700,
+            color: "#13162b",
+            transform: "rotate(-90deg)",
+          }}
+        >
+          {yLabel}
+        </span>
+      )}
+      {labels.map((l, i) => (
+        <span
+          key={`l-${i}`}
+          style={{
+            position: "absolute",
+            left: Math.round(l.x),
+            top: Math.round(l.y),
+            fontSize: 14,
+            fontWeight: 700,
+            color: l.color,
+            background: "rgba(245, 240, 227, 0.92)",
+            border: "1px solid rgba(19, 22, 43, 0.16)",
+            borderRadius: 4,
+            padding: "1px 5px",
+            display: "flex",
+          }}
+        >
+          {l.text}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 /** Colored dots with labels, for the title bar. */
@@ -122,9 +189,18 @@ function Note({ children }: { children: React.ReactNode }) {
   return <div style={{ display: "flex", fontSize: 28, color: "#5b5f73" }}>{children}</div>;
 }
 
-const options = { width: W, height: H, headers: { "cache-control": "public, max-age=600, s-maxage=600" } };
+const options = { width: W, height: H, headers: { "cache-control": "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400" } };
 // When Codeforces didn't answer: try again in a minute, not in ten.
 const retrySoon = { width: W, height: H, headers: { "cache-control": "public, max-age=60, s-maxage=60" } };
+
+const cachedContestSubs = cached(
+  async (handle: string): Promise<ContestSub[]> =>
+    (await cf.userStatus(handle))
+      .filter((s) => s.contestId && s.contestId < 100000 && (s.author.participantType === "CONTESTANT" || s.author.participantType === "OUT_OF_COMPETITION"))
+      .map((s) => ({ contestId: s.contestId!, index: s.problem.index, rating: s.problem.rating ?? null, ok: s.verdict === "OK", relative: s.relativeTimeSeconds })),
+  ["graph-contest-subs"],
+  { revalidate: 21600 },
+);
 
 export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]">) {
   const { kind } = await ctx.params;
@@ -152,10 +228,11 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
           <Note>Not enough rated contests to draw a graph yet.</Note>
         ) : (
           <Plot
-            svg={plotSvg({
+            layout={buildPlot({
               bands: true,
               yStep: 200,
               xTicks: yearTicks(perf[0].at, perf.at(-1)!.at),
+              yLabel: "Rating",
               series: [
                 { points: history.map((h) => [h.at.getTime(), h.newRating]), line: true, color: "#13162b", r: 0, opacity: 0.25 },
                 { points: perf.map((x) => [x.at, x.perf]), line: true, color: rankColor },
@@ -171,9 +248,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
   if (kind === "extreme" || kind === "speed") {
     let subs: ContestSub[];
     try {
-      subs = (await cf.userStatus(name))
-        .filter((s) => s.contestId && s.contestId < 100000 && (s.author.participantType === "CONTESTANT" || s.author.participantType === "OUT_OF_COMPETITION"))
-        .map((s) => ({ contestId: s.contestId!, index: s.problem.index, rating: s.problem.rating ?? null, ok: s.verdict === "OK", relative: s.relativeTimeSeconds }));
+      subs = await cachedContestSubs(name);
     } catch {
       return new ImageResponse(<Frame title={`${name} · ${chart.label.toLowerCase()}`} subtitle=""><Note>Codeforces didn&apos;t answer. Try again in a minute.</Note></Frame>, retrySoon);
     }
@@ -207,9 +282,10 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
           <Note>Not enough rated contests to draw a graph yet.</Note>
         ) : (
           <Plot
-            svg={plotSvg({
+            layout={buildPlot({
               bands: true,
               yStep: 200,
+              yLabel: "Problem rating",
               xTicks: yearTicks(points[0].at, points.at(-1)!.at),
               series: [
                 { points: unsolvedPts, color: "#2f6fd6", r: 5 },
@@ -237,7 +313,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
           {curve.length < 2 ? (
             <Note>Not enough solves to draw a graph yet.</Note>
           ) : (
-            <Plot svg={plotSvg({ yStep: Math.max(10, Math.ceil(rows.length / 6 / 50) * 50), yPad: 0, xTicks: yearTicks(curve[0].at, curve.at(-1)!.at), series: [{ points: curve.map((c) => [c.at, c.total]), line: true, color: "#0085ca", r: 0 }] })} />
+            <Plot layout={buildPlot({ yStep: Math.max(10, Math.ceil(rows.length / 6 / 50) * 50), yPad: 0, yLabel: "Total solves", xTicks: yearTicks(curve[0].at, curve.at(-1)!.at), series: [{ points: curve.map((c) => [c.at, c.total]), line: true, color: "#0085ca", r: 0 }] })} />
           )}
         </Frame>,
         options,
@@ -249,7 +325,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
         {dots.length < 2 ? (
           <Note>Not enough solves to draw a graph yet.</Note>
         ) : (
-          <Plot svg={plotSvg({ bands: true, yStep: 200, yPad: 100, xTicks: yearTicks(dots[0][0], dots.at(-1)![0]), series: [{ points: thin(dots, 4000), color: rankColor, r: 3, opacity: 0.8 }] })} />
+          <Plot layout={buildPlot({ bands: true, yStep: 200, yPad: 100, yLabel: "Problem rating", xTicks: yearTicks(dots[0][0], dots.at(-1)![0]), series: [{ points: thin(dots, 4000), color: rankColor, r: 3, opacity: 0.8 }] })} />
         )}
       </Frame>,
       options,
@@ -282,15 +358,23 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
 
   if (kind === "rating") {
     const history = await db.select().from(ratingChanges).where(eq(ratingChanges.userId, p.member.id)).orderBy(asc(ratingChanges.at));
-    const points = history.map((h) => ({ at: h.at.getTime(), rating: h.newRating }));
+    const points = history.map((h) => [h.at.getTime(), h.newRating] as [number, number]);
     const now = p.member.cfRating;
     return new ImageResponse(
       <Frame title={`${name} · rating`} subtitle={now ? `${now} now · max ${p.member.cfMaxRating ?? now}` : "unrated"}>
         {points.length < 2 ? (
           <div style={{ display: "flex", fontSize: 28, color: "#5b5f73" }}>Not enough rated contests to draw a graph yet.</div>
         ) : (
-          // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text
-          <img src={`data:image/svg+xml;base64,${Buffer.from(ratingSvg(points)).toString("base64")}`} width={940} height={400} />
+          <Plot
+            layout={buildPlot({
+              bands: true,
+              yStep: 200,
+              yPad: 100,
+              yLabel: "Rating",
+              xTicks: yearTicks(points[0][0], points.at(-1)![0]),
+              series: [{ points, line: true, color: rankColor }],
+            })}
+          />
         )}
       </Frame>,
       options,
@@ -365,41 +449,68 @@ async function clubChart() {
   );
 }
 
+class EmptyRoundError extends Error {}
+
+const cachedRoundChanges = cached(
+  async (contestId: number) => {
+    const changes = await cf.contestRatingChanges(contestId);
+    // Throw instead of returning null so unpublished rounds are never cached for 30 days.
+    if (!changes.length) throw new EmptyRoundError();
+    return {
+      name: changes[0].contestName,
+      total: changes.length,
+      last: changes.reduce((m, c) => Math.max(m, c.rank), 1),
+      everyone: thin(changes, 1000).map((c) => [c.rank, c.newRating - c.oldRating] as [number, number]),
+      rows: changes.map((c) => [c.handle, c.rank, c.oldRating, c.newRating] as [string, number, number, number]),
+    };
+  },
+  ["graph-visualrank"],
+  { revalidate: 2592000 },
+);
+
 /** One round: every participant's rating change by place, PSUT members marked with their handle (the TLE bot's ;plot visualrank). */
 async function roundChart(contestId: number) {
-  let changes: cf.CfContestRatingChange[];
+  let data: Awaited<ReturnType<typeof cachedRoundChanges>>;
   try {
-    changes = await cf.contestRatingChanges(contestId);
-  } catch {
-    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>Codeforces didn&apos;t answer, or that round isn&apos;t rated.</Note></Frame>, retrySoon);
-  }
-  if (!changes.length) {
-    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>No rating changes for this round (yet).</Note></Frame>, retrySoon);
+    data = await cachedRoundChanges(contestId);
+  } catch (e) {
+    const msg = e instanceof EmptyRoundError ? "No rating changes for this round (yet)." : "Codeforces didn't answer, or that round isn't rated.";
+    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>{msg}</Note></Frame>, retrySoon);
   }
   const members = await db.select({ handle: users.cfHandle }).from(users).where(visibleMember);
   const ours = new Set(members.map((m) => m.handle!.toLowerCase()));
-  const psut = changes.filter((c) => ours.has(c.handle.toLowerCase()));
-  const everyone = thin(changes, 3000).map((c) => [c.rank, c.newRating - c.oldRating] as [number, number]);
-  const last = changes.reduce((m, c) => Math.max(m, c.rank), 1);
-  const step = [100, 200, 500, 1000, 2000, 5000].find((s) => last / s <= 8) ?? 10000;
-  const xTicks = Array.from({ length: Math.floor(last / step) + 1 }, (_, i) => ({ at: Math.max(1, i * step), label: `#${Math.max(1, i * step)}` }));
-  const name = changes[0].contestName;
+  const psut = data.rows.filter(([h]) => ours.has(h.toLowerCase()));
+  const step = [100, 200, 500, 1000, 2000, 5000].find((s) => data.last / s <= 8) ?? 10000;
+  const xTicks = Array.from({ length: Math.floor(data.last / step) + 1 }, (_, i) => ({ at: Math.max(1, i * step), label: `#${Math.max(1, i * step)}` }));
   return new ImageResponse(
-    <Frame title={name.length > 52 ? `${name.slice(0, 50)}…` : name} subtitle={`${changes.length} rated · ${psut.length} from PSUT`}>
+    <Frame
+      title={data.name.length > 44 ? `${data.name.slice(0, 42)}…` : data.name}
+      subtitle={
+        <Legend
+          items={[
+            { color: "#1a9e3f", label: "gained" },
+            { color: "#d7263d", label: "lost" },
+            { color: "#9aa3b5", label: `${data.total} rated · ${psut.length} PSUT` },
+          ]}
+        />
+      }
+    >
       <Plot
-        svg={plotSvg({
+        layout={buildPlot({
           zero: true,
           yStep: 100,
           xTicks,
+          xLabel: "Global place",
+          yLabel: "Rating Δ",
           series: [
-            { points: everyone, color: "#9aa3b5", r: 1.6, opacity: 0.6 },
-            { points: psut.map((c) => [c.rank, c.newRating - c.oldRating]), color: (d) => (d >= 0 ? "#1a9e3f" : "#d7263d"), r: 6 },
+            { points: data.everyone, color: "#9aa3b5", r: 1.6, opacity: 0.5 },
+            { points: psut.map(([, r, o, n]) => [r, n - o]), color: (d) => (d >= 0 ? "#1a9e3f" : "#d7263d"), r: 6 },
           ],
-          labels: psut.slice(0, 15).map((c) => ({ x: c.rank, y: c.newRating - c.oldRating, text: c.handle, color: rankColor(c.newRating) })),
+          labels: psut.slice(0, 15).map(([h, r, o, n]) => ({ x: r, y: n - o, text: h, color: rankColor(n) })),
         })}
       />
     </Frame>,
-    { ...options, headers: { "cache-control": "public, max-age=3600, s-maxage=3600" } },
+    { ...options, headers: { "cache-control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400" } },
   );
 }
 

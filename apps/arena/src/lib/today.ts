@@ -1,15 +1,16 @@
 import "server-only";
 import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { dailySolves, db, duels, quests, solves, users } from "@/db";
-import { board } from "./boards";
+import { gitGudBoard } from "./boards";
 import { dailyView } from "./daily";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
 import { hidesRating } from "./gitgud";
 import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentSemester } from "./semesters";
-import { nextLectures, trainingRoles } from "./tracks";
-import { currentStreak } from "./scoring";
+import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
+import { hiitSpotlight } from "./hiit";
+import { currentStreak, weekStart } from "./scoring";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
@@ -51,7 +52,7 @@ async function firstSteps(userId: string) {
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
 export async function todayFor(userId: string) {
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps] = await Promise.all([
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
@@ -59,13 +60,17 @@ export async function todayFor(userId: string) {
     solveDays(userId),
     openDuels(userId),
     contestsState().catch(() => null),
-    board("gg-week"),
+    gitGudBoard(weekStart()),
     firstSteps(userId),
+    hiitSpotlight(userId),
+    allTracks(),
   ]);
-  // Training this semester: the member's tracks (as student or trainer) and each one's next lecture.
+  // Training this semester: the member's tracks (as student or trainer), next lecture, and personalized recommendations.
   const semester = await currentSemester();
   const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
+  const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
+  const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
   const rank = weekBoard.findIndex((r) => r.id === userId);
   const nextRound = contests?.upcoming[0] ?? null;
   return {
@@ -78,10 +83,13 @@ export async function todayFor(userId: string) {
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
     firstSteps: { ...steps, track: mine.length > 0 },
+    hiit,
     training: {
       semester: semester.name,
       head: roles.head,
       tracks: mine.map((t) => ({ ...t, next: next.get(t.slug) ?? null })),
+      availableTracks: trackList.map((t) => ({ slug: t.slug, name: t.name, level: Math.max(0, t.position - 1) })),
+      recommendations,
     },
   };
 }

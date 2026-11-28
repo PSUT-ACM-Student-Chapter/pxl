@@ -1,9 +1,13 @@
 import "server-only";
 import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
-import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
+import { adminLog, allowlist, dailySolves, db, duels, handleChecks, memberKinds, minidivPlayers, minidivs, quests, ratingChanges, solves, users } from "@/db";
+import { bustTag, cached } from "./cache";
+import { ratingBands } from "./chart-data";
+import { serverNow } from "./clock";
+import { DEFAULT_HOME_LAYOUT, type HomeLayoutConfig, normalizeHomeLayout } from "./home-blocks";
 import { getKv, setKv } from "./kv";
-import { weekStart } from "./scoring";
-import { notHidden } from "./filters";
+import { addDaysKey, ammanMidnight, dayKey, median, weekStart } from "./scoring";
+import { notHidden, visibleMember } from "./filters";
 
 // Helpers for the admin panel (/admin): the activity log, the overview
 // numbers, member search and the site announcement.
@@ -56,9 +60,10 @@ export async function overviewStats() {
         hidden: sql<number>`count(*) filter (where ${users.hidden})::int`,
         admins: sql<number>`count(*) filter (where ${users.isAdmin})::int`,
       })
-      .from(users),
-    db.select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() }).from(solves).where(gte(solves.solvedAt, week)),
-    db.select({ n: count() }).from(users).where(gte(users.createdAt, week)),
+      .from(users)
+      .where(isNull(users.testExpiresAt)),
+    db.select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() }).from(solves).innerJoin(users, eq(users.id, solves.userId)).where(and(gte(solves.solvedAt, week), isNull(users.testExpiresAt))),
+    db.select({ n: count() }).from(users).where(and(gte(users.createdAt, week), isNull(users.testExpiresAt))),
     db
       .select({ n: count(), expired: sql<number>`count(*) filter (where ${allowlist.expiresAt} <= now())::int` })
       .from(allowlist),
@@ -86,7 +91,7 @@ export const MEMBERS_PER_PAGE = 50;
 
 /** Members matching a search (handle, name or email), type and status, one page at a time. */
 export async function searchMembers({ q, kind, status, page }: { q: string; kind: string; status: MemberStatus; page: number }) {
-  const where: (SQL | undefined)[] = [];
+  const where: (SQL | undefined)[] = [isNull(users.testExpiresAt)];
   if (q) {
     const like = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
     where.push(or(ilike(users.cfHandle, like), ilike(users.name, like), ilike(users.email, like)));
@@ -135,18 +140,138 @@ export async function allowlistEntries() {
 export type Announcement = { text: string; tone: "info" | "warning" | "celebrate"; until: string | null; link: string | null };
 const ANNOUNCEMENT_KEY = "site:announcement";
 
+const loadAnnouncement = cached(
+  async (): Promise<Announcement | null> => {
+    const raw = await getKv(ANNOUNCEMENT_KEY);
+    if (!raw) return null;
+    try {
+      const a = JSON.parse(raw) as Announcement;
+      return a.text ? a : null;
+    } catch {
+      return null;
+    }
+  },
+  ["arena:announcement"],
+  { revalidate: 300, tags: ["announcement"] },
+);
+
 export async function getAnnouncement(): Promise<Announcement | null> {
-  const raw = await getKv(ANNOUNCEMENT_KEY);
-  if (!raw) return null;
-  try {
-    const a = JSON.parse(raw) as Announcement;
-    if (!a.text || (a.until && new Date(a.until) <= new Date())) return null;
-    return a;
-  } catch {
-    return null;
-  }
+  const a = await loadAnnouncement();
+  if (!a || (a.until && new Date(a.until) <= new Date())) return null;
+  return a;
 }
 
 export async function saveAnnouncement(a: Announcement | null) {
   await setKv(ANNOUNCEMENT_KEY, a ? JSON.stringify(a) : "");
+  bustTag("announcement");
+}
+
+// ---------------------------------------------------------------------------
+// Global home-page layout: block order & visibility set by the committee,
+// overridden per member in users.home_layout.
+// ---------------------------------------------------------------------------
+
+const HOME_LAYOUT_KEY = "site:home-layout";
+
+const loadGlobalHomeLayout = cached(
+  async (): Promise<HomeLayoutConfig> => {
+    const raw = await getKv(HOME_LAYOUT_KEY);
+    if (!raw) return DEFAULT_HOME_LAYOUT;
+    try {
+      return normalizeHomeLayout(JSON.parse(raw));
+    } catch {
+      return DEFAULT_HOME_LAYOUT;
+    }
+  },
+  ["arena:home-layout"],
+  { revalidate: 300, tags: ["home-layout"] },
+);
+
+export async function getGlobalHomeLayout(): Promise<HomeLayoutConfig> {
+  return loadGlobalHomeLayout();
+}
+
+export async function saveGlobalHomeLayout(layout: HomeLayoutConfig) {
+  await setKv(HOME_LAYOUT_KEY, JSON.stringify(layout));
+  bustTag("home-layout");
+}
+
+export async function saveGlobalHomeLayoutAsAdmin(admin: Admin, layout: HomeLayoutConfig) {
+  await saveGlobalHomeLayout(layout);
+  const detail = `order: ${layout.order.join(", ")}${layout.hidden.length ? ` · hidden: ${layout.hidden.join(", ")}` : ""}`;
+  await logAdmin(admin, "home.layout", null, detail);
+}
+
+// ---------------------------------------------------------------------------
+// Club health analytics (weekly pulse, rating spread, 30-day feature usage).
+// ---------------------------------------------------------------------------
+
+export type ClubAnalytics = Awaited<ReturnType<typeof clubAnalytics>>;
+
+export async function clubAnalytics() {
+  const now = await serverNow();
+  const thisWeek = dayKey(weekStart(new Date(now)));
+  const weekKeys = Array.from({ length: 12 }, (_, i) => addDaysKey(thisWeek, -7 * (11 - i)));
+  const firstWeekMs = ammanMidnight(weekKeys[0]).getTime();
+  const since12w = new Date(firstWeekMs);
+  const since30d = new Date(now - 30 * 86400_000);
+  const weekMs = 7 * 86400_000;
+
+  const [recentSolves, ratedUsers, [practice30], [contest30], [quest30], [daily30], duelRows, [minidiv30]] = await Promise.all([
+    db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since12w)),
+    db.select({ rating: users.cfRating }).from(users).where(visibleMember),
+    db
+      .select({ active: sql<number>`count(distinct ${solves.userId})::int`, events: count() })
+      .from(solves)
+      .where(gte(solves.solvedAt, since30d)),
+    db
+      .select({ active: sql<number>`count(distinct ${ratingChanges.userId})::int`, events: count() })
+      .from(ratingChanges)
+      .where(gte(ratingChanges.at, since30d)),
+    db
+      .select({ active: sql<number>`count(distinct ${quests.userId})::int`, events: count() })
+      .from(quests)
+      .where(and(eq(quests.status, "solved"), gte(quests.solvedAt, since30d))),
+    db
+      .select({ active: sql<number>`count(distinct ${dailySolves.userId})::int`, events: count() })
+      .from(dailySolves)
+      .where(gte(dailySolves.solvedAt, since30d)),
+    db.select({ a: duels.challengerId, b: duels.opponentId }).from(duels).where(gte(duels.createdAt, since30d)),
+    db
+      .select({ active: sql<number>`count(distinct ${minidivPlayers.userId})::int`, events: count() })
+      .from(minidivPlayers)
+      .where(gte(minidivPlayers.joinedAt, since30d)),
+  ]);
+
+  const buckets = weekKeys.map((week) => ({ week, users: new Set<string>(), solves: 0 }));
+  for (const s of recentSolves) {
+    const idx = Math.floor((s.at.getTime() - firstWeekMs) / weekMs);
+    if (idx >= 0 && idx < buckets.length) {
+      buckets[idx].users.add(s.userId);
+      buckets[idx].solves++;
+    }
+  }
+  const weekly = buckets.map((b) => ({ week: b.week, active: b.users.size, solves: b.solves }));
+
+  const ratings = ratedUsers.map((r) => r.rating).filter((r): r is number => r != null);
+  const bands = ratingBands(ratings);
+  const medianRating = ratings.length ? Math.round(median(ratings) ?? 0) : null;
+  const avgRating = ratings.length ? Math.round(ratings.reduce((a, b) => a + b, 0) / ratings.length) : null;
+
+  const duelUsers = new Set<string>();
+  for (const d of duelRows) {
+    duelUsers.add(d.a);
+    duelUsers.add(d.b);
+  }
+
+  const engagement30d = [
+    { label: "Practice solves", active: practice30.active, events: practice30.events, color: "var(--color-acm)" },
+    { label: "Rated contests", active: contest30.active, events: contest30.events, color: "var(--color-phosphor)" },
+    { label: "Gitgud quests", active: quest30.active, events: quest30.events, color: "var(--color-amber)" },
+    { label: "Daily Gud", active: daily30.active, events: daily30.events, color: "var(--color-grape)" },
+    { label: "Duels", active: duelUsers.size, events: duelRows.length, color: "var(--color-signal)" },
+    { label: "Mini Divs", active: minidiv30.active, events: minidiv30.events, color: "var(--color-acm-dark)" },
+  ];
+
+  return { weekly, bands, ratedCount: ratings.length, medianRating, avgRating, engagement30d };
 }

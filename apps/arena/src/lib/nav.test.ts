@@ -16,6 +16,7 @@ const member: Viewer = {
   replies: 0,
   dailyDot: false,
   reviewsUrl: "https://reviews.example/",
+  ideUrl: "https://ide.example",
 };
 const allSections = ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id));
 const admin: Viewer = { ...member, adminSections: allSections, adminLabel: "committee tools", coaching: { hasCoach: true, trainees: ["petr"], manager: true } };
@@ -37,7 +38,7 @@ test("search lists every tab of every page, for someone who may open them all", 
   for (const g of PAIR_MENU)
     for (const t of g.items) {
       assert.ok(hrefs(admin).has(`/coach/petr?tab=${t.id}`), `trainee tab ${t.id} is missing`);
-      if (t.id !== "notes") assert.ok(hrefs(admin).has(`/coach/tourist?tab=${t.id}`), `own plan tab ${t.id} is missing`);
+      assert.ok(hrefs(admin).has(`/coach/tourist?tab=${t.id}`), `own plan tab ${t.id} is missing`);
     }
 });
 
@@ -45,7 +46,6 @@ test("search only offers what the viewer can open", () => {
   const found = [...hrefs(member)];
   assert.ok(!found.some((h) => h.startsWith("/admin")), "a member gets no admin sections");
   assert.ok(!found.some((h) => h.startsWith("/coach/manage")), "a member gets no coaching manager");
-  assert.ok(!found.includes("/coach/tourist?tab=notes"), "a trainee never gets the coach's notes");
   const dev = [...hrefs({ ...member, adminSections: ["overview", "log"], adminLabel: "developer tools" })].filter((h) => h.startsWith("/admin?"));
   assert.deepEqual(dev.sort(), ["/admin?section=log", "/admin?section=overview"]);
   const out = [...hrefs({ ...member, signedIn: false, handle: null, coaching: { hasCoach: false, trainees: [], manager: false } })];
@@ -69,8 +69,7 @@ test("search has no duplicates", () => {
 test("matchPages: every word must match; name matches before hint matches; empty shows the first few", () => {
   const list = searchEntries(admin);
   assert.deepEqual(matchPages(list, "").map((e) => e.href), list.slice(0, 10).map((e) => e.href));
-  // NOTES by name, then NOTEBOOK (its hint mentions notes); no other trainee's tabs.
-  assert.deepEqual(matchPages(list, "petr notes").map((e) => e.href), ["/coach/petr?tab=notes", "/coach/petr?tab=notebook"]);
+  assert.deepEqual(matchPages(list, "petr notes").map((e) => e.href), ["/coach/petr?tab=notes"]);
   const upsolve = matchPages(list, "upsolve").map((e) => e.href);
   assert.equal(upsolve[0], "/gitgud?tab=upsolve", "the tab named UPSOLVE comes before the Gitgud menu item that only mentions it");
   assert.ok(upsolve.includes("/gitgud"));

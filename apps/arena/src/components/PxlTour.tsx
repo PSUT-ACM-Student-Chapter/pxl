@@ -91,22 +91,6 @@ const STEPS: Step[] = [
     member: true,
   },
   {
-    section: "PRACTICE · PXL IDE",
-    title: "New file",
-    text: "Name a file, or paste a Codeforces problem link and it's tied to that problem, with its sample tests if anyone imported them.",
-    path: "/ide",
-    targets: ["ide-new"],
-    member: true,
-  },
-  {
-    section: "PRACTICE · PXL IDE",
-    title: "Your files",
-    text: "Open one to code full screen: the Run tab for your own input, and Tests to check it against the samples. Errors point at the right line.",
-    path: "/ide",
-    targets: ["ide-files"],
-    member: true,
-  },
-  {
     section: "LEARN · TRAINING",
     title: "The club's lectures",
     text: "Every training track: lectures with slides, recordings and problems, resources, the trainers and the next lecture. Your own track is marked.",
@@ -210,6 +194,13 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "COMPETE · TOURNAMENTS",
+    title: "Knockout & Swiss brackets",
+    text: "Club tournaments with Open and Beginners / Div 2 brackets. Register during the window, get auto-seeded by Codeforces rating, and watch matches automatically spawn Arena duels with adaptive Easy, Medium, and Hard problems.",
+    path: "/tournaments",
+    targets: ["tournaments-list"],
+  },
+  {
     section: "COMMUNITY · SCOREBOARDS",
     title: "Four scoreboards",
     text: "GIT GUD points (this week, month or all time), Codeforces rating, streaks and duels. Pick your batch at the top right to race your own year.",
@@ -293,6 +284,14 @@ const STEPS: Step[] = [
     member: true,
   },
   {
+    section: "YOU · NOTIFICATIONS",
+    title: "Notifications",
+    text: "Choose which updates reach you in-app, via Discord DM, or by email — and mute individual tracks anytime. Your inbox is always under the bell icon at the top.",
+    path: "/me",
+    targets: ["me-notifications"],
+    member: true,
+  },
+  {
     section: "YOU · HELP",
     title: "Ideas and bugs",
     text: "Tell the committee what to add or what's broken, and follow their reply here.",
@@ -303,7 +302,7 @@ const STEPS: Step[] = [
   {
     section: "EVERYWHERE",
     title: "Search",
-    text: "Lost? Press Ctrl+K (⌘K on a Mac) on any page to jump to any page or tab (type a few words, like \"upsolve\" or \"coach notes\"), a member, a problem or your files.",
+    text: "Lost? Press Ctrl+K (⌘K on a Mac) on any page to jump to any page or tab (type a few words, like \"upsolve\" or \"coach notes\"), a member or a problem.",
     essential: true,
     targets: ["search"],
   },
@@ -517,11 +516,11 @@ export function PxlTour({ member, profile }: { member: boolean; profile: string 
           {done
             ? mode === "short"
               ? member
-                ? "That's the essentials: today's Daily Gud, a gitgud, your training track and your progress. Want the rest (duels, Mini Divs, the IDE, scoreboards and more)?"
-                : "That's the essentials. Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs, the PXL IDE and your own profile, or see the rest of the public pages."
+                ? "That's the essentials: today's Daily Gud, a gitgud, your training track and your progress. Want the rest (duels, Mini Divs, scoreboards and more)?"
+                : "That's the essentials. Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs and your own profile, or see the rest of the public pages."
               : member
                 ? "That's every page! Start with today's Daily Gud or a gitgud. You can take this tour again from the home page, Help, your account menu or Ctrl/⌘+K."
-                : "Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs, the PXL IDE and your own profile. You can take this tour again from the home page or Ctrl/⌘+K."
+                : "Sign in with your PSUT Google account to unlock gitguds, duels, Mini Divs and your own profile. You can take this tour again from the home page or Ctrl/⌘+K."
             : cur!.text}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">

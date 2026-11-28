@@ -1,14 +1,15 @@
 # src/lib/
 
-Server-only helpers. Files import `server-only`, so the build fails if one is accidentally used in a client component.
+Helpers for the landing page. Server-only modules import `server-only`, so the build fails if one is accidentally used in a client component.
 
-| File | What it does |
-| --- | --- |
-| `upcoming.ts` | `upcomingContests(limit)` downloads PXL Arena's public calendar (`{ARENA_URL}/api/contests.ics`), parses the iCalendar events (`parseIcs`) and returns the next `limit` contests that haven't started. Used by the "NEXT ROUNDS" box |
+| File | Side | What it does |
+| --- | --- | --- |
+| `upcoming.ts` | server-only | `upcomingContests(limit)` downloads PXL Arena's public calendar (`{ARENA_URL}/api/contests.ics`), parses the iCalendar events (`parseIcs`) and returns the next `limit` contests that haven't started. Used by the "NEXT ROUNDS" box |
+| `look-fx.ts` | client | Seasonal/holiday visual & audio effects (drifting sprites, Halloween ghost, synthesized music/SFX dock), copied in sync with Arena and Reviews |
 
 How `upcoming.ts` stays safe and cheap:
 
-- **Cached for 15 minutes** (`next: { revalidate: 900 }`), matching the page's own `revalidate`.
+- **Cached for 1 hour** (`next: { revalidate: 3600 }`), matching the page's own `revalidate`.
 - **5-second timeout**, and any error returns `[]`. The landing page must never break because the Arena is down.
 - **Link allow-list:** `safeUrl` keeps a link only if it is `https://` on `codeforces.com`, `atcoder.jp` or
   `arena.psutacm.com`; otherwise the item links to the Arena's contests page. If the Arena starts publishing links

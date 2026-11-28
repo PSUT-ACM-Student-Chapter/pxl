@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+.pglite
+.env
+.env.*
+.vercel
+.tmp-test
+*.log

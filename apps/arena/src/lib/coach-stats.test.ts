@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -49,19 +49,51 @@ test("treeRoots: coaches nobody coaches, with their trainees below", () => {
   assert.equal(trainees.get("c"), undefined);
 });
 
-test("parseProblem: IDs and problemset, contest and gym links", () => {
-  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false });
+test("parseProblem: IDs, problemset, contest, gym links, and 'Name | link or ID'", () => {
+  assert.deepEqual(parseProblem("1950A"), { key: "1950-A", contestId: 1950, index: "A", gym: false, group: null, name: null });
   assert.equal(parseProblem(" 1950 c2 ")?.key, "1950-C2");
   assert.equal(parseProblem("1950-B")?.key, "1950-B");
   assert.equal(parseProblem("1950/B")?.key, "1950-B");
   assert.equal(parseProblem("https://codeforces.com/problemset/problem/1950/D")?.key, "1950-D");
   assert.equal(parseProblem("codeforces.com/contest/1950/problem/E?locale=en")?.key, "1950-E");
   assert.equal(parseProblem("https://m1.codeforces.com/contest/1950/problem/F1")?.key, "1950-F1");
-  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true });
+  assert.deepEqual(parseProblem("https://codeforces.com/gym/104114/problem/K"), { key: "104114-K", contestId: 104114, index: "K", gym: true, group: null, name: null });
+  assert.deepEqual(parseProblem("Problem name | https://codeforces.com/contest/2287/problem/C"), {
+    key: "2287-C",
+    contestId: 2287,
+    index: "C",
+    gym: false,
+    group: null,
+    name: "Problem name",
+  });
+  assert.deepEqual(parseProblem("A | B | 104114K"), { key: "104114-K", contestId: 104114, index: "K", gym: true, group: null, name: "A | B" });
+  assert.equal(parseProblem("Problem name | not-a-link"), null);
   assert.equal(parseProblem("https://codeforces.com/contest/1950"), null);
   assert.equal(parseProblem("https://example.com/problemset/problem/1950/A"), null);
   assert.equal(parseProblem("hello"), null);
   assert.equal(parseProblem(""), null);
+});
+
+test("parseProblem: group links keep the group code (any scheme, mirror, query or hash)", () => {
+  assert.deepEqual(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A"), { key: "512345-A", contestId: 512345, index: "A", gym: true, group: "MWSDmqGsZm", name: null });
+  assert.deepEqual(parseProblem("Group Problem | https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A"), { key: "512345-A", contestId: 512345, index: "A", gym: true, group: "MWSDmqGsZm", name: "Group Problem" });
+  assert.equal(parseProblem("codeforces.com/group/MWSDmqGsZm/contest/512345/problem/c2")?.key, "512345-C2");
+  assert.equal(parseProblem("https://m1.codeforces.com/group/MWSDmqGsZm/contest/512345/problem/B?locale=en")?.group, "MWSDmqGsZm");
+  assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/B#statement")?.key, "512345-B");
+  assert.equal(parseProblem("https://codeforces.com/group/a_b-C9/contest/512345/problem/D")?.group, "a_b-C9");
+  assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm/contest/512345"), null);
+  assert.equal(parseProblem("https://codeforces.com/group/MWSDmqGsZm"), null);
+});
+
+test("assignmentUrl: group problems open under their group, others like cf.problemUrl", () => {
+  assert.equal(assignmentUrl({ problemKey: "512345-A", groupCode: "MWSDmqGsZm" }), "https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A");
+  assert.equal(assignmentUrl({ problemKey: "104114-K", groupCode: null }), "https://codeforces.com/gym/104114/problem/K");
+  assert.equal(assignmentUrl({ problemKey: "1950-C2", groupCode: null }), "https://codeforces.com/problemset/problem/1950/C2");
+});
+
+test("parseProblemList: a group link mixed with an ID and a gym link", () => {
+  const list = parseProblemList("1950A, https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A\nhttps://codeforces.com/gym/104114/problem/K");
+  assert.deepEqual(list.map((x) => [x.problem?.key, x.problem?.group]), [["1950-A", null], ["512345-A", "MWSDmqGsZm"], ["104114-K", null]]);
 });
 
 test("assignmentState: done once solved (even before it was assigned), else overdue past the due time", () => {
@@ -191,9 +223,10 @@ test("blockReport: an active block compares its days so far; no rating yet means
   assert.deepEqual(r.before, { solves: 1, avg: 1000, ratingChange: null }, "the 4 days before");
 });
 
-test("submissionUrl: contest and gym submissions; none without an id", () => {
+test("submissionUrl: contest, gym and group submissions; none without an id", () => {
   assert.equal(submissionUrl("1950-B", 255000000), "https://codeforces.com/contest/1950/submission/255000000");
   assert.equal(submissionUrl("104000-C", 7), "https://codeforces.com/gym/104000/submission/7");
+  assert.equal(submissionUrl("599990-A", 7, "MWSDmqGsZm"), "https://codeforces.com/group/MWSDmqGsZm/contest/599990/submission/7");
   assert.equal(submissionUrl("1950-B", null), null);
   assert.equal(submissionUrl("1950-B", 0), null);
 });
@@ -201,6 +234,25 @@ test("submissionUrl: contest and gym submissions; none without an id", () => {
 test("parseProblemList: IDs or links by line, comma or space; says which didn't parse; no repeats", () => {
   const r = parseProblemList("1950A, 1950 B\nhttps://codeforces.com/contest/1950/problem/C 1950A nonsense\n\n2000/E");
   assert.deepEqual(r.map((x) => x.problem?.key ?? `bad:${x.input}`), ["1950-A", "1950-B", "1950-C", "bad:nonsense", "2000-E"]);
+});
+
+test("parseProblemList: 'Name | link or ID' lines keep spaces, commas and earlier pipes in the name", () => {
+  const r = parseProblemList([
+    "Problem name | https://codeforces.com/contest/2287/problem/C",
+    "A, B, and C | https://codeforces.com/gym/104114/problem/K",
+    "Left | Right | 1950A",
+    "Duplicate | 2287C",
+    "Broken | not-a-link",
+  ].join("\n"));
+  assert.deepEqual(
+    r.map((x) => (x.problem ? [x.problem.key, x.problem.name] : [`bad:${x.input}`, null])),
+    [
+      ["2287-C", "Problem name"],
+      ["104114-K", "A, B, and C"],
+      ["1950-A", "Left | Right"],
+      ["bad:Broken | not-a-link", null],
+    ],
+  );
 });
 
 test("byBlock: the active block first, then upcoming ones, then past ones newest first, then no block", () => {
@@ -555,3 +607,20 @@ test("solveTimeByRating: median study minutes per 100-rating band, unrated and u
   );
   assert.deepEqual(solveTimeByRating([]), []);
 });
+
+test("traineeNeighbors: wraps around a coach's roster and matches handles case-insensitively", () => {
+  assert.equal(traineeNeighbors([], "alice"), null);
+  assert.equal(traineeNeighbors(["alice"], "alice"), null);
+  assert.equal(traineeNeighbors(["alice", "bob"], "carol"), null);
+  assert.deepEqual(traineeNeighbors(["alice", "bob"], "alice"), { index: 0, prev: "bob", next: "bob" });
+  assert.deepEqual(traineeNeighbors(["Alice", "bob", "carol"], "alice"), { index: 0, prev: "carol", next: "bob" });
+  assert.deepEqual(traineeNeighbors(["Alice", "bob", "carol"], "bob"), { index: 1, prev: "Alice", next: "carol" });
+  assert.deepEqual(traineeNeighbors(["Alice", "bob", "carol"], "CAROL"), { index: 2, prev: "bob", next: "Alice" });
+});
+
+test("traineeHref: encodes handles and preserves query string", () => {
+  assert.equal(traineeHref("alice", "tab=plan"), "/coach/alice?tab=plan");
+  assert.equal(traineeHref("a b", "tab=progress&frame=7d"), "/coach/a%20b?tab=progress&frame=7d");
+  assert.equal(traineeHref("alice", ""), "/coach/alice");
+});
+

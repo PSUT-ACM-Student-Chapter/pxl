@@ -7,15 +7,24 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
+import { emailConfigured } from "@/lib/email";
+import { getNotifyConfig, getUserNotifyContext } from "@/lib/notify";
+import { visibleCategoriesForRoles } from "@/lib/notify-rules";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
-import { ApiKeyForm, ConfirmCheckForm, SettingsForm, StartCheckForm } from "./forms";
+import { ApiKeyForm, ConfirmCheckForm, NotificationPrefsForm, SettingsForm, StartCheckForm } from "./forms";
 import { unlinkDiscord } from "../link/discord/actions";
 
 export default async function MePage() {
   const user = await requireUser();
-  const [check] = await db.select().from(handleChecks).where(eq(handleChecks.userId, user.id));
+  const [[check], notifyCtx, notifyGlobal] = await Promise.all([
+    db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
+    getUserNotifyContext(user),
+    getNotifyConfig(),
+  ]);
   const checkLive = check && check.expiresAt > new Date();
+  const visibleCategories = visibleCategoriesForRoles(notifyCtx.roles);
+  const emailReady = emailConfigured() && notifyGlobal.channels.email;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -130,6 +139,27 @@ export default async function MePage() {
       <Window title="SETTINGS.CFG" tour="me-settings">
         <SettingsForm batch={user.batch} hidden={user.hidden} />
       </Window>
+
+      <div id="notifications" className="scroll-mt-20">
+        <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-ink/80">
+              Alerts reach you in-app and via Discord DM — email ({user.email}) is only sent as a backup if Discord isn&apos;t working or linked.
+            </p>
+            <Link href="/notifications" className="chip">
+              OPEN INBOX ▶
+            </Link>
+          </div>
+          <NotificationPrefsForm
+            prefs={user.notifyPrefs ?? {}}
+            categories={visibleCategories}
+            enrolledTracks={notifyCtx.enrolledTracks}
+            hasDiscord={Boolean(user.discordId)}
+            emailReady={emailReady}
+            discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+          />
+        </Window>
+      </div>
 
       <Window title="DISCORD.LNK">
         {user.discordId ? (

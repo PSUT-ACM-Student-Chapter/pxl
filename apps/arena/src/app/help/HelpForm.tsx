@@ -42,7 +42,7 @@ export function HelpForm({ initialKind, page, limits }: { initialKind: "idea" | 
         <label htmlFor="help-page" className="label block">
           Page (optional)
         </label>
-        <input id="help-page" name="page" defaultValue={page} maxLength={200} placeholder="/ide" className="field mt-1 font-mono text-sm" />
+        <input id="help-page" name="page" defaultValue={page} maxLength={200} placeholder="/gitgud" className="field mt-1 font-mono text-sm" />
         <p className="mt-1 text-xs text-ink/70">Where it happened, or where the add-on would go. Filled in with the page you came from.</p>
       </div>
       <SubmitButton pendingText="SENDING…">SEND ▶</SubmitButton>

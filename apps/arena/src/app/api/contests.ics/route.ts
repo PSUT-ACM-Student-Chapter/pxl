@@ -74,7 +74,7 @@ export async function GET(request: Request) {
     headers: {
       "content-type": "text/calendar; charset=utf-8",
       "content-disposition": `${single ? "attachment" : "inline"}; filename="${file.replace(/[^a-z0-9-]/gi, "")}.ics"`,
-      "cache-control": "public, max-age=900, s-maxage=900",
+      "cache-control": "public, max-age=900, s-maxage=900, stale-while-revalidate=3600",
     },
   });
 }

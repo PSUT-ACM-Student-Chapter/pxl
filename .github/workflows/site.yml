@@ -1,7 +1,7 @@
 # PSUT ACM site (psutacm.com): checks every push that touches apps/site, then deploys main to
-# production (migrations first, none here). Runs inside apps/site.
+# production via Coolify.
 #
-# Repository secrets: VERCEL_TOKEN (Vercel team token, shared by every app).
+# Repository secrets: COOLIFY_TOKEN and COOLIFY_SITE_WEBHOOK.
 # Without them the deploy is skipped (pushes still pass the checks).
 name: site
 
@@ -16,14 +16,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-defaults:
-  run:
-    working-directory: apps/site
-
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/site
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,16 +38,16 @@ jobs:
     needs: check
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     env:
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      VERCEL_ORG_ID: team_VJBMJPgC3U6nMFiUAKKX6G6l
-      VERCEL_PROJECT_ID: prj_sZskr9F8CoiaIk3C2lEQuYRfqG2z
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_SITE_WEBHOOK }}
     steps:
-      - uses: actions/checkout@v4
       - name: Not set up yet
-        if: env.VERCEL_TOKEN == ''
-        run: echo "::notice::The deploy secrets for site aren't set, so this push wasn't deployed (see the top of this file)."
-      - name: Deploy to production
-        if: env.VERCEL_TOKEN != ''
-        run: npx --yes vercel@64 deploy --prod --yes --token "$VERCEL_TOKEN"
+        if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
+        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_SITE_WEBHOOK aren't set, so this push wasn't deployed."
+      - name: Trigger Coolify deploy
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        run: |
+          set -euo pipefail
+          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"

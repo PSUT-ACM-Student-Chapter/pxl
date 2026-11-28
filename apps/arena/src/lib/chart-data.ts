@@ -18,7 +18,7 @@ export function performances(history: RatingPoint[]) {
     if (lowStart && i < 6) {
       oldRating += boostOld[i];
       newRating += boostNew[i];
-    } else if (!lowStart && i === 0) {
+    } else if (!lowStart && i === 0 && oldRating === 0) {
       oldRating += 1500;
     }
     return { at: h.at, perf: oldRating + 4 * (newRating - oldRating) };

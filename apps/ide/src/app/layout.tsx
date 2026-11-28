@@ -20,10 +20,13 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: "#0b1f4b" };
 
 
+const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run").origin;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`} suppressHydrationWarning>
       <head>
+        <link rel="preconnect" href={RUN_ORIGIN} crossOrigin="anonymous" />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="flex min-h-dvh flex-col font-sans antialiased md:h-dvh md:overflow-hidden">

@@ -12,7 +12,7 @@ export function PlayerCard({ m, small = false }: { m: Member; small?: boolean })
       <div className={`pixel-frame mx-auto overflow-hidden ${small ? "h-20 w-20" : "h-28 w-28 sm:h-32 sm:w-32"}`}>
         {m.photo ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={m.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
+          <img src={m.photo} alt="" loading="lazy" decoding="async" width={128} height={128} className="h-full w-full object-cover" />
         ) : (
           <span className="grid h-full w-full place-items-center font-pixel text-lg text-navy">
             {m.name

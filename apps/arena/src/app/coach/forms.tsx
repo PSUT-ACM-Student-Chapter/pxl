@@ -3,11 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
+import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
-import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
+import type { AudienceReach } from "@/lib/notify-rules";
 import { useKeptForm } from "../training/forms";
-import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
+import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
 // Coaching's forms (/coach).
 
@@ -121,9 +123,20 @@ function BlockPicker({ blocks, picked }: BlockChoice) {
 }
 
 /** The coach adds a training block, or (with `block`) renames and re-dates one. */
-export function BlockForm({ pair, block }: { pair: string; block?: { id: string; name: string; startsOn: string; endsOn: string } }) {
+export function BlockForm({
+  pair,
+  block,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pair: string;
+  block?: { id: string; name: string; startsOn: string; endsOn: string };
+  traineeReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveBlockAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, Boolean(block));
+  const [notifyOn, setNotifyOn] = useState(!block);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
@@ -143,6 +156,19 @@ export function BlockForm({ pair, block }: { pair: string; block?: { id: string;
         </label>
         <SubmitButton pending={pending}>{block ? "SAVE" : "ADD BLOCK"}</SubmitButton>
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="coaching"
+          reach={traineeReach}
+          defaultTitle={`Coach ${block ? "updated" : "added"} a training block`}
+          defaultBody="Open your coaching plan on PXL Arena to view the block dates and assigned problems."
+          previewUrl="/coach"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <FormResult state={state} />
     </form>
   );
@@ -184,15 +210,15 @@ export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch"
   );
 }
 
-export type TopicChoice = { id: string; title: string }[];
+export type TopicChoice = { id: string; title: string; blockId?: string | null }[];
 
 /** Which learning plan item a new problem practises (nothing shown while the plan is empty). */
-function TopicPicker({ topics }: { topics: TopicChoice }) {
+function TopicPicker({ topics, defaultTopic, onPick }: { topics: TopicChoice; defaultTopic?: string | null; onPick?: (topicId: string) => void }) {
   if (!topics.length) return null;
   return (
     <label className="block">
       <span className="label">Topic</span>
-      <select name="topic" defaultValue="" className="field mt-1 w-auto">
+      <select name="topic" defaultValue={defaultTopic ?? ""} onChange={(e) => onPick?.(e.target.value)} className="field mt-1 w-auto">
         <option value="">No topic</option>
         {topics.map((t) => (
           <option key={t.id} value={t.id} dir="auto">{t.title}</option>
@@ -202,20 +228,40 @@ function TopicPicker({ topics }: { topics: TopicChoice }) {
   );
 }
 
+/** Sync the form's block <select> to the chosen topic's block (clears to "No block" for Backlog topics). */
+function syncBlockToTopic(form: HTMLFormElement | null, topics: TopicChoice, topicId: string) {
+  if (!form || !topicId) return;
+  const topic = topics.find((t) => t.id === topicId);
+  if (!topic) return;
+  const sel = form.elements.namedItem("block");
+  if (!(sel instanceof HTMLSelectElement)) return;
+  const target = topic.blockId ?? "";
+  sel.value = [...sel.options].some((o) => o.value === target) ? target : "";
+}
+
+/** Initial block for AssignForm/AssignListForm: if a topic is pre-selected, match its block (never fall back to active block for Backlog topics). */
+function defaultBlockForTopic(choice: BlockChoice, topics: TopicChoice, defaultTopic?: string | null) {
+  if (!defaultTopic) return choice.picked;
+  const topic = topics.find((t) => t.id === defaultTopic);
+  if (!topic) return choice.picked;
+  return topic.blockId && choice.blocks.some((b) => b.id === topic.blockId) ? topic.blockId : null;
+}
+
 /** The coach adds a problem to a trainee's set (/coach/[handle]). */
-export function AssignForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
+export function AssignForm({ pair, choice, topics, defaultTopic }: { pair: string; choice: BlockChoice; topics: TopicChoice; defaultTopic?: string | null }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(assignAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const picked = defaultBlockForTopic(choice, topics, defaultTopic);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-48 flex-1">
-          <span className="label">Problem (link or ID)</span>
-          <input name="problem" required placeholder="1950A or a problemset, contest or gym link" className="field mt-1" />
+          <span className="label">Problem (link, ID, or &quot;Name | link&quot;)</span>
+          <input name="problem" required maxLength={300} placeholder="1950A, a link, or Problem name | https://codeforces.com/contest/2287/problem/C" className="field mt-1" />
         </label>
         <label className="block">
-          <span className="label">Name (gym problems: optional, defaults to the ID)</span>
+          <span className="label">Name (optional)</span>
           <input name="name" dir="auto" maxLength={200} className="field mt-1 w-auto" />
         </label>
       </div>
@@ -228,8 +274,8 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
           <span className="label">Due (Amman, optional)</span>
           <input name="due" type="datetime-local" className="field mt-1 w-auto" />
         </label>
-        <BlockPicker {...choice} />
-        <TopicPicker topics={topics} />
+        <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />
+        <BlockPicker blocks={choice.blocks} picked={picked} />
       </div>
       <SubmitButton pending={pending}>ASSIGN</SubmitButton>
       <FormResult state={state} />
@@ -237,20 +283,66 @@ export function AssignForm({ pair, choice, topics }: { pair: string; choice: Blo
   );
 }
 
-/** The coach pastes a list of problems (IDs or links, up to 30) into the set at once. */
-export function AssignListForm({ pair, choice, topics }: { pair: string; choice: BlockChoice; topics: TopicChoice }) {
-  const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
+/** The coach changes an assigned problem: its link or ID, name, note and due date (empty clears it). */
+export function EditAssignmentForm({ assignment }: { assignment: { id: string; link: string; name: string; note: string | null; due: string } }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(editAssignmentAction, undefined);
+  // Reset (not kept) after a save: the refreshed defaults are what was saved, e.g. a problemset problem's own name.
   const { ref, onSubmit } = useKeptForm(action, state);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
-      <input type="hidden" name="pair" value={pair} />
-      <label className="block">
-        <span className="label">Problems (one per line, or separated by commas or spaces)</span>
-        <textarea name="list" required rows={3} maxLength={5000} placeholder={"1950A, 1950B\nhttps://codeforces.com/contest/2000/problem/E"} className="field mt-1" />
-      </label>
+      <input type="hidden" name="assignment" value={assignment.id} />
       <div className="flex flex-wrap items-end gap-2">
-        <BlockPicker {...choice} />
-        <TopicPicker topics={topics} />
+        <label className="block min-w-48 flex-1">
+          <span className="label">Problem (link, ID, or &quot;Name | link&quot;)</span>
+          <input name="problem" required maxLength={300} defaultValue={assignment.link} className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Name (optional)</span>
+          <input name="name" dir="auto" maxLength={200} defaultValue={assignment.name} className="field mt-1 w-auto" />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Note (optional)</span>
+          <input name="note" dir="auto" maxLength={300} defaultValue={assignment.note ?? ""} className="field mt-1" />
+        </label>
+        <label className="block">
+          <span className="label">Due (Amman, optional)</span>
+          <input name="due" type="datetime-local" defaultValue={assignment.due} className="field mt-1 w-auto" />
+        </label>
+        <SubmitButton pending={pending}>SAVE</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** The coach pastes a list of problems (IDs or links, up to MAX_PROBLEM_LIST) into the set at once. */
+export function AssignListForm({ pair, choice, topics, defaultTopic }: { pair: string; choice: BlockChoice; topics: TopicChoice; defaultTopic?: string | null }) {
+  const [state, action, pending] = useActionState<CoachState, FormData>(assignListAction, undefined);
+  const { ref, onSubmit } = useKeptForm(action, state);
+  const picked = defaultBlockForTopic(choice, topics, defaultTopic);
+  return (
+    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="pair" value={pair} />
+      <div>
+        <label className="label block" htmlFor="assign-list">
+          Problems <span className="font-normal normal-case text-ink/70">(one per line, up to {MAX_PROBLEM_LIST})</span>
+        </label>
+        <textarea
+          id="assign-list"
+          name="list"
+          required
+          rows={3}
+          maxLength={5000}
+          placeholder={"Problem name | https://codeforces.com/contest/2287/problem/C\nhttps://codeforces.com/problemset/problem/2000/E\n1950A"}
+          className="field mt-1 font-mono text-sm"
+        />
+        <p className="mt-1 text-xs text-ink/70">&quot;Name | link or ID&quot;, or just the link or ID. Problemset, contest, gym and group links all work.</p>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />
+        <BlockPicker blocks={choice.blocks} picked={picked} />
         <SubmitButton pending={pending}>ASSIGN ALL</SubmitButton>
       </div>
       <FormResult state={state} />
@@ -259,9 +351,20 @@ export function AssignListForm({ pair, choice, topics }: { pair: string; choice:
 }
 
 /** The coach sets a goal for a trainee: a rating, a number of solves, or anything else (ticked by hand). */
-export function GoalForm({ pair, choice }: { pair: string; choice: BlockChoice }) {
+export function GoalForm({
+  pair,
+  choice,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pair: string;
+  choice: BlockChoice;
+  traineeReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const [notifyOn, setNotifyOn] = useState(true);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
@@ -288,6 +391,19 @@ export function GoalForm({ pair, choice }: { pair: string; choice: BlockChoice }
         </label>
         <BlockPicker {...choice} />
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="coaching"
+          reach={traineeReach}
+          defaultTitle="Your coach set a new coaching goal"
+          defaultBody="Open your coaching Goals tab on PXL Arena to view the target and deadline."
+          previewUrl="/coach"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <SubmitButton pending={pending}>SET GOAL</SubmitButton>
       <FormResult state={state} />
     </form>
@@ -364,8 +480,8 @@ export function NotebookForm({ note }: { note?: { id: string; problemKey: string
       <input type="hidden" name="kind" value="note" />
       {note && <input type="hidden" name="note" value={note.id} />}
       <label className="block">
-        <span className="label">Problem (optional: an ID or link)</span>
-        <input name="problem" maxLength={200} defaultValue={note?.problemKey ?? ""} placeholder="1950B" className="field mt-1" />
+        <span className="label">Problem (optional: ID, link, or &quot;Name | link&quot;)</span>
+        <input name="problem" maxLength={300} defaultValue={note?.problemKey ?? ""} placeholder="1950B" className="field mt-1" />
       </label>
       <label className="block">
         <span className="label">Note</span>
@@ -381,6 +497,14 @@ export function NotebookForm({ note }: { note?: { id: string; problemKey: string
 export function CheatSheetForm({ body }: { body: string }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveTraineeNoteAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const onUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked || picked.size > 512_000) return;
+    const text = (await picked.text()).slice(0, 20000);
+    const area = ref.current?.elements.namedItem("body");
+    if (area instanceof HTMLTextAreaElement) area.value = text;
+  };
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="kind" value="cheatsheet" />
@@ -388,24 +512,46 @@ export function CheatSheetForm({ body }: { body: string }) {
         <span className="label">Cheat sheet</span>
         <textarea name="body" dir="auto" maxLength={20000} rows={8} defaultValue={body} placeholder="Tricks, formulas and patterns you keep needing" className="field mt-1 font-mono text-sm" />
       </label>
-      <SubmitButton pending={pending}>SAVE CHEAT SHEET</SubmitButton>
+      <div className="flex flex-wrap items-center gap-2">
+        <SubmitButton pending={pending}>SAVE CHEAT SHEET</SubmitButton>
+        <label className="chip cursor-pointer">
+          ⇧ UPLOAD FILE
+          <input type="file" accept=".cpp,.cc,.cxx,.h,.hpp,.c,.java,.py,.txt" className="hidden" onChange={onUpload} />
+        </label>
+      </div>
       <FormResult state={state} />
     </form>
   );
 }
 
 /** The coach adds an item to the learning plan, or (with `topic`) edits one. */
-export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string; title: string; link: string | null; note: string | null } }) {
+export function TopicForm({
+  pair,
+  topic,
+  choice,
+  traineeReach,
+  discordInviteUrl,
+}: {
+  pair: string;
+  topic?: { id: string; title: string; link: string | null; note: string | null; blockId?: string | null };
+  choice?: BlockChoice;
+  traineeReach?: AudienceReach | null;
+  discordInviteUrl?: string | null;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveTopicAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, Boolean(topic));
+  const [notifyOn, setNotifyOn] = useState(!topic);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
       <input type="hidden" name="pair" value={pair} />
       {topic && <input type="hidden" name="topic" value={topic.id} />}
-      <label className="block">
-        <span className="label">Topic</span>
-        <input name="title" dir="auto" required maxLength={200} defaultValue={topic?.title} placeholder="Binary search on the answer" className="field mt-1" />
-      </label>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block min-w-48 flex-1">
+          <span className="label">Topic</span>
+          <input name="title" dir="auto" required maxLength={200} defaultValue={topic?.title} placeholder="Binary search on the answer" className="field mt-1" />
+        </label>
+        {choice && <BlockPicker blocks={choice.blocks} picked={topic ? (topic.blockId ?? null) : choice.picked} />}
+      </div>
       <label className="block">
         <span className="label">Link (optional: a blog, video or lecture)</span>
         <input name="link" type="url" maxLength={500} defaultValue={topic?.link ?? ""} placeholder="https://" className="field mt-1" />
@@ -414,32 +560,53 @@ export function TopicForm({ pair, topic }: { pair: string; topic?: { id: string;
         <span className="label">Note (optional)</span>
         <textarea name="note" dir="auto" maxLength={1000} rows={2} defaultValue={topic?.note ?? ""} placeholder="What to focus on, what to read first" className="field mt-1" />
       </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
+      </label>
+      {notifyOn && (
+        <NotificationComposerPreview
+          category="coaching"
+          reach={traineeReach}
+          defaultTitle={`Coach ${topic ? "updated" : "added"} a learning topic`}
+          defaultBody="Open your coaching Topics tab on PXL Arena to view the topic and reading notes."
+          previewUrl="/coach"
+          discordInviteUrl={discordInviteUrl}
+        />
+      )}
       <SubmitButton pending={pending}>{topic ? "SAVE" : "ADD TOPIC"}</SubmitButton>
       <FormResult state={state} />
     </form>
   );
 }
 
-/** The coach writes up to 3 hints on an assignment, each unlocking some minutes after the one before (the first after START). */
-export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number }[] }) {
+/**
+ * The coach writes up to 3 hints on an assignment, each unlocking some minutes
+ * after the one before (the first after START). An opened hint is read-only,
+ * and so are the waits up to it (they decided when it unlocked).
+ */
+export function HintForm({ assignment, hints }: { assignment: string; hints: { body: string | null; afterMin: number; openedAt?: Date | null }[] }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveHintsAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const lastOpened = hints.findLastIndex((h) => h.openedAt);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="assignment" value={assignment} />
       {Array.from({ length: MAX_HINTS }, (_, i) => (
         <div key={i} className="flex flex-wrap items-end gap-2">
           <label className="block min-w-48 flex-1">
-            <span className="label">Hint {i + 1} (optional)</span>
-            <textarea name={`body${i}`} dir="auto" maxLength={1000} rows={2} defaultValue={hints[i]?.body ?? ""} className="field mt-1" />
+            <span className="label">Hint {i + 1} {hints[i]?.openedAt ? "(opened: can't change)" : "(optional)"}</span>
+            <textarea name={`body${i}`} dir="auto" maxLength={1000} rows={2} defaultValue={hints[i]?.body ?? ""} readOnly={Boolean(hints[i]?.openedAt)} className="field mt-1" />
           </label>
           <label className="block">
             <span className="label">Unlocks after (min, from {i ? `hint ${i}` : "START"})</span>
-            <input name={`after${i}`} type="number" required min={1} max={1440} defaultValue={hints[i]?.afterMin ?? 15} className="field mt-1 w-auto" />
+            <input name={`after${i}`} type="number" required min={1} max={1440} defaultValue={hints[i]?.afterMin ?? 15} readOnly={i <= lastOpened} className="field mt-1 w-auto" />
           </label>
         </div>
       ))}
-      <p className="text-xs text-ink/75">The trainee sees each hint only once it unlocks. You can change them until they press START.</p>
+      <p className="text-xs text-ink/75">
+        The trainee sees each hint only once it unlocks. You can change them after they press START too, except what they already opened. Waits count
+        from START, so a shorter one can unlock a hint at once.
+      </p>
       <SubmitButton pending={pending}>SAVE HINTS</SubmitButton>
       <FormResult state={state} />
     </form>

@@ -67,6 +67,9 @@ const LEET: Record<string, string> = {
 };
 
 const MASK = /[*#%_.\-~^"'`•·]/;
+const MASK_G = new RegExp(MASK.source, "gu");
+const MASK_SPLIT = new RegExp(`(${MASK.source}+)`, "u");
+const MASK_U = new RegExp(MASK.source, "u");
 const WORD = /[\p{L}\p{N}@$!|+€£]+/gu;
 
 /** Base clean-up applied before anything else. */
@@ -285,23 +288,23 @@ function maskedHit(chunk: string): boolean {
     });
   }
   if (!MASK.test(chunk)) return false;
-  const letters = chunk.replace(new RegExp(MASK.source, "gu"), "");
+  const letters = chunk.replace(MASK_G, "");
   if (letters.length < 2) return false;
   const pattern = new RegExp(
-    "^" + chunk.split(new RegExp(`(${MASK.source}+)`, "u")).map((part) =>
+    "^" + chunk.split(MASK_SPLIT).map((part) =>
       MASK.test(part) ? "[\\p{L}]{1,3}" : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
     ).join("") + "$",
     "u",
   );
   if (ALL_EXACT.some((w) => pattern.test(w))) return true;
   // One or two hidden letters: try every letter ("fuc*ing", "ال*لب").
-  const holes = chunk.match(new RegExp(MASK.source, "gu")) ?? [];
+  const holes = chunk.match(MASK_G) ?? [];
   if (holes.length > 2) return false;
   const arabic = /\p{Script=Arabic}/u.test(chunk);
   const alphabet = arabic ? "ابتثجحخدذرزسشصضطظعغفقكلمنهوي" : "abcdefghijklmnopqrstuvwxyz";
   if ([...chunk].length > 24) return false;
   const fill = (s: string): boolean => {
-    const at = s.search(new RegExp(MASK.source, "u"));
+    const at = s.search(MASK_U);
     if (at < 0) return quickHit(s, true) || (!arabic && english.hasMatch(s));
     return [...alphabet].some((c) => fill(s.slice(0, at) + c + s.slice(at + 1)));
   };
@@ -365,12 +368,16 @@ function spacedForm(text: string) {
   return text.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
+const PHRASE_PAIRS = PHRASES.map((p) => [` ${p} `, ` ${p.replace(/(.)\1+/gu, "$1")} `] as const);
+
 /** Phrase-level checks only: threats, harm-wishes, multi-word insults. */
 function phraseHit(text: string) {
   const spaced = spacedForm(text);
   const spacedMin = spaced.replace(/(.)\1+/gu, "$1");
   if (ANIMAL_INSULT.test(spaced) || THREATS.some((re) => re.test(spaced) || re.test(spacedMin))) return true;
-  return PHRASES.some((p) => ` ${spaced} `.includes(` ${p} `) || ` ${spacedMin} `.includes(` ${p.replace(/(.)\1+/gu, "$1")} `));
+  const padded = ` ${spaced} `;
+  const paddedMin = ` ${spacedMin} `;
+  return PHRASE_PAIRS.some(([p, pMin]) => padded.includes(p) || paddedMin.includes(pMin));
 }
 
 function check(raw: string): boolean {
@@ -397,11 +404,12 @@ function check(raw: string): boolean {
     }
 
     // Word by word, plus adjacent pairs ("kos omak" → "kosomak", "كس امك" → "كسامك").
+    const rawWords = text.match(WORD) ?? [];
     const words = [
       ...new Set([
-        ...(text.match(WORD) ?? []),
-        ...(text.match(WORD) ?? []).map((w) => w.replace(/^[!|+]+|[!|+]+$/g, "")),
-        ...(text.match(WORD) ?? []).map((w) => w.replace(/[!|+]+$/g, "")),
+        ...rawWords,
+        ...rawWords.map((w) => w.replace(/^[!|+]+|[!|+]+$/g, "")),
+        ...rawWords.map((w) => w.replace(/[!|+]+$/g, "")),
         ...(text.match(/[\p{L}\p{N}]+/gu) ?? []),
       ]),
     ].filter(Boolean);

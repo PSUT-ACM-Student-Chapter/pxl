@@ -1,7 +1,7 @@
 # src/components/
 
 React components. All are **server components** (rendered to HTML at build time, no JavaScript sent to the
-browser) except the two marked "client", which need a bit of JavaScript for their year tabs.
+browser) except the ones marked "client", which need a bit of JavaScript for interactive tabs or seasonal effects.
 
 ## Building blocks
 
@@ -12,6 +12,7 @@ browser) except the two marked "client", which need a bit of JavaScript for thei
 | `Pxl.tsx` | PXL, the chapter mascot, drawn as a 16×18 pixel-art SVG. `mood` (`idle`, `happy`, `think`, `wow`) changes the mouth; `animate` makes him bob and blink |
 | `Committees.tsx` (client) | `PlayerCard`: one member (photo or initials, name, role, LinkedIn link). `PastCommittees`: year tabs over all earlier committees |
 | `Storyline.tsx` (client) | The "Our story" timeline: year tabs on the left (★ per highlight), that year's moments on the right |
+| `LookFx.tsx` (client) | Idle-loads `src/lib/look-fx.ts` for seasonal/holiday PXL outfits, drifting sprites, Halloween ghost, and synthesized music/SFX dock |
 
 ## Page sections: `sections/`
 

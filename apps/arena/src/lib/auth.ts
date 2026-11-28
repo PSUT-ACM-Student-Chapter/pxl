@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -14,6 +15,7 @@ import { hmac, safeEqual } from "./crypto";
 // ---------------------------------------------------------------------------
 
 const COOKIE = "arena_session";
+const RETURN_COOKIE = "arena_return_session";
 const MAX_AGE = 60 * 60 * 24 * 30;
 
 export const STUDENT_DOMAIN = "std.psut.edu.jo";
@@ -22,19 +24,30 @@ function sign(id: string, version: number, expires: number) {
   return `${id}.${version}.${expires}.${hmac(`session:${id}:${version}:${expires}`)}`;
 }
 
-/** The signed-in user, or null (bad/expired cookie, banned, or logged out everywhere). */
-export async function currentUser() {
-  const value = (await cookies()).get(COOKIE)?.value;
+function verifyToken(value: string | undefined) {
   if (!value) return null;
   const [id, v, exp] = value.split(".");
   const version = Number(v);
   const expires = Number(exp);
   if (!id || !Number.isInteger(version) || !Number.isFinite(expires) || expires < Date.now()) return null;
   if (!safeEqual(value, sign(id, version, expires))) return null;
-  const [user] = await db.select().from(users).where(eq(users.id, id));
-  if (!user || user.banned || user.sessionVersion !== version) return null;
-  return user;
+  return { id, version, expires };
 }
+
+/** True when the account is an ephemeral test account. */
+export function isTestUser(user: { testExpiresAt?: Date | null } | null | undefined): boolean {
+  return Boolean(user?.testExpiresAt);
+}
+
+/** The signed-in user, or null (bad/expired cookie, banned, expired test account, or logged out everywhere). */
+export const currentUser = cache(async function currentUser() {
+  const token = verifyToken((await cookies()).get(COOKIE)?.value);
+  if (!token) return null;
+  const [user] = await db.select().from(users).where(eq(users.id, token.id));
+  if (!user || user.banned || user.sessionVersion !== token.version) return null;
+  if (user.testExpiresAt && user.testExpiresAt <= new Date()) return null;
+  return user;
+});
 
 export type User = NonNullable<Awaited<ReturnType<typeof currentUser>>>;
 
@@ -61,11 +74,11 @@ export async function requireAdmin() {
 }
 
 /**
- * The /admin sections a developer (not an admin) may open: system tools and
- * help reports. Everything else (members, allowlist, training, club, Discord,
- * the members CSV) stays admins only.
+ * The /admin sections a developer (not an admin) may open: system tools,
+ * test accounts and help reports. Everything else (members, allowlist,
+ * training, club, Discord, the members CSV) stays admins only.
  */
-export const DEVELOPER_SECTIONS = ["overview", "data", "ide", "log", "feedback"] as const;
+export const DEVELOPER_SECTIONS = ["overview", "test-accounts", "data", "ide", "log", "feedback"] as const;
 
 /** A signed-in admin or developer; anyone else is sent home. Call in the panel AND in actions developers may use. */
 export async function requireDeveloper() {
@@ -74,21 +87,63 @@ export async function requireDeveloper() {
   return user;
 }
 
+const cookieOpts = (maxAge: number) => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  maxAge,
+  path: "/",
+});
+
 /** Set the 30-day session cookie. */
 export async function startSession(user: { id: string; sessionVersion: number }) {
   const expires = Date.now() + MAX_AGE * 1000;
-  (await cookies()).set(COOKIE, sign(user.id, user.sessionVersion, expires), {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    maxAge: MAX_AGE,
-    path: "/",
-  });
+  (await cookies()).set(COOKIE, sign(user.id, user.sessionVersion, expires), cookieOpts(MAX_AGE));
 }
 
-/** Delete the session cookie on this browser. */
+/**
+ * Switch into an ephemeral test account while stashing the caller's real
+ * session in a signed return cookie so they can jump back in one click.
+ */
+export async function startTestSession(testUser: { id: string; sessionVersion: number; testExpiresAt: Date | null }) {
+  const jar = await cookies();
+  const current = jar.get(COOKIE)?.value;
+  // Keep the original real session if we aren't already holding one.
+  if (current && !jar.get(RETURN_COOKIE)?.value && verifyToken(current)) {
+    jar.set(RETURN_COOKIE, current, cookieOpts(MAX_AGE));
+  }
+  const ttlSec = testUser.testExpiresAt
+    ? Math.max(60, Math.min(MAX_AGE, Math.ceil((testUser.testExpiresAt.getTime() - Date.now()) / 1000)))
+    : 3600;
+  const expires = Date.now() + ttlSec * 1000;
+  jar.set(COOKIE, sign(testUser.id, testUser.sessionVersion, expires), cookieOpts(ttlSec));
+}
+
+/** Whether the browser holds a valid return-to-real-account cookie. */
+export async function hasReturnSession() {
+  return Boolean(verifyToken((await cookies()).get(RETURN_COOKIE)?.value));
+}
+
+/** Restore the stashed real session cookie (returns false if none/expired). */
+export async function restoreReturnSession() {
+  const jar = await cookies();
+  const saved = jar.get(RETURN_COOKIE)?.value;
+  jar.delete(RETURN_COOKIE);
+  const parsed = verifyToken(saved);
+  if (!parsed || !saved) {
+    jar.delete(COOKIE);
+    return false;
+  }
+  const remainingSec = Math.max(60, Math.ceil((parsed.expires - Date.now()) / 1000));
+  jar.set(COOKIE, saved, cookieOpts(remainingSec));
+  return true;
+}
+
+/** Delete the session cookie (and any stashed return cookie) on this browser. */
 export async function endSession() {
-  (await cookies()).delete(COOKIE);
+  const jar = await cookies();
+  jar.delete(COOKIE);
+  jar.delete(RETURN_COOKIE);
 }
 
 function adminEmails() {
@@ -99,22 +154,25 @@ function adminEmails() {
 }
 
 /**
- * Who may sign in: any @std.psut.edu.jo student, anyone on the admin allowlist
- * (alumni, trainers, guests… until its expiry date, if any), and the bootstrap
- * admins in ADMIN_EMAILS.
+ * Who may sign in: any @std.psut.edu.jo student (unless ALLOWLIST_ONLY=1, e.g.
+ * on dev.arena), anyone on the admin allowlist (until its expiry date, if any),
+ * existing admins, and the bootstrap admins in ADMIN_EMAILS.
  * Returns the account to sign in as, or why not.
  */
 export async function admit(emailRaw: string, name: string) {
   const email = emailRaw.trim().toLowerCase();
   const isBootstrapAdmin = adminEmails().includes(email);
   const isStudent = email.endsWith(`@${STUDENT_DOMAIN}`);
-  const [entry] = isStudent ? [] : await db.select().from(allowlist).where(eq(allowlist.email, email));
+  const openStudent = isStudent && process.env.ALLOWLIST_ONLY !== "1";
+  const [entry] = openStudent ? [] : await db.select().from(allowlist).where(eq(allowlist.email, email));
   const expired = Boolean(entry?.expiresAt && entry.expiresAt <= new Date());
   const allowed = expired ? undefined : entry;
 
-  if (!isStudent && !allowed && !isBootstrapAdmin) return { ok: false as const, reason: expired ? ("expired" as const) : ("domain" as const) };
-
   const [existing] = await db.select().from(users).where(eq(users.email, email));
+  if (!openStudent && !allowed && !isBootstrapAdmin && !existing?.isAdmin) {
+    return { ok: false as const, reason: expired ? ("expired" as const) : ("domain" as const) };
+  }
+
   if (existing) {
     if (existing.banned) return { ok: false as const, reason: "banned" as const };
     if (isBootstrapAdmin && !existing.isAdmin) {

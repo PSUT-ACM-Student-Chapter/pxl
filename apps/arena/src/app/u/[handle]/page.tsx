@@ -2,28 +2,36 @@ import { and, eq, or } from "drizzle-orm";
 import Link from "next/link";
 import { Tabs } from "@/components/Tabs";
 import { notFound } from "next/navigation";
-import { db, duels, memberKinds, quests } from "@/db";
+import { db, duels, memberKinds, problems, quests, solves, users } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { CopyButton } from "@/components/CopyButton";
 import { agoShort } from "@/components/format";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
+import { ContestDnaView } from "@/components/ContestDnaView";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
+import { ProfileCharts } from "@/components/ProfileCharts";
+import { ProfileInsights } from "@/components/ProfileInsights";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
+import { Pxl } from "@/components/Pxl";
 import { Heatmap } from "@/components/Heatmap";
 import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
+import { parseSolvesQuery, SolvesExplorer } from "@/components/SolvesExplorer";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { serverNow } from "@/lib/clock";
 import { coachBadge } from "@/lib/coaching";
+import { contestDnaFor } from "@/lib/contest-dna";
 import { discordName } from "@/lib/discord";
 import { currentSemester } from "@/lib/semesters";
 import { trainingRoles } from "@/lib/tracks";
-import { clubCatalog, earnedBadges, evaluateBadges, rarity } from "@/lib/badges";
+import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
-import { problemUrl, profileUrl } from "@/lib/cf";
+import { HANDLE_RE, problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
 import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
+import { memberSolvesWithTries, stalk } from "@/lib/stalk";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { TitleChip } from "@/components/Handle";
 import { type BadgeItem, equippedItem, nameStyle, SHOP_ITEMS } from "@/lib/shop-catalog";
@@ -47,8 +55,8 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
   );
 }
 
-// Charts the profile doesn't already draw itself.
-const MORE_CHARTS = GRAPH_KINDS.filter((k) => ["perf", "extreme", "speed", "scatter", "curve", "howgud"].includes(k.id));
+// Live Codeforces-API charts not yet built from local DB tables.
+const MORE_CHARTS = GRAPH_KINDS.filter((k) => ["extreme", "speed"].includes(k.id));
 
 // Three tabs (?tab=, PROFILE_TABS) instead of one long scroll.
 type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
@@ -69,15 +77,100 @@ async function headToHead(viewerId: string, memberId: string) {
 
 export default async function ProfilePage({ params, searchParams }: PageProps<"/u/[handle]">) {
   const { handle } = await params;
-  const asked = (await searchParams).tab;
+  const decoded = decodeURIComponent(handle);
+  const sp = await searchParams;
+  const asked = sp.tab;
   const tab: ProfileTab = PROFILE_TABS.some((t) => t.id === asked) ? (asked as ProfileTab) : "overview";
   const viewer = await currentUser();
-  const p = await profile(decodeURIComponent(handle), viewer?.id);
-  if (!p) notFound();
+  const p = await profile(decoded, viewer?.id);
+
+  // External Codeforces handle (not registered in PSUT Arena): show live scout view instead of 404.
+  if (!p) {
+    if (!HANDLE_RE.test(decoded)) notFound();
+    // Privacy gate: never fall through to live Codeforces for hidden or banned PSUT members.
+    const [existingMember] = await db.select({ id: users.id }).from(users).where(eq(users.cfHandleLower, decoded.toLowerCase()));
+    if (existingMember) notFound();
+    // Prevent unauthenticated bots/crawlers from exhausting the global Codeforces API queue.
+    if (!viewer) {
+      return (
+        <Window title="SCOUT.EXE">
+          <div className="space-y-3">
+            <p className="font-term text-xl">
+              &gt; <strong>{decoded}</strong> isn&apos;t in PSUT Arena. Sign in to scout external Codeforces handles live.
+            </p>
+            <Link href="/login" className="btn">▶ SIGN IN</Link>
+          </div>
+        </Window>
+      );
+    }
+    const [ext, now, viewerSolved] = await Promise.all([
+      stalk(decoded),
+      serverNow(),
+      db
+        .select({ key: solves.problemKey })
+        .from(solves)
+        .where(eq(solves.userId, viewer.id))
+        .then((rows) => new Set(rows.map((r) => r.key))),
+    ]);
+    if ("error" in ext) {
+      return (
+        <div className="space-y-6">
+          <div className="flex items-end gap-4">
+            <Pxl mood="think" size={56} />
+            <div>
+              <h1 className="font-pixel text-lg text-title">{decoded}</h1>
+              <p className="font-term text-xl text-signal">&gt; {ext.error}</p>
+            </div>
+          </div>
+          <Link href="/u" className="btn">◀ FIND ANOTHER PLAYER</Link>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <Avatar seed={ext.handle} size={64} />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-pixel text-lg sm:text-xl" style={{ color: rankInk(ext.rating) }}>
+                  {ext.handle}
+                </h1>
+                <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[8px] text-ink/75">
+                  LIVE FROM CODEFORCES
+                </span>
+              </div>
+              <p className="font-term text-xl text-ink/80">
+                &gt; {ext.rating != null ? `rating ${ext.rating}` : "unrated"} · {ext.solves.length} solved problems · not in PSUT Arena
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a href={profileUrl(ext.handle)} target="_blank" rel="noreferrer" className="btn">
+              CODEFORCES ↗
+            </a>
+            <Link href="/u" className="btn btn-ghost">
+              🔍 FIND PLAYER
+            </Link>
+          </div>
+        </div>
+
+        <SolvesExplorer
+          handle={ext.handle}
+          solves={ext.solves}
+          viewerSolved={viewerSolved}
+          now={now}
+          basePath={`/u/${encodeURIComponent(ext.handle)}`}
+          query={parseSolvesQuery(sp)}
+        />
+      </div>
+    );
+  }
+
   const { member } = p;
   const isMe = viewer?.id === member.id;
   // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
-  const [discord, [semester, roles, trainees], shop, owned, prog, toMark, h2h, [measured, earnedRows], rar, clubs, doneQuests] = await Promise.all([
+  const [discord, [semester, roles, trainees], shop, owned, prog, toMark, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
     // Their Discord username, so members can message them (signed-in viewers only).
     viewer && member.discordId ? discordName(member.discordId) : null,
     // Head of training / trainer / student this semester, so members know who to ask.
@@ -89,11 +182,33 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "progress" && isMe ? recentForMarking(member.id) : null,
     // Head-to-head record between the viewer and this member.
     viewer && !isMe ? headToHead(viewer.id, member.id) : null,
-    // Badges: re-measure on view (idempotent) so progress is always current, then read what's stored.
-    evaluateBadges([member.id], { recent: true }).then(async (m) => [m.get(member.id), await earnedBadges(member.id)] as const),
+    // Badges: cached read-only progress + stored unlocks (writes happen in afterSync / post-action hooks).
+    Promise.all([measureBadges(member.id), earnedBadges(member.id)]),
     rarity(),
     clubCatalog(),
     tab === "history" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
+    tab === "history"
+      ? db
+          .select({ at: solves.solvedAt, rating: problems.rating })
+          .from(solves)
+          .leftJoin(problems, eq(problems.key, solves.problemKey))
+          .where(eq(solves.userId, member.id))
+          .then((rows) => rows.map((r) => ({ at: r.at.getTime(), rating: r.rating })))
+      : [],
+    tab === "solves"
+      ? Promise.all([
+          memberSolvesWithTries(member.id),
+          serverNow(),
+          viewer && !isMe
+            ? db
+                .select({ key: solves.problemKey })
+                .from(solves)
+                .where(eq(solves.userId, viewer.id))
+                .then((rows) => new Set(rows.map((r) => r.key)))
+            : Promise.resolve(null),
+        ])
+      : null,
+    tab === "contests" ? contestDnaFor(member.cfHandle!, p.history) : null,
   ]);
   const paint = equippedItem(member.equipped, "name");
   const glow = equippedItem(member.equipped, "effect");
@@ -310,7 +425,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
           <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
             <Window title="RECENT_SOLVES.LOG">
-              <Link href={`/stalk?handle=${encodeURIComponent(member.cfHandle!)}`} className="chip mb-3">
+              <Link href={`/u/${encodeURIComponent(member.cfHandle!)}?tab=solves`} className="chip mb-3">
                 ALL {p.totalSolved} SOLVES ▶
               </Link>
               {p.recent.length === 0 ? (
@@ -400,6 +515,10 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
             <RatingChart history={history} />
           </Window>
 
+          <Window title="INSIGHTS.EXE">
+            <ProfileInsights history={history} solves={historySolves} />
+          </Window>
+
           <Window title="DIFFICULTY.SPREAD">
             <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
           </Window>
@@ -409,26 +528,33 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
           </Window>
 
           <Window title="MORE_CHARTS.EXE">
-            {/* The /graph pictures (the TLE bot's ;plot). Each loads only when opened. */}
-            <div className="space-y-2">
-              {MORE_CHARTS.map((c) => (
-                <details key={c.id} className="border-2 border-line bg-surface">
-                  <summary className="cursor-pointer px-3 py-1.5 font-pixel text-[9px] leading-relaxed hover:bg-beige">{c.label.toUpperCase()}</summary>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={`/api/graph/${c.id}?handle=${encodeURIComponent(member.cfHandle!)}`}
-                    alt={`${member.cfHandle}: ${c.label}`}
-                    loading="lazy"
-                    width={1000}
-                    height={520}
-                    className="h-auto w-full border-t-2 border-line"
-                  />
-                </details>
-              ))}
-            </div>
+            <ProfileCharts
+              charts={MORE_CHARTS}
+              handle={member.cfHandle!}
+              history={history}
+              solvePoints={p.solvePoints}
+              tags={p.tags}
+              perDay={[...p.perDay.entries()]}
+              doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
+              nowMs={await serverNow()}
+            />
           </Window>
         </>
       )}
+
+      {tab === "solves" && solvesTabData && (
+        <SolvesExplorer
+          handle={member.cfHandle!}
+          solves={solvesTabData[0]}
+          viewerSolved={solvesTabData[2]}
+          now={solvesTabData[1]}
+          basePath={`/u/${encodeURIComponent(member.cfHandle!)}`}
+          tabParam="solves"
+          query={parseSolvesQuery(sp)}
+        />
+      )}
+
+      {tab === "contests" && contestDna && <ContestDnaView dna={contestDna} />}
     </div>
   );
 }
