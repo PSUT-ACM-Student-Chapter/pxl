@@ -3,56 +3,32 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
-import {
-  canAccessContestSession,
-  canManageIdeContest,
-  canViewSelfContestAudit,
-  getContestAuditDetail,
-} from "@/lib/ide-contest";
+import { canAccessContestSession, canManageIdeContest, getContestAuditDetail } from "@/lib/ide-contest";
 import { AuditViewer } from "./AuditViewer";
 
 export const metadata: Metadata = { title: "Contest Mode Audit · PXL Arena" };
 
 export default async function ContestAuditPage({ params }: PageProps<"/contest-mode/[id]">) {
   const user = await requireUser();
+  if (!(await canManageIdeContest(user))) notFound();
 
   const { id } = await params;
   if (!z.string().uuid().safeParse(id).success) notFound();
 
-  const isManagerRole = await canManageIdeContest(user);
-  let selfView = false;
-  let detail = isManagerRole ? await getContestAuditDetail(id) : null;
-
-  if (detail && !(await canAccessContestSession(user, detail.session))) {
-    detail = null;
-  }
-
-  if (!detail) {
-    const canSelf = await canViewSelfContestAudit(user.id, id);
-    if (!canSelf) notFound();
-    detail = await getContestAuditDetail(id, { selfUserId: user.id });
-    if (!detail) notFound();
-    selfView = true;
-  }
+  const detail = await getContestAuditDetail(id);
+  if (!detail) notFound();
+  if (!(await canAccessContestSession(user, detail.session))) notFound();
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="font-term text-lg text-ink/70">
-            {selfView ? (
-              <span>IDE CONTEST MODE / MY AUDIT</span>
-            ) : (
-              <>
-                <Link href="/contest-mode" className="hover:underline">IDE CONTEST MODE</Link> / AUDIT
-              </>
-            )}
+            <Link href="/contest-mode" className="hover:underline">IDE CONTEST MODE</Link> / AUDIT
           </p>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">{detail.session.title}</h1>
         </div>
-        {!selfView && (
-          <Link href="/contest-mode" className="btn btn-ghost">← ALL SESSIONS</Link>
-        )}
+        <Link href="/contest-mode" className="btn btn-ghost">← ALL SESSIONS</Link>
       </div>
 
       <AuditViewer
@@ -72,7 +48,6 @@ export default async function ContestAuditPage({ params }: PageProps<"/contest-m
         participants={detail.participants}
         similarityPairs={detail.similarityPairs}
         missingUsers={detail.missingUsers}
-        selfView={selfView}
       />
     </div>
   );

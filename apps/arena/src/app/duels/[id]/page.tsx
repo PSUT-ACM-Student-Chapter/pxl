@@ -37,9 +37,9 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
           <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
             Open PXL IDE (Verified) ↗
           </a>
-          {contestSession && (canProctor || side !== null) && (
+          {contestSession && canProctor && (
             <Link href={`/contest-mode/${contestSession.id}`} className="chip">
-              {canProctor ? "● Contest Audit & Replay" : "● My Contest Audit"}
+              ● Contest Audit &amp; Replay
             </Link>
           )}
         </div>

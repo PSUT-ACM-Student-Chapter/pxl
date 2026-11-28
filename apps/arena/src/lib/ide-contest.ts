@@ -43,20 +43,23 @@ import { manageableTracks } from "./tracks";
 
 // ---------------------------------------------------------------------------
 // Permissions:
-// - Admins, committee members, and current heads of training can manage ALL
-//   Contest Mode sessions (including global).
-// - Track trainers can manage sessions they created or scoped to their tracks.
+// - Admins, developers, committee members, and current heads of training can
+//   manage and audit ALL Contest Mode sessions (including global).
+// - Track trainers can manage/audit sessions they created or scoped to their tracks.
+// - Regular players CANNOT view audits (including their own).
 // ---------------------------------------------------------------------------
 
-export async function canManageGlobalIdeContest(user: Pick<User, "id" | "isAdmin" | "isCommittee"> | null | undefined): Promise<boolean> {
+type ContestRoleUser = Pick<User, "id" | "isAdmin" | "isDeveloper" | "isCommittee">;
+
+export async function canManageGlobalIdeContest(user: ContestRoleUser | null | undefined): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin || user.isCommittee) return true;
+  if (user.isAdmin || user.isDeveloper || user.isCommittee) return true;
   return isCurrentHead(user.id);
 }
 
-export async function canManageIdeContest(user: Pick<User, "id" | "isAdmin" | "isCommittee"> | null | undefined): Promise<boolean> {
+export async function canManageIdeContest(user: ContestRoleUser | null | undefined): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin || user.isCommittee) return true;
+  if (user.isAdmin || user.isDeveloper || user.isCommittee) return true;
   const sem = await currentSemester();
   // manageableTracks already returns all tracks for a current head of training.
   const managed = await manageableTracks(user, sem);
@@ -64,11 +67,11 @@ export async function canManageIdeContest(user: Pick<User, "id" | "isAdmin" | "i
 }
 
 export async function canAccessContestSession(
-  user: Pick<User, "id" | "isAdmin" | "isCommittee">,
+  user: ContestRoleUser,
   session: { createdById: string | null; scope: string; targetTrackSlug: string | null },
 ): Promise<boolean> {
   if (await canManageGlobalIdeContest(user)) return true;
-  if (session.createdById === user.id) return true;
+  if (session.createdById === user.id && (await canManageIdeContest(user))) return true;
   if (session.scope === "track" && session.targetTrackSlug) {
     const sem = await currentSemester();
     const managed = await manageableTracks(user, sem);
@@ -796,7 +799,7 @@ export async function recordContestEvents(input: {
 // bounded event payloads.
 // ---------------------------------------------------------------------------
 
-export async function listContestSessions(viewer: Pick<User, "id" | "isAdmin" | "isCommittee">) {
+export async function listContestSessions(viewer: ContestRoleUser) {
   const isGlobalMgr = await canManageGlobalIdeContest(viewer);
   let allowedTrackSlugs: string[] = [];
   if (!isGlobalMgr) {
@@ -923,81 +926,25 @@ function computeSimilarityFromParticipants(participants: AuditDetailParticipant[
   return findSimilarFinalCodes(finalEntries, 60);
 }
 
-/** True if this user is a participant in the session (or linked event) and allowed to see their own self-audit. */
-export async function canViewSelfContestAudit(userId: string, sessionId: string): Promise<boolean> {
-  const [p] = await db
-    .select({ id: ideContestParticipants.id })
-    .from(ideContestParticipants)
-    .where(and(eq(ideContestParticipants.sessionId, sessionId), eq(ideContestParticipants.userId, userId)))
-    .limit(1);
-  if (p) return true;
-
-  const [session] = await db
-    .select({
-      scope: ideContestSessions.scope,
-      targetUserIds: ideContestSessions.targetUserIds,
-      targetMinidivId: ideContestSessions.targetMinidivId,
-      targetDuelId: ideContestSessions.targetDuelId,
-      targetTournamentId: ideContestSessions.targetTournamentId,
-      status: ideContestSessions.status,
-    })
-    .from(ideContestSessions)
-    .where(eq(ideContestSessions.id, sessionId));
-  if (!session) return false;
-  if (session.scope === "users" && session.targetUserIds.includes(userId)) return true;
-  if (session.scope === "minidiv" && session.targetMinidivId) {
-    const [m] = await db
-      .select({ userId: minidivPlayers.userId })
-      .from(minidivPlayers)
-      .where(and(eq(minidivPlayers.minidivId, session.targetMinidivId), eq(minidivPlayers.userId, userId)))
-      .limit(1);
-    return Boolean(m);
-  }
-  if (session.scope === "duel" && session.targetDuelId) {
-    const [d] = await db
-      .select({ id: duels.id })
-      .from(duels)
-      .where(and(eq(duels.id, session.targetDuelId), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))))
-      .limit(1);
-    return Boolean(d);
-  }
-  if (session.scope === "tournament" && session.targetTournamentId) {
-    const [t] = await db
-      .select({ userId: tournamentPlayers.userId })
-      .from(tournamentPlayers)
-      .where(and(eq(tournamentPlayers.tournamentId, session.targetTournamentId), eq(tournamentPlayers.userId, userId)))
-      .limit(1);
-    return Boolean(t);
-  }
-  if (session.status === "archived") {
-    const [arch] = await db.select({ payloadGzip: ideContestArchives.payloadGzip }).from(ideContestArchives).where(eq(ideContestArchives.sessionId, sessionId));
-    const bundle = arch ? decompressAuditArchive(arch.payloadGzip) : null;
-    if (bundle?.participants.some((x) => x.userId === userId)) return true;
-  }
-  return false;
-}
-
-export async function getContestAuditDetail(sessionId: string, opts?: { selfUserId?: string }) {
+export async function getContestAuditDetail(sessionId: string) {
   const [session] = await db.select().from(ideContestSessions).where(eq(ideContestSessions.id, sessionId));
   if (!session) return null;
 
   const effectiveStatus =
     session.status === "active" && session.endsAt.getTime() <= Date.now() ? ("ended" as const) : session.status;
   const normalizedSession = { ...session, status: effectiveStatus };
-  const selfOnly = opts?.selfUserId ?? null;
 
   if (effectiveStatus === "archived") {
     const [arch] = await db.select().from(ideContestArchives).where(eq(ideContestArchives.sessionId, sessionId));
     if (arch) {
       const bundle = decompressAuditArchive(arch.payloadGzip);
-      const allParticipants: AuditDetailParticipant[] = (bundle?.participants ?? []).map((p) => ({
+      const participants: AuditDetailParticipant[] = (bundle?.participants ?? []).map((p) => ({
         id: `${sessionId}:${p.userId}`,
         ...p,
         hasRealContestFile: Boolean(p.hasRealContestFile),
         snapshots: p.snapshots ?? [],
       }));
-      const participants = selfOnly ? allParticipants.filter((p) => p.userId === selfOnly) : allParticipants;
-      const similarityPairs = selfOnly ? [] : computeSimilarityFromParticipants(allParticipants);
+      const similarityPairs = computeSimilarityFromParticipants(participants);
       return {
         session: normalizedSession,
         archived: true as const,
@@ -1021,32 +968,20 @@ export async function getContestAuditDetail(sessionId: string, opts?: { selfUser
     })
     .from(ideContestParticipants)
     .innerJoin(users, eq(users.id, ideContestParticipants.userId))
-    .where(
-      selfOnly
-        ? and(eq(ideContestParticipants.sessionId, sessionId), eq(ideContestParticipants.userId, selfOnly))
-        : eq(ideContestParticipants.sessionId, sessionId),
-    )
+    .where(eq(ideContestParticipants.sessionId, sessionId))
     .orderBy(desc(ideContestParticipants.suspicionScore), asc(ideContestParticipants.joinedAt));
 
   const eRows = await db
     .select()
     .from(ideContestEvents)
-    .where(
-      selfOnly
-        ? and(eq(ideContestEvents.sessionId, sessionId), eq(ideContestEvents.userId, selfOnly))
-        : eq(ideContestEvents.sessionId, sessionId),
-    )
+    .where(eq(ideContestEvents.sessionId, sessionId))
     .orderBy(desc(ideContestEvents.createdAt))
     .limit(5000);
 
   const sRows = await db
     .select()
     .from(ideContestSnapshots)
-    .where(
-      selfOnly
-        ? and(eq(ideContestSnapshots.sessionId, sessionId), eq(ideContestSnapshots.userId, selfOnly))
-        : eq(ideContestSnapshots.sessionId, sessionId),
-    )
+    .where(eq(ideContestSnapshots.sessionId, sessionId))
     .orderBy(asc(ideContestSnapshots.createdAt))
     .limit(3000);
 
@@ -1107,60 +1042,58 @@ export async function getContestAuditDetail(sessionId: string, opts?: { selfUser
     };
   });
 
-  const similarityPairs = selfOnly ? [] : computeSimilarityFromParticipants(participants);
+  const similarityPairs = computeSimilarityFromParticipants(participants);
 
   const presentIds = new Set(participants.map((p) => p.userId));
   let missingUsers: { id: string; handle: string | null; name: string; email: string }[] = [];
-  if (!selfOnly) {
-    if (session.scope === "users" && session.targetUserIds.length > 0) {
-      const missingIds = session.targetUserIds.filter((uid) => !presentIds.has(uid));
-      if (missingIds.length > 0) {
+  if (session.scope === "users" && session.targetUserIds.length > 0) {
+    const missingIds = session.targetUserIds.filter((uid) => !presentIds.has(uid));
+    if (missingIds.length > 0) {
+      missingUsers = await db
+        .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+        .from(users)
+        .where(inArray(users.id, missingIds))
+        .orderBy(asc(users.name));
+    }
+  } else if (session.scope === "track" && session.targetTrackSlug && session.targetSemesterId) {
+    const enrolled = await db
+      .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+      .from(trackStudents)
+      .innerJoin(users, eq(users.id, trackStudents.userId))
+      .where(and(eq(trackStudents.trackSlug, session.targetTrackSlug), eq(trackStudents.semesterId, session.targetSemesterId)))
+      .orderBy(asc(users.name));
+    missingUsers = enrolled.filter((u) => !presentIds.has(u.id));
+  } else if (session.scope === "minidiv" && session.targetMinidivId) {
+    const players = await db
+      .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+      .from(minidivPlayers)
+      .innerJoin(users, eq(users.id, minidivPlayers.userId))
+      .where(eq(minidivPlayers.minidivId, session.targetMinidivId))
+      .orderBy(asc(users.name));
+    missingUsers = players.filter((u) => !presentIds.has(u.id));
+  } else if (session.scope === "duel" && session.targetDuelId) {
+    const [d] = await db
+      .select({ challengerId: duels.challengerId, opponentId: duels.opponentId })
+      .from(duels)
+      .where(eq(duels.id, session.targetDuelId));
+    if (d) {
+      const missingIds = [d.challengerId, d.opponentId].filter((uid) => !presentIds.has(uid));
+      if (missingIds.length) {
         missingUsers = await db
           .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
           .from(users)
           .where(inArray(users.id, missingIds))
           .orderBy(asc(users.name));
       }
-    } else if (session.scope === "track" && session.targetTrackSlug && session.targetSemesterId) {
-      const enrolled = await db
-        .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-        .from(trackStudents)
-        .innerJoin(users, eq(users.id, trackStudents.userId))
-        .where(and(eq(trackStudents.trackSlug, session.targetTrackSlug), eq(trackStudents.semesterId, session.targetSemesterId)))
-        .orderBy(asc(users.name));
-      missingUsers = enrolled.filter((u) => !presentIds.has(u.id));
-    } else if (session.scope === "minidiv" && session.targetMinidivId) {
-      const players = await db
-        .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-        .from(minidivPlayers)
-        .innerJoin(users, eq(users.id, minidivPlayers.userId))
-        .where(eq(minidivPlayers.minidivId, session.targetMinidivId))
-        .orderBy(asc(users.name));
-      missingUsers = players.filter((u) => !presentIds.has(u.id));
-    } else if (session.scope === "duel" && session.targetDuelId) {
-      const [d] = await db
-        .select({ challengerId: duels.challengerId, opponentId: duels.opponentId })
-        .from(duels)
-        .where(eq(duels.id, session.targetDuelId));
-      if (d) {
-        const missingIds = [d.challengerId, d.opponentId].filter((uid) => !presentIds.has(uid));
-        if (missingIds.length) {
-          missingUsers = await db
-            .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-            .from(users)
-            .where(inArray(users.id, missingIds))
-            .orderBy(asc(users.name));
-        }
-      }
-    } else if (session.scope === "tournament" && session.targetTournamentId) {
-      const players = await db
-        .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-        .from(tournamentPlayers)
-        .innerJoin(users, eq(users.id, tournamentPlayers.userId))
-        .where(eq(tournamentPlayers.tournamentId, session.targetTournamentId))
-        .orderBy(asc(users.name));
-      missingUsers = players.filter((u) => !presentIds.has(u.id));
     }
+  } else if (session.scope === "tournament" && session.targetTournamentId) {
+    const players = await db
+      .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+      .from(tournamentPlayers)
+      .innerJoin(users, eq(users.id, tournamentPlayers.userId))
+      .where(eq(tournamentPlayers.tournamentId, session.targetTournamentId))
+      .orderBy(asc(users.name));
+    missingUsers = players.filter((u) => !presentIds.has(u.id));
   }
 
   return {
@@ -1243,7 +1176,7 @@ export async function reviewParticipant(input: {
 }
 
 /** Options for the "Start Contest Mode" form: real members (excluding test accounts), tracks, and open Mini Divs. */
-export async function contestFormOptions(viewer: Pick<User, "id" | "isAdmin" | "isCommittee">) {
+export async function contestFormOptions(viewer: ContestRoleUser) {
   const isGlobalMgr = await canManageGlobalIdeContest(viewer);
   const sem = await currentSemester();
   const [members, allTrackRows, openMinidivs] = await Promise.all([

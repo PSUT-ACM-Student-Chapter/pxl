@@ -19,7 +19,6 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
     findSessionForTarget({ minidivId: id }),
   ]);
   if (!view) notFound();
-  const canAuditAll = canProctor || view.isHost;
   return (
     <div className="space-y-4">
       {typeof e === "string" && <Flash>{e}</Flash>}
@@ -37,9 +36,9 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
               Open PXL IDE (Verified) ↗
             </a>
           )}
-          {contestSession && (canAuditAll || view.joined) && (
+          {contestSession && canProctor && (
             <Link href={`/contest-mode/${contestSession.id}`} className="chip">
-              {canAuditAll ? "● Contest Audit & Replay" : "● My Contest Audit"}
+              ● Contest Audit &amp; Replay
             </Link>
           )}
           {!contestSession && canProctor && (

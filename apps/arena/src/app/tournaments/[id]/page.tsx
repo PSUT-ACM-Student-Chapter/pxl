@@ -50,7 +50,6 @@ export default async function TournamentDetailPage({
 
   const t = view.tournament;
   const isManager = Boolean(me && (me.isAdmin || t.createdBy === me.id));
-  const isRegistered = Boolean(me && view.players.some((p) => p.userId === me.id));
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
 
   const gateLabel =
@@ -84,9 +83,9 @@ export default async function TournamentDetailPage({
               Open PXL IDE (Verified) ↗
             </a>
           )}
-          {contestSession && (isManager || canProctor || isRegistered) && (
+          {contestSession && canProctor && (
             <Link href={`/contest-mode/${contestSession.id}`} className="chip">
-              {isManager || canProctor ? "● Contest Audit & Replay" : "● My Contest Audit"}
+              ● Contest Audit &amp; Replay
             </Link>
           )}
         </div>
