@@ -16,6 +16,8 @@ export type Viewer = {
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
   formsManager?: boolean;
+  contestModeManager?: boolean;
+  activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
   incoming: number;
@@ -53,7 +55,7 @@ export function navGroups(v: Viewer): NavGroup[] {
           dot: Boolean(v.hiit?.dot),
         },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
-        { href: v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true },
+        { href: v.signedIn ? "/api/ide/launch" : v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).
         ...(v.handle && v.gifts.show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }] : []),
       ],
@@ -74,13 +76,24 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "compete",
       icon: "⚔",
-      match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"],
+      match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments", "/contest-mode"],
       items: [
         { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
         { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
         { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming },
         { href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" },
         { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
+        ...(v.contestModeManager
+          ? [
+              {
+                href: "/contest-mode",
+                label: (v.activeContestModes ?? 0) > 0 ? "● IDE Contest Mode" : "IDE Contest Mode",
+                hint: "proctor PXL IDE sessions, lock uploads & review audits",
+                dot: (v.activeContestModes ?? 0) > 0,
+                badge: v.activeContestModes || undefined,
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -123,6 +136,7 @@ export function accountItems(v: Viewer): NavItem[] {
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
     ...(v.formsManager ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
+    ...(v.contestModeManager ? [{ href: "/contest-mode", label: "IDE Contest Mode", hint: "start proctoring & view audits", badge: v.activeContestModes || undefined }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
 }

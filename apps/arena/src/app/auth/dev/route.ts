@@ -12,8 +12,10 @@ export async function POST(request: Request) {
   const base = await baseUrl();
   const form = await request.formData();
   const email = String(form.get("email") ?? "");
+  const nextRaw = String(form.get("next") ?? "").trim();
+  const safeNext = nextRaw.startsWith("/") && !nextRaw.startsWith("//") && !nextRaw.includes("\\") ? nextRaw : null;
   const result = await admit(email, String(form.get("name") ?? ""));
   if (!result.ok) return Response.redirect(new URL(`/login?e=${result.reason}`, base), 303);
   await startSession(result.user);
-  return Response.redirect(new URL(result.user.cfHandle ? "/" : "/me", base), 303);
+  return Response.redirect(new URL(safeNext ?? (result.user.cfHandle ? "/" : "/me"), base), 303);
 }

@@ -233,6 +233,8 @@ export type CreateTournamentInput = {
   allowUnrated?: boolean;
   matchDurationMin?: number;
   ratedDuels?: boolean;
+  ideContestMode?: boolean;
+  ideStrictMode?: boolean;
   easyMaxRating?: number;
   mediumMaxRating?: number;
   cfFallback?: boolean;
@@ -250,6 +252,8 @@ export async function createTournament(creatorId: string, input: CreateTournamen
   const maxPlayers = Math.min(32, Math.max(4, Math.floor(input.maxPlayers || 16)));
   const easyMax = input.easyMaxRating ?? 1200;
   const medMax = Math.max(easyMax + 100, input.mediumMaxRating ?? 1600);
+  const ideContestMode = Boolean(input.ideContestMode);
+  const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
 
   const [created] = await db
     .insert(tournaments)
@@ -265,6 +269,8 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       allowUnrated: input.allowUnrated ?? true,
       matchDurationMin: Math.min(120, Math.max(15, input.matchDurationMin ?? 45)),
       ratedDuels: input.ratedDuels ?? false,
+      ideContestMode,
+      ideStrictMode,
       easyMaxRating: easyMax,
       mediumMaxRating: medMax,
       cfFallback: input.cfFallback ?? true,
@@ -568,10 +574,33 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
 
     await tx.update(tournaments).set({ totalRounds }).where(eq(tournaments.id, tournamentId));
     discordPayload = { title: t.title, format: t.format, playerCount: seeded.length, matchups: round1Matchups };
-    return { ok: true as const };
+    return {
+      ok: true as const,
+      contestMeta: t.ideContestMode
+        ? {
+            title: `Tournament: ${t.title}`,
+            createdById: t.createdBy,
+            strictMode: t.ideStrictMode,
+            startsAt: baseStart,
+            durationMinutes: Math.min(1440, Math.max(60, totalRounds * t.roundIntervalMin + t.matchDurationMin)),
+          }
+        : null,
+    };
   });
 
   if (!res.ok) return res;
+  if (res.contestMeta) {
+    const { createContestSession } = await import("./ide-contest");
+    await createContestSession({
+      title: res.contestMeta.title,
+      createdById: res.contestMeta.createdById,
+      scope: "tournament",
+      targetTournamentId: tournamentId,
+      strictMode: res.contestMeta.strictMode,
+      startsAt: res.contestMeta.startsAt,
+      durationMinutes: res.contestMeta.durationMinutes,
+    }).catch((e) => console.error("[tournaments] contest mode creation failed", e));
+  }
   await startScheduler(tournamentId);
   if (discordPayload) {
     const p = discordPayload as { title: string; format: TournamentFormat; playerCount: number; matchups: string[] };
@@ -738,6 +767,10 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
       targetRating: picked.targetRating,
       durationMin: t.matchDurationMin,
       rated: t.ratedDuels,
+      ideContestMode: t.ideContestMode,
+      ideStrictMode: t.ideStrictMode,
+      createdById: t.createdBy,
+      contestTitle: `${t.title} — R${m.round} M${m.slot}`,
     });
     if (!spawned.ok) return spawned;
 
@@ -1007,6 +1040,9 @@ export async function recordMatchOutcome(
       await evaluateBadges(participants.map((p) => p.userId)).catch((e) =>
         console.error("[tournaments] badge eval failed", e),
       );
+
+      const { endContestSessionForTarget } = await import("./ide-contest");
+      await endContestSessionForTarget({ tournamentId: t.id }).catch(() => {});
     }
   }
 
