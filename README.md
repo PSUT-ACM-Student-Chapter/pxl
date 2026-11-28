@@ -4,7 +4,7 @@
 
 | Folder | Site | What it is | Docs |
 | --- | --- | --- | --- |
-| [`apps/arena`](apps/arena) | https://arena.psutacm.com (staging: https://dev.arena.psutacm.com) | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, tournaments, coaching, training management, event forms, notifications, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
+| [`apps/arena`](apps/arena) | https://arena.psutacm.com (staging: https://dev-arena.psutacm.com) | PXL Arena: Codeforces scoreboards, gitguds, duels, Mini Divs, tournaments, coaching, training management, event forms, notifications, the shop | [README](apps/arena/README.md) · [HANDOVER](apps/arena/HANDOVER.md) |
 | [`apps/reviews`](apps/reviews) | https://reviews.psutacm.com | PXL Reviews: anonymous lecture reviews for trainers & committee | [README](apps/reviews/README.md) |
 | [`apps/site`](apps/site) | https://psutacm.com | The chapter's landing page: story, committees, contests | [README](apps/site/README.md) |
 | [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's Piston runner) | [README](apps/ide/README.md) |
@@ -35,7 +35,7 @@ See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environ
 Branch → PR → CI passes → merge (only when the person you're working for says so). GitHub Actions acts as the deploy gatekeeper in [`.github/workflows/`](.github/workflows/README.md):
 
 - **Reviews, Site, IDE:** merging to `main` runs `lint`, `typecheck`, and `test`, then triggers that app's Coolify deploy webhook (only for apps whose folder changed).
-- **Arena (`dev` → daily `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev.arena.psutacm.com`**. Once daily at **01:00 UTC (04:00 Amman)** — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) runs a full build + checks `dev.arena`'s `/api/health`, fast-forwards the `arena-prod` branch to the tested commit, and triggers Coolify to deploy **`arena.psutacm.com`**.
+- **Arena (`dev` → daily `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev-arena.psutacm.com`**. Once daily at **01:00 UTC (04:00 Amman)** — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) runs a full build + checks `dev.arena`'s `/api/health`, fast-forwards the `arena-prod` branch to the tested commit, and triggers Coolify to deploy **`arena.psutacm.com`**.
 
 The rules everyone follows are in [`CLAUDE.md`](CLAUDE.md); each app's `CLAUDE.md` adds its own.
 
