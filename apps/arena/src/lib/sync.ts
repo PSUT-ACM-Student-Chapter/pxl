@@ -1,11 +1,13 @@
 import "server-only";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { cache } from "react";
+import { and, asc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { coachings, coachSubmissions, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import { coachings, coachSubmissions, codeRuns, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
 import { decrypt } from "./crypto";
+import { bustTag } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
 
@@ -18,8 +20,10 @@ import { isFreeVerdict, solvePoints } from "./scoring";
 
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
 const LIVE_KEEP_DAYS = 60;
-// Refresh members at least this often, even if Codeforces says they were offline.
+// Refresh recently active members at least every 6 h, and long-inactive members (>7 d offline) every 48 h.
 const STALE_AFTER_MS = 6 * 3600_000;
+const INACTIVE_STALE_AFTER_MS = 48 * 3600_000;
+const INACTIVE_ONLINE_MS = 7 * 86400_000;
 
 type Member = typeof users.$inferSelect & { cfHandle: string };
 
@@ -74,6 +78,10 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
     });
   }
   let added = 0;
+  let maxSolvedAt: Date | null = null;
+  for (const r of rows) {
+    if (!maxSolvedAt || r.solvedAt.getTime() > maxSolvedAt.getTime()) maxSolvedAt = r.solvedAt;
+  }
   for (let i = 0; i < rows.length; i += 500) {
     const res = await db
       .insert(solves)
@@ -81,6 +89,13 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
       .onConflictDoNothing()
       .returning({ k: solves.problemKey });
     added += res.length;
+  }
+  if (maxSolvedAt) {
+    const iso = maxSolvedAt.toISOString();
+    await db
+      .update(users)
+      .set({ lastSolvedAt: sql`greatest(coalesce(${users.lastSolvedAt}, '-infinity'::timestamptz), ${iso}::timestamptz)` })
+      .where(eq(users.id, member.id));
   }
   return added;
 }
@@ -95,6 +110,7 @@ async function recordTries(userId: string, subs: cf.CfSubmission[]) {
   const keys = [...new Set(judged.map((s) => cf.problemKey(s.problem)))];
   for (let i = 0; i < keys.length; i += 500) {
     const chunk = keys.slice(i, i + 500);
+    const chunkSet = new Set(chunk);
     const [solved, known] = await Promise.all([
       db.select({ k: solves.problemKey }).from(solves).where(and(eq(solves.userId, userId), inArray(solves.problemKey, chunk))),
       db.select().from(problemTries).where(and(eq(problemTries.userId, userId), inArray(problemTries.problemKey, chunk))),
@@ -104,7 +120,7 @@ async function recordTries(userId: string, subs: cf.CfSubmission[]) {
     const touched = new Set<string>();
     for (const s of judged) {
       const key = cf.problemKey(s.problem);
-      if (!chunk.includes(key) || done.has(key)) continue;
+      if (!chunkSet.has(key) || done.has(key)) continue;
       const row = rows.get(key) ?? { userId, problemKey: key, wrong: 0, firstAt: new Date(s.creationTimeSeconds * 1000), lastSubmissionId: 0 };
       if (s.id <= row.lastSubmissionId) continue;
       if (s.verdict !== "OK" && !isFreeVerdict(s.verdict)) row.wrong++;
@@ -154,7 +170,7 @@ export async function backfillCoachSubmissions({ traineeId, limit = 2, until = I
     .from(coachings)
     .innerJoin(users, eq(users.id, coachings.traineeId))
     .leftJoin(kv, eq(kv.key, sql`'coaching:subs-backfill:' || ${coachings.id}`))
-    .where(and(isNull(coachings.endedAt), isNull(kv.key), isNotNull(users.cfHandle), traineeId ? eq(users.id, traineeId) : undefined))
+    .where(and(isNull(coachings.endedAt), isNull(kv.key), isNotNull(users.cfHandle), isNull(users.testExpiresAt), traineeId ? eq(users.id, traineeId) : undefined))
     .orderBy(asc(coachings.startedAt))
     .limit(limit);
   let filled = 0;
@@ -184,24 +200,31 @@ export async function backfillCoachSubmissions({ traineeId, limit = 2, until = I
  */
 export async function recordLiveEvents(userId: string, subs: cf.CfSubmission[], contestIds?: Set<number>) {
   const since = Date.now() - LIVE_KEEP_DAYS * 86400_000;
+  const byId = new Map<number, typeof liveEvents.$inferInsert>();
   for (const s of subs) {
     if (!s.contestId || s.contestId >= 100000 || !LIVE.has(s.author.participantType)) continue;
     if (contestIds ? !contestIds.has(s.contestId) : s.creationTimeSeconds * 1000 < since) continue;
-    const verdict = s.verdict ?? "TESTING";
+    byId.set(s.id, {
+      submissionId: s.id,
+      contestId: s.contestId,
+      userId,
+      problemIndex: s.problem.index,
+      problemName: s.problem.name.slice(0, 200),
+      verdict: s.verdict ?? "TESTING",
+      passedTests: s.passedTestCount,
+      relativeSec: Math.max(0, s.relativeTimeSeconds),
+      at: new Date(s.creationTimeSeconds * 1000),
+    });
+  }
+  const rows = [...byId.values()];
+  for (let i = 0; i < rows.length; i += 500) {
     await db
       .insert(liveEvents)
-      .values({
-        submissionId: s.id,
-        contestId: s.contestId,
-        userId,
-        problemIndex: s.problem.index,
-        problemName: s.problem.name.slice(0, 200),
-        verdict,
-        passedTests: s.passedTestCount,
-        relativeSec: Math.max(0, s.relativeTimeSeconds),
-        at: new Date(s.creationTimeSeconds * 1000),
-      })
-      .onConflictDoUpdate({ target: liveEvents.submissionId, set: { verdict, passedTests: s.passedTestCount } });
+      .values(rows.slice(i, i + 500))
+      .onConflictDoUpdate({
+        target: liveEvents.submissionId,
+        set: { verdict: sql`excluded.verdict`, passedTests: sql`excluded.passed_tests` },
+      });
   }
 }
 
@@ -247,7 +270,7 @@ async function syncNewSubmissions(member: Member) {
 /** Full import right after a handle is verified. */
 export async function importMember(userId: string) {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
-  if (!u?.cfHandle) return;
+  if (!u?.cfHandle || u.testExpiresAt) return;
   const member = u as Member;
   const [info] = await cf.userInfo([member.cfHandle]);
   await applyInfo(member, info);
@@ -264,15 +287,30 @@ export async function importMember(userId: string) {
 }
 
 async function applyInfo(member: Member, info: cf.CfUser) {
+  const cfRating = info.rating ?? null;
+  const cfMaxRating = info.maxRating ?? null;
+  const cfRank = info.rank ?? null;
+  const cfAvatar = info.titlePhoto ?? info.avatar ?? null;
+  const cfLastOnlineMs = info.lastOnlineTimeSeconds * 1000;
+  if (
+    member.cfHandle === info.handle &&
+    member.cfRating === cfRating &&
+    member.cfMaxRating === cfMaxRating &&
+    member.cfRank === cfRank &&
+    member.cfAvatar === cfAvatar &&
+    member.cfLastOnline?.getTime() === cfLastOnlineMs
+  ) {
+    return;
+  }
   await db
     .update(users)
     .set({
       cfHandle: info.handle, // picks up capitalisation changes
-      cfRating: info.rating ?? null,
-      cfMaxRating: info.maxRating ?? null,
-      cfRank: info.rank ?? null,
-      cfAvatar: info.titlePhoto ?? info.avatar ?? null,
-      cfLastOnline: new Date(info.lastOnlineTimeSeconds * 1000),
+      cfRating,
+      cfMaxRating,
+      cfRank,
+      cfAvatar,
+      cfLastOnline: new Date(cfLastOnlineMs),
     })
     .where(eq(users.id, member.id));
 }
@@ -321,6 +359,7 @@ export async function syncProblems() {
       .onConflictDoUpdate({
         target: problems.key,
         set: { name: sql`excluded.name`, rating: sql`excluded.rating`, tags: sql`excluded.tags` },
+        setWhere: sql`${problems.name} is distinct from excluded.name or ${problems.rating} is distinct from excluded.rating or ${problems.tags} is distinct from excluded.tags`,
       });
   }
   // Problems from recent rounds get their rating a day or two after the contest:
@@ -345,7 +384,11 @@ export async function syncProblems() {
     await db
       .insert(contests)
       .values(contestRows.slice(i, i + 1000))
-      .onConflictDoUpdate({ target: contests.id, set: { name: sql`excluded.name`, startsAt: sql`excluded.starts_at`, durationSec: sql`excluded.duration_sec` } });
+      .onConflictDoUpdate({
+        target: contests.id,
+        set: { name: sql`excluded.name`, startsAt: sql`excluded.starts_at`, durationSec: sql`excluded.duration_sec` },
+        setWhere: sql`${contests.name} is distinct from excluded.name or ${contests.startsAt} is distinct from excluded.starts_at or ${contests.durationSec} is distinct from excluded.duration_sec`,
+      });
   }
   await setKv("sync:problems", String(Date.now()));
   return rows.length;
@@ -368,11 +411,23 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
       report.problems = await syncProblems();
     }
     if (daily) {
-      // The /live feed only needs recent rounds; older submissions are dropped.
-      await db.delete(liveEvents).where(lt(liveEvents.at, new Date(Date.now() - LIVE_KEEP_DAYS * 86400_000)));
+      // Drop expired transient rows (live feed >60 d, IDE code_runs >31 d, old retry caches and released refresh locks).
+      const now = Date.now();
+      await Promise.all([
+        db.delete(liveEvents).where(lt(liveEvents.at, new Date(now - LIVE_KEEP_DAYS * 86400_000))),
+        db.delete(codeRuns).where(lt(codeRuns.at, new Date(now - 31 * 86400_000))),
+        db
+          .delete(kv)
+          .where(
+            and(
+              lt(kv.updatedAt, new Date(now - 86400_000)),
+              or(like(kv.key, "retry:%"), and(like(kv.key, "lock:refresh:%"), eq(kv.value, "0"))),
+            ),
+          ),
+      ]);
     }
 
-    const members = (await db.select().from(users).where(isNotNull(users.cfHandle))) as Member[];
+    const members = (await db.select().from(users).where(and(isNotNull(users.cfHandle), isNull(users.testExpiresAt)))) as Member[];
     report.members = members.length;
     const byHandle = new Map(members.map((m) => [m.cfHandle.toLowerCase(), m]));
     const infos = await infoForAll(members.map((m) => m.cfHandle));
@@ -386,17 +441,20 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
     const storedRating = new Map(latest.map((r) => [r.userId, r.rating]));
 
     const due: { member: Member; ratingChanged: boolean }[] = [];
+    const now = Date.now();
     for (const info of infos) {
       const member = byHandle.get(info.handle.toLowerCase());
       if (!member) continue;
       const lastOnline = info.lastOnlineTimeSeconds * 1000;
       const ratingChanged = (info.rating ?? null) !== (storedRating.get(member.id) ?? null);
       // Codeforces' last-online time can lag by hours (members who stay logged in),
-      // so anyone not synced for STALE_AFTER_MS is refreshed regardless.
+      // so anyone not synced for staleAfter is refreshed regardless; long-inactive
+      // members (>7 d offline) are polled every 48 h instead of every 6 h.
+      const staleAfter = now - lastOnline > INACTIVE_ONLINE_MS ? INACTIVE_STALE_AFTER_MS : STALE_AFTER_MS;
       const active =
         !member.cfSyncedAt ||
         lastOnline > member.cfSyncedAt.getTime() - 60_000 ||
-        Date.now() - member.cfSyncedAt.getTime() > STALE_AFTER_MS;
+        now - member.cfSyncedAt.getTime() > staleAfter;
       await applyInfo(member, info);
       if (active || ratingChanged) due.push({ member: { ...member, cfHandle: info.handle }, ratingChanged });
     }
@@ -433,6 +491,10 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
     }
     if (errors.length) report.errors = errors;
     await setKv("sync:last", String(Date.now()));
+    bustTag("sync");
+    bustTag("boards");
+    bustTag("badges");
+    bustTag("ratings");
     return report;
   } finally {
     await unlock("sync");
@@ -440,10 +502,10 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
 }
 
 /** When the last finished sync ended, or null if it never ran. */
-export async function lastSyncAt() {
+export const lastSyncAt = cache(async () => {
   const v = await getKv("sync:last");
   return v ? new Date(Number(v)) : null;
-}
+});
 
 /** Called from pages: if data is stale, refresh in the background after responding. */
 export async function syncIfStale() {
@@ -465,9 +527,12 @@ export async function syncIfStale() {
  */
 export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Promise<boolean> {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
-  if (!u?.cfHandle) return false;
+  if (!u?.cfHandle || u.testExpiresAt) return false;
   if (!u.cfSyncedAt) {
     await importMember(u.id); // never imported: one full fetch
+    bustTag("sync");
+    bustTag("boards");
+    bustTag("badges");
     return true;
   }
   if (Date.now() - u.cfSyncedAt.getTime() < maxAgeMs) return false;
@@ -484,6 +549,9 @@ export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Prom
   if ((info.rating ?? null) !== (latest?.rating ?? null)) await syncRatingHistory({ ...member, cfHandle: info.handle });
   const { afterSync } = await import("./badges");
   await afterSync([userId], false);
+  bustTag("sync");
+  bustTag("boards");
+  bustTag("badges");
   return true;
 }
 

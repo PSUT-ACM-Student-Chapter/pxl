@@ -9,6 +9,42 @@ export const LANGUAGES = {
 export type Language = keyof typeof LANGUAGES;
 export const isLanguage = (v: unknown): v is Language => typeof v === "string" && v in LANGUAGES;
 
+/** Guess the language from an uploaded filename's extension (or null for plain text / unknown). */
+export function languageFromName(name: string): Language | null {
+  const ext = name.toLowerCase().split(".").pop();
+  if (ext === "cpp" || ext === "cc" || ext === "cxx" || ext === "hpp" || ext === "h" || ext === "c") return "cpp";
+  if (ext === "java") return "java";
+  if (ext === "py") return "python";
+  return null;
+}
+
+/**
+ * Inspect a file name for an extension (e.g. "bfs.py", "Main.java", "sol.cpp").
+ * Recognized extensions return their language and base name; unrecognized ones
+ * (like ".js" or ".rs") return { ok: false, ext } so callers can reject them.
+ * Names with no extension, spaces after a dot ("1. Two Sum"), or numeric
+ * suffixes ("Div.2", "v1.0") pass through as plain titles.
+ */
+export function parseFileName(
+  raw: string,
+  opts?: { requireFile?: boolean },
+): { ok: true; base: string; language: Language | null } | { ok: false; ext: string } {
+  const trimmed = raw.trim();
+  const dot = trimmed.lastIndexOf(".");
+  if (opts?.requireFile && dot === 0 && trimmed.length > 1) {
+    return { ok: false, ext: trimmed.slice(1).toLowerCase() };
+  }
+  if (dot > 0 && dot < trimmed.length - 1 && !/\s/.test(trimmed[dot - 1])) {
+    const ext = trimmed.slice(dot + 1);
+    if (/^[a-z][a-z0-9]{0,5}$/i.test(ext)) {
+      const language = languageFromName(trimmed);
+      if (!language) return { ok: false, ext: ext.toLowerCase() };
+      return { ok: true, base: trimmed.slice(0, dot).trim() || "main", language };
+    }
+  }
+  return { ok: true, base: trimmed, language: null };
+}
+
 export const TEMPLATES: Record<Language, string> = {
   cpp: `#include <bits/stdc++.h>
 using namespace std;
@@ -138,13 +174,17 @@ export function downloadName(title: string, language: Language, code: string) {
 
 /**
  * The problem key (`1754-A`) in a Codeforces problem link, or null. Accepts
- * problemset and contest links (any codeforces.com mirror), with or without
- * https://, and a bare "1754A" too.
+ * problemset, contest and gym links (any codeforces.com mirror), with or without
+ * https://, bare IDs ("1754A", "1754-A", "1754/A", "1754 A"), and the
+ * `"Name | <link or ID>"` format used across the platform.
  */
 export function problemFromLink(link: string) {
-  const s = link.trim();
+  const trimmed = link.trim();
+  const bar = trimmed.lastIndexOf("|");
+  const s = bar >= 0 ? trimmed.slice(bar + 1).trim() : trimmed;
   const url =
-    /codeforces\.com\/(?:problemset\/problem|contest)\/(\d{1,6})\/(?:problem\/)?([A-Za-z]\d?)\b/i.exec(s) ?? /^(\d{1,6})\s*-?\s*([A-Za-z]\d?)$/.exec(s);
+    /^(?:https?:\/\/)?(?:[\w-]+\.)?codeforces\.com\/(?:problemset\/problem|contest|gym)\/(\d{1,6})(?:\/problem)?\/([A-Za-z]\d?)(?:[/?#].*)?$/i.exec(s) ??
+    /^(\d{1,6})\s*[-/ ]?\s*([A-Za-z]\d?)$/.exec(s);
   return url ? `${url[1]}-${url[2].toUpperCase()}` : null;
 }
 

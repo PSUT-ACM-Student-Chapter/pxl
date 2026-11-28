@@ -4,8 +4,8 @@ import { problemUrl } from "@/lib/cf";
 
 /**
  * A suggested problem (Gimme, the TLE sheet): its link with `children` under
- * it, then make it my gitgud, open it in the IDE, or `another` one. With
- * `range`, the gitgud is a range one, so its rating stays hidden until solved.
+ * it, then make it my gitgud or pick `another` one. With `range`, the gitgud
+ * is a range one, so its rating stays hidden until solved.
  */
 export function PickCard({ pick, another, range, children }: { pick: { key: string; name: string }; another: string; range?: [number, number]; children: React.ReactNode }) {
   return (
@@ -18,9 +18,6 @@ export function PickCard({ pick, another, range, children }: { pick: { key: stri
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <QuestThis problemKey={pick.key} range={range} />
-        <a href={`/ide/open?problem=${encodeURIComponent(pick.key)}`} className="btn btn-ghost">
-          ⌨ OPEN IN PXL IDE
-        </a>
         <Link href={another} className="btn btn-ghost">↻ ANOTHER</Link>
       </div>
     </div>

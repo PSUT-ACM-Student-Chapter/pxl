@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { ImageResponse } from "next/og";
 import { db, problems, quests, ratingChanges, solves, users } from "@/db";
 import { profile } from "@/lib/boards";
+import { cached } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { type ContestSub, extremes, gitgudDeltas, performances, ratingBands, solveCurve, solveSpeeds, thin } from "@/lib/chart-data";
 import { visibleMember } from "@/lib/filters";
@@ -188,9 +189,18 @@ function Note({ children }: { children: React.ReactNode }) {
   return <div style={{ display: "flex", fontSize: 28, color: "#5b5f73" }}>{children}</div>;
 }
 
-const options = { width: W, height: H, headers: { "cache-control": "public, max-age=600, s-maxage=600" } };
+const options = { width: W, height: H, headers: { "cache-control": "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400" } };
 // When Codeforces didn't answer: try again in a minute, not in ten.
 const retrySoon = { width: W, height: H, headers: { "cache-control": "public, max-age=60, s-maxage=60" } };
+
+const cachedContestSubs = cached(
+  async (handle: string): Promise<ContestSub[]> =>
+    (await cf.userStatus(handle))
+      .filter((s) => s.contestId && s.contestId < 100000 && (s.author.participantType === "CONTESTANT" || s.author.participantType === "OUT_OF_COMPETITION"))
+      .map((s) => ({ contestId: s.contestId!, index: s.problem.index, rating: s.problem.rating ?? null, ok: s.verdict === "OK", relative: s.relativeTimeSeconds })),
+  ["graph-contest-subs"],
+  { revalidate: 21600 },
+);
 
 export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]">) {
   const { kind } = await ctx.params;
@@ -238,9 +248,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
   if (kind === "extreme" || kind === "speed") {
     let subs: ContestSub[];
     try {
-      subs = (await cf.userStatus(name))
-        .filter((s) => s.contestId && s.contestId < 100000 && (s.author.participantType === "CONTESTANT" || s.author.participantType === "OUT_OF_COMPETITION"))
-        .map((s) => ({ contestId: s.contestId!, index: s.problem.index, rating: s.problem.rating ?? null, ok: s.verdict === "OK", relative: s.relativeTimeSeconds }));
+      subs = await cachedContestSubs(name);
     } catch {
       return new ImageResponse(<Frame title={`${name} · ${chart.label.toLowerCase()}`} subtitle=""><Note>Codeforces didn&apos;t answer. Try again in a minute.</Note></Frame>, retrySoon);
     }
@@ -441,34 +449,48 @@ async function clubChart() {
   );
 }
 
+class EmptyRoundError extends Error {}
+
+const cachedRoundChanges = cached(
+  async (contestId: number) => {
+    const changes = await cf.contestRatingChanges(contestId);
+    // Throw instead of returning null so unpublished rounds are never cached for 30 days.
+    if (!changes.length) throw new EmptyRoundError();
+    return {
+      name: changes[0].contestName,
+      total: changes.length,
+      last: changes.reduce((m, c) => Math.max(m, c.rank), 1),
+      everyone: thin(changes, 1000).map((c) => [c.rank, c.newRating - c.oldRating] as [number, number]),
+      rows: changes.map((c) => [c.handle, c.rank, c.oldRating, c.newRating] as [string, number, number, number]),
+    };
+  },
+  ["graph-visualrank"],
+  { revalidate: 2592000 },
+);
+
 /** One round: every participant's rating change by place, PSUT members marked with their handle (the TLE bot's ;plot visualrank). */
 async function roundChart(contestId: number) {
-  let changes: cf.CfContestRatingChange[];
+  let data: Awaited<ReturnType<typeof cachedRoundChanges>>;
   try {
-    changes = await cf.contestRatingChanges(contestId);
-  } catch {
-    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>Codeforces didn&apos;t answer, or that round isn&apos;t rated.</Note></Frame>, retrySoon);
-  }
-  if (!changes.length) {
-    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>No rating changes for this round (yet).</Note></Frame>, retrySoon);
+    data = await cachedRoundChanges(contestId);
+  } catch (e) {
+    const msg = e instanceof EmptyRoundError ? "No rating changes for this round (yet)." : "Codeforces didn't answer, or that round isn't rated.";
+    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>{msg}</Note></Frame>, retrySoon);
   }
   const members = await db.select({ handle: users.cfHandle }).from(users).where(visibleMember);
   const ours = new Set(members.map((m) => m.handle!.toLowerCase()));
-  const psut = changes.filter((c) => ours.has(c.handle.toLowerCase()));
-  const everyone = thin(changes, 3000).map((c) => [c.rank, c.newRating - c.oldRating] as [number, number]);
-  const last = changes.reduce((m, c) => Math.max(m, c.rank), 1);
-  const step = [100, 200, 500, 1000, 2000, 5000].find((s) => last / s <= 8) ?? 10000;
-  const xTicks = Array.from({ length: Math.floor(last / step) + 1 }, (_, i) => ({ at: Math.max(1, i * step), label: `#${Math.max(1, i * step)}` }));
-  const name = changes[0].contestName;
+  const psut = data.rows.filter(([h]) => ours.has(h.toLowerCase()));
+  const step = [100, 200, 500, 1000, 2000, 5000].find((s) => data.last / s <= 8) ?? 10000;
+  const xTicks = Array.from({ length: Math.floor(data.last / step) + 1 }, (_, i) => ({ at: Math.max(1, i * step), label: `#${Math.max(1, i * step)}` }));
   return new ImageResponse(
     <Frame
-      title={name.length > 44 ? `${name.slice(0, 42)}…` : name}
+      title={data.name.length > 44 ? `${data.name.slice(0, 42)}…` : data.name}
       subtitle={
         <Legend
           items={[
             { color: "#1a9e3f", label: "gained" },
             { color: "#d7263d", label: "lost" },
-            { color: "#9aa3b5", label: `${changes.length} rated · ${psut.length} PSUT` },
+            { color: "#9aa3b5", label: `${data.total} rated · ${psut.length} PSUT` },
           ]}
         />
       }
@@ -481,14 +503,14 @@ async function roundChart(contestId: number) {
           xLabel: "Global place",
           yLabel: "Rating Δ",
           series: [
-            { points: everyone, color: "#9aa3b5", r: 1.6, opacity: 0.5 },
-            { points: psut.map((c) => [c.rank, c.newRating - c.oldRating]), color: (d) => (d >= 0 ? "#1a9e3f" : "#d7263d"), r: 6 },
+            { points: data.everyone, color: "#9aa3b5", r: 1.6, opacity: 0.5 },
+            { points: psut.map(([, r, o, n]) => [r, n - o]), color: (d) => (d >= 0 ? "#1a9e3f" : "#d7263d"), r: 6 },
           ],
-          labels: psut.slice(0, 15).map((c) => ({ x: c.rank, y: c.newRating - c.oldRating, text: c.handle, color: rankColor(c.newRating) })),
+          labels: psut.slice(0, 15).map(([h, r, o, n]) => ({ x: r, y: n - o, text: h, color: rankColor(n) })),
         })}
       />
     </Frame>,
-    { ...options, headers: { "cache-control": "public, max-age=3600, s-maxage=3600" } },
+    { ...options, headers: { "cache-control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400" } },
   );
 }
 

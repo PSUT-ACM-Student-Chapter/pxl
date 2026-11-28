@@ -42,7 +42,7 @@ The timeline currently stops at 2022 (the last year on the old site). Add newer 
 
 ```json
 [
-  { "year": 2014, "members": [ { "name": "…", "role": "President", "photo": "/committee/2014-….jpg", "linkedin": "https://…" } ] },
+  { "year": 2014, "members": [ { "name": "…", "role": "President", "photo": "/committee/2014-….webp", "linkedin": "https://…" } ] },
   …
   { "year": 2025, "members": [ … ] }
 ]
@@ -50,9 +50,9 @@ The timeline currently stops at 2022 (the last year on the old site). Add newer 
 
 - `year` is when the term starts (`2025` shows as "2025–26").
 - `photo` and `linkedin` are optional. Without a photo the card shows the member's initials.
-- Photos: 320 × 320 JPG in `public/committee/`, named `{year}-{first}-{last}.jpg`.
+- Photos: 320 × 320 WebP in `public/committee/`, named `{year}-{first}-{last}.webp`.
 - Members show in the order listed, so put the president first.
-- The current committee's group photo is read from `public/photos/committee-{year}.webp`, so add that file (and its `.jpg` original) too.
+- The current committee's group photo is read from `public/photos/committee-{year}.webp`.
 
 The type for this data is `Committee` in `src/components/Committees.tsx`.
 

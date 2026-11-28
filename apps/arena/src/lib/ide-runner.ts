@@ -1,160 +1,243 @@
 import "server-only";
-import { Sandbox } from "@vercel/sandbox";
-import { randomBytes } from "node:crypto";
+import { count, gte, sql } from "drizzle-orm";
 import { z } from "zod";
+import { db, publicRuns } from "@/db";
 import { type Language, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
-import { getKv, setKv } from "./kv";
 
-// Runs PXL IDE code in a Vercel Sandbox (an isolated Firecracker microVM).
+// Runs PXL IDE code on a self-hosted Piston container (isolated namespaces,
+// cgroups, no network, per-run CPU/memory/output limits).
 //
-// One persistent sandbox, "pxl-ide-runner", has the compilers installed once
-// (prepareRunner, from /admin). It saves its disk when it stops and wakes up
-// on the next run, so it only costs while people are actually running code.
-// Each run gets a throwaway Linux user, a private home directory, no network
-// (deny-all), CPU/memory/output limits and timeouts; the user and its
-// processes are deleted afterwards.
+// Set IDE_RUNNER_URL (e.g. http://pxl-piston:2000 on Coolify's internal network).
+// Admins can install/verify the compilers once from /admin → IDE (prepareRunner),
+// or pre-install them in the Piston container.
 
-const NAME = "pxl-ide-runner";
-const READY_KEY = "ide:runner";
-const IDLE_MS = 10 * 60_000; // keep the VM awake this long after the last run
-// No new input starts after this long, so a run (the last input takes at most 5 s) ends inside the routes' 60 s
-// maxDuration: a function cut off there never reaches the cleanup in `finally`.
 const BUDGET_MS = 45_000;
+const MULTI_INPUT_CONCURRENCY = 2;
 
 type RunnerInfo = { readyAt: string; versions: string };
+type PistonRuntime = { language: string; version: string; aliases?: string[] };
+type PistonPackage = { language: string; language_version: string; installed: boolean };
+type PistonStage = { stdout?: string; stderr?: string; output?: string; code?: number | null; signal?: string | null; status?: string | null; wall_time?: number };
+type PistonExecuteResult = { compile?: PistonStage; run?: PistonStage; message?: string };
 
+const PISTON_LANG: Record<Language, string> = {
+  cpp: "c++",
+  java: "java",
+  python: "python",
+};
+
+// Piston package names to install when preparing a fresh container.
+const REQUIRED_PACKAGES = ["gcc", "java", "python"] as const;
+
+// Per-run memory limits: JVM reserves more virtual address space than C++/Python,
+// so cap Java at 1 GB (matching PISTON_RUN_MEMORY_LIMIT) instead of leaving it unbounded.
+const RUN_MEMORY_BYTES: Record<Language, number> = {
+  cpp: 256 * 1024 * 1024,
+  java: 1024 * 1024 * 1024,
+  python: 256 * 1024 * 1024,
+};
+
+function runnerUrl(): string | null {
+  const url = process.env.IDE_RUNNER_URL?.trim();
+  return url ? url.replace(/\/+$/, "") : null;
+}
+
+async function fetchRuntimes(base: string): Promise<PistonRuntime[]> {
+  const res = await fetch(`${base}/api/v2/runtimes`, { signal: AbortSignal.timeout(5_000) });
+  if (!res.ok) throw new Error(`Piston /runtimes returned ${res.status}`);
+  return (await res.json()) as PistonRuntime[];
+}
+
+function summarizeRuntimes(runtimes: PistonRuntime[]): string | null {
+  const find = (name: string) => runtimes.find((r) => r.language === name || r.aliases?.includes(name));
+  const cpp = find("c++");
+  const java = find("java");
+  const python = find("python");
+  if (!cpp || !java || !python) return null;
+  return [`g++ ${cpp.version}`, `java ${java.version}`, `python ${python.version}`].join("\n");
+}
+
+/** Live check against Piston so /admin → IDE never reports stale status if packages were reset. */
 export async function runnerStatus(): Promise<RunnerInfo | null> {
-  const raw = await getKv(READY_KEY);
-  return raw ? (JSON.parse(raw) as RunnerInfo) : null;
+  const base = runnerUrl();
+  if (!base) return null;
+  try {
+    const versions = summarizeRuntimes(await fetchRuntimes(base));
+    if (!versions) return null;
+    return { readyAt: new Date().toISOString(), versions };
+  } catch {
+    return null;
+  }
 }
 
-/** One-time setup (admin): create the runner and install g++, Java and Python. Takes a minute or two. */
+function compareSemver(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number(n) || 0);
+  const pb = b.split(".").map((n) => Number(n) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** One-time setup (admin): ensure gcc (C++), Java and Python 3 packages are installed in Piston. */
 export async function prepareRunner(): Promise<RunnerInfo> {
-  const sandbox = await Sandbox.getOrCreate({
-    name: NAME,
-    persistent: true,
-    resources: { vcpus: 1 },
-    timeout: IDLE_MS,
-    keepLastSnapshots: { count: 1, expiration: 0 },
-    snapshotExpiration: 0,
-    // Network only while installing; locked down right after.
-    networkPolicy: "allow-all",
-  });
-  await sandbox.update({ networkPolicy: "allow-all" });
-  const install = await sandbox.runCommand({
-    cmd: "bash",
-    args: ["-c", "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ openjdk-21-jdk-headless python3 coreutils procps"],
-    sudo: true,
-  });
-  if (install.exitCode !== 0) throw new Error(`Installing compilers failed: ${(await install.stderr()).slice(-500)}`);
-  await sandbox.update({ networkPolicy: "deny-all" });
-  const v = await sandbox.runCommand("bash", ["-c", "g++ --version | head -1; javac -version 2>&1; python3 --version"]);
-  const info = { readyAt: new Date().toISOString(), versions: (await v.stdout()).trim() };
-  await setKv(READY_KEY, JSON.stringify(info));
-  return info;
+  const base = runnerUrl();
+  if (!base) throw new Error("IDE_RUNNER_URL is not set.");
+
+  const pkgRes = await fetch(`${base}/api/v2/packages`, { signal: AbortSignal.timeout(15_000) });
+  if (!pkgRes.ok) throw new Error(`Piston /packages returned ${pkgRes.status}`);
+  const packages = (await pkgRes.json()) as PistonPackage[];
+
+  for (const name of REQUIRED_PACKAGES) {
+    const matching = packages
+      .filter((p) => p.language === name && (name !== "python" || p.language_version.startsWith("3.")))
+      .sort((a, b) => compareSemver(b.language_version, a.language_version));
+    if (matching.some((p) => p.installed)) continue;
+    const candidate = matching[0];
+    if (!candidate) throw new Error(`Piston package "${name}" not found in registry.`);
+    const install = await fetch(`${base}/api/v2/packages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language: candidate.language, version: candidate.language_version }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (!install.ok) {
+      const body = (await install.text()).slice(0, 300);
+      throw new Error(`Installing ${name} ${candidate.language_version} failed (${install.status}): ${body}`);
+    }
+  }
+
+  const versions = summarizeRuntimes(await fetchRuntimes(base));
+  if (!versions) throw new Error("Compilers installed, but Piston did not report c++, java, and python runtimes.");
+  return { readyAt: new Date().toISOString(), versions };
 }
 
-async function runner() {
-  const sandbox = await Sandbox.get({ name: NAME, resume: true });
-  // Stay awake a while for the next run (a session can't pass the plan's maximum).
-  await sandbox.extendTimeout(IDLE_MS).catch(() => {});
-  return sandbox;
+type SingleInputOutcome =
+  | { kind: "ok"; compile: string; run: RunOutput & { expected?: string } }
+  | { kind: "compile-error"; compile: string; exitCode: number }
+  | { kind: "error"; message: string };
+
+async function executeOne(base: string, language: Language, code: string, t: { input: string; expected?: string }): Promise<SingleInputOutcome> {
+  const reqStart = Date.now();
+  let data: PistonExecuteResult;
+  try {
+    const res = await fetch(`${base}/api/v2/execute`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        language: PISTON_LANG[language],
+        version: "*",
+        files: [{ name: LANGUAGES[language].file, content: code }],
+        stdin: t.input,
+        compile_timeout: LIMITS.compileSeconds * 1000,
+        run_timeout: LIMITS.runSeconds * 1000,
+        compile_memory_limit: 512 * 1024 * 1024,
+        run_memory_limit: RUN_MEMORY_BYTES[language],
+      }),
+      signal: AbortSignal.timeout((LIMITS.compileSeconds + LIMITS.runSeconds + 10) * 1000),
+    });
+    if (!res.ok) {
+      const text = (await res.text()).slice(0, 300);
+      console.error("[ide] piston error", res.status, text);
+      return { kind: "error", message: "The code runner is temporarily busy or unavailable. Try again in a bit." };
+    }
+    data = (await res.json()) as PistonExecuteResult;
+  } catch (e) {
+    console.error("[ide] runner unreachable", (e as Error).message);
+    return { kind: "error", message: "The code runner is temporarily unreachable. Try again in a bit." };
+  }
+
+  let compile = "";
+  if (data.compile) {
+    compile = (data.compile.output ?? `${data.compile.stdout ?? ""}${data.compile.stderr ?? ""}`).slice(0, 20000);
+    if (data.compile.code !== 0 || data.compile.signal) {
+      return { kind: "compile-error", compile: compile || "Compilation failed.", exitCode: data.compile.code ?? 1 };
+    }
+  }
+
+  const run = data.run;
+  if (!run) return { kind: "error", message: data.message ?? "The code runner returned an empty response." };
+
+  const rawOut = run.stdout ?? "";
+  const stdout = rawOut.slice(0, LIMITS.outputChars);
+  const stderr = (run.stderr ?? "").slice(0, 8000);
+  const wallMs = Math.round(run.wall_time ?? Date.now() - reqStart);
+  // Distinguish timeouts from fast OOM SIGKILLs so memory errors aren't misreported as TLE.
+  const timedOut = run.status === "TO" || run.code === 124 || (run.signal === "SIGKILL" && wallMs >= LIMITS.runSeconds * 1000 - 150);
+  const exitCode = timedOut ? 124 : (run.code ?? (run.signal ? 1 : 0));
+  const ms = timedOut ? LIMITS.runSeconds * 1000 : wallMs;
+
+  let verdict: RunOutput["verdict"] = timedOut ? "time-limit" : exitCode !== 0 ? "runtime-error" : "ok";
+  if (verdict === "ok" && t.expected !== undefined) verdict = sameOutput(stdout, t.expected) ? "accepted" : "wrong-answer";
+  return { kind: "ok", compile, run: { stdout, stderr, exitCode, ms, verdict, truncated: rawOut.length > LIMITS.outputChars, expected: t.expected } };
 }
 
-const COMPILE: Record<Language, string | null> = {
+/**
+ * Compile and run `code` on each input via Piston. Runs the first input to catch
+ * compile errors immediately, then runs remaining inputs with bounded concurrency.
+ */
+export async function runCode(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
+  const started = Date.now();
+  const base = runnerUrl();
+  if (!base) return { ok: false, error: "The IDE runner isn't configured yet (IDE_RUNNER_URL is unset)." };
+
+  const first = await executeOne(base, language, code, inputs[0]);
+  if (first.kind === "error") return { ok: false, error: first.message };
+  if (first.kind === "compile-error") {
+    return { ok: true, compile: first.compile, runs: [{ stdout: "", stderr: "", exitCode: first.exitCode, ms: 0, verdict: "compile-error", truncated: false }] };
+  }
+
+  const runs: (RunOutput & { expected?: string })[] = new Array(inputs.length);
+  runs[0] = first.run;
+  let fatalError: string | null = null;
+  let nextIndex = 1;
+
+  async function worker(runnerBase: string) {
+    while (nextIndex < inputs.length && !fatalError) {
+      const i = nextIndex++;
+      const t = inputs[i];
+      if (Date.now() - started > BUDGET_MS) {
+        runs[i] = { stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected };
+        continue;
+      }
+      const outcome = await executeOne(runnerBase, language, code, t);
+      if (outcome.kind === "error") {
+        fatalError = outcome.message;
+        return;
+      }
+      if (outcome.kind === "compile-error") {
+        runs[i] = { stdout: "", stderr: outcome.compile, exitCode: outcome.exitCode, ms: 0, verdict: "compile-error", truncated: false, expected: t.expected };
+        continue;
+      }
+      runs[i] = outcome.run;
+    }
+  }
+
+  if (inputs.length > 1) {
+    const workers = Array.from({ length: Math.min(MULTI_INPUT_CONCURRENCY, inputs.length - 1) }, () => worker(base));
+    await Promise.all(workers);
+  }
+  if (fatalError) return { ok: false, error: fatalError };
+
+  return { ok: true, compile: first.compile, runs };
+}
+
+// ---------------------------------------------------------------------------
+// Local development only: run on this machine instead of Piston, to try the
+// editor without a running container (IDE_LOCAL_RUNNER=1, never in production).
+// ---------------------------------------------------------------------------
+
+const COMPILE_LOCAL: Record<Language, string | null> = {
   cpp: "g++ -std=gnu++20 -O2 -pipe -Wall -Wextra -Wshadow -o main main.cpp",
   java: "javac -encoding UTF-8 Main.java",
   python: null,
 };
-const RUN: Record<Language, string> = {
+const RUN_LOCAL: Record<Language, string> = {
   cpp: "./main",
   java: "java -Xss64m -Xmx256m -XX:+UseSerialGC Main",
   python: "python3 main.py",
 };
-// Per-process limits inside the job: CPU seconds, processes, file size (KB), and memory (KB; not for the JVM, which reserves a lot).
-const ULIMIT: Record<Language, string> = {
-  cpp: "ulimit -t 10 -u 64 -f 32768 -v 1048576",
-  java: "ulimit -t 10 -u 256 -f 32768",
-  python: "ulimit -t 10 -u 64 -f 32768 -v 1048576",
-};
-
-const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-const SPLIT = "@@PXL-STDERR@@";
-
-/**
- * Compile `code` once, then run it on each input. With `expected`, each run is
- * also compared to its expected output (accepted / wrong answer).
- */
-export async function runCode(language: Language, code: string, inputs: { input: string; expected?: string }[]): Promise<RunResult> {
-  const started = Date.now();
-  if (!(await runnerStatus())) return { ok: false, error: "The IDE runner isn't set up yet. An admin can prepare it in /admin → IDE." };
-  let sandbox: Sandbox;
-  try {
-    sandbox = await runner();
-  } catch (e) {
-    console.error("[ide] runner unavailable", (e as Error).message);
-    return { ok: false, error: "The code runner is busy or out of this month's free runs. Try again in a bit." };
-  }
-
-  const user = `j${randomBytes(5).toString("hex")}`;
-  const job = await sandbox.createUser(user);
-  const home = job.homeDir;
-  try {
-    // Written into the job user's private home (and owned by it).
-    await job.writeFiles([
-      { path: LANGUAGES[language].file, content: Buffer.from(code) },
-      ...inputs.map((t, n) => ({ path: `in${n}.txt`, content: Buffer.from(t.input) })),
-    ]);
-
-    let compileLog = "";
-    const compile = COMPILE[language];
-    if (compile) {
-      const c = await job.runCommand({ cmd: "bash", args: ["-c", `cd ${home} && timeout ${LIMITS.compileSeconds}s ${compile} 2>&1 | head -c 20000`] });
-      compileLog = await c.stdout();
-      const built = await job.runCommand({ cmd: "bash", args: ["-c", `test -e ${home}/${language === "java" ? "Main.class" : "main"} && echo yes || echo no`] });
-      if ((await built.stdout()).trim() !== "yes") return { ok: true, compile: compileLog || "Compilation failed.", runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }] };
-    }
-
-    const runs: (RunOutput & { expected?: string })[] = [];
-    for (const [n, t] of inputs.entries()) {
-      if (Date.now() - started > BUDGET_MS) {
-        runs.push({ stdout: "", stderr: "Not run: this run used up its time. Run fewer inputs at once.", exitCode: 124, ms: 0, verdict: "time-limit", truncated: false, expected: t.expected });
-        continue;
-      }
-      const script = [
-        `cd ${home}`,
-        ULIMIT[language],
-        `S=$(date +%s%N)`,
-        `timeout ${LIMITS.runSeconds}s ${RUN[language]} < in${n}.txt > out${n}.txt 2> err${n}.txt`,
-        `C=$?`,
-        `E=$(date +%s%N)`,
-        `echo "$C $(( (E - S) / 1000000 )) $(stat -c %s out${n}.txt)"`,
-        `head -c ${LIMITS.outputChars} out${n}.txt`,
-        `printf '%s' ${q(SPLIT)}`,
-        `head -c 8000 err${n}.txt`,
-      ].join("; ");
-      const r = await job.runCommand({ cmd: "bash", args: ["-c", script] });
-      const raw = await r.stdout();
-      const nl = raw.indexOf("\n");
-      const [codeStr, msStr, sizeStr] = raw.slice(0, nl).trim().split(" ");
-      const [stdout, stderr = ""] = raw.slice(nl + 1).split(SPLIT);
-      const exitCode = Number(codeStr);
-      const ms = Number(msStr) || 0;
-      let verdict: RunOutput["verdict"] = exitCode === 124 ? "time-limit" : exitCode !== 0 ? "runtime-error" : "ok";
-      if (verdict === "ok" && t.expected !== undefined) verdict = sameOutput(stdout, t.expected) ? "accepted" : "wrong-answer";
-      runs.push({ stdout, stderr, exitCode, ms: exitCode === 124 ? LIMITS.runSeconds * 1000 : ms, verdict, truncated: Number(sizeStr) > LIMITS.outputChars, expected: t.expected });
-    }
-    return { ok: true, compile: compileLog, runs };
-  } finally {
-    // Remove the job's user, files (its home and anything it left in the shared temp folders) and any process it left behind.
-    await sandbox.runCommand({ cmd: "bash", args: ["-c", `pkill -KILL -u ${user}; find /tmp /var/tmp /dev/shm -user ${user} -delete 2>/dev/null; userdel -r ${user} 2>/dev/null; true`], sudo: true }).catch(() => {});
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Local development only: run on this machine instead of a sandbox, to try the
-// editor without Vercel credentials (IDE_LOCAL_RUNNER=1, never in production).
-// ---------------------------------------------------------------------------
 
 const localRunner = process.env.NODE_ENV !== "production" && process.env.IDE_LOCAL_RUNNER === "1";
 
@@ -175,14 +258,14 @@ async function runLocally(language: Language, code: string, inputs: { input: str
   try {
     await writeFile(path.join(dir, LANGUAGES[language].file), code);
     let compile = "";
-    if (COMPILE[language]) {
-      const c = await sh(`${COMPILE[language]} 2>&1`);
+    if (COMPILE_LOCAL[language]) {
+      const c = await sh(`${COMPILE_LOCAL[language]} 2>&1`);
       compile = c.out;
       if (c.code !== 0) return { ok: true, compile: compile || "Compilation failed.", runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 0, verdict: "compile-error", truncated: false }] };
     }
     const runs = [];
     for (const t of inputs) {
-      const r = await sh(RUN[language], t.input);
+      const r = await sh(RUN_LOCAL[language], t.input);
       let verdict: RunOutput["verdict"] = r.code === 124 ? "time-limit" : r.code !== 0 ? "runtime-error" : "ok";
       if (verdict === "ok" && t.expected !== undefined) verdict = sameOutput(r.out, t.expected) ? "accepted" : "wrong-answer";
       runs.push({ stdout: r.out.slice(0, LIMITS.outputChars), stderr: r.err.slice(0, 8000), exitCode: r.code, ms: r.ms, verdict, truncated: r.out.length > LIMITS.outputChars, expected: t.expected });
@@ -194,7 +277,7 @@ async function runLocally(language: Language, code: string, inputs: { input: str
 }
 
 // ---------------------------------------------------------------------------
-// For the run endpoints (/api/ide/run for members, /api/ide/public-run)
+// For the run endpoint (/api/ide/public-run) and /admin → IDE stats
 // ---------------------------------------------------------------------------
 
 /** What a run endpoint takes: { language, code, inputs: [{ input, expected? }] }, at most `maxInputs` inputs. */
@@ -217,4 +300,28 @@ export async function timedRun(language: Language, code: string, inputs: { input
   const result = localRunner ? await runLocally(language, code, inputs) : await runCode(language, code, inputs);
   const ok = result.ok && result.runs.every((r) => r.verdict === "ok" || r.verdict === "accepted");
   return { result, ok, ms: Date.now() - started };
+}
+
+/** Public IDE (ide.psutacm.com) runs in the last day and 30 days, by language (admin stats). */
+export async function ideUsage() {
+  const dayIso = new Date(Date.now() - 86400_000).toISOString();
+  const month = new Date(Date.now() - 30 * 86400_000);
+  const [[totals], langs] = await Promise.all([
+    // Visitors are a daily hash, so "visitors" is per day.
+    db
+      .select({
+        todayN: sql<number>`count(*) filter (where ${publicRuns.at} >= ${dayIso}::timestamptz)::int`,
+        todayVisitors: sql<number>`count(distinct ${publicRuns.visitor}) filter (where ${publicRuns.at} >= ${dayIso}::timestamptz)::int`,
+        monthN: count(),
+        monthMs: sql<number>`coalesce(sum(${publicRuns.ms}), 0)::int`,
+      })
+      .from(publicRuns)
+      .where(gte(publicRuns.at, month)),
+    db.select({ language: publicRuns.language, n: count() }).from(publicRuns).where(gte(publicRuns.at, month)).groupBy(publicRuns.language),
+  ]);
+  return {
+    today: { n: totals.todayN, visitors: totals.todayVisitors },
+    last30: { n: totals.monthN, ms: totals.monthMs },
+    langs,
+  };
 }

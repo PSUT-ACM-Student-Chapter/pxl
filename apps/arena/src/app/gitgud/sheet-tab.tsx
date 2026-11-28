@@ -106,12 +106,7 @@ export async function Sheet({ sp, userId, cfRating }: { sp: Record<string, strin
               <a href={problemUrl(p.key)} target="_blank" rel="noreferrer" className={`min-w-0 flex-1 truncate font-semibold hover:underline ${p.solved ? "text-ink/60 line-through decoration-2" : ""}`}>
                 {p.key.replace("-", "")} · {p.name}
               </a>
-              {!p.solved && (
-                <>
-                  <a href={`/ide/open?problem=${encodeURIComponent(p.key)}`} className="chip" title="Open in PXL IDE">⌨ IDE</a>
-                  <QuestThis problemKey={p.key} compact />
-                </>
-              )}
+              {!p.solved && <QuestThis problemKey={p.key} compact />}
             </li>
           ))}
         </ol>

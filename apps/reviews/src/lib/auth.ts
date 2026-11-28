@@ -1,5 +1,6 @@
 import "server-only";
-import { count, eq } from "drizzle-orm";
+import { cache } from "react";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { admins, db, trainers } from "@/db";
@@ -20,35 +21,47 @@ const SESSION = {
   admin: { cookie: "acm_admin", maxAge: 60 * 60 * 12 }, // 12 hours
   trainer: { cookie: "acm_trainer", maxAge: 60 * 60 * 24 * 7 }, // 7 days
 } as const;
+const ADMIN_RETURN_COOKIE = "acm_admin_return";
 
 function sign(role: Role, id: string, version: number, expires: number) {
   return `${id}.${version}.${expires}.${hmac(`${role}:${id}:${version}:${expires}`)}`;
 }
 
-/** The id and session version in a valid, unexpired session cookie, or null. */
-async function readSession(role: Role) {
-  const value = (await cookies()).get(SESSION[role].cookie)?.value;
+function verify(role: Role, value: string | undefined) {
   if (!value) return null;
   const [id, v, exp] = value.split(".");
   const version = Number(v);
   const expires = Number(exp);
   if (!id || !Number.isInteger(version) || !Number.isFinite(expires) || expires < Date.now()) return null;
   if (!safeEqual(value, sign(role, id, version, expires))) return null;
-  return { id, version };
+  return { id, version, expires };
 }
 
-async function startSession(role: Role, who: { id: string; sessionVersion: number }) {
-  const { cookie, maxAge } = SESSION[role];
+/** True when the trainer or admin account is an ephemeral test account. */
+export function isTestAccount(account: { testExpiresAt?: Date | null } | null | undefined): boolean {
+  return Boolean(account?.testExpiresAt);
+}
+
+/** The id and session version in a valid, unexpired session cookie, or null. */
+async function readSession(role: Role) {
+  return verify(role, (await cookies()).get(SESSION[role].cookie)?.value);
+}
+
+async function startSession(role: Role, who: { id: string; sessionVersion: number }, maxAgeOverride?: number) {
+  const { cookie, maxAge: defaultMaxAge } = SESSION[role];
+  const maxAge = maxAgeOverride ? Math.max(60, Math.min(defaultMaxAge, maxAgeOverride)) : defaultMaxAge;
   const expires = Date.now() + maxAge * 1000;
   (await cookies()).set(cookie, sign(role, who.id, who.sessionVersion, expires), cookieOptions(maxAge));
 }
 
-/** A session only counts while the account is active, has a password, and wasn't logged out everywhere. */
-function stillValid<T extends { active: boolean; passwordHash: string | null; sessionVersion: number }>(
+/** A session only counts while the account is active, has a password, isn't expired, and wasn't logged out everywhere. */
+function stillValid<T extends { active: boolean; passwordHash: string | null; sessionVersion: number; testExpiresAt?: Date | null }>(
   account: T | undefined,
   version: number,
 ): account is T {
-  return Boolean(account && account.active && account.passwordHash && account.sessionVersion === version);
+  if (!account || !account.active || !account.passwordHash || account.sessionVersion !== version) return false;
+  if (account.testExpiresAt && account.testExpiresAt <= new Date()) return false;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -56,12 +69,12 @@ function stillValid<T extends { active: boolean; passwordHash: string | null; se
 // ---------------------------------------------------------------------------
 
 /** The logged-in admin, or null. */
-export async function currentAdmin() {
+export const currentAdmin = cache(async function currentAdmin() {
   const session = await readSession("admin");
   if (!session) return null;
   const [admin] = await db.select().from(admins).where(eq(admins.id, session.id));
   return stillValid(admin, session.version) ? admin : null;
-}
+});
 
 // Call at the top of every admin page AND every admin server action:
 // actions are reachable by direct POST, so the layout check alone is not enough.
@@ -79,9 +92,9 @@ export async function checkBootstrapPassword(password: string) {
   return safeEqual(hmac(password), hmac(expected));
 }
 
-/** Number of active admin accounts (0 means the first-time setup form is shown). */
+/** Number of active real admin accounts (0 means the first-time setup form is shown). */
 export async function adminCount() {
-  const [{ n }] = await db.select({ n: count() }).from(admins).where(eq(admins.active, true));
+  const [{ n }] = await db.select({ n: count() }).from(admins).where(and(eq(admins.active, true), isNull(admins.testExpiresAt)));
   return n;
 }
 
@@ -89,8 +102,38 @@ export async function startAdminSession(admin: { id: string; sessionVersion: num
   await startSession("admin", admin);
 }
 
+export async function startTestAdminSession(admin: { id: string; sessionVersion: number; testExpiresAt: Date | null }) {
+  const jar = await cookies();
+  const current = jar.get(SESSION.admin.cookie)?.value;
+  if (current && !jar.get(ADMIN_RETURN_COOKIE)?.value && verify("admin", current)) {
+    jar.set(ADMIN_RETURN_COOKIE, current, cookieOptions(SESSION.admin.maxAge));
+  }
+  const ttlSec = admin.testExpiresAt ? Math.ceil((admin.testExpiresAt.getTime() - Date.now()) / 1000) : 3600;
+  await startSession("admin", admin, ttlSec);
+}
+
+export async function hasReturnAdminSession() {
+  return Boolean(verify("admin", (await cookies()).get(ADMIN_RETURN_COOKIE)?.value));
+}
+
+export async function restoreReturnAdminSession() {
+  const jar = await cookies();
+  const saved = jar.get(ADMIN_RETURN_COOKIE)?.value;
+  jar.delete(ADMIN_RETURN_COOKIE);
+  const parsed = verify("admin", saved);
+  if (!parsed || !saved) {
+    jar.delete(SESSION.admin.cookie);
+    return false;
+  }
+  const remainingSec = Math.max(60, Math.ceil((parsed.expires - Date.now()) / 1000));
+  jar.set(SESSION.admin.cookie, saved, cookieOptions(remainingSec));
+  return true;
+}
+
 export async function endAdminSession() {
-  (await cookies()).delete(SESSION.admin.cookie);
+  const jar = await cookies();
+  jar.delete(SESSION.admin.cookie);
+  jar.delete(ADMIN_RETURN_COOKIE);
 }
 
 // ---------------------------------------------------------------------------
@@ -98,12 +141,12 @@ export async function endAdminSession() {
 // ---------------------------------------------------------------------------
 
 /** The logged-in trainer, or null. */
-export async function currentTrainer() {
+export const currentTrainer = cache(async function currentTrainer() {
   const session = await readSession("trainer");
   if (!session) return null;
   const [trainer] = await db.select().from(trainers).where(eq(trainers.id, session.id));
   return stillValid(trainer, session.version) ? trainer : null;
-}
+});
 
 /** Like requireAdmin, for trainer portal pages and actions. */
 export async function requireTrainer() {
@@ -114,6 +157,11 @@ export async function requireTrainer() {
 
 export async function startTrainerSession(trainer: { id: string; sessionVersion: number }) {
   await startSession("trainer", trainer);
+}
+
+export async function startTestTrainerSession(trainer: { id: string; sessionVersion: number; testExpiresAt: Date | null }) {
+  const ttlSec = trainer.testExpiresAt ? Math.ceil((trainer.testExpiresAt.getTime() - Date.now()) / 1000) : 3600;
+  await startSession("trainer", trainer, ttlSec);
 }
 
 export async function endTrainerSession() {

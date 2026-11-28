@@ -1,0 +1,502 @@
+import "server-only";
+import { and, desc, eq, inArray, isNull, max, sql } from "drizzle-orm";
+import {
+  coachAssignments,
+  coachBlocks,
+  coachings,
+  db,
+  hiitChecks,
+  hiitDays,
+  hiitEditions,
+  reminderRules,
+  semesters,
+  solves,
+  tournamentPlayers,
+  tournaments,
+  trackItems,
+  trackProblemChecks,
+  trackProblems,
+  tracks,
+  trackStudents,
+  users,
+} from "@/db";
+import { notifyMany, notifyUser } from "./notify";
+import {
+  buildBlockUnsolvedMessage,
+  buildCoachInactiveMessage,
+  buildHiitStreakRiskMessage,
+  buildTournamentUnregisteredMessage,
+  buildTrackLectureIncompleteMessage,
+  isReminderKind,
+  REMINDER_KINDS,
+  type ReminderKind,
+} from "./reminder-messages";
+import { addDaysKey, dayKey } from "./scoring";
+
+export type ReminderRuleRow = typeof reminderRules.$inferSelect;
+
+export async function getReminderRulesForScope(scopeId: string): Promise<Map<ReminderKind, ReminderRuleRow>> {
+  const rows = await db.select().from(reminderRules).where(eq(reminderRules.scopeId, scopeId));
+  const map = new Map<ReminderKind, ReminderRuleRow>();
+  for (const r of rows) {
+    if (isReminderKind(r.kind)) map.set(r.kind, r);
+  }
+  return map;
+}
+
+export async function getReminderRulesForKinds(
+  kinds: ReminderKind[],
+  scopeIds: string[],
+): Promise<Map<string, ReminderRuleRow>> {
+  if (!kinds.length || !scopeIds.length) return new Map();
+  const rows = await db
+    .select()
+    .from(reminderRules)
+    .where(and(inArray(reminderRules.kind, kinds), inArray(reminderRules.scopeId, scopeIds)));
+  const map = new Map<string, ReminderRuleRow>();
+  for (const r of rows) map.set(`${r.kind}:${r.scopeId}`, r);
+  return map;
+}
+
+async function disableRule(id: string) {
+  await db.update(reminderRules).set({ enabled: false, updatedAt: new Date() }).where(eq(reminderRules.id, id));
+}
+
+export async function upsertReminderRule(input: {
+  kind: ReminderKind;
+  scopeId: string;
+  createdBy: string;
+  enabled: boolean;
+  cooldownHours: number;
+  threshold: number;
+  customNote?: string | null;
+}) {
+  const cooldownHours = Math.max(6, Math.min(336, Math.round(input.cooldownHours)));
+  const threshold = Math.max(1, Math.min(90, Math.round(input.threshold)));
+  const customNote = (input.customNote ?? "").trim().slice(0, 300) || null;
+  await db
+    .insert(reminderRules)
+    .values({
+      kind: input.kind,
+      scopeId: input.scopeId,
+      createdBy: input.createdBy,
+      enabled: input.enabled,
+      cooldownHours,
+      threshold,
+      customNote,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [reminderRules.kind, reminderRules.scopeId],
+      set: {
+        enabled: input.enabled,
+        cooldownHours,
+        threshold,
+        customNote,
+        updatedAt: new Date(),
+      },
+    });
+}
+
+function daysBetweenKeys(fromKey: string, toKey: string): number {
+  const a = Date.parse(`${fromKey}T00:00:00Z`);
+  const b = Date.parse(`${toKey}T00:00:00Z`);
+  return Math.round((b - a) / 86_400_000);
+}
+
+const RULE_CONCURRENCY = 4;
+
+/**
+ * Evaluate all enabled smart reminder automations.
+ * Called by `/api/cron/sync` and optionally triggered manually by admins.
+ * Every send uses a cooldown-bucketed `dedupeKey` so recipients are never spammed.
+ */
+export async function runReminderAutomations(): Promise<{ rulesChecked: number; notified: number }> {
+  const rules = await db.select().from(reminderRules).where(eq(reminderRules.enabled, true));
+  if (!rules.length) return { rulesChecked: 0, notified: 0 };
+
+  const now = new Date();
+  const today = dayKey(now);
+  let notified = 0;
+
+  for (let i = 0; i < rules.length; i += RULE_CONCURRENCY) {
+    const chunk = rules.slice(i, i + RULE_CONCURRENCY);
+    const counts = await Promise.all(
+      chunk.map(async (rule) => {
+        if (!isReminderKind(rule.kind)) return 0;
+        const bucket = Math.floor(now.getTime() / (Math.max(6, rule.cooldownHours) * 3_600_000));
+        try {
+          if (rule.kind === "coach_block_unsolved") return await evalCoachBlockUnsolved(rule, today, bucket);
+          if (rule.kind === "coach_inactive") return await evalCoachInactive(rule, now, bucket);
+          if (rule.kind === "track_lecture_incomplete") return await evalTrackLectureIncomplete(rule, now, bucket);
+          if (rule.kind === "tournament_unregistered") return await evalTournamentUnregistered(rule, now, bucket);
+          if (rule.kind === "hiit_streak_risk") return await evalHiitStreakRisk(rule, today);
+        } catch (e) {
+          console.error(`[reminders] rule ${rule.kind}:${rule.scopeId} failed`, (e as Error).message);
+        }
+        return 0;
+      }),
+    );
+    for (const c of counts) notified += c;
+  }
+
+  return { rulesChecked: rules.length, notified };
+}
+
+async function getActiveCoachingPair(scopeId: string) {
+  const [pair] = await db
+    .select({
+      id: coachings.id,
+      traineeId: coachings.traineeId,
+      coachId: coachings.coachId,
+      startedAt: coachings.startedAt,
+      traineeHandle: users.cfHandle,
+    })
+    .from(coachings)
+    .leftJoin(users, eq(users.id, coachings.traineeId))
+    .where(and(eq(coachings.id, scopeId), isNull(coachings.endedAt)));
+  if (!pair?.traineeId || !pair.coachId) return null;
+  const [coachRow] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, pair.coachId));
+  return {
+    ...pair,
+    traineeId: pair.traineeId,
+    coachId: pair.coachId,
+    coachHandle: coachRow?.handle ?? coachRow?.name ?? "your coach",
+  };
+}
+
+async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, bucket: number): Promise<number> {
+  const pair = await getActiveCoachingPair(rule.scopeId);
+  if (!pair) {
+    await disableRule(rule.id);
+    return 0;
+  }
+
+  const maxEnd = addDaysKey(today, rule.threshold);
+  const blocks = await db
+    .select()
+    .from(coachBlocks)
+    .where(
+      and(
+        eq(coachBlocks.coachingId, pair.id),
+        sql`${coachBlocks.startsOn} <= ${today}`,
+        sql`${coachBlocks.endsOn} >= ${today}`,
+        sql`${coachBlocks.endsOn} <= ${maxEnd}`,
+      ),
+    );
+  if (!blocks.length) return 0;
+
+  const blockIds = blocks.map((b) => b.id);
+  const assignments = await db
+    .select({ blockId: coachAssignments.blockId, problemKey: coachAssignments.problemKey })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.coachingId, pair.id), inArray(coachAssignments.blockId, blockIds)));
+  if (!assignments.length) return 0;
+
+  const keys = [...new Set(assignments.map((a) => a.problemKey))];
+  const solvedRows = await db
+    .select({ problemKey: solves.problemKey })
+    .from(solves)
+    .where(and(eq(solves.userId, pair.traineeId), inArray(solves.problemKey, keys)));
+  const solvedSet = new Set(solvedRows.map((s) => s.problemKey));
+
+  let sent = 0;
+  for (const b of blocks) {
+    const inBlock = assignments.filter((a) => a.blockId === b.id);
+    if (!inBlock.length) continue;
+    const remaining = inBlock.filter((a) => !solvedSet.has(a.problemKey)).length;
+    if (remaining === 0) continue;
+
+    const daysLeft = Math.max(0, daysBetweenKeys(today, b.endsOn));
+    const msg = buildBlockUnsolvedMessage({
+      blockName: b.name,
+      remaining,
+      total: inBlock.length,
+      daysLeft,
+      coachHandle: pair.coachHandle,
+      customNote: rule.customNote,
+    });
+    const url = pair.traineeHandle ? `/coach/${encodeURIComponent(pair.traineeHandle)}?tab=set` : "/coach";
+    const res = await notifyUser(pair.traineeId, {
+      category: "reminders",
+      title: msg.title,
+      body: msg.body,
+      url,
+      dedupeKey: `reminder:${rule.id}:${b.id}:${bucket}`,
+    });
+    sent += res.reached;
+  }
+  return sent;
+}
+
+async function evalCoachInactive(rule: ReminderRuleRow, now: Date, bucket: number): Promise<number> {
+  const pair = await getActiveCoachingPair(rule.scopeId);
+  if (!pair) {
+    await disableRule(rule.id);
+    return 0;
+  }
+
+  const [last] = await db.select({ latest: max(solves.solvedAt) }).from(solves).where(eq(solves.userId, pair.traineeId));
+  const refDate = last?.latest ?? pair.startedAt;
+  const daysSinceSolve = Math.floor((now.getTime() - refDate.getTime()) / 86_400_000);
+  if (daysSinceSolve < rule.threshold) return 0;
+
+  const msg = buildCoachInactiveMessage({
+    daysSinceSolve,
+    coachHandle: pair.coachHandle,
+    customNote: rule.customNote,
+  });
+  const url = pair.traineeHandle ? `/coach/${encodeURIComponent(pair.traineeHandle)}?tab=next` : "/coach";
+  const res = await notifyUser(pair.traineeId, {
+    category: "reminders",
+    title: msg.title,
+    body: msg.body,
+    url,
+    dedupeKey: `reminder:${rule.id}:${bucket}`,
+  });
+  return res.reached;
+}
+
+async function evalTrackLectureIncomplete(rule: ReminderRuleRow, now: Date, bucket: number): Promise<number> {
+  const [currentSem] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true)).limit(1);
+  if (!currentSem) return 0;
+
+  const [[track], students] = await Promise.all([
+    db.select({ slug: tracks.slug, name: tracks.name }).from(tracks).where(eq(tracks.slug, rule.scopeId)),
+    db
+      .select({ userId: trackStudents.userId })
+      .from(trackStudents)
+      .where(and(eq(trackStudents.semesterId, currentSem.id), eq(trackStudents.trackSlug, rule.scopeId))),
+  ]);
+  if (!track || !students.length) return 0;
+
+  // Latest published lecture in this track published at least `threshold` days ago
+  const cutoffIso = new Date(now.getTime() - rule.threshold * 86_400_000).toISOString();
+  const [lecture] = await db
+    .select({ id: trackItems.id, title: trackItems.title })
+    .from(trackItems)
+    .where(
+      and(
+        eq(trackItems.semesterId, currentSem.id),
+        eq(trackItems.trackSlug, track.slug),
+        eq(trackItems.kind, "lecture"),
+        eq(trackItems.status, "published"),
+        sql`coalesce(${trackItems.announcedAt}, ${trackItems.happensAt}, ${trackItems.updatedAt}) <= ${cutoffIso}::timestamptz`,
+      ),
+    )
+    .orderBy(desc(trackItems.createdAt))
+    .limit(1);
+  if (!lecture) return 0;
+
+  const probs = await db
+    .select({ id: trackProblems.id, problemKey: trackProblems.problemKey })
+    .from(trackProblems)
+    .where(eq(trackProblems.itemId, lecture.id));
+  if (!probs.length) return 0;
+
+  const studentIds = students.map((s) => s.userId);
+  const probIds = probs.map((p) => p.id);
+  const cfKeys = probs.map((p) => p.problemKey).filter((k): k is string => Boolean(k));
+
+  const [checks, solvedRows] = await Promise.all([
+    db
+      .select({ userId: trackProblemChecks.userId, problemId: trackProblemChecks.trackProblemId })
+      .from(trackProblemChecks)
+      .where(and(inArray(trackProblemChecks.userId, studentIds), inArray(trackProblemChecks.trackProblemId, probIds))),
+    cfKeys.length
+      ? db
+          .select({ userId: solves.userId, problemKey: solves.problemKey })
+          .from(solves)
+          .where(and(inArray(solves.userId, studentIds), inArray(solves.problemKey, cfKeys)))
+      : [],
+  ]);
+
+  const checkedByUser = new Map<string, Set<string>>();
+  for (const c of checks) {
+    const s = checkedByUser.get(c.userId) ?? new Set();
+    s.add(c.problemId);
+    checkedByUser.set(c.userId, s);
+  }
+  const solvedByUser = new Map<string, Set<string>>();
+  for (const s of solvedRows) {
+    const set = solvedByUser.get(s.userId) ?? new Set();
+    set.add(s.problemKey);
+    solvedByUser.set(s.userId, set);
+  }
+
+  // Group incomplete students by solved count so we send batched notifyMany calls (not N+1 notifyUser).
+  const bySolved = new Map<number, string[]>();
+  for (const uid of studentIds) {
+    const uChecks = checkedByUser.get(uid);
+    const uSolves = solvedByUser.get(uid);
+    let done = 0;
+    for (const p of probs) {
+      if (uChecks?.has(p.id) || (p.problemKey && uSolves?.has(p.problemKey))) done++;
+    }
+    if (done >= probs.length) continue;
+    const list = bySolved.get(done) ?? [];
+    list.push(uid);
+    bySolved.set(done, list);
+  }
+
+  let sent = 0;
+  const url = `/training/${track.slug}/lecture/${lecture.id}`;
+  for (const [done, uids] of bySolved) {
+    const msg = buildTrackLectureIncompleteMessage({
+      trackName: track.name,
+      lectureTitle: lecture.title,
+      solved: done,
+      total: probs.length,
+      customNote: rule.customNote,
+    });
+    const res = await notifyMany(uids, {
+      category: "reminders",
+      trackSlug: track.slug,
+      title: msg.title,
+      body: msg.body,
+      url,
+      dedupeKey: `reminder:${rule.id}:${lecture.id}:${bucket}`,
+    });
+    sent += res.reached;
+  }
+  return sent;
+}
+
+async function evalTournamentUnregistered(rule: ReminderRuleRow, now: Date, bucket: number): Promise<number> {
+  const [t] = await db.select().from(tournaments).where(eq(tournaments.id, rule.scopeId));
+  if (!t || t.status !== "registration") {
+    await disableRule(rule.id);
+    return 0;
+  }
+  if (!t.regClosesAt) return 0;
+
+  const hoursLeft = (t.regClosesAt.getTime() - now.getTime()) / 3_600_000;
+  if (hoursLeft <= 0 || hoursLeft > rule.threshold) return 0;
+
+  const [registered, candidates] = await Promise.all([
+    db.select({ userId: tournamentPlayers.userId }).from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, t.id)),
+    db
+      .select({ id: users.id, cfRating: users.cfRating })
+      .from(users)
+      .where(and(eq(users.banned, false), sql`${users.cfHandle} is not null`)),
+  ]);
+  const regSet = new Set(registered.map((r) => r.userId));
+  if (regSet.size >= t.maxPlayers) return 0;
+
+  const eligibleIds = candidates
+    .filter((u) => {
+      if (regSet.has(u.id)) return false;
+      if (u.cfRating == null) return t.allowUnrated;
+      if (t.minRating != null && u.cfRating < t.minRating) return false;
+      if (t.maxRating != null && u.cfRating > t.maxRating) return false;
+      return true;
+    })
+    .map((u) => u.id);
+  if (!eligibleIds.length) return 0;
+
+  const msg = buildTournamentUnregisteredMessage({
+    title: t.title,
+    hoursLeft,
+    registeredCount: regSet.size,
+    maxPlayers: t.maxPlayers,
+    customNote: rule.customNote,
+  });
+  const res = await notifyMany(eligibleIds, {
+    category: "reminders",
+    title: msg.title,
+    body: msg.body,
+    url: `/tournaments/${t.id}`,
+    dedupeKey: `reminder:${rule.id}:${bucket}`,
+  });
+  return res.reached;
+}
+
+async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise<number> {
+  const [edition] = await db.select().from(hiitEditions).where(eq(hiitEditions.id, rule.scopeId));
+  if (!edition || edition.status !== "active") {
+    await disableRule(rule.id);
+    return 0;
+  }
+
+  const days = await db
+    .select()
+    .from(hiitDays)
+    .where(and(eq(hiitDays.editionId, edition.id), sql`${hiitDays.day} <= ${today}`));
+  days.sort((a, b) => a.day.localeCompare(b.day));
+
+  const todayDay = days.find((d) => d.day === today);
+  const yesterday = addDaysKey(today, -1);
+  const yesterdayDay = days.find((d) => d.day === yesterday);
+  if (!todayDay || !yesterdayDay) return 0;
+
+  const dayIds = days.map((d) => d.id);
+  const cfKeys = days.map((d) => d.problemKey).filter((k): k is string => Boolean(k));
+  const [allChecks, allSolves] = await Promise.all([
+    db.select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId }).from(hiitChecks).where(inArray(hiitChecks.hiitDayId, dayIds)),
+    cfKeys.length
+      ? db.select({ userId: solves.userId, problemKey: solves.problemKey }).from(solves).where(inArray(solves.problemKey, cfKeys))
+      : [],
+  ]);
+
+  const checksByDay = new Map<string, Set<string>>();
+  for (const c of allChecks) {
+    const s = checksByDay.get(c.dayId) ?? new Set();
+    s.add(c.userId);
+    checksByDay.set(c.dayId, s);
+  }
+  const solvesByKey = new Map<string, Set<string>>();
+  for (const s of allSolves) {
+    const set = solvesByKey.get(s.problemKey) ?? new Set();
+    set.add(s.userId);
+    solvesByKey.set(s.problemKey, set);
+  }
+
+  const solvedOnDay = (d: (typeof days)[number], uid: string) =>
+    Boolean(checksByDay.get(d.id)?.has(uid) || (d.problemKey && solvesByKey.get(d.problemKey)?.has(uid)));
+
+  // Candidate users: solved yesterday, haven't solved today yet.
+  const yesterdayUsers = new Set<string>([
+    ...(checksByDay.get(yesterdayDay.id) ?? []),
+    ...(yesterdayDay.problemKey ? (solvesByKey.get(yesterdayDay.problemKey) ?? []) : []),
+  ]);
+  const priorDaysDesc = days.filter((d) => d.day <= yesterday).sort((a, b) => b.day.localeCompare(a.day));
+
+  const byStreak = new Map<number, string[]>();
+  for (const uid of yesterdayUsers) {
+    if (solvedOnDay(todayDay, uid)) continue;
+    let streak = 0;
+    let expected = yesterday;
+    for (const d of priorDaysDesc) {
+      if (d.day !== expected) break;
+      if (!solvedOnDay(d, uid)) break;
+      streak++;
+      expected = addDaysKey(expected, -1);
+    }
+    if (streak < rule.threshold) continue;
+    const list = byStreak.get(streak) ?? [];
+    list.push(uid);
+    byStreak.set(streak, list);
+  }
+
+  let sent = 0;
+  for (const [streak, uids] of byStreak) {
+    const msg = buildHiitStreakRiskMessage({
+      editionName: edition.name,
+      dayNumber: todayDay.dayNumber,
+      dayTitle: todayDay.title,
+      streak,
+      customNote: rule.customNote,
+    });
+    const res = await notifyMany(uids, {
+      category: "reminders",
+      title: msg.title,
+      body: msg.body,
+      url: "/hiit",
+      dedupeKey: `reminder:${rule.id}:${today}`,
+    });
+    sent += res.reached;
+  }
+  return sent;
+}
+
+export { REMINDER_KINDS };

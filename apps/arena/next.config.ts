@@ -1,5 +1,4 @@
 import type { NextConfig } from "next";
-import { withWorkflow } from "workflow/next";
 
 // Security headers for every response (pages, API routes, assets). The
 // Content-Security-Policy is set per request in src/proxy.ts (it needs a nonce).
@@ -13,12 +12,20 @@ const securityHeaders = [
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 ];
 
+const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com";
+
 const nextConfig: NextConfig = {
+  output: "standalone",
   poweredByHeader: false,
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
+  async redirects() {
+    return [
+      { source: "/ide", destination: IDE_URL, permanent: false },
+      { source: "/ide/:path*", destination: IDE_URL, permanent: false },
+    ];
+  },
 };
 
-// withWorkflow compiles "use workflow" / "use step" (the contest reminders in src/workflows).
-export default withWorkflow(nextConfig);
+export default nextConfig;

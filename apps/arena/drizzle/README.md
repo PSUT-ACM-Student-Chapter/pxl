@@ -20,14 +20,17 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-ki
 # 3. commit schema + drizzle/ together, open a PR, merge
 ```
 
-On merge to `main`, `.github/workflows/arena.yml` (repo root) runs `npx drizzle-kit migrate` against production right before the
-deploy. A failing migration is rolled back and stops the deploy.
+On merge to `main` (for `dev.arena.psutacm.com`) or daily promotion to `arena-prod` (for `arena.psutacm.com`),
+Coolify builds the container and runs `node scripts/migrate.mjs` (guarded by a Postgres advisory lock) on startup
+before `node server.js` begins listening. Postgres (`pxl-postgres`) stays private on the internal Docker network.
+If a migration fails, the container exits before `/api/health` passes and Traefik keeps serving the previous healthy
+container.
 
 ## Rules
 
-- **Never edit, rename or delete a migration that is already on `main`.** Production has run it; fix forward with a
-  new migration.
-- Keep migrations **backwards compatible** with the code that is still live during the deploy: add nullable columns or
-  columns with defaults, add tables; remove things in a *later* deploy once no code uses them.
-- Large data backfills belong in a script or a careful migration — the database is on Neon's free tier.
-- Before something risky, run the "Database backup" workflow by hand.
+- **Never edit, rename or delete a migration that is already on `main`.** Production or dev has run it; fix forward
+  with a new migration.
+- Keep migrations **backwards compatible** with the code that is still live while the new container boots: add
+  nullable columns or columns with defaults, add tables; remove things in a *later* deploy once no code uses them.
+- Large data backfills belong in a script or a careful migration.
+- Before something risky, take a database backup first (Coolify Postgres backup or the `arena-backup.yml` workflow).

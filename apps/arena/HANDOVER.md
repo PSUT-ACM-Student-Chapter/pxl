@@ -34,28 +34,27 @@ organization so the next handover is just adding people):
 
 | Service | What it holds | Transfer |
 | --- | --- | --- |
-| GitHub `PSUT-ACM-Student-Chapter` | The code, CI, the scheduled sync and the monthly database backups (Actions) | Add the new admins as org owners; remove leavers |
-| Vercel project | The website, its environment variables, the daily cron | Add the new admins to the Vercel team (or transfer the project) |
-| Neon | The production database | Add them to the Neon project / organization |
-| Google Cloud (OAuth client) | "Sign in with Google" (`GOOGLE_CLIENT_ID`) | Add them as project owners |
-| Discord developer portal | The PXL bot (`DISCORD_BOT_TOKEN`) | Transfer the application to a team that includes them |
-| Domain `psutacm.com` | `arena.psutacm.com` | Whoever registered it: keep it on a chapter account |
+| GitHub `PSUT-ACM-Student-Chapter` | The `pxl` monorepo, CI/CD (`arena.yml` → dev, `arena-prod.yml` → prod), secrets | Add the new admins as org owners; remove leavers |
+| VPS & Coolify (project `pxl`) | `arena-prod`, `arena-dev`, `pxl-postgres` (PostgreSQL 16), `pxl-piston` (IDE runner), env vars, scheduled tasks, backups, logs | Give the new admins Coolify admin access and VPS SSH access |
+| Google Cloud (OAuth client) | "Sign in with Google" (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, redirect URIs for `arena` and `dev.arena`) | Add them as project owners |
+| Discord developer portal | The PXL bot (`DISCORD_BOT_TOKEN`, plus separate PXL Dev bot for `arena-dev`) | Transfer the application to a team that includes them |
+| Resend | Outbound notification emails (`RESEND_API_KEY`) | Transfer or add the new admins to the chapter account |
+| Domain `psutacm.com` (Porkbun) | `arena.psutacm.com`, `dev.arena.psutacm.com`, and sister sites | Keep it on a chapter account with auto-renew on |
 
-**Environment variables** (Vercel → Settings → Environment Variables; see README → Environment variables): `DATABASE_URL`,
-`PREVIEW_DATABASE_URL`, `APP_SECRET`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`, `DISCORD_BOT_TOKEN`,
-`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
+**Environment variables** (Coolify → project `pxl` → `arena-prod` / `arena-dev` → Environment Variables; see `infra/DEPLOY.md` and `README.md`): `DATABASE_URL`, `DATABASE_POOL_MAX`, `IDE_RUNNER_URL`, `APP_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAILS`, `CRON_SECRET`, `DISCORD_BOT_TOKEN`, `RESEND_API_KEY`, `EMAIL_FROM`, `GITHUB_ISSUES_TOKEN`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
 - Update `ADMIN_EMAILS` to the new admins (anyone listed becomes admin when they sign in).
 - **Don't** change `APP_SECRET` casually: it signs sessions and encrypts members' saved Codeforces API keys; changing it
   signs everyone out and makes those keys unreadable (members re-enter them).
-- If a leaver had a token's value, rotate it: `CRON_SECRET` (also update the GitHub Actions secret), `DISCORD_BOT_TOKEN`
-  (Discord portal → Bot → Reset), the AI keys.
+- If a leaver had a token's value, rotate it: `CRON_SECRET`, `COOLIFY_TOKEN`, `DISCORD_BOT_TOKEN`
+  (Discord portal → Bot → Reset), `RESEND_API_KEY`, `GITHUB_ISSUES_TOKEN`.
 
-**Before anything risky:** run GitHub → Actions → **Database backup** → Run workflow. Backups are kept 90 days; the
-README explains restoring one.
+**Before anything risky:** take a Postgres backup in Coolify (`pxl-postgres` → Backups) or run GitHub → Actions → **arena database backup** → Run workflow.
 
 ## For whoever changes the code next
 
-- Read `README.md` (setup, architecture) and the `README.md` in each folder (what every file does).
+- Read `README.md` (setup, architecture), [`infra/DEPLOY.md`](../../infra/DEPLOY.md) (VPS & Coolify), and the `README.md` in each folder (what every file does).
 - Database changes go through `drizzle/` migrations: never edit one that's already on `main`; add columns with
-  defaults; drop things in a later deploy than the one that stops using them (`drizzle/README.md`).
-- Every PR runs the tests, typecheck and lint; merging to `main` migrates the database and deploys.
+  defaults; drop things in a later deploy than the one that stops using them (`drizzle/README.md`). Migrations run
+  automatically on container startup (`scripts/migrate.mjs`) before traffic shifts.
+- Every PR runs the tests, typecheck and lint. Merging to `main` deploys to **`dev.arena.psutacm.com`** immediately;
+  `arena-prod.yml` promotes to **`arena.psutacm.com`** daily at 01:00 UTC (04:00 Amman) or on demand via `workflow_dispatch`.

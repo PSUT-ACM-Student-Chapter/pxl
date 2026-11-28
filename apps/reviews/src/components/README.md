@@ -9,6 +9,10 @@
 | `ConfirmSubmit.tsx` | A destructive button that opens a confirm dialog before submitting its form |
 | `AlreadyReviewed.tsx` | "One review per lecture" message (full page, or the inner text used by the review form's pop-up) |
 | `ActivityTable.tsx` | The activity-log table (admin log page and trainer pages) |
+| `AttendanceChart.tsx` | `WeeklyAttendance` and `SemesterAttendance` charts on the admin dashboard |
+| `SemesterNav.tsx` | Semester switcher tabs and archive banner used on the admin dashboard and trainer portal |
+| `TestModeBanner.tsx` | Top-bar banner shown when impersonating an ephemeral test admin/trainer, with 1-click return |
+| `LookFx.tsx` | Seasonal/holiday PXL outfits, drifting sprites, and synthesized music/SFX dock |
 | [`portal/`](portal/README.md) | Screens shared by the admin panel and the trainer portal |
 
 Styling uses Tailwind classes plus the retro classes defined in `src/app/globals.css` (`window`, `btn`,

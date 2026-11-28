@@ -3,7 +3,6 @@ import { and, asc, eq, gte, inArray } from "drizzle-orm";
 import { db, minidivs, users } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { board, type BoardId, profile, seasonGains } from "./boards";
-import { problemFromLink } from "./ide";
 import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
@@ -116,7 +115,6 @@ export const COMMANDS = [
       { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
     ],
   },
-  { name: "ide", description: "Open a Codeforces problem in PXL IDE (with its sample tests if anyone imported them)", options: [{ type: STRING, name: "problem", description: "A problem link or code, e.g. 1754A", required: true }] },
   { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
@@ -185,26 +183,15 @@ const num = (i: Interaction, name: string) => {
 };
 
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "ide", "help"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "help"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 // /board shows the same four scoreboards as the website's HIGH SCORES page.
 
-/** Commands that answer instantly (no database): /link, /pings, /ide and /help. */
+/** Commands that answer instantly (no database): /link, /pings and /help. */
 export async function quickReply(i: Interaction): Promise<Reply | null> {
   const name = i.data?.name ?? i.data?.custom_id;
   const user = i.member?.user ?? i.user;
   if (!user) return null;
-
-  if (name === "ide") {
-    const key = problemFromLink(opt(i, "problem") ?? "");
-    if (!key)
-      return { flags: EPHEMERAL, content: "That isn't a Codeforces problem. Paste a link like codeforces.com/problemset/problem/1754/A, or a code like **1754A**." };
-    return {
-      flags: EPHEMERAL,
-      content: `⌨ **${key.replace("-", "")}** in PXL IDE: write it, run the samples, then submit on Codeforces.`,
-      components: [{ type: 1, components: [linkButton("Open in PXL IDE", `${SITE}/ide/open?problem=${key}`, "⌨️")] }],
-    };
-  }
 
   if (name === "help") {
     return {
@@ -453,7 +440,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string, contests: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. They follow the website's menus: **play**, **compete**, **ranks** and **code**. Your **/gimme** picks, **/ide**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
+Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Your **/gimme** picks, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
@@ -474,9 +461,6 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/profile\`** \`@member\` or \`handle\` Anyone's Arena profile card.
 **\`/graph\`** \`chart\` A chart as a picture: rating, performance, extremes, solve speed, difficulty, solves over time, total solved, topics, activity, gitgud history, PSUT's rating distribution, or a round's rating changes by place (with \`contest\`).
 **\`/stalk\`** \`@member\` or \`handle\` What someone has been solving: latest or hardest, by rating and topic. Works for any Codeforces handle.
-
-## ⌨ Code
-**\`/ide\`** \`problem\` Open a Codeforces problem in PXL IDE (paste its link or a code like 1754A), with its sample tests if anyone imported them.
 
 ## 🛒 You
 **\`/help\`** Suggest an add-on or report a bug to the committee.

@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { currentTimer, downloadName, readTimer, TEMPLATES, timerKey, timerTotal, toggleTimer } from "./ide";
+import { currentTimer, downloadName, parseFileName, readTimer, TEMPLATES, timerKey, timerTotal, toggleTimer } from "./ide";
+
+test("parseFileName detects valid language extensions and rejects unsupported ones", () => {
+  assert.deepEqual(parseFileName("bfs.py"), { ok: true, base: "bfs", language: "python" });
+  assert.deepEqual(parseFileName("Main.java"), { ok: true, base: "Main", language: "java" });
+  assert.deepEqual(parseFileName("sol.cpp"), { ok: true, base: "sol", language: "cpp" });
+  assert.deepEqual(parseFileName("1754A Technical Support"), { ok: true, base: "1754A Technical Support", language: null });
+  assert.deepEqual(parseFileName("1. Two Sum"), { ok: true, base: "1. Two Sum", language: null });
+  assert.deepEqual(parseFileName("Div.2"), { ok: true, base: "Div.2", language: null });
+  assert.deepEqual(parseFileName("v1.0"), { ok: true, base: "v1.0", language: null });
+  assert.deepEqual(parseFileName(".env", { requireFile: true }), { ok: false, ext: "env" });
+  assert.deepEqual(parseFileName("app.js"), { ok: false, ext: "js" });
+  assert.deepEqual(parseFileName("notes.txt"), { ok: false, ext: "txt" });
+  assert.deepEqual(parseFileName("main.rs"), { ok: false, ext: "rs" });
+});
 
 test("C++ and Python downloads are named after the title", () => {
   assert.equal(downloadName("2275D · Precision Alignment", "cpp", ""), "2275D_Precision_Alignment.cpp");
@@ -19,7 +33,11 @@ test("problem keys from Codeforces links", async () => {
   assert.equal(problemFromLink("https://codeforces.com/problemset/problem/1754/A"), "1754-A");
   assert.equal(problemFromLink("codeforces.com/contest/2275/problem/d"), "2275-D");
   assert.equal(problemFromLink("https://m1.codeforces.com/contest/1900/problem/F2?locale=en"), "1900-F2");
+  assert.equal(problemFromLink("https://codeforces.com/gym/104114/problem/K"), "104114-K");
+  assert.equal(problemFromLink("Problem name | https://codeforces.com/contest/2287/problem/C"), "2287-C");
+  assert.equal(problemFromLink("Problem name | 2287C"), "2287-C");
   assert.equal(problemFromLink(" 1754A "), "1754-A");
+  assert.equal(problemFromLink("1754/A"), "1754-A");
   assert.equal(problemFromLink("https://codeforces.com/contest/1754"), null);
   assert.equal(problemFromLink("https://example.com/problem/1/A"), null);
   assert.equal(problemFromLink(""), null);

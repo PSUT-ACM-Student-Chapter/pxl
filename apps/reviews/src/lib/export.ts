@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db, lectures, reviews, semesters, trainers } from "@/db";
 import { CRITERIA, DIFFICULTY, LEVEL_LABELS } from "./criteria";
 import { toCsv } from "./csv";
@@ -35,7 +35,7 @@ export async function reviewsCsv(opts: { trainerId?: string; lectureId?: string;
     .innerJoin(semesters, eq(semesters.id, lectures.semesterId))
     .where(
       and(
-        opts.trainerId ? eq(lectures.trainerId, opts.trainerId) : undefined,
+        opts.trainerId ? eq(lectures.trainerId, opts.trainerId) : isNull(trainers.testExpiresAt),
         opts.lectureId ? eq(lectures.id, opts.lectureId) : undefined,
         opts.semesterId ? eq(lectures.semesterId, opts.semesterId) : undefined,
       ),

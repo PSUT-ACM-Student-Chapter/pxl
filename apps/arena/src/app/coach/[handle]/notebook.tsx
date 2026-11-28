@@ -24,7 +24,11 @@ export function Notebook({ list, edit, handle }: { list: Note[]; edit: boolean; 
       <Window title="CHEAT_SHEET.TXT">
         {edit ? <CheatSheetForm body={sheet?.body ?? ""} /> : sheet ? <UserText className="whitespace-pre-wrap font-mono text-sm" text={sheet.body} /> : empty("no cheat sheet yet.")}
         {sheet && <p className="mt-2 text-xs text-ink/70">Saved {dateTimeFmt.format(sheet.updatedAt)}</p>}
-        {sheet && <SheetExport handle={handle} body={sheet.body} saved={fullDateFmt.format(sheet.updatedAt)} />}
+        {sheet && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <SheetExport handle={handle} body={sheet.body} saved={fullDateFmt.format(sheet.updatedAt)} />
+          </div>
+        )}
       </Window>
       <Window title={`NOTEBOOK (${notes.length})`}>
         <div className="space-y-4">
@@ -74,27 +78,29 @@ export function FeedbackList({ list, edit, bare = false }: { list: Feedback[]; e
   return (
     <ul className="divide-y-2 divide-ink/10">
       {list.map((f) => (
-        <li key={f.id} className="flex flex-wrap items-start gap-2 py-2 text-sm">
-          <div className="min-w-0 flex-1">
-            <p className="text-ink/70">
-              {!bare && f.problemKey && (
-                <>
-                  <a href={problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
-                    {f.problemKey.replace("-", "")} ↗
-                  </a>{" "}
-                  ·{" "}
-                </>
-              )}
-              {dateTimeFmt.format(f.createdAt)}
-            </p>
-            <UserText className="whitespace-pre-wrap" text={f.body} />
+        <li key={f.id} className="space-y-2 py-2 text-sm">
+          <div className="flex flex-wrap items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-ink/70">
+                {!bare && f.problemKey && (
+                  <>
+                    <a href={problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
+                      {f.problemKey.replace("-", "")} ↗
+                    </a>{" "}
+                    ·{" "}
+                  </>
+                )}
+                {dateTimeFmt.format(f.createdAt)}
+              </p>
+              <UserText className="whitespace-pre-wrap" text={f.body} />
+            </div>
+            {edit && (
+              <form action={deleteFeedbackAction}>
+                <input type="hidden" name="feedback" value={f.id} />
+                <ConfirmSubmit message="Delete this feedback?">DELETE</ConfirmSubmit>
+              </form>
+            )}
           </div>
-          {edit && (
-            <form action={deleteFeedbackAction}>
-              <input type="hidden" name="feedback" value={f.id} />
-              <ConfirmSubmit message="Delete this feedback?">DELETE</ConfirmSubmit>
-            </form>
-          )}
         </li>
       ))}
     </ul>

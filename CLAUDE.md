@@ -20,7 +20,7 @@ calendar (`/api/contests.ics`).
     - `scoring.ts`: pure rules and Amman time.
     - `filters.ts`: who is public, which problems count.
     - `discord*.ts`: the PXL bot.
-    - `ide*.ts`: the IDE and its Vercel Sandbox runner.
+    - `ide.ts`, `ide-runner.ts`: the code runner behind `ide.psutacm.com`'s `/api/ide/public-run`.
     - `boards.ts`, `badges.ts`, `duels.ts`, `minidiv.ts`, `training.ts`, `shop.ts`: the rest.
   - Pages live in `src/app/`; shared UI in `src/components/`. That includes `Tabs`, `Window` and `Flash`/`FormResult`,
     plus `format.ts` for the Amman date formatters.
@@ -71,7 +71,7 @@ calendar (`/api/contests.ics`).
 ## Conventions
 - Match the surrounding code: comment density, naming, plain-English UI text.
 - Shared pieces are still copied between apps: the PXL mascot (Arena, Reviews, site, IDE), the styles, the holiday
-  effects in `look-fx`, `ide.ts`, `ide-diagnostics.ts`, `Editor.tsx`, `OutputDiff.tsx` and `IdeTimer.tsx` (Arena and IDE).
+  effects in `look-fx`, and `ide.ts` (Arena and IDE).
   Change every copy, or move it into a shared package first.
 - Pick work from the issues / PXL Roadmap board and write `Closes #N` in the PR.
 

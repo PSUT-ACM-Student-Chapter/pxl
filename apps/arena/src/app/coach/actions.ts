@@ -1,15 +1,21 @@
 "use server";
 
+import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
+import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveToBlock, openHint, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
-import { deleteTopic, moveTopic, moveToTopic, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
+import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
+import { notifyAdmins, notifyUser } from "@/lib/notify";
+import { readNotifyOverrides } from "@/lib/notify-rules";
+import { dayKey } from "@/lib/scoring";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -33,6 +39,32 @@ const refresh = () => {
   revalidatePath("/coach/[handle]", "page");
 };
 
+function notifyTraineeOfPair(
+  pairId: string,
+  coach: { id: string; cfHandle: string },
+  opts: { title: string; body: string; tab?: string; dedupeKey?: string; form?: FormData },
+) {
+  const overrides = opts.form ? readNotifyOverrides(opts.form) : {};
+  after(async () => {
+    const [row] = await db
+      .select({ traineeId: coachings.traineeId, handle: users.cfHandle })
+      .from(coachings)
+      .leftJoin(users, eq(users.id, coachings.traineeId))
+      .where(eq(coachings.id, pairId));
+    if (!row?.traineeId || row.traineeId === coach.id) return;
+    const url = row.handle ? `/coach/${encodeURIComponent(row.handle)}${opts.tab ? `?tab=${opts.tab}` : ""}` : "/coach";
+    await notifyUser(row.traineeId, {
+      category: "coaching",
+      title: overrides.title ?? opts.title,
+      body: overrides.body ?? opts.body,
+      discordText: overrides.discordText,
+      url,
+      actorId: coach.id,
+      dedupeKey: opts.dedupeKey,
+    });
+  });
+}
+
 export async function volunteerAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
@@ -43,6 +75,17 @@ export async function volunteerAction(_prev: CoachState, form: FormData): Promis
     .safeParse({ capacity: form.get("capacity"), bio: form.get("bio") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const r = await volunteer(me, parsed.data);
+  if ("ok" in r && r.ok.toLowerCase().includes("approv")) {
+    after(async () => {
+      await notifyAdmins({
+        actorId: me.id,
+        title: `New coach application: ${me.cfHandle}`,
+        body: `${me.cfHandle} volunteered to coach (capacity: ${parsed.data.capacity}). Review and approve on Coaching Manager.`,
+        url: "/coach/manage",
+        dedupeKey: `coach:volunteer:${me.id}:${dayKey(new Date())}`,
+      });
+    });
+  }
   refresh();
   return r;
 }
@@ -146,7 +189,7 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   const parsed = z
     .object({
       pair: uuid,
-      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(200),
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(300),
       name: text.max(200),
       note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
@@ -158,6 +201,26 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
   const r = await assign(me, parsed.data.pair, { ...parsed.data, dueAt, blockId: parsed.data.block, topicId: parsed.data.topic });
+  refresh();
+  return r;
+}
+
+/** Change an assigned problem's link, name, note or due date (an empty due date clears it). */
+export async function editAssignmentAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+  const me = await requireMember();
+  const parsed = z
+    .object({
+      assignment: uuid,
+      problem: z.string().trim().min(1, "Paste a problem link or ID.").max(300),
+      name: text.max(200),
+      note: text.max(300, "Keep the note under 300 characters."),
+      due: z.string().trim(),
+    })
+    .safeParse({ assignment: form.get("assignment"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
+  if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
+  const r = await editAssignment(me, parsed.data.assignment, { ...parsed.data, dueAt });
   refresh();
   return r;
 }
@@ -180,6 +243,27 @@ export async function unassignAction(form: FormData) {
   if (!id.success) return;
   await unassign(me, id.data);
   refresh();
+}
+
+/** Move a problem up or down its list in the set. */
+export async function moveAssignmentAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ assignment: uuid, by: z.enum(["-1", "1"]) }).safeParse({ assignment: form.get("assignment"), by: form.get("by") });
+  if (!parsed.success) return;
+  await moveAssignment(me, parsed.data.assignment, parsed.data.by === "1" ? 1 : -1);
+  refresh();
+}
+
+/** Save the full order of problems in one block (or outside any block when `blockId` is null). */
+export async function reorderAssignmentsAction(pairId: string, blockId: string | null, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  const me = await requireMember();
+  if (!uuid.safeParse(pairId).success) return { ok: false, error: "Invalid coaching pair." };
+  if (blockId !== null && !uuid.safeParse(blockId).success) return { ok: false, error: "Invalid block." };
+  const validIds = orderedIds.filter((id) => uuid.safeParse(id).success).slice(0, 200);
+  if (!validIds.length) return { ok: false, error: "Nothing to reorder." };
+  const res = await reorderAssignments(me, pairId, blockId, validIds);
+  if (res.ok) refresh();
+  return res;
 }
 
 /** Write an assignment's hints (blank ones are left out), replacing the ones before. */
@@ -256,6 +340,15 @@ export async function addGoalAction(_prev: CoachState, form: FormData): Promise<
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
   const r = await addGoal(me, parsed.data.pair, { ...parsed.data, target: parsed.data.target || null, dueAt, blockId: parsed.data.block });
+  if ("ok" in r && form.get("notifyTrainee") === "on") {
+    const label = parsed.data.title || (parsed.data.kind === "rating" ? `Reach ${parsed.data.target} rating` : `Solve ${parsed.data.target} problems`);
+    notifyTraineeOfPair(parsed.data.pair, me, {
+      title: `${me.cfHandle} set a new coaching goal`,
+      body: label,
+      tab: "goals",
+      form,
+    });
+  }
   refresh();
   return r;
 }
@@ -299,7 +392,7 @@ export async function deleteNoteAction(form: FormData) {
 export async function saveTraineeNoteAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
-    .object({ note: uuid.optional(), kind: z.enum(["note", "cheatsheet"]), problem: z.string().trim().max(200), body: text.max(20000, "Keep it under 20000 characters.") })
+    .object({ note: uuid.optional(), kind: z.enum(["note", "cheatsheet"]), problem: z.string().trim().max(300), body: text.max(20000, "Keep it under 20000 characters.") })
     .safeParse({ note: form.get("note") ?? undefined, kind: form.get("kind"), problem: form.get("problem") ?? "", body: form.get("body") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const { note, kind, problem, body } = parsed.data;
@@ -379,6 +472,16 @@ export async function saveBlockAction(_prev: CoachState, form: FormData): Promis
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const { pair, name, starts, ends } = parsed.data;
   const r = await saveBlock(me, pair, { blockId: parsed.data.block ?? undefined, name, startsOn: starts, endsOn: ends });
+  if ("ok" in r && form.get("notifyTrainee") === "on") {
+    const isEdit = Boolean(parsed.data.block);
+    notifyTraineeOfPair(pair, me, {
+      title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a training block: ${name}`,
+      body: `Dates: ${starts} → ${ends} (Amman). Open your coaching plan to view the block.`,
+      tab: "set",
+      dedupeKey: `coach:block:${pair}:${name}:${starts}:${Math.floor(Date.now() / 300_000)}`,
+      form,
+    });
+  }
   refresh();
   return r;
 }
@@ -410,10 +513,20 @@ export async function saveTopicAction(_prev: CoachState, form: FormData): Promis
       title: text.min(1, "Name the topic.").max(200, "Keep the title under 200 characters."),
       link: z.string().trim().max(500, "That link is too long."),
       note: text.max(1000, "Keep the note under 1000 characters."),
+      block,
     })
-    .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "" });
+    .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "", block: form.get("block") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic });
+  const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic, blockId: parsed.data.block });
+  if ("ok" in r && form.get("notifyTrainee") === "on") {
+    const isEdit = Boolean(parsed.data.topic);
+    notifyTraineeOfPair(parsed.data.pair, me, {
+      title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a learning topic: ${parsed.data.title}`,
+      body: parsed.data.note || "Open your coaching Plan tab to view it.",
+      tab: "plan",
+      form,
+    });
+  }
   refresh();
   return r;
 }
@@ -433,6 +546,17 @@ export async function moveTopicAction(form: FormData) {
   if (!parsed.success) return;
   await moveTopic(me, parsed.data.topic, parsed.data.by === "1" ? 1 : -1);
   refresh();
+}
+
+/** Save the full order of items in a pair's learning plan. */
+export async function reorderTopicsAction(pairId: string, orderedIds: string[]): Promise<{ ok: boolean; error?: string }> {
+  const me = await requireMember();
+  if (!uuid.safeParse(pairId).success) return { ok: false, error: "Invalid coaching pair." };
+  const validIds = orderedIds.filter((id) => uuid.safeParse(id).success).slice(0, 200);
+  if (!validIds.length) return { ok: false, error: "Nothing to reorder." };
+  const res = await reorderTopics(me, pairId, validIds);
+  if (res.ok) refresh();
+  return res;
 }
 
 /** Tie a problem in the set to a plan item, or to none. */
@@ -468,6 +592,17 @@ export async function approveCoachAction(form: FormData) {
   if (!me || !id.success) return;
   await approveCoach(me, id.data);
   await logAdmin(me, "coaching.approve", id.data);
+  after(async () => {
+    await notifyUser(id.data, {
+      category: "coach_ops",
+      title: "You've been approved as a coach!",
+      body: "You can now browse the trainee pool and send coaching offers on PXL Arena.",
+      url: "/coach?tab=coach",
+      actorId: me.id,
+      skipRateLimit: true,
+      dedupeKey: `coach:approved:${id.data}:${new Date().toISOString().slice(0, 10)}`,
+    });
+  });
   refresh();
 }
 

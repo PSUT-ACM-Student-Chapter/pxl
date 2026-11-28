@@ -2,10 +2,10 @@
 
 | Folder / file | What's in it |
 | --- | --- |
-| [`app/`](app/README.md) | Next.js App Router: every page, server action and route handler. Thin: it reads the request, calls `lib/`, renders. |
-| [`lib/`](lib/README.md) | All business logic (Codeforces sync, scoring, boards, duels, quests, badges, auth). Start here to change a rule. |
-| [`components/`](components/README.md) | Shared React components used by several pages (windows, charts, avatars, forms). |
-| [`db/`](db/README.md) | Drizzle schema (every table) and the database client. |
+| [`app/`](app/README.md) | Next.js App Router: every page, server action and route handler (incl. `/api/health`, `/api/cron/*`, `/admin`). Thin: it reads the request, calls `lib/`, renders. |
+| [`lib/`](lib/README.md) | All business logic (Codeforces sync, scoring, boards, duels, tournaments, quests, HIIT, coaching, training, forms, notifications, Piston IDE runner, test accounts, auth). Start here to change a rule. |
+| [`components/`](components/README.md) | Shared React components used by several pages (windows, charts, avatars, forms, notifications, test-mode banner). |
+| [`db/`](db/README.md) | Drizzle schema (all 53 tables) and the database client. |
 | `proxy.ts` | Runs before every page request (Next.js 16's replacement for `middleware.ts`): sets the Content-Security-Policy with a per-request nonce. |
 
 Conventions:
