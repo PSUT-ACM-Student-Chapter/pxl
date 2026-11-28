@@ -14,10 +14,13 @@ import {
   type ContestActionState,
 } from "./actions";
 
+import type { IdeContestScope } from "@/lib/ide-contest";
+
 type SessionRow = {
   id: string;
   title: string;
-  scope: "global" | "users" | "track" | "minidiv";
+  scope: IdeContestScope;
+  strictMode?: boolean;
   targetTrackSlug: string | null;
   targetMinidivId: string | null;
   targetUserIds: string[];
@@ -52,10 +55,12 @@ function fmtBytes(n: number) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-const SCOPE_LABELS: Record<SessionRow["scope"], string> = {
+const SCOPE_LABELS: Record<IdeContestScope, string> = {
   users: "Selected students",
   track: "Training track",
   minidiv: "Mini Div players",
+  duel: "1v1 Duel",
+  tournament: "Tournament",
   global: "Global (all students)",
 };
 
@@ -317,6 +322,16 @@ export function ContestModeWorkspace({
               )}
             </div>
           )}
+
+          <label className="flex items-start gap-3 border-2 border-line/40 bg-panel/50 p-3">
+            <input type="checkbox" name="strictMode" className="mt-0.5 h-4 w-4 accent-signal" />
+            <span className="text-xs leading-relaxed text-ink">
+              <strong className="font-mono text-title">Strict Mode (require real contest file in PXL IDE)</strong>
+              <span className="block text-ink/75">
+                Solves in linked Mini Divs / Duels only count if the player wrote a real solution file in PXL IDE during the session.
+              </span>
+            </span>
+          </label>
 
           <div className="flex flex-wrap items-center gap-3">
             <SubmitButton pendingText="STARTING…">● START CONTEST MODE</SubmitButton>

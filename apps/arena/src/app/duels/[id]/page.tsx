@@ -1,7 +1,9 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Flash } from "@/components/Flash";
 import { requireUser } from "@/lib/auth";
 import { duelView, pollDuel } from "@/lib/duels";
+import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
 import { acceptDuel, cancelDuel, declineDuel, resignDuel } from "../actions";
 import { LiveDuel } from "./LiveDuel";
 
@@ -11,7 +13,11 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
   const { e, unrated } = await searchParams;
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
   await pollDuel(id).catch(() => {});
-  const view = await duelView(id);
+  const [view, canProctor, contestSession] = await Promise.all([
+    duelView(id),
+    canManageIdeContest(me),
+    findSessionForTarget({ duelId: id }),
+  ]);
   if (!view) notFound();
   const side = view.sides.a.id === me.id ? "a" : view.sides.b.id === me.id ? "b" : null;
 
@@ -19,6 +25,25 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
     <div className="space-y-4">
       {typeof e === "string" && <Flash>{e}</Flash>}
       {unrated && <Flash kind="info">You&apos;ve had 3 rated duels with them this week, so this one is unrated.</Flash>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          {contestSession && (
+            <span className="inline-flex items-center gap-1.5 border-2 border-signal bg-signal/10 px-2.5 py-1 font-mono text-xs font-bold text-signal">
+              ● IDE CONTEST MODE {contestSession.strictMode ? "· STRICT (PXL IDE FILE REQUIRED)" : ""}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
+            Open PXL IDE (Verified) ↗
+          </a>
+          {contestSession && (canProctor || side !== null) && (
+            <Link href={`/contest-mode/${contestSession.id}`} className="chip">
+              {canProctor ? "● Contest Audit & Replay" : "● My Contest Audit"}
+            </Link>
+          )}
+        </div>
+      </div>
       <LiveDuel
         initial={view}
         me={side}

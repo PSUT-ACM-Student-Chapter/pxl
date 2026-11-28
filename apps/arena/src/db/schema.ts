@@ -256,6 +256,8 @@ export const duels = pgTable(
     targetRating: integer("target_rating").notNull(),
     durationMin: integer("duration_min").notNull(),
     rated: boolean("rated").notNull().default(true),
+    ideContestMode: boolean("ide_contest_mode").notNull().default(false),
+    ideStrictMode: boolean("ide_strict_mode").notNull().default(false),
 
     problemKey: text("problem_key"),
     problemName: text("problem_name"),
@@ -1421,6 +1423,8 @@ export const tournaments = pgTable(
     allowUnrated: boolean("allow_unrated").notNull().default(true),
     matchDurationMin: integer("match_duration_min").notNull().default(45),
     ratedDuels: boolean("rated_duels").notNull().default(false),
+    ideContestMode: boolean("ide_contest_mode").notNull().default(false),
+    ideStrictMode: boolean("ide_strict_mode").notNull().default(false),
     // Adaptive difficulty cutoffs based on the average rating of the two players in a match.
     easyMaxRating: integer("easy_max_rating").notNull().default(1200),
     mediumMaxRating: integer("medium_max_rating").notNull().default(1600),
@@ -1683,11 +1687,14 @@ export const ideContestSessions = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     title: text("title").notNull(),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
-    scope: text("scope", { enum: ["global", "users", "track", "minidiv"] }).notNull().default("users"),
+    scope: text("scope", { enum: ["global", "users", "track", "minidiv", "duel", "tournament"] }).notNull().default("users"),
     targetUserIds: uuid("target_user_ids").array().notNull().default([]),
     targetTrackSlug: text("target_track_slug"),
     targetSemesterId: uuid("target_semester_id").references(() => semesters.id, { onDelete: "set null" }),
     targetMinidivId: uuid("target_minidiv_id").references(() => minidivs.id, { onDelete: "set null" }),
+    targetDuelId: uuid("target_duel_id").references(() => duels.id, { onDelete: "set null" }),
+    targetTournamentId: uuid("target_tournament_id").references(() => tournaments.id, { onDelete: "set null" }),
+    strictMode: boolean("strict_mode").notNull().default(false),
     joinCode: text("join_code").notNull().unique(),
     status: text("status", { enum: ["active", "ended", "archived"] }).notNull().default("active"),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1699,6 +1706,8 @@ export const ideContestSessions = pgTable(
   (t) => [
     index("ide_contest_sessions_status_ends_idx").on(t.status, t.endsAt),
     index("ide_contest_sessions_minidiv_idx").on(t.targetMinidivId),
+    index("ide_contest_sessions_duel_idx").on(t.targetDuelId),
+    index("ide_contest_sessions_tournament_idx").on(t.targetTournamentId),
   ],
 );
 
@@ -1715,6 +1724,7 @@ export const ideContestParticipants = pgTable(
     clientInstanceIds: text("client_instance_ids").array().notNull().default([]),
     ipHashes: text("ip_hashes").array().notNull().default([]),
     deviceCount: integer("device_count").notNull().default(1),
+    hasRealContestFile: boolean("has_real_contest_file").notNull().default(false),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
     suspicionScore: integer("suspicion_score").notNull().default(0),
@@ -1757,7 +1767,34 @@ export const ideContestEvents = pgTable(
   ],
 );
 
-/** Compact gzipped audit archive stored after retentionDays elapses; granular events are pruned to save space. */
+/** Periodic and event-triggered code snapshots for post-round replay slider & final-code similarity check. */
+export const ideContestSnapshots = pgTable(
+  "ide_contest_snapshots",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+    participantId: uuid("participant_id")
+      .notNull()
+      .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fileName: text("file_name").notNull(),
+    language: text("language").notNull(),
+    code: text("code").notNull(),
+    charCount: integer("char_count").notNull().default(0),
+    reason: text("reason", { enum: ["periodic", "run", "paste", "final"] }).notNull().default("periodic"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ide_contest_snapshots_participant_idx").on(t.participantId, t.createdAt),
+    index("ide_contest_snapshots_session_idx").on(t.sessionId, t.createdAt),
+  ],
+);
+
+/** Compact gzipped audit archive stored after retentionDays elapses; granular events & snapshots are pruned to save space. */
 export const ideContestArchives = pgTable("ide_contest_archives", {
   sessionId: uuid("session_id")
     .primaryKey()

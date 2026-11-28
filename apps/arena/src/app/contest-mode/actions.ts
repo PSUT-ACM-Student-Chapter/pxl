@@ -58,6 +58,7 @@ export async function startContestSessionAction(_prev: ContestActionState, formD
     | "minidiv";
   const durationMinutes = Number(formData.get("durationMinutes") ?? 120);
   const retentionDays = Number(formData.get("retentionDays") ?? 14);
+  const strictMode = formData.get("strictMode") === "on";
   const targetTrackSlug = String(formData.get("targetTrackSlug") ?? "").trim() || null;
   const targetMinidivRaw = String(formData.get("targetMinidivId") ?? "").trim();
   const targetMinidivId = targetMinidivRaw && uuidSchema.safeParse(targetMinidivRaw).success ? targetMinidivRaw : null;
@@ -85,6 +86,7 @@ export async function startContestSessionAction(_prev: ContestActionState, formD
       targetUserIds,
       targetTrackSlug,
       targetMinidivId,
+      strictMode,
       durationMinutes: Number.isFinite(durationMinutes) ? durationMinutes : 120,
       retentionDays: Number.isFinite(retentionDays) ? retentionDays : 14,
     });

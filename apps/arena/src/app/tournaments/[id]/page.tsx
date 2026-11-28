@@ -9,6 +9,7 @@ import { Tabs } from "@/components/Tabs";
 import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
+import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
 import { getTournamentTitle, getTournamentView, processDueTournamentSlots } from "@/lib/tournaments";
 import {
   cancelTournamentAction,
@@ -40,11 +41,16 @@ export default async function TournamentDetailPage({
   const me = await currentUser();
   after(() => processDueTournamentSlots(id).catch((e) => console.error("[tournaments] tick failed", e)));
 
-  const view = await getTournamentView(id, me);
+  const [view, canProctor, contestSession] = await Promise.all([
+    getTournamentView(id, me),
+    canManageIdeContest(me),
+    findSessionForTarget({ tournamentId: id }),
+  ]);
   if (!view) notFound();
 
   const t = view.tournament;
   const isManager = Boolean(me && (me.isAdmin || t.createdBy === me.id));
+  const isRegistered = Boolean(me && view.players.some((p) => p.userId === me.id));
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
 
   const gateLabel =
@@ -68,6 +74,21 @@ export default async function TournamentDetailPage({
           </span>
           <span className="border-2 border-line bg-panel px-2 py-0.5 font-semibold">{gateLabel}</span>
           <span className="border-2 border-line bg-panel px-2 py-0.5">⏱ {t.matchDurationMin}m duels</span>
+          {t.ideContestMode && (
+            <span className="border-2 border-signal bg-signal/10 px-2 py-0.5 font-mono font-bold text-signal">
+              ● IDE CONTEST MODE {t.ideStrictMode ? "· STRICT" : ""}
+            </span>
+          )}
+          {me && (
+            <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
+              Open PXL IDE (Verified) ↗
+            </a>
+          )}
+          {contestSession && (isManager || canProctor || isRegistered) && (
+            <Link href={`/contest-mode/${contestSession.id}`} className="chip">
+              {isManager || canProctor ? "● Contest Audit & Replay" : "● My Contest Audit"}
+            </Link>
+          )}
         </div>
       </div>
 

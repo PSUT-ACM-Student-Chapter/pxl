@@ -53,7 +53,15 @@ async function activeDuelOf(userId: string) {
 /** Challenge another member. Rated duels fall back to unrated past the weekly per-pair limit. */
 export async function createChallenge(
   challengerId: string,
-  input: { opponentHandle: string; targetRating: number; durationMin: number; rated: boolean; problemKey?: string },
+  input: {
+    opponentHandle: string;
+    targetRating: number;
+    durationMin: number;
+    rated: boolean;
+    problemKey?: string;
+    ideContestMode?: boolean;
+    ideStrictMode?: boolean;
+  },
 ): Promise<Result<{ id: string; note?: string }>> {
   // "Duel a friend on this": a fixed problem the challenger has already seen, so never rated.
   let fixed: typeof problems.$inferSelect | undefined;
@@ -101,6 +109,9 @@ export async function createChallenge(
     }
   }
 
+  const ideContestMode = Boolean(input.ideContestMode);
+  const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
+
   const [duel] = await db
     .insert(duels)
     .values({
@@ -109,6 +120,8 @@ export async function createChallenge(
       targetRating: input.targetRating,
       durationMin: input.durationMin,
       rated,
+      ideContestMode,
+      ideStrictMode,
       problemKey: fixed?.key,
       problemName: fixed?.name,
       problemRating: fixed?.rating,
@@ -259,7 +272,20 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
 
   if (res.ok) {
     const opp = both.find((u) => u.id === duel.opponentId);
+    const chal = both.find((u) => u.id === duel.challengerId);
     const who = opp?.cfHandle ?? opp?.name ?? "Your opponent";
+    if (duel.ideContestMode) {
+      const { createContestSession } = await import("./ide-contest");
+      await createContestSession({
+        title: `Duel: ${chal?.cfHandle ?? "P1"} vs ${opp?.cfHandle ?? "P2"}`,
+        createdById: duel.challengerId,
+        scope: "duel",
+        targetDuelId: duelId,
+        strictMode: duel.ideStrictMode,
+        startsAt,
+        durationMinutes: duel.durationMin + JUDGING_GRACE_MIN,
+      }).catch((e) => console.error("[duel] contest mode creation failed", e));
+    }
     defer(async () => {
       await notifyUser(duel.challengerId, {
         category: "duels",
@@ -289,9 +315,15 @@ export async function spawnTournamentDuel(input: {
   durationMin: number;
   rated: boolean;
   countdownSec?: number;
+  ideContestMode?: boolean;
+  ideStrictMode?: boolean;
+  createdById?: string;
+  contestTitle?: string;
 }): Promise<Result<{ id: string }>> {
   const startsAt = new Date(Date.now() + (input.countdownSec ?? COUNTDOWN_SEC) * 1000);
   const endsAt = new Date(startsAt.getTime() + input.durationMin * 60_000);
+  const ideContestMode = Boolean(input.ideContestMode);
+  const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
   const [duel] = await db
     .insert(duels)
     .values({
@@ -301,6 +333,8 @@ export async function spawnTournamentDuel(input: {
       targetRating: input.targetRating,
       durationMin: input.durationMin,
       rated: input.rated,
+      ideContestMode,
+      ideStrictMode,
       problemKey: input.problemKey,
       problemName: input.problemName,
       problemRating: input.problemRating,
@@ -309,6 +343,19 @@ export async function spawnTournamentDuel(input: {
       endsAt,
     })
     .returning({ id: duels.id });
+
+  if (ideContestMode) {
+    const { createContestSession } = await import("./ide-contest");
+    await createContestSession({
+      title: input.contestTitle ?? `Tournament Match: ${input.problemKey}`,
+      createdById: input.createdById ?? input.playerAId,
+      scope: "duel",
+      targetDuelId: duel.id,
+      strictMode: ideStrictMode,
+      startsAt,
+      durationMinutes: input.durationMin + JUDGING_GRACE_MIN,
+    }).catch((e) => console.error("[tournament-duel] contest mode creation failed", e));
+  }
   return { ok: true as const, id: duel.id };
 }
 
@@ -335,12 +382,15 @@ async function claimPoll(duelId: string) {
 
 type SideState = { solvedAt: Date | null; wrong: number; judging: boolean };
 
-function sideFrom(events: { verdict: string; at: Date }[]): SideState {
+function sideFrom(events: { verdict: string; at: Date }[], allowSolve = true): SideState {
   const sorted = [...events].sort((a, b) => a.at.getTime() - b.at.getTime());
   let wrong = 0;
   let judging = false;
   for (const e of sorted) {
-    if (e.verdict === "OK") return { solvedAt: e.at, wrong, judging };
+    if (e.verdict === "OK") {
+      if (allowSolve) return { solvedAt: e.at, wrong, judging };
+      continue;
+    }
     if (e.verdict === "TESTING") judging = true;
     else if (!isFreeVerdict(e.verdict)) wrong++;
   }
@@ -399,8 +449,24 @@ export async function pollDuel(duelId: string) {
   }
 
   const events = await db.select().from(duelEvents).where(eq(duelEvents.duelId, duelId));
-  const a = sideFrom(events.filter((e) => e.userId === duel.challengerId));
-  const b = sideFrom(events.filter((e) => e.userId === duel.opponentId));
+  let allowA = true;
+  let allowB = true;
+  if (duel.ideStrictMode) {
+    const { getStrictModeContext } = await import("./ide-contest");
+    const strictCtx = await getStrictModeContext({ duelId });
+    if (strictCtx.strictMode) {
+      allowA = strictCtx.verifiedUserIds.has(duel.challengerId);
+      allowB = strictCtx.verifiedUserIds.has(duel.opponentId);
+    }
+  }
+  const a = sideFrom(
+    events.filter((e) => e.userId === duel.challengerId),
+    allowA,
+  );
+  const b = sideFrom(
+    events.filter((e) => e.userId === duel.opponentId),
+    allowB,
+  );
   await db
     .update(duels)
     .set({ challengerSolvedAt: a.solvedAt, challengerWrong: a.wrong, opponentSolvedAt: b.solvedAt, opponentWrong: b.wrong })

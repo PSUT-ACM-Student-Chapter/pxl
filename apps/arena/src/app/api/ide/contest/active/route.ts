@@ -47,6 +47,7 @@ export async function GET(request: Request) {
           joinCode: session.joinCode,
           startsAt: session.startsAt,
           endsAt: session.endsAt,
+          strictMode: session.strictMode,
           disableUpload: true,
         }
       : null,

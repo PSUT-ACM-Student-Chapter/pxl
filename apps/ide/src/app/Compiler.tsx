@@ -22,6 +22,7 @@ import {
   type ArenaUser,
   type ContestEventPayload,
   type ContestPollResult,
+  type ContestSnapshotPayload,
 } from "@/lib/contest-mode";
 import {
   downloadName,
@@ -180,6 +181,9 @@ export function Compiler() {
   const clientInstanceRef = useRef("");
   const ownCopyHashesRef = useRef<Set<string>>(new Set());
   const eventQueueRef = useRef<ContestEventPayload[]>([]);
+  const snapshotQueueRef = useRef<ContestSnapshotPayload[]>([]);
+  const lastSnapshotHashRef = useRef<Map<string, string>>(new Map());
+  const activeFileRef = useRef<IdeFile | null>(null);
   const lastReturnAtRef = useRef<number>(0);
   const awayStartedAtRef = useRef<number | null>(null);
   const joinedSessionRef = useRef<string | null>(null);
@@ -192,6 +196,10 @@ export function Compiler() {
   }, [activeContest, arenaToken]);
 
   const file = useMemo(() => (activeId ? files.find((f) => f.id === activeId) ?? null : null), [files, activeId]);
+  useEffect(() => {
+    activeFileRef.current = file;
+  }, [file]);
+
   const openTabFiles = useMemo(
     () => openTabs.map((id) => files.find((f) => f.id === id)).filter((f): f is IdeFile => Boolean(f)),
     [openTabs, files],
@@ -203,12 +211,38 @@ export function Compiler() {
     if (eventQueueRef.current.length > 100) eventQueueRef.current.splice(0, eventQueueRef.current.length - 100);
   }, []);
 
+  const enqueueContestSnapshot = useCallback(
+    (reason: ContestSnapshotPayload["reason"], overrideFile?: IdeFile | null) => {
+      if (!activeContestRef.current || !arenaTokenRef.current) return;
+      const target = overrideFile ?? activeFileRef.current;
+      if (!target) return;
+      const trimmed = target.code.slice(0, 32_768);
+      if (!trimmed.trim()) return;
+      const fileKey = `${target.id}:${target.name}`;
+      const hash = hashClipboardText(trimmed);
+      if (lastSnapshotHashRef.current.get(fileKey) === hash && reason === "periodic") return;
+      lastSnapshotHashRef.current.set(fileKey, hash);
+      snapshotQueueRef.current.push({
+        fileName: target.name || "main.cpp",
+        language: target.language,
+        code: trimmed,
+        reason,
+        at: new Date().toISOString(),
+      });
+      if (snapshotQueueRef.current.length > 5) {
+        snapshotQueueRef.current.splice(0, snapshotQueueRef.current.length - 5);
+      }
+    },
+    [],
+  );
+
   const flushContestEvents = useCallback(async (keepalive = false) => {
     const session = activeContestRef.current;
     const token = arenaTokenRef.current;
     if (!session || !token) return;
     const batch = eventQueueRef.current.splice(0, 50);
-    if (!batch.length && !keepalive) return;
+    const snapBatch = snapshotQueueRef.current.splice(0, 5);
+    if (!batch.length && !snapBatch.length && !keepalive) return;
     try {
       const res = await fetch(`${ARENA_ORIGIN}/api/ide/contest/events`, {
         method: "POST",
@@ -217,6 +251,7 @@ export function Compiler() {
           sessionId: session.id,
           clientInstanceId: clientInstanceRef.current || "default",
           events: batch,
+          ...(snapBatch.length ? { snapshots: snapBatch } : {}),
         }),
         keepalive,
       });
@@ -229,7 +264,10 @@ export function Compiler() {
       }
     } catch {
       // Put back a small batch if offline so it flushes next tick.
-      if (!keepalive) eventQueueRef.current.unshift(...batch.slice(0, 20));
+      if (!keepalive) {
+        if (batch.length) eventQueueRef.current.unshift(...batch.slice(0, 20));
+        if (snapBatch.length) snapshotQueueRef.current.unshift(...snapBatch.slice(0, 2));
+      }
     }
   }, []);
 
@@ -431,6 +469,26 @@ export function Compiler() {
     };
   }, [activeContest, enqueueContestEvent, flushContestEvents, file?.name]);
 
+  // Capture periodic code snapshots (every 45s if changed) and a final snapshot on pagehide during Contest Mode.
+  useEffect(() => {
+    if (!activeContest) return;
+    const capture = () => {
+      if (document.visibilityState === "hidden") return;
+      enqueueContestSnapshot("periodic");
+      void flushContestEvents();
+    };
+    const onPageHide = () => {
+      enqueueContestSnapshot("final");
+      void flushContestEvents(true);
+    };
+    const t = window.setInterval(capture, 45_000);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [activeContest, enqueueContestSnapshot, flushContestEvents]);
+
   // Persist workspace to localStorage.
   useEffect(() => {
     if (!ready) return;
@@ -498,9 +556,14 @@ export function Compiler() {
         fileName: file?.name,
         language: file?.language,
       });
-      if (source !== "internal_paste") void flushContestEvents();
+      if (source !== "internal_paste") {
+        window.setTimeout(() => {
+          enqueueContestSnapshot("paste");
+          void flushContestEvents();
+        }, 250);
+      }
     },
-    [enqueueContestEvent, flushContestEvents, file?.name, file?.language],
+    [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
   );
 
   const handleEditorBurst = useCallback(
@@ -516,9 +579,12 @@ export function Compiler() {
         fileName: file?.name,
         language: file?.language,
       });
-      void flushContestEvents();
+      window.setTimeout(() => {
+        enqueueContestSnapshot("paste");
+        void flushContestEvents();
+      }, 250);
     },
-    [enqueueContestEvent, flushContestEvents, file?.name, file?.language],
+    [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
   );
 
   // Panel resizers
@@ -811,6 +877,8 @@ export function Compiler() {
     if (running || !file) return;
     setShowIo(true);
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
+    enqueueContestSnapshot("run", file);
+    void flushContestEvents();
 
     const expected = showExpected && file.expected.trim() ? file.expected : undefined;
     const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
@@ -847,7 +915,7 @@ export function Compiler() {
     } finally {
       setRunning(false);
     }
-  }, [running, file, showExpected, enqueueContestEvent]);
+  }, [running, file, showExpected, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents]);
 
   const share = async () => {
     if (!file) return;

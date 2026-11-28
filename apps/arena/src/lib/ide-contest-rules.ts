@@ -277,12 +277,154 @@ export function evaluateParticipantAudit(
 // while remaining 100% pullable later with the exact same timeline UI.
 // ---------------------------------------------------------------------------
 
+export type SnapshotReason = "periodic" | "run" | "paste" | "final";
+
+export type IdeContestSnapshotInput = {
+  fileName: string;
+  language: string;
+  code: string;
+  reason?: SnapshotReason;
+  at?: string;
+};
+
+export type ArchivedSnapshot = {
+  id: string;
+  fileName: string;
+  language: string;
+  code: string;
+  charCount: number;
+  reason: SnapshotReason;
+  at: string;
+};
+
+/**
+ * Strict mode check: does this code look like a real contest solution written
+ * in the IDE rather than an empty/blank file?
+ */
+export function isRealContestFile(code: string): boolean {
+  const nonWs = code.replace(/\s+/g, "");
+  if (nonWs.length < 80) return false;
+  const nonEmptyLines = code.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+  return nonEmptyLines >= 4;
+}
+
+// ---------------------------------------------------------------------------
+// Final-code similarity check (identifier-normalized token 5-gram Dice).
+// Catches copied solutions even when variable names, formatting, or comments
+// have been changed, with zero external dependencies.
+// ---------------------------------------------------------------------------
+
+const PRESERVED_KEYWORDS = new Set([
+  "if", "else", "for", "while", "do", "switch", "case", "break", "continue", "return",
+  "int", "long", "double", "float", "char", "bool", "void", "auto", "const", "struct", "class",
+  "vector", "map", "set", "unordered_map", "unordered_set", "queue", "stack", "priority_queue",
+  "pair", "string", "sort", "lower_bound", "upper_bound", "push_back", "emplace_back",
+  "cin", "cout", "scanf", "printf", "main", "include", "using", "namespace", "std",
+  "def", "elif", "in", "not", "and", "or", "import", "from", "try", "except", "lambda", "range", "len", "print",
+  "public", "private", "static", "final", "new", "boolean", "System", "Scanner",
+]);
+
+function stripCommentsAndStrings(code: string): string {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\n]*/g, " ")
+    .replace(/#(?!(?:\s*include|\s*define|\s*pragma|\s*ifdef|\s*ifndef|\s*endif))[^\n]*/g, " ")
+    .replace(/"(?:\\.|[^"\\])*"/g, " STR ")
+    .replace(/'(?:\\.|[^'\\])*'/g, " CHR ");
+}
+
+function tokenizeNormalized(code: string): string[] {
+  const cleaned = stripCommentsAndStrings(code);
+  const raw = cleaned.match(/[A-Za-z_][A-Za-z0-9_]*|\d+|==|!=|<=|>=|&&|\|\||<<|>>|->|[{}()[\];,.:?+\-*/%<>=!&|^~]/g);
+  if (!raw) return [];
+  return raw.map((tok) => {
+    if (/^\d+$/.test(tok)) return "NUM";
+    if (/^[A-Za-z_]/.test(tok)) {
+      if (tok === "STR" || tok === "CHR") return tok;
+      return PRESERVED_KEYWORDS.has(tok) ? tok : "ID";
+    }
+    return tok;
+  });
+}
+
+function buildNgrams(tokens: string[], k = 5): Map<string, number> {
+  const map = new Map<string, number>();
+  if (tokens.length < k) {
+    if (tokens.length > 0) map.set(tokens.join(" "), 1);
+    return map;
+  }
+  for (let i = 0; i <= tokens.length - k; i++) {
+    const gram = tokens.slice(i, i + k).join(" ");
+    map.set(gram, (map.get(gram) ?? 0) + 1);
+  }
+  return map;
+}
+
+/** Returns normalized token 5-gram Sørensen–Dice similarity in [0, 100]. */
+export function computeCodeSimilarity(codeA: string, codeB: string): number {
+  const tokA = tokenizeNormalized(codeA);
+  const tokB = tokenizeNormalized(codeB);
+  if (tokA.length < 12 || tokB.length < 12) return 0;
+  const gA = buildNgrams(tokA, 5);
+  const gB = buildNgrams(tokB, 5);
+  let totalA = 0;
+  let totalB = 0;
+  let intersection = 0;
+  for (const c of gA.values()) totalA += c;
+  for (const c of gB.values()) totalB += c;
+  if (totalA === 0 || totalB === 0) return 0;
+  for (const [gram, countA] of gA.entries()) {
+    const countB = gB.get(gram);
+    if (countB) intersection += Math.min(countA, countB);
+  }
+  return Math.min(100, Math.round((2 * intersection * 100) / (totalA + totalB)));
+}
+
+export type SimilarityPair = {
+  userA: { userId: string; handle: string | null; name: string; fileName: string };
+  userB: { userId: string; handle: string | null; name: string; fileName: string };
+  language: string;
+  similarity: number;
+  codeA: string;
+  codeB: string;
+};
+
+export function findSimilarFinalCodes(
+  entries: { userId: string; handle: string | null; name: string; fileName: string; language: string; code: string }[],
+  minSimilarity = 60,
+): SimilarityPair[] {
+  const eligible = entries.filter((e) => e.code.replace(/\s+/g, "").length >= 120);
+  const pairs: SimilarityPair[] = [];
+  for (let i = 0; i < eligible.length; i++) {
+    for (let j = i + 1; j < eligible.length; j++) {
+      const a = eligible[i];
+      const b = eligible[j];
+      if (a.userId === b.userId) continue;
+      if (a.language.toLowerCase() !== b.language.toLowerCase()) continue;
+      const sim = computeCodeSimilarity(a.code, b.code);
+      if (sim >= minSimilarity) {
+        pairs.push({
+          userA: { userId: a.userId, handle: a.handle, name: a.name, fileName: a.fileName },
+          userB: { userId: b.userId, handle: b.handle, name: b.name, fileName: b.fileName },
+          language: a.language,
+          similarity: sim,
+          codeA: a.code,
+          codeB: b.code,
+        });
+      }
+    }
+  }
+  pairs.sort((x, y) => y.similarity - x.similarity);
+  return pairs.slice(0, 30);
+}
+
 export type ArchivedParticipant = {
   userId: string;
   handle: string | null;
   name: string;
   email: string;
   deviceCount: number;
+  hasRealContestFile?: boolean;
   joinedAt: string;
   lastSeenAt: string;
   score: number;
@@ -291,6 +433,7 @@ export type ArchivedParticipant = {
   reviewStatus: "pending" | "cleared" | "confirmed";
   reviewNote: string | null;
   events: ScoredEvent[];
+  snapshots?: ArchivedSnapshot[];
 };
 
 export type ArchivedAuditBundle = {

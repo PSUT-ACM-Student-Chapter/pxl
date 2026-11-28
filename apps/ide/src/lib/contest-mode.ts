@@ -14,11 +14,20 @@ export type ArenaUser = {
 export type ActiveContestSession = {
   id: string;
   title: string;
-  scope: "global" | "users" | "track" | "minidiv";
+  scope: "global" | "users" | "track" | "minidiv" | "duel" | "tournament";
   joinCode: string;
   startsAt: string;
   endsAt: string;
+  strictMode?: boolean;
   disableUpload: boolean;
+};
+
+export type ContestSnapshotPayload = {
+  fileName: string;
+  language: string;
+  code: string;
+  reason: "periodic" | "run" | "paste" | "final";
+  at: string;
 };
 
 export type ContestPollResult = {

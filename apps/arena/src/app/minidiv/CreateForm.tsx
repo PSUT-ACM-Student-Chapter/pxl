@@ -25,7 +25,6 @@ function localInput(d: Date) {
 export function CreateForm({
   counts,
   durations,
-  canEnableContestMode = false,
 }: {
   counts: readonly number[];
   durations: readonly number[];
@@ -119,17 +118,23 @@ export function CreateForm({
           </select>
         </div>
       </div>
-      {canEnableContestMode && (
-        <label className="flex items-start gap-2.5 border-2 border-line bg-surface p-3 text-sm">
-          <input type="checkbox" name="enableIdeContestMode" value="1" className="mt-1" />
+      <div className="space-y-2 border-2 border-line bg-surface p-3 text-sm">
+        <label className="flex items-start gap-2.5">
+          <input type="checkbox" name="enableIdeContestMode" value="1" className="mt-1 h-4 w-4 accent-signal" />
           <span>
             <strong className="font-mono">Enable PXL IDE Contest Mode</strong>
             <span className="block text-xs text-ink/75">
-              Automatically track all players in this Mini Div when they open PXL IDE (locks uploads &amp; builds a Red/Yellow/Green audit).
+              Track players in PXL IDE: records pastes, tab switches, code snapshots, replay slider &amp; final-code similarity check.
             </span>
           </span>
         </label>
-      )}
+        <label className="flex items-start gap-2.5 pl-6">
+          <input type="checkbox" name="enableIdeStrictMode" value="1" className="mt-0.5 h-4 w-4 accent-acm" />
+          <span className="text-xs text-ink/80">
+            <strong className="font-mono text-title">Strict Mode:</strong> a solve only counts if the player wrote a real contest file in PXL IDE.
+          </span>
+        </label>
+      </div>
       {byLetter && (
         <p className="font-term text-lg text-ink/75">
           &gt; each letter is that letter from a random round of the division (a random Div. 1–4 per letter if mixed), unsolved by every player. Easy/hard versions (C1 + C2) come as a pair.

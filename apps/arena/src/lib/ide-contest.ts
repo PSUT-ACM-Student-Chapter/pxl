@@ -3,12 +3,15 @@ import { randomBytes } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
   db,
+  duels,
   ideContestArchives,
   ideContestEvents,
   ideContestParticipants,
   ideContestSessions,
+  ideContestSnapshots,
   minidivPlayers,
   minidivs,
+  tournamentPlayers,
   tracks,
   trackStudents,
   users,
@@ -21,13 +24,19 @@ import {
   compressAuditArchive,
   decompressAuditArchive,
   evaluateParticipantAudit,
+  findSimilarFinalCodes,
+  isRealContestFile,
   type ArchivedParticipant,
+  type ArchivedSnapshot,
   type IdeContestEventInput,
   type IdeContestEventMeta,
   type IdeContestEventType,
+  type IdeContestSnapshotInput,
   type IdeContestVerdict,
   type ParticipantAuditSummary,
   type ScoredEvent,
+  type SimilarityPair,
+  type SnapshotReason,
 } from "./ide-contest-rules";
 import { currentSemester, isCurrentHead } from "./semesters";
 import { manageableTracks } from "./tracks";
@@ -133,14 +142,19 @@ export function extractBearerToken(request: Request): string | null {
 // Cached active sessions (avoids DB writes/reads on every Arena page load).
 // ---------------------------------------------------------------------------
 
+export type IdeContestScope = "global" | "users" | "track" | "minidiv" | "duel" | "tournament";
+
 type CachedSession = {
   id: string;
   title: string;
-  scope: "global" | "users" | "track" | "minidiv";
+  scope: IdeContestScope;
   targetUserIds: string[];
   targetTrackSlug: string | null;
   targetSemesterId: string | null;
   targetMinidivId: string | null;
+  targetDuelId: string | null;
+  targetTournamentId: string | null;
+  strictMode: boolean;
   joinCode: string;
   startsAt: string;
   endsAt: string;
@@ -157,6 +171,9 @@ const loadActiveSessionsCached = cached(
         targetTrackSlug: ideContestSessions.targetTrackSlug,
         targetSemesterId: ideContestSessions.targetSemesterId,
         targetMinidivId: ideContestSessions.targetMinidivId,
+        targetDuelId: ideContestSessions.targetDuelId,
+        targetTournamentId: ideContestSessions.targetTournamentId,
+        strictMode: ideContestSessions.strictMode,
         joinCode: ideContestSessions.joinCode,
         startsAt: ideContestSessions.startsAt,
         endsAt: ideContestSessions.endsAt,
@@ -206,17 +223,20 @@ export async function settleExpiredContestSessions() {
 export async function createContestSession(input: {
   title: string;
   createdById: string;
-  scope: "global" | "users" | "track" | "minidiv";
+  scope: IdeContestScope;
   targetUserIds?: string[];
   targetTrackSlug?: string | null;
   targetMinidivId?: string | null;
+  targetDuelId?: string | null;
+  targetTournamentId?: string | null;
+  strictMode?: boolean;
   durationMinutes: number;
   startsAt?: Date;
   retentionDays?: number;
 }) {
   const title = input.title.trim().slice(0, 80);
   if (!title) throw new Error("Session title is required.");
-  const durationMin = Math.min(Math.max(Math.round(input.durationMinutes), 10), 720);
+  const durationMin = Math.min(Math.max(Math.round(input.durationMinutes), 10), 1440);
   const retentionDays = Math.min(Math.max(Math.round(input.retentionDays ?? 14), 1), 90);
   const startsAt = input.startsAt ?? new Date();
   const endsAt = new Date(startsAt.getTime() + durationMin * 60_000);
@@ -240,6 +260,9 @@ export async function createContestSession(input: {
           targetTrackSlug: input.scope === "track" ? (input.targetTrackSlug ?? null) : null,
           targetSemesterId,
           targetMinidivId: input.scope === "minidiv" ? (input.targetMinidivId ?? null) : null,
+          targetDuelId: input.scope === "duel" ? (input.targetDuelId ?? null) : null,
+          targetTournamentId: input.scope === "tournament" ? (input.targetTournamentId ?? null) : null,
+          strictMode: Boolean(input.strictMode),
           joinCode,
           status: "active",
           startsAt,
@@ -314,6 +337,12 @@ export async function archiveContestSession(sessionId: string) {
       .where(eq(ideContestEvents.sessionId, sessionId))
       .orderBy(desc(ideContestEvents.createdAt));
 
+    const snapshotRows = await tx
+      .select()
+      .from(ideContestSnapshots)
+      .where(eq(ideContestSnapshots.sessionId, sessionId))
+      .orderBy(asc(ideContestSnapshots.createdAt));
+
     const eventsByParticipant = new Map<string, ScoredEvent[]>();
     for (const ev of eventRows) {
       const list = eventsByParticipant.get(ev.participantId) ?? [];
@@ -327,12 +356,28 @@ export async function archiveContestSession(sessionId: string) {
       eventsByParticipant.set(ev.participantId, list);
     }
 
+    const snapshotsByParticipant = new Map<string, ArchivedSnapshot[]>();
+    for (const snap of snapshotRows) {
+      const list = snapshotsByParticipant.get(snap.participantId) ?? [];
+      list.push({
+        id: snap.id,
+        fileName: snap.fileName,
+        language: snap.language,
+        code: snap.code,
+        charCount: snap.charCount,
+        reason: snap.reason as SnapshotReason,
+        at: snap.createdAt.toISOString(),
+      });
+      snapshotsByParticipant.set(snap.participantId, list);
+    }
+
     let redCount = 0;
     let yellowCount = 0;
     let greenCount = 0;
 
     const archivedParticipants: ArchivedParticipant[] = participantRows.map(({ participant, user }) => {
       const evs = eventsByParticipant.get(participant.id) ?? [];
+      const snaps = snapshotsByParticipant.get(participant.id) ?? [];
       const summary =
         participant.summary ??
         evaluateParticipantAudit(
@@ -348,6 +393,7 @@ export async function archiveContestSession(sessionId: string) {
         name: user.name,
         email: user.email,
         deviceCount: participant.deviceCount,
+        hasRealContestFile: participant.hasRealContestFile,
         joinedAt: participant.joinedAt.toISOString(),
         lastSeenAt: participant.lastSeenAt.toISOString(),
         score: participant.suspicionScore,
@@ -356,6 +402,7 @@ export async function archiveContestSession(sessionId: string) {
         reviewStatus: participant.reviewStatus,
         reviewNote: participant.reviewNote,
         events: evs,
+        snapshots: snaps,
       };
     });
 
@@ -384,6 +431,7 @@ export async function archiveContestSession(sessionId: string) {
       })
       .onConflictDoNothing();
     await tx.delete(ideContestEvents).where(eq(ideContestEvents.sessionId, row.id));
+    await tx.delete(ideContestSnapshots).where(eq(ideContestSnapshots.sessionId, row.id));
     await tx
       .update(ideContestSessions)
       .set({ status: "archived", archivedAt, endsAt: row.status === "active" ? archivedAt : new Date(row.ends_at) })
@@ -428,6 +476,22 @@ async function isUserEligibleForSession(userId: string, s: CachedSession): Promi
       .select({ userId: minidivPlayers.userId })
       .from(minidivPlayers)
       .where(and(eq(minidivPlayers.minidivId, s.targetMinidivId), eq(minidivPlayers.userId, userId)))
+      .limit(1);
+    return Boolean(row);
+  }
+  if (s.scope === "duel" && s.targetDuelId) {
+    const [row] = await db
+      .select({ id: duels.id })
+      .from(duels)
+      .where(and(eq(duels.id, s.targetDuelId), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))))
+      .limit(1);
+    return Boolean(row);
+  }
+  if (s.scope === "tournament" && s.targetTournamentId) {
+    const [row] = await db
+      .select({ userId: tournamentPlayers.userId })
+      .from(tournamentPlayers)
+      .where(and(eq(tournamentPlayers.tournamentId, s.targetTournamentId), eq(tournamentPlayers.userId, userId)))
       .limit(1);
     return Boolean(row);
   }
@@ -476,6 +540,18 @@ export async function findActiveContestForUser(userId: string, joinCode?: string
   const directUser = active.find((s) => s.scope === "users" && s.targetUserIds.includes(userId));
   if (directUser) return directUser;
 
+  const duelSessions = active.filter((s) => s.scope === "duel" && s.targetDuelId);
+  if (duelSessions.length) {
+    const dIds = duelSessions.map((s) => s.targetDuelId!);
+    const memberOf = await db
+      .select({ id: duels.id })
+      .from(duels)
+      .where(and(inArray(duels.id, dIds), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))));
+    const dSet = new Set(memberOf.map((m) => m.id));
+    const match = duelSessions.find((s) => dSet.has(s.targetDuelId!));
+    if (match) return match;
+  }
+
   const minidivSessions = active.filter((s) => s.scope === "minidiv" && s.targetMinidivId);
   if (minidivSessions.length) {
     const mdIds = minidivSessions.map((s) => s.targetMinidivId!);
@@ -485,6 +561,18 @@ export async function findActiveContestForUser(userId: string, joinCode?: string
       .where(and(eq(minidivPlayers.userId, userId), inArray(minidivPlayers.minidivId, mdIds)));
     const mdSet = new Set(memberOf.map((m) => m.minidivId));
     const match = minidivSessions.find((s) => mdSet.has(s.targetMinidivId!));
+    if (match) return match;
+  }
+
+  const tournamentSessions = active.filter((s) => s.scope === "tournament" && s.targetTournamentId);
+  if (tournamentSessions.length) {
+    const tIds = tournamentSessions.map((s) => s.targetTournamentId!);
+    const memberOf = await db
+      .select({ tournamentId: tournamentPlayers.tournamentId })
+      .from(tournamentPlayers)
+      .where(and(eq(tournamentPlayers.userId, userId), inArray(tournamentPlayers.tournamentId, tIds)));
+    const tSet = new Set(memberOf.map((m) => m.tournamentId));
+    const match = tournamentSessions.find((s) => tSet.has(s.targetTournamentId!));
     if (match) return match;
   }
 
@@ -515,8 +603,11 @@ export async function activeContestCount(): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
-// Ingest batched anti-cheat events atomically with row lock + eligibility check.
+// Ingest batched anti-cheat events + code snapshots atomically with row lock.
 // ---------------------------------------------------------------------------
+
+const MAX_SNAPSHOTS_PER_PARTICIPANT = 60;
+const MAX_SNAPSHOT_CODE_CHARS = 32_768;
 
 export async function recordContestEvents(input: {
   sessionId: string;
@@ -524,6 +615,7 @@ export async function recordContestEvents(input: {
   clientInstanceId: string;
   ipHash: string;
   events: IdeContestEventInput[];
+  snapshots?: IdeContestSnapshotInput[];
 }) {
   const active = await liveActiveSessions();
   const cachedSession = active.find((s) => s.id === input.sessionId);
@@ -539,6 +631,7 @@ export async function recordContestEvents(input: {
   const now = new Date();
   const sessionStartMs = Date.parse(cachedSession.startsAt);
   const cleanClientId = input.clientInstanceId.slice(0, 64) || "default";
+  const incomingSnapshots = (input.snapshots ?? []).slice(0, 5);
 
   // Verify eligibility: either already a participant (e.g. via join code) or targeted by scope.
   const [alreadyParticipant] = await db
@@ -566,9 +659,11 @@ export async function recordContestEvents(input: {
 
     // Lock participant row to prevent lost updates on concurrent flushes.
     const lockedRows = await tx.execute(
-      sql`select id, client_instance_ids, ip_hashes from ide_contest_participants where session_id = ${cachedSession.id}::uuid and user_id = ${input.userId}::uuid for update`,
+      sql`select id, client_instance_ids, ip_hashes, has_real_contest_file from ide_contest_participants where session_id = ${cachedSession.id}::uuid and user_id = ${input.userId}::uuid for update`,
     );
-    const locked = lockedRows[0] as { id: string; client_instance_ids: string[]; ip_hashes: string[] } | undefined;
+    const locked = lockedRows[0] as
+      | { id: string; client_instance_ids: string[]; ip_hashes: string[]; has_real_contest_file: boolean }
+      | undefined;
     if (!locked) return;
 
     const prevClients = locked.client_instance_ids ?? [];
@@ -578,7 +673,55 @@ export async function recordContestEvents(input: {
     // Count distinct browser instances (not campus Wi-Fi/hotspot IP changes) to avoid false positives.
     const deviceCount = Math.max(nextClients.length, 1);
 
-    if (input.events.length === 0 && nextClients.length === prevClients.length && nextIps.length === prevIps.length) {
+    let hasRealFile = Boolean(locked.has_real_contest_file);
+    if (incomingSnapshots.length > 0) {
+      const [{ count: existingSnapCount }] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(ideContestSnapshots)
+        .where(eq(ideContestSnapshots.participantId, locked.id));
+      const remaining = Math.max(0, MAX_SNAPSHOTS_PER_PARTICIPANT - existingSnapCount);
+      const batch = incomingSnapshots.slice(0, remaining);
+      if (batch.length > 0) {
+        const snapRows = batch.map((snap) => {
+          const code = snap.code.slice(0, MAX_SNAPSHOT_CODE_CHARS);
+          if (!hasRealFile && isRealContestFile(code)) hasRealFile = true;
+          const parsedMs = snap.at ? Date.parse(snap.at) : Number.NaN;
+          const clampedAt =
+            Number.isFinite(parsedMs) && parsedMs >= sessionStartMs - 60_000 && parsedMs <= now.getTime() + 5_000
+              ? new Date(parsedMs)
+              : now;
+          const reason: SnapshotReason =
+            snap.reason === "run" || snap.reason === "paste" || snap.reason === "final" ? snap.reason : "periodic";
+          return {
+            sessionId: cachedSession.id,
+            participantId: locked.id,
+            userId: input.userId,
+            fileName: snap.fileName.trim().slice(0, 60) || "main.cpp",
+            language: snap.language.trim().slice(0, 16) || "cpp",
+            code,
+            charCount: code.length,
+            reason,
+            createdAt: clampedAt,
+          };
+        });
+        await tx.insert(ideContestSnapshots).values(snapRows);
+      } else {
+        // Still check strict-mode eligibility even if snapshot cap was reached.
+        for (const snap of incomingSnapshots) {
+          if (!hasRealFile && isRealContestFile(snap.code)) {
+            hasRealFile = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (
+      input.events.length === 0 &&
+      nextClients.length === prevClients.length &&
+      nextIps.length === prevIps.length &&
+      hasRealFile === Boolean(locked.has_real_contest_file)
+    ) {
       await tx.update(ideContestParticipants).set({ lastSeenAt: now }).where(eq(ideContestParticipants.id, locked.id));
       return;
     }
@@ -636,6 +779,7 @@ export async function recordContestEvents(input: {
         clientInstanceIds: nextClients,
         ipHashes: nextIps,
         deviceCount,
+        hasRealContestFile: hasRealFile,
         lastSeenAt: now,
         suspicionScore: summary.score,
         verdict: summary.verdict,
@@ -744,6 +888,7 @@ export type AuditDetailParticipant = {
   name: string;
   email: string;
   deviceCount: number;
+  hasRealContestFile: boolean;
   joinedAt: string;
   lastSeenAt: string;
   score: number;
@@ -752,24 +897,107 @@ export type AuditDetailParticipant = {
   reviewStatus: "pending" | "cleared" | "confirmed";
   reviewNote: string | null;
   events: ScoredEvent[];
+  snapshots: ArchivedSnapshot[];
 };
 
-export async function getContestAuditDetail(sessionId: string) {
+function computeSimilarityFromParticipants(participants: AuditDetailParticipant[]): SimilarityPair[] {
+  const finalEntries: { userId: string; handle: string | null; name: string; fileName: string; language: string; code: string }[] = [];
+  for (const p of participants) {
+    if (!p.snapshots.length) continue;
+    // Take each participant's latest non-trivial snapshot per file (preferring the last captured file).
+    const byFile = new Map<string, ArchivedSnapshot>();
+    for (const s of p.snapshots) byFile.set(s.fileName, s);
+    // Pick the longest/latest file snapshot so multi-problem sessions compare real solutions.
+    const latestPerFile = Array.from(byFile.values()).sort((a, b) => b.at.localeCompare(a.at));
+    for (const snap of latestPerFile.slice(0, 4)) {
+      finalEntries.push({
+        userId: p.userId,
+        handle: p.handle,
+        name: p.name,
+        fileName: snap.fileName,
+        language: snap.language,
+        code: snap.code,
+      });
+    }
+  }
+  return findSimilarFinalCodes(finalEntries, 60);
+}
+
+/** True if this user is a participant in the session (or linked event) and allowed to see their own self-audit. */
+export async function canViewSelfContestAudit(userId: string, sessionId: string): Promise<boolean> {
+  const [p] = await db
+    .select({ id: ideContestParticipants.id })
+    .from(ideContestParticipants)
+    .where(and(eq(ideContestParticipants.sessionId, sessionId), eq(ideContestParticipants.userId, userId)))
+    .limit(1);
+  if (p) return true;
+
+  const [session] = await db
+    .select({
+      scope: ideContestSessions.scope,
+      targetUserIds: ideContestSessions.targetUserIds,
+      targetMinidivId: ideContestSessions.targetMinidivId,
+      targetDuelId: ideContestSessions.targetDuelId,
+      targetTournamentId: ideContestSessions.targetTournamentId,
+      status: ideContestSessions.status,
+    })
+    .from(ideContestSessions)
+    .where(eq(ideContestSessions.id, sessionId));
+  if (!session) return false;
+  if (session.scope === "users" && session.targetUserIds.includes(userId)) return true;
+  if (session.scope === "minidiv" && session.targetMinidivId) {
+    const [m] = await db
+      .select({ userId: minidivPlayers.userId })
+      .from(minidivPlayers)
+      .where(and(eq(minidivPlayers.minidivId, session.targetMinidivId), eq(minidivPlayers.userId, userId)))
+      .limit(1);
+    return Boolean(m);
+  }
+  if (session.scope === "duel" && session.targetDuelId) {
+    const [d] = await db
+      .select({ id: duels.id })
+      .from(duels)
+      .where(and(eq(duels.id, session.targetDuelId), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))))
+      .limit(1);
+    return Boolean(d);
+  }
+  if (session.scope === "tournament" && session.targetTournamentId) {
+    const [t] = await db
+      .select({ userId: tournamentPlayers.userId })
+      .from(tournamentPlayers)
+      .where(and(eq(tournamentPlayers.tournamentId, session.targetTournamentId), eq(tournamentPlayers.userId, userId)))
+      .limit(1);
+    return Boolean(t);
+  }
+  if (session.status === "archived") {
+    const [arch] = await db.select({ payloadGzip: ideContestArchives.payloadGzip }).from(ideContestArchives).where(eq(ideContestArchives.sessionId, sessionId));
+    const bundle = arch ? decompressAuditArchive(arch.payloadGzip) : null;
+    if (bundle?.participants.some((x) => x.userId === userId)) return true;
+  }
+  return false;
+}
+
+export async function getContestAuditDetail(sessionId: string, opts?: { selfUserId?: string }) {
   const [session] = await db.select().from(ideContestSessions).where(eq(ideContestSessions.id, sessionId));
   if (!session) return null;
 
   const effectiveStatus =
     session.status === "active" && session.endsAt.getTime() <= Date.now() ? ("ended" as const) : session.status;
   const normalizedSession = { ...session, status: effectiveStatus };
+  const selfOnly = opts?.selfUserId ?? null;
 
   if (effectiveStatus === "archived") {
     const [arch] = await db.select().from(ideContestArchives).where(eq(ideContestArchives.sessionId, sessionId));
     if (arch) {
       const bundle = decompressAuditArchive(arch.payloadGzip);
-      const participants: AuditDetailParticipant[] = (bundle?.participants ?? []).map((p) => ({
+      const allParticipants: AuditDetailParticipant[] = (bundle?.participants ?? []).map((p) => ({
         id: `${sessionId}:${p.userId}`,
         ...p,
+        hasRealContestFile: Boolean(p.hasRealContestFile),
+        snapshots: p.snapshots ?? [],
       }));
+      const participants = selfOnly ? allParticipants.filter((p) => p.userId === selfOnly) : allParticipants;
+      const similarityPairs = selfOnly ? [] : computeSimilarityFromParticipants(allParticipants);
       return {
         session: normalizedSession,
         archived: true as const,
@@ -780,6 +1008,7 @@ export async function getContestAuditDetail(sessionId: string) {
           eventCount: arch.eventCount,
         },
         participants,
+        similarityPairs,
         missingUsers: [] as { id: string; handle: string | null; name: string; email: string }[],
       };
     }
@@ -792,15 +1021,34 @@ export async function getContestAuditDetail(sessionId: string) {
     })
     .from(ideContestParticipants)
     .innerJoin(users, eq(users.id, ideContestParticipants.userId))
-    .where(eq(ideContestParticipants.sessionId, sessionId))
+    .where(
+      selfOnly
+        ? and(eq(ideContestParticipants.sessionId, sessionId), eq(ideContestParticipants.userId, selfOnly))
+        : eq(ideContestParticipants.sessionId, sessionId),
+    )
     .orderBy(desc(ideContestParticipants.suspicionScore), asc(ideContestParticipants.joinedAt));
 
   const eRows = await db
     .select()
     .from(ideContestEvents)
-    .where(eq(ideContestEvents.sessionId, sessionId))
+    .where(
+      selfOnly
+        ? and(eq(ideContestEvents.sessionId, sessionId), eq(ideContestEvents.userId, selfOnly))
+        : eq(ideContestEvents.sessionId, sessionId),
+    )
     .orderBy(desc(ideContestEvents.createdAt))
     .limit(5000);
+
+  const sRows = await db
+    .select()
+    .from(ideContestSnapshots)
+    .where(
+      selfOnly
+        ? and(eq(ideContestSnapshots.sessionId, sessionId), eq(ideContestSnapshots.userId, selfOnly))
+        : eq(ideContestSnapshots.sessionId, sessionId),
+    )
+    .orderBy(asc(ideContestSnapshots.createdAt))
+    .limit(3000);
 
   const eventsByP = new Map<string, ScoredEvent[]>();
   for (const e of eRows) {
@@ -815,8 +1063,24 @@ export async function getContestAuditDetail(sessionId: string) {
     eventsByP.set(e.participantId, list);
   }
 
+  const snapsByP = new Map<string, ArchivedSnapshot[]>();
+  for (const s of sRows) {
+    const list = snapsByP.get(s.participantId) ?? [];
+    list.push({
+      id: s.id,
+      fileName: s.fileName,
+      language: s.language,
+      code: s.code,
+      charCount: s.charCount,
+      reason: s.reason as SnapshotReason,
+      at: s.createdAt.toISOString(),
+    });
+    snapsByP.set(s.participantId, list);
+  }
+
   const participants: AuditDetailParticipant[] = pRows.map(({ participant, user }) => {
     const evs = eventsByP.get(participant.id) ?? [];
+    const snaps = snapsByP.get(participant.id) ?? [];
     const summary =
       participant.summary ??
       evaluateParticipantAudit(
@@ -830,6 +1094,7 @@ export async function getContestAuditDetail(sessionId: string) {
       name: user.name,
       email: user.email,
       deviceCount: participant.deviceCount,
+      hasRealContestFile: participant.hasRealContestFile,
       joinedAt: participant.joinedAt.toISOString(),
       lastSeenAt: participant.lastSeenAt.toISOString(),
       score: participant.suspicionScore,
@@ -838,36 +1103,64 @@ export async function getContestAuditDetail(sessionId: string) {
       reviewStatus: participant.reviewStatus,
       reviewNote: participant.reviewNote,
       events: evs,
+      snapshots: snaps,
     };
   });
 
+  const similarityPairs = selfOnly ? [] : computeSimilarityFromParticipants(participants);
+
   const presentIds = new Set(participants.map((p) => p.userId));
   let missingUsers: { id: string; handle: string | null; name: string; email: string }[] = [];
-  if (session.scope === "users" && session.targetUserIds.length > 0) {
-    const missingIds = session.targetUserIds.filter((uid) => !presentIds.has(uid));
-    if (missingIds.length > 0) {
-      missingUsers = await db
+  if (!selfOnly) {
+    if (session.scope === "users" && session.targetUserIds.length > 0) {
+      const missingIds = session.targetUserIds.filter((uid) => !presentIds.has(uid));
+      if (missingIds.length > 0) {
+        missingUsers = await db
+          .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+          .from(users)
+          .where(inArray(users.id, missingIds))
+          .orderBy(asc(users.name));
+      }
+    } else if (session.scope === "track" && session.targetTrackSlug && session.targetSemesterId) {
+      const enrolled = await db
         .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-        .from(users)
-        .where(inArray(users.id, missingIds))
+        .from(trackStudents)
+        .innerJoin(users, eq(users.id, trackStudents.userId))
+        .where(and(eq(trackStudents.trackSlug, session.targetTrackSlug), eq(trackStudents.semesterId, session.targetSemesterId)))
         .orderBy(asc(users.name));
+      missingUsers = enrolled.filter((u) => !presentIds.has(u.id));
+    } else if (session.scope === "minidiv" && session.targetMinidivId) {
+      const players = await db
+        .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+        .from(minidivPlayers)
+        .innerJoin(users, eq(users.id, minidivPlayers.userId))
+        .where(eq(minidivPlayers.minidivId, session.targetMinidivId))
+        .orderBy(asc(users.name));
+      missingUsers = players.filter((u) => !presentIds.has(u.id));
+    } else if (session.scope === "duel" && session.targetDuelId) {
+      const [d] = await db
+        .select({ challengerId: duels.challengerId, opponentId: duels.opponentId })
+        .from(duels)
+        .where(eq(duels.id, session.targetDuelId));
+      if (d) {
+        const missingIds = [d.challengerId, d.opponentId].filter((uid) => !presentIds.has(uid));
+        if (missingIds.length) {
+          missingUsers = await db
+            .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+            .from(users)
+            .where(inArray(users.id, missingIds))
+            .orderBy(asc(users.name));
+        }
+      }
+    } else if (session.scope === "tournament" && session.targetTournamentId) {
+      const players = await db
+        .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
+        .from(tournamentPlayers)
+        .innerJoin(users, eq(users.id, tournamentPlayers.userId))
+        .where(eq(tournamentPlayers.tournamentId, session.targetTournamentId))
+        .orderBy(asc(users.name));
+      missingUsers = players.filter((u) => !presentIds.has(u.id));
     }
-  } else if (session.scope === "track" && session.targetTrackSlug && session.targetSemesterId) {
-    const enrolled = await db
-      .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-      .from(trackStudents)
-      .innerJoin(users, eq(users.id, trackStudents.userId))
-      .where(and(eq(trackStudents.trackSlug, session.targetTrackSlug), eq(trackStudents.semesterId, session.targetSemesterId)))
-      .orderBy(asc(users.name));
-    missingUsers = enrolled.filter((u) => !presentIds.has(u.id));
-  } else if (session.scope === "minidiv" && session.targetMinidivId) {
-    const players = await db
-      .select({ id: users.id, handle: users.cfHandle, name: users.name, email: users.email })
-      .from(minidivPlayers)
-      .innerJoin(users, eq(users.id, minidivPlayers.userId))
-      .where(eq(minidivPlayers.minidivId, session.targetMinidivId))
-      .orderBy(asc(users.name));
-    missingUsers = players.filter((u) => !presentIds.has(u.id));
   }
 
   return {
@@ -875,7 +1168,53 @@ export async function getContestAuditDetail(sessionId: string) {
     archived: false as const,
     archiveMeta: null,
     participants,
+    similarityPairs,
     missingUsers,
+  };
+}
+
+/** Find the latest Contest Mode session linked to a Mini Div, Duel, or Tournament. */
+export async function findSessionForTarget(target: { minidivId?: string; duelId?: string; tournamentId?: string }) {
+  const cond = target.minidivId
+    ? eq(ideContestSessions.targetMinidivId, target.minidivId)
+    : target.duelId
+      ? eq(ideContestSessions.targetDuelId, target.duelId)
+      : target.tournamentId
+        ? eq(ideContestSessions.targetTournamentId, target.tournamentId)
+        : null;
+  if (!cond) return null;
+  const [row] = await db
+    .select({
+      id: ideContestSessions.id,
+      status: ideContestSessions.status,
+      strictMode: ideContestSessions.strictMode,
+      joinCode: ideContestSessions.joinCode,
+      endsAt: ideContestSessions.endsAt,
+    })
+    .from(ideContestSessions)
+    .where(cond)
+    .orderBy(desc(ideContestSessions.createdAt))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Strict-mode verification lookup for Mini Div and Duel scoring:
+ * returns which players have a real contest file recorded in PXL IDE.
+ */
+export async function getStrictModeContext(target: { minidivId?: string; duelId?: string }) {
+  const session = await findSessionForTarget(target);
+  if (!session || !session.strictMode) {
+    return { sessionId: session?.id ?? null, strictMode: false, verifiedUserIds: new Set<string>() };
+  }
+  const rows = await db
+    .select({ userId: ideContestParticipants.userId })
+    .from(ideContestParticipants)
+    .where(and(eq(ideContestParticipants.sessionId, session.id), eq(ideContestParticipants.hasRealContestFile, true)));
+  return {
+    sessionId: session.id,
+    strictMode: true,
+    verifiedUserIds: new Set(rows.map((r) => r.userId)),
   };
 }
 

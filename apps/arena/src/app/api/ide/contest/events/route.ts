@@ -25,10 +25,19 @@ const eventSchema = z.object({
     .optional(),
 });
 
+const snapshotSchema = z.object({
+  fileName: z.string().min(1).max(80),
+  language: z.string().min(1).max(20),
+  code: z.string().max(32_768),
+  reason: z.enum(["periodic", "run", "paste", "final"]).optional(),
+  at: z.string().max(40).optional(),
+});
+
 const bodySchema = z.object({
   sessionId: z.string().uuid(),
   clientInstanceId: z.string().min(1).max(64),
   events: z.array(eventSchema).max(50),
+  snapshots: z.array(snapshotSchema).max(5).optional(),
 });
 
 export function OPTIONS(request: Request) {
@@ -61,6 +70,7 @@ export async function POST(request: Request) {
     clientInstanceId: parsed.data.clientInstanceId,
     ipHash,
     events: parsed.data.events,
+    snapshots: parsed.data.snapshots,
   });
 
   if (!res.ok) return reply({ ok: false, error: res.error }, 404);

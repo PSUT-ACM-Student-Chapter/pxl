@@ -59,7 +59,7 @@ export function ContestModeBadge({
         >
           <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-signal ring-2 ring-white/60" aria-hidden />
           <span>REC</span>
-          <span className="hidden md:inline">· CONTEST</span>
+          <span className="hidden md:inline">· {activeSession.strictMode ? "STRICT CONTEST" : "CONTEST"}</span>
           {nowMs > 0 && <span className="tabular-nums opacity-90">{formatRemaining(activeSession.endsAt, nowMs)}</span>}
         </button>
       ) : globalContestOpen && !user ? (

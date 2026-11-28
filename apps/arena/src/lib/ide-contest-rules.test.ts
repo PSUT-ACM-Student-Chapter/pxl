@@ -3,8 +3,11 @@ import test from "node:test";
 import {
   classifyEvent,
   compressAuditArchive,
+  computeCodeSimilarity,
   decompressAuditArchive,
   evaluateParticipantAudit,
+  findSimilarFinalCodes,
+  isRealContestFile,
   type ArchivedAuditBundle,
 } from "./ide-contest-rules";
 
@@ -113,4 +116,77 @@ test("gzip archive round-trips cleanly and compresses", () => {
   assert.ok(compressedBytes < rawBytes, `expected compressed (${compressedBytes}) < raw (${rawBytes})`);
   const decoded = decompressAuditArchive(payloadGzip);
   assert.deepEqual(decoded, bundle);
+});
+
+test("isRealContestFile rejects trivial stubs and accepts real solutions", () => {
+  assert.equal(isRealContestFile(""), false);
+  assert.equal(isRealContestFile("#include <bits/stdc++.h>\nint main(){}"), false);
+  assert.equal(
+    isRealContestFile(
+      `#include <bits/stdc++.h>
+using namespace std;
+int main() {
+  int n; cin >> n;
+  vector<int> a(n);
+  for (int i = 0; i < n; i++) cin >> a[i];
+  sort(a.begin(), a.end());
+  cout << a.back() - a.front() << "\\n";
+}`,
+    ),
+    true,
+  );
+});
+
+test("computeCodeSimilarity catches renamed variables & comments, rejects unrelated code", () => {
+  const solA = `#include <bits/stdc++.h>
+using namespace std;
+int main() {
+  int n; cin >> n;
+  vector<long long> arr(n);
+  for (int i = 0; i < n; i++) cin >> arr[i];
+  sort(arr.begin(), arr.end());
+  long long total = 0;
+  for (int i = 0; i < n; i++) total += arr[i] * (i + 1);
+  cout << total << "\\n";
+  return 0;
+}`;
+  const solB = `// completely different comments!
+#include <bits/stdc++.h>
+using namespace std;
+int main() {
+  int count; cin >> count;
+  vector<long long> nums(count);
+  for (int idx = 0; idx < count; idx++) cin >> nums[idx];
+  sort(nums.begin(), nums.end());
+  long long answer = 0;
+  for (int idx = 0; idx < count; idx++) answer += nums[idx] * (idx + 1);
+  cout << answer << "\\n";
+  return 0;
+}`;
+  const unrelated = `#include <bits/stdc++.h>
+using namespace std;
+int gcd_rec(int x, int y) { return y == 0 ? x : gcd_rec(y, x % y); }
+int main() {
+  string s; cin >> s;
+  map<char, int> freq;
+  for (char c : s) freq[c]++;
+  int best = 0;
+  for (auto &[k, v] : freq) best = gcd_rec(best, v);
+  if (best > 1) cout << "YES\\n"; else cout << "NO\\n";
+}`;
+
+  const simSame = computeCodeSimilarity(solA, solB);
+  assert.ok(simSame >= 95, `expected renamed clone >= 95%, got ${simSame}%`);
+  const simDiff = computeCodeSimilarity(solA, unrelated);
+  assert.ok(simDiff < 45, `expected unrelated code < 45%, got ${simDiff}%`);
+
+  const pairs = findSimilarFinalCodes([
+    { userId: "u1", handle: "alice", name: "Alice", fileName: "A.cpp", language: "cpp", code: solA },
+    { userId: "u2", handle: "bob", name: "Bob", fileName: "A.cpp", language: "cpp", code: solB },
+    { userId: "u3", handle: "carol", name: "Carol", fileName: "A.cpp", language: "cpp", code: unrelated },
+  ]);
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].userA.handle, "alice");
+  assert.equal(pairs[0].userB.handle, "bob");
+  assert.ok(pairs[0].similarity >= 95);
 });
