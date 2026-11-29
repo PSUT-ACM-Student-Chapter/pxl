@@ -3,7 +3,7 @@
 
 const ORIGINS = (process.env.PUBLIC_IDE_ORIGINS ?? "https://ide.psutacm.com")
   .split(",")
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
 export function isAllowedIdeOrigin(origin: string | null): origin is string {

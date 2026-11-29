@@ -11,6 +11,7 @@ import { OutputDiff } from "@/components/OutputDiff";
 import { Pxl } from "@/components/Pxl";
 import {
   ARENA_TOKEN_KEY,
+  arenaLaunchUrl,
   arenaOriginFromRunUrl,
   classifyPasteSource,
   getOrCreateClientInstanceId,
@@ -175,7 +176,7 @@ export function Compiler() {
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
-  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(null);
+  const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
 
   const tabIdRef = useRef("");
   const clientInstanceRef = useRef("");
@@ -189,6 +190,8 @@ export function Compiler() {
   const joinedSessionRef = useRef<string | null>(null);
   const activeContestRef = useRef<ActiveContestSession | null>(null);
   const arenaTokenRef = useRef<string | null>(null);
+  const pendingJoinCodeRef = useRef<string | null>(null);
+  const pollSeqRef = useRef(0);
 
   useEffect(() => {
     activeContestRef.current = activeContest;
@@ -271,25 +274,38 @@ export function Compiler() {
     }
   }, []);
 
+  const notifyArenaSignIn = useCallback((poll: ContestPollResult | null) => {
+    const isAuthed = poll ? (typeof poll.authenticated === "boolean" ? poll.authenticated : Boolean(poll.user)) : false;
+    if (!poll || !isAuthed) {
+      setNote({ text: "Could not complete Arena sign-in. Please try again." });
+    } else if (!poll.activeSession && poll.user) {
+      setNote({ text: `Signed in to Arena as ${poll.user.handle ? `@${poll.user.handle}` : poll.user.name}.` });
+    }
+  }, []);
+
   const pollContestMode = useCallback(
     async (tokenOverride?: string | null, codeOverride?: string | null) => {
+      const seq = ++pollSeqRef.current;
       const tok = tokenOverride !== undefined ? tokenOverride : arenaTokenRef.current;
-      const code = codeOverride !== undefined ? codeOverride : pendingJoinCode;
+      const code = codeOverride !== undefined ? codeOverride : pendingJoinCodeRef.current;
       try {
         const url = new URL(`${ARENA_ORIGIN}/api/ide/contest/active`);
         if (code) url.searchParams.set("code", code);
         const res = await fetch(url.toString(), {
           headers: tok ? { authorization: `Bearer ${tok}` } : {},
+          cache: "no-store",
         });
-        if (!res.ok) return null;
+        if (!res.ok || seq !== pollSeqRef.current) return null;
         const data = (await res.json()) as ContestPollResult;
-        if (!data.ok) return null;
-        if (tok && !data.authenticated) {
+        if (!data.ok || seq !== pollSeqRef.current) return null;
+        const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
+        if (tok && !isAuthed) {
           try {
             localStorage.removeItem(ARENA_TOKEN_KEY);
           } catch {}
           arenaTokenRef.current = null;
           activeContestRef.current = null;
+          joinedSessionRef.current = null;
           setArenaToken(null);
           setArenaUser(null);
           setActiveContest(null);
@@ -312,13 +328,13 @@ export function Compiler() {
           void flushContestEvents();
           setNote({ text: `Contest Mode active: "${data.activeSession.title}". File uploads are locked.` });
         }
-        if (code) setPendingJoinCode(null);
+        if (code) pendingJoinCodeRef.current = null;
         return data;
       } catch {
         return null;
       }
     },
-    [pendingJoinCode, enqueueContestEvent, flushContestEvents],
+    [enqueueContestEvent, flushContestEvents],
   );
 
   // Initial mount: load workspace, templates, Arena auth token, check Contest Mode FIRST, then optional share link.
@@ -346,7 +362,7 @@ export function Compiler() {
         try {
           localStorage.setItem(ARENA_TOKEN_KEY, token);
         } catch {}
-        history.replaceState(null, "", window.location.pathname);
+        history.replaceState(null, "", window.location.pathname + window.location.search);
       }
 
       setFiles(list);
@@ -357,7 +373,8 @@ export function Compiler() {
       setActiveId(active);
       setArenaToken(token);
       arenaTokenRef.current = token;
-      if (joinCode) setPendingJoinCode(joinCode);
+      setReturnOrigin(window.location.origin);
+      if (joinCode) pendingJoinCodeRef.current = joinCode;
 
       try {
         const w = Number(localStorage.getItem(PANEL));
@@ -374,10 +391,12 @@ export function Compiler() {
 
       // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
       const poll = await pollContestMode(token, joinCode);
-      if (!authHash && initialHash) {
+      if (authHash) {
+        notifyArenaSignIn(poll);
+      } else if (initialHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
-          history.replaceState(null, "", window.location.pathname);
+          history.replaceState(null, "", window.location.pathname + window.location.search);
           if (poll?.activeSession || poll?.globalContestOpen) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
@@ -407,13 +426,27 @@ export function Compiler() {
     }, 30_000);
     const flushId = setInterval(() => void flushContestEvents(), 8_000);
     const onPageHide = () => void flushContestEvents(true);
+    const onAuthHashChange = () => {
+      const authHash = parseArenaAuthHash(window.location.hash);
+      if (!authHash) return;
+      try {
+        localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
+      } catch {}
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      setArenaToken(authHash.token);
+      arenaTokenRef.current = authHash.token;
+      if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
+      void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+    };
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("hashchange", onAuthHashChange);
     return () => {
       clearInterval(pollId);
       clearInterval(flushId);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("hashchange", onAuthHashChange);
     };
-  }, [ready, pollContestMode, flushContestEvents]);
+  }, [ready, pollContestMode, flushContestEvents, notifyArenaSignIn]);
 
   // Anti-cheat listeners while Contest Mode is active: tab switches, window blur/focus, DevTools shortcuts.
   useEffect(() => {
@@ -1139,20 +1172,23 @@ export function Compiler() {
             <>
               <ContestModeBadge
                 arenaOrigin={ARENA_ORIGIN}
+                returnOrigin={returnOrigin}
                 user={arenaUser}
                 activeSession={activeContest}
                 globalContestOpen={globalContestOpen}
                 onJoinWithCode={(code) => {
-                  setPendingJoinCode(code);
+                  pendingJoinCodeRef.current = code;
                   void pollContestMode(arenaToken, code);
                 }}
                 onDisconnectArena={() => {
+                  pollSeqRef.current += 1;
                   try {
                     localStorage.removeItem(ARENA_TOKEN_KEY);
                   } catch {}
                   arenaTokenRef.current = null;
                   activeContestRef.current = null;
                   joinedSessionRef.current = null;
+                  pendingJoinCodeRef.current = null;
                   setArenaToken(null);
                   setArenaUser(null);
                   setActiveContest(null);
@@ -1367,7 +1403,7 @@ export function Compiler() {
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               <a
-                href={`${ARENA_ORIGIN}/api/ide/launch`}
+                href={arenaLaunchUrl(ARENA_ORIGIN, returnOrigin)}
                 className="inline-flex items-center gap-2 border-2 border-line bg-acm px-4 py-2 font-mono text-xs font-bold text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110"
               >
                 <span>Sign in with Arena to continue</span>
