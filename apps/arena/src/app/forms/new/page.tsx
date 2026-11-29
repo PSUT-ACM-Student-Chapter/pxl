@@ -31,24 +31,26 @@ export default async function NewFormPage({
   const chosen = (sp.template && all.find((t) => t.id === sp.template)) || FORM_TEMPLATES[0];
 
   return (
-    <FormBuilder
-      isNew
-      savedTemplates={savedTemplates}
-      initialTemplateId={chosen.id}
-      initial={{
-        slug: chosen.title ? slugifyFormTitle(chosen.title) : "",
-        title: chosen.title,
-        description: chosen.description,
-        category: chosen.category,
-        status: "draft",
-        access: chosen.access,
-        listed: true,
-        allowMultiple: false,
-        maxResponses: null,
-        closesAt: "",
-        confirmationMessage: chosen.confirmationMessage,
-        schema: chosen.schema,
-      }}
-    />
+    <div data-tour="forms-builder">
+      <FormBuilder
+        isNew
+        savedTemplates={savedTemplates}
+        initialTemplateId={chosen.id}
+        initial={{
+          slug: chosen.title ? slugifyFormTitle(chosen.title) : "",
+          title: chosen.title,
+          description: chosen.description,
+          category: chosen.category,
+          status: "draft",
+          access: chosen.access,
+          listed: true,
+          allowMultiple: false,
+          maxResponses: null,
+          closesAt: "",
+          confirmationMessage: chosen.confirmationMessage,
+          schema: chosen.schema,
+        }}
+      />
+    </div>
   );
 }

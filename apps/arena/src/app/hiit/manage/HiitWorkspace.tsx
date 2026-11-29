@@ -132,7 +132,7 @@ export function HiitWorkspace({
   return (
     <div className="space-y-6">
       {creating && (
-        <Window title="NEW_HIIT_CAMPAIGN.EXE">
+        <Window title="NEW_HIIT_CAMPAIGN.EXE" tour="hiit-create">
           <div className="space-y-3">
             {editions.length > 0 && (
               <div className="flex justify-end">
@@ -196,7 +196,7 @@ export function HiitWorkspace({
 
           {/* Right Pane: Focused Campaign Editor */}
           {current && (
-            <Window title={`${current.edition.name.toUpperCase()} · ${current.edition.startsOn} → ${current.edition.endsOn}`}>
+            <Window title={`${current.edition.name.toUpperCase()} · ${current.edition.startsOn} → ${current.edition.endsOn}`} tour="hiit-edit">
               <div className="space-y-6">
                 {/* Interactive 3-state Status Switcher */}
                 <div className="space-y-2.5 border-2 border-line bg-beige/20 p-3.5">

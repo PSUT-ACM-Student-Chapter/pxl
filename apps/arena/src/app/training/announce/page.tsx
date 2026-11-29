@@ -27,7 +27,7 @@ export default async function TrainingAnnouncePage() {
         <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">SITE ANNOUNCEMENT</h1>
         <p className="font-term text-xl text-acm-dark">&gt; a banner at the top of every page, for everyone. Use it for lecture changes, contests and big news.</p>
       </div>
-      <Window title="ANNOUNCEMENT.TXT">
+      <Window title="ANNOUNCEMENT.TXT" tour="trainer-announce">
         {a ? (
           <div className="mb-4">
             <p className="label mb-1">Live now</p>

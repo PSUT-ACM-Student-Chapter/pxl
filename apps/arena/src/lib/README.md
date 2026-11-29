@@ -21,6 +21,7 @@ database or network access and are safe to import from client components and uni
 | `level.ts` | Arena level from all-time GP and next Codeforces rank |
 | `stalk.ts` | Solved list for members (DB) or any handle (live CF) |
 | `nav.ts` | Top bar sections, account menu, notification unread count, and command palette pages built per viewer (`nav.test.ts`) |
+| `tours.ts` | **Pure.** Modular role-aware PXL tours, contextual page nudges, and quick tips (`tours.test.ts`) |
 | `search.ts` | Command palette search: members and problems |
 | `today.ts`, `home-blocks.ts` | Home page's "Today" data and **pure** draggable/customizable home-block registry, normalization and ordering |
 | `feedback.ts`, `github-issues.ts` | `/help` reports (5/day), admin inbox/replies, and `OPEN AS GITHUB ISSUE` integration |

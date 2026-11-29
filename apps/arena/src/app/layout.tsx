@@ -12,7 +12,7 @@ import { Dropdown } from "@/components/nav/Dropdown";
 import { LoadingBar } from "@/components/nav/LoadingBar";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
-import { PxlTour } from "@/components/PxlTour";
+import { PxlTour, TourFooterButton } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
@@ -32,8 +32,9 @@ import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
-import { unreadNotificationCount } from "@/lib/notify";
+import { getNotifyConfig, unreadNotificationCount } from "@/lib/notify";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
+import type { TourContext } from "@/lib/tours";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
@@ -66,7 +67,7 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
-import { activeTournamentBanner } from "@/lib/tournaments";
+import { activeTournamentBanner, canCreateTournament } from "@/lib/tournaments";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -79,7 +80,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, notifyGlobal, tournamentCreator, nowMs, returnCookie, reactions] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -93,6 +94,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
     user ? unreadNotificationCount(user.id) : 0,
+    getNotifyConfig().catch(() => null),
+    user ? canCreateTournament(user).catch(() => false) : false,
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
@@ -128,6 +131,23 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       : null,
     reviewsUrl: REVIEWS_URL,
     ideUrl: IDE_URL,
+  };
+  const tourContext: TourContext = {
+    signedIn: Boolean(user),
+    member: Boolean(member),
+    profile: member ? `/u/${encodeURIComponent(member.cfHandle)}` : null,
+    isAdmin: Boolean(user?.isAdmin),
+    isDeveloper: Boolean(user?.isDeveloper),
+    isHeadOfTraining: Boolean(training?.head),
+    trainerTracks: training?.trains ?? [],
+    hiitManager: Boolean(user?.isAdmin || training?.head || (training?.trains.length ?? 0) > 0),
+    formsManager: Boolean(viewer.formsManager),
+    tournamentCreator,
+    coachingManager: viewer.coaching.manager,
+    hasCoach: viewer.coaching.hasCoach,
+    trainees: viewer.coaching.trainees,
+    hasDiscord: Boolean(user?.discordId),
+    discordInviteUrl: notifyGlobal?.discordInviteUrl ?? null,
   };
   const groups = navGroups(viewer);
   const account = accountItems(viewer);
@@ -322,7 +342,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               privacy
             </Link>{" "}
             ·{" "}
-            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
+            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>{" "}
+            · <TourFooterButton />
           </p>
         </footer>
         {/* Phones: four sections and MORE (every page, in <MoreSheet>); the tabs light up on the same paths as the top bar's sections. */}
@@ -340,7 +361,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
-        <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
+        <PxlTour context={tourContext} />
       </body>
     </html>
   );

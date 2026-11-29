@@ -2,8 +2,13 @@ import type { Metadata } from "next";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
+import { coachingMenu } from "@/lib/coaching";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
-import { TourButton } from "@/components/PxlTour";
+import { getNotifyConfig } from "@/lib/notify";
+import { canCreateTournament } from "@/lib/tournaments";
+import type { TourContext } from "@/lib/tours";
+import { trainingMenu } from "@/lib/tracks";
+import { TourButton, TourHub } from "@/components/PxlTour";
 import { HelpForm } from "./HelpForm";
 import { Empty } from "@/components/Empty";
 import { fullDateFmt } from "@/components/format";
@@ -12,26 +17,55 @@ export const metadata: Metadata = { title: "Help · PXL Arena" };
 
 const STATUS_COLOR = { new: "bg-sky", planned: "bg-amber", done: "bg-phosphor", declined: "bg-beige" } as const;
 
-/** Help: suggest an add-on or report a bug, and follow what happened to yours. */
+/** Help: suggest an add-on or report a bug, follow replies, and launch any PXL tour. */
 export default async function Help({ searchParams }: PageProps<"/help">) {
   const me = await requireUser();
   const sp = await searchParams;
   const from = typeof sp.from === "string" && sp.from.startsWith("/") && !sp.from.startsWith("/help") ? sp.from.slice(0, 200) : "";
-  const mine = await myFeedback(me.id);
+  const [mine, training, coaching, notifyGlobal, tournamentCreator] = await Promise.all([
+    myFeedback(me.id),
+    trainingMenu(me.id),
+    coachingMenu(me.id),
+    getNotifyConfig(),
+    canCreateTournament(me).catch(() => false),
+  ]);
   // Seeing this page clears the "new reply" dot in the top bar (skip the write if already seen).
   if (mine.some((f) => f.reply && (!me.helpSeenAt || f.updatedAt > me.helpSeenAt))) await markHelpSeen(me.id);
+
+  const tourContext: TourContext = {
+    signedIn: true,
+    member: Boolean(me.cfHandle),
+    profile: me.cfHandle ? `/u/${encodeURIComponent(me.cfHandle)}` : null,
+    isAdmin: me.isAdmin,
+    isDeveloper: me.isDeveloper,
+    isHeadOfTraining: Boolean(training?.head),
+    trainerTracks: training?.trains ?? [],
+    hiitManager: Boolean(me.isAdmin || training?.head || (training?.trains.length ?? 0) > 0),
+    formsManager: Boolean(me.isAdmin || me.isCommittee || training?.head),
+    tournamentCreator,
+    coachingManager: Boolean(me.isAdmin || training?.head),
+    hasCoach: Boolean(coaching?.hasCoach),
+    trainees: coaching?.trainees ?? [],
+    hasDiscord: Boolean(me.discordId),
+    discordInviteUrl: notifyGlobal.discordInviteUrl ?? null,
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-4">
         <Pxl mood="happy" size={56} />
         <div>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HELP</h1>
-          <p className="font-term text-xl text-acm-dark">&gt; got an idea for the arena, or found something broken? tell the committee.</p>
+          <p className="font-term text-xl text-acm-dark">&gt; guided tours, quick tips, ideas and bug reports.</p>
         </div>
         <span className="ml-auto">
-          <TourButton>🗺 LOST? TOUR WITH PXL</TourButton>
+          <TourButton>🗺 ALL TOURS</TourButton>
         </span>
       </div>
+
+      <Window title="TOURS_WITH_PXL.EXE" tour="help-tours">
+        <TourHub context={tourContext} />
+      </Window>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">
         <Window title="SEND.EXE" tour="help-send">
