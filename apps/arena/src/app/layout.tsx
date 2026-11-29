@@ -179,7 +179,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
               ))}
               {live.length > 0 && (
-                <Link href="/live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
+                <Link href="/contests?tab=live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
                   <span className="blink">●</span> LIVE
                 </Link>
               )}
@@ -350,7 +350,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
             user ? { href: "/coach", label: "Coach", icon: "🧑‍🏫", match: section("coach") } : { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
-            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 },
+            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}
         />

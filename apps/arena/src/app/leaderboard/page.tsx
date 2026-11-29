@@ -13,16 +13,19 @@ import { allSemesters } from "@/lib/semesters";
 import { rankInk } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
 import { GP_PERIODS as PERIODS, LEADERBOARD_VIEWS as VIEWS } from "@/components/sections";
+import { WeeklyWrapupView } from "./WeeklyWrapupView";
 
-// Four scoreboards, one page: GIT GUD points (this week, month or all time),
-// Codeforces rating (with this season's gain), streaks and duels. Everyone who
-// isn't on the board yet is listed underneath, so nobody is left out.
+// Four scoreboards plus the weekly wrap-up archive, one page: GIT GUD points
+// (this week, month or all time), Codeforces rating (with this season's gain),
+// streaks, duels, and the weekly wrap-up calendar. Everyone who isn't on a
+// board yet is listed underneath, so nobody is left out.
 
 type View = keyof typeof VIEWS;
+type BoardView = Exclude<View, "weekly">;
 type Period = keyof typeof PERIODS;
 
 // Older links (?board=gg-month, improved, zzz…) land on the matching view.
-const OLD: Record<string, { view: View; period?: Period }> = {
+const OLD: Record<string, { view: BoardView; period?: Period }> = {
   "gg-day": { view: "gp", period: "day" },
   "gg-week": { view: "gp", period: "week" },
   "gg-month": { view: "gp", period: "month" },
@@ -51,31 +54,77 @@ function parseScope(scope: unknown): { batch?: number; value: string } {
 
 export default async function LeaderboardPage({ searchParams }: PageProps<"/leaderboard">) {
   const sp = await searchParams;
-  const old = typeof sp.board === "string" ? OLD[sp.board] : undefined;
+  const old = typeof sp.board === "string" && Object.hasOwn(OLD, sp.board) ? OLD[sp.board] : undefined;
   if (old) {
     const q = new URLSearchParams({ view: old.view, ...(old.period ? { period: old.period } : {}), ...(typeof sp.scope === "string" ? { scope: sp.scope } : {}) });
     redirect(`/leaderboard?${q}`);
   }
-  await syncIfStale();
-  const view: View = typeof sp.view === "string" && sp.view in VIEWS ? (sp.view as View) : typeof sp.board === "string" && sp.board in VIEWS ? (sp.board as View) : "gp";
-  const period: Period = typeof sp.period === "string" && sp.period in PERIODS ? (sp.period as Period) : "week";
-  const id: BoardId = view === "gp" ? PERIODS[period].board : view;
+
+  const view: View =
+    typeof sp.view === "string" && Object.hasOwn(VIEWS, sp.view)
+      ? (sp.view as View)
+      : typeof sp.board === "string" && Object.hasOwn(VIEWS, sp.board)
+        ? (sp.board as View)
+        : "gp";
+  const period: Period = typeof sp.period === "string" && Object.hasOwn(PERIODS, sp.period) ? (sp.period as Period) : "week";
   const scope = parseScope(sp.scope);
+  const meta = VIEWS[view];
+
+  const tabHref = (v: View) => {
+    const q = new URLSearchParams({ view: v });
+    if (v === "gp") q.set("period", period);
+    if (v !== "weekly" && scope.value !== "all") q.set("scope", scope.value);
+    return `/leaderboard?${q}`;
+  };
+
+  if (view === "weekly") {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">HIGH SCORES</h1>
+            <p className="text-base text-ink/80">{meta.blurb}</p>
+          </div>
+        </div>
+
+        <Tabs
+          label="Scoreboards"
+          tour="lb-tabs"
+          wrap
+          tabs={(Object.keys(VIEWS) as View[]).map((v) => ({
+            icon: VIEWS[v].icon,
+            label: VIEWS[v].label,
+            href: tabHref(v),
+            current: v === view,
+          }))}
+        />
+
+        <WeeklyWrapupView
+          week={typeof sp.week === "string" ? sp.week : undefined}
+          month={typeof sp.month === "string" ? sp.month : undefined}
+        />
+      </div>
+    );
+  }
+
+  await syncIfStale();
+  const boardView: BoardView = view;
+  const id: BoardId = boardView === "gp" ? PERIODS[period].board : boardView;
   const filters = { batch: scope.batch };
   const showAll = sp.all === "1";
 
   // ?semester=<slug> on the GP and rating views: that semester's points or
   // rating gains, so every semester's scoreboard stays readable later on.
-  const semesterList = view === "gp" || view === "rating" ? await allSemesters() : [];
+  const semesterList = boardView === "gp" || boardView === "rating" ? await allSemesters() : [];
   const semester = typeof sp.semester === "string" ? (semesterList.find((s) => s.slug === sp.semester) ?? null) : null;
   const [user, rawRows, years, synced, moves, members, gains] = await Promise.all([
     currentUser(),
-    semester ? semesterBoard(view === "gp" ? "gp" : "rating", semester, filters) : board(id, filters),
+    semester ? semesterBoard(boardView === "gp" ? "gp" : "rating", semester, filters) : board(id, filters),
     batches(),
     lastSyncedLabel(),
     semester ? null : rankMoves(id, filters),
     arenaMembers(filters),
-    view === "rating" && !semester ? seasonGains() : null,
+    boardView === "rating" && !semester ? seasonGains() : null,
   ]);
   // The rating board shows this season's gain next to each rating.
   const rows = gains
@@ -84,7 +133,6 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         return g ? { ...r, detail: `${r.detail} · ${g >= 0 ? "+" : ""}${g} this season` } : r;
       })
     : rawRows;
-  const meta = VIEWS[view];
   const unit = meta.unit;
   const reset = semester ? null : resetsAt(id);
   const onBoard = new Set(rows.map((r) => r.id));
@@ -92,7 +140,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
   const href = (patch: Record<string, string | undefined>) => {
     const q = new URLSearchParams();
-    const next = { view, period: view === "gp" ? period : undefined, scope: scope.value === "all" ? undefined : scope.value, semester: semester?.slug, ...patch };
+    const next = { view: boardView, period: boardView === "gp" ? period : undefined, scope: scope.value === "all" ? undefined : scope.value, semester: semester?.slug, ...patch };
     for (const [k, v] of Object.entries(next)) if (v !== undefined) q.set(k, v);
     return `/leaderboard?${q}`;
   };
@@ -106,7 +154,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
   const meHiddenBelow = me && !showAll && myIndex >= PAGE;
   const scopeOptions = [{ value: "all", label: "All PSUT" }, ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" }))];
   const howToEnter =
-    view === "gp" ? "Solve a gitgud to get on this board." : view === "rating" ? "Play a rated Codeforces round." : view === "streak" ? "Solve a problem today." : "Finish a duel.";
+    boardView === "gp" ? "Solve a gitgud to get on this board." : boardView === "rating" ? "Play a rated Codeforces round." : boardView === "streak" ? "Solve a problem today." : "Finish a duel.";
 
   return (
     <div className="space-y-5">
@@ -133,7 +181,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         tabs={(Object.keys(VIEWS) as View[]).map((v) => ({
           icon: VIEWS[v].icon,
           label: VIEWS[v].label,
-          href: href({ view: v, period: v === "gp" ? period : undefined, all: undefined }),
+          href: v === "weekly" ? "/leaderboard?view=weekly" : href({ view: v, period: v === "gp" ? period : undefined, all: undefined }),
           current: v === view,
         }))}
       />
@@ -187,7 +235,16 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
               {semester.isCurrent ? " so far" : ", kept for the record"}.
             </p>
           )}
-          {reset && <p className="mb-4 text-sm text-ink/80">Resets in {countdown(reset)}.</p>}
+          {reset && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm text-ink/80">
+              <span>Resets in {countdown(reset)}.</span>
+              {boardView === "gp" && period === "week" && (
+                <Link href="/leaderboard?view=weekly" className="chip">
+                  📰 WEEKLY WRAP-UP ▶
+                </Link>
+              )}
+            </div>
+          )}
           {usePodium && (
             <div className="mx-auto mb-6 max-w-xl">
               <Podium rows={rows} unit={unit} highlight={user?.id} />
