@@ -71,7 +71,7 @@ export default async function Home() {
   return (
     <div className="space-y-10">
       {live.length > 0 && (
-        <Link href="/live" className="crt block px-4 py-3 text-xl hover:brightness-125">
+        <Link href="/contests?tab=live" className="crt block px-4 py-3 text-xl hover:brightness-125">
           <span className="blink text-signal">●</span> LIVE NOW: {live.map((c) => c.name).join(" + ")} · watch PSUT fight it out ▶
         </Link>
       )}
