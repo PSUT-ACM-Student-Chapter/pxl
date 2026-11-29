@@ -12,6 +12,7 @@ export type TourContext = {
   trainerTracks: { slug: string; name: string }[];
   hiitManager: boolean;
   formsManager: boolean;
+  contestModeManager: boolean;
   tournamentCreator: boolean;
   coachingManager: boolean;
   hasCoach: boolean;
@@ -85,7 +86,7 @@ export const TOURS: TourDef[] = [
   {
     id: "essentials",
     title: "Arena Essentials",
-    summary: "The 1-minute walk around Today, Daily Gud, HIIT, Gitgud, Training, Coaching, Compete and Search.",
+    summary: "The 1-minute walk around Today, Daily Gud, HIIT, Gitgud, Training, Rounds, Scoreboards and Search.",
     icon: "🗺",
     audience: "everyone",
     matchPaths: ["/"],
@@ -109,7 +110,7 @@ export const TOURS: TourDef[] = [
       {
         section: "EVERYWHERE",
         title: "Five sections",
-        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks), coach (get coached or coach others), compete (contests, live, duels, tournaments, Mini Divs), and community (forms, scoreboards, results, players). On phones, use the bottom bar and MORE.",
+        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks), coach (get coached or coach others), compete (rounds, duels, tournaments, Mini Divs), and community (forms, scoreboards, players). On phones, use the bottom bar and MORE.",
         targets: ["nav", "tabs", "menu"],
       },
       {
@@ -143,16 +144,16 @@ export const TOURS: TourDef[] = [
         member: true,
       },
       {
-        section: "COMPETE · CONTESTS & TOURNAMENTS",
-        title: "Contests, Duels & Tournaments",
-        text: "Track upcoming Codeforces, AtCoder and Mini Div rounds (with one-click calendar subscribe), follow live PSUT standings, race 1v1 duels, or join club Knockout & Swiss tournaments.",
-        path: "/contests",
+        section: "COMPETE · ROUNDS",
+        title: "Before, during, and after every round",
+        text: "Everything about official rounds lives in one place: UPCOMING (Codeforces, AtCoder & Mini Divs with calendar sync), LIVE (real-time PSUT standings), and ROUND RESULTS (rating changes & rank-ups).",
+        path: "/contests?tab=upcoming",
         targets: ["contests-tabs"],
       },
       {
         section: "COMMUNITY · SCOREBOARDS & FORMS",
-        title: "Scoreboards & chapter events",
-        text: "Compare GP, Codeforces rating, streaks, and duel rating — overall, by semester, or within your own batch. Chapter event & contest registrations live under Forms & events.",
+        title: "Scoreboards, weekly wrap-up & events",
+        text: "Compare GP, Codeforces rating, streaks, duel rating, and the weekly wrap-up archive — overall, by semester, or within your batch. Event & contest registrations live under Forms & events.",
         path: "/leaderboard",
         targets: ["lb-tabs"],
       },
@@ -216,25 +217,25 @@ export const TOURS: TourDef[] = [
   {
     id: "compete",
     title: "Compete & Tournaments",
-    summary: "Contests & calendar sync, Live standings, 1v1 Duels, Mini Divs, and Tournaments.",
+    summary: "Upcoming rounds & calendar sync, Live standings, Round Results, Duels, Mini Divs, and Tournaments.",
     icon: "⚔",
     audience: "everyone",
-    matchPaths: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"],
+    matchPaths: ["/contests", "/duels", "/minidiv", "/tournaments", "/contest-mode"],
     available: () => true,
     steps: [
       {
-        section: "COMPETE · CONTESTS",
+        section: "COMPETE · ROUNDS",
         title: "Never miss a round",
-        text: "Switch between Codeforces, AtCoder and Mini Divs. Subscribe once to the calendar link so your phone reminds you 1 hour and 10 minutes before every round.",
-        path: "/contests",
+        text: "See Codeforces, AtCoder and Mini Div rounds in one timeline. Subscribe once to the calendar link so your phone reminds you 1 hour and 10 minutes before every round.",
+        path: "/contests?tab=upcoming",
         targets: ["contests-cal", "contests-cf"],
       },
       {
-        section: "COMPETE · LIVE",
-        title: "Official rounds, together",
-        text: "During a live Codeforces round, follow every PSUT submission and unofficial club standings in real time.",
-        path: "/live",
-        targets: ["live"],
+        section: "COMPETE · ROUNDS",
+        title: "Live standings & round results",
+        text: "Follow PSUT submissions and awards live during official rounds, then switch to ROUND RESULTS afterwards to see rating gains and rank-ups.",
+        path: "/contests?tab=live",
+        targets: ["live", "contests-tabs"],
       },
       {
         section: "COMPETE · DUELS",
@@ -266,6 +267,14 @@ export const TOURS: TourDef[] = [
         path: "/tournaments?tab=create",
         targets: ["tournaments-create"],
         when: (ctx) => ctx.tournamentCreator,
+      },
+      {
+        section: "COMPETE · CONTEST MODE",
+        title: "IDE Contest Mode & proctoring",
+        text: "Run proctored PXL IDE sessions for contests, duels, or tournaments — with verified launch links, code snapshots, replay slider, and similarity audits.",
+        path: "/contest-mode",
+        targets: [],
+        when: (ctx) => ctx.contestModeManager,
       },
     ],
   },
@@ -368,6 +377,7 @@ export const TOURS: TourDef[] = [
         text: "DASHBOARD tracks active students and lecture health, LECTURES manages slides/recordings/problem sets, RESOURCES stores links, STUDENTS shows the solve matrix, and ARCHIVE lets you reuse past semesters.",
         path: "@trainerTrack",
         targets: ["trainer-tabs"],
+        when: (ctx) => ctx.trainerTracks.length > 0,
       },
       {
         section: "TRAINER PANEL · DASHBOARD",
@@ -375,6 +385,7 @@ export const TOURS: TourDef[] = [
         text: "Turn on smart reminders to automatically nudge enrolled students who haven't finished the latest lecture's problem set (cooldown-protected). Below it, see solve rates per lecture and quiet students who may need a check-in.",
         path: "@trainerTrack?tab=dashboard",
         targets: ["trainer-reminders", "trainer-health"],
+        when: (ctx) => ctx.trainerTracks.length > 0,
       },
       {
         section: "TRAINER PANEL · LECTURES",
@@ -382,6 +393,7 @@ export const TOURS: TourDef[] = [
         text: "Create a lecture with slides, recording, Codeforces problem set, and anonymous review link. Publishing automatically announces it in your track's Discord channel and notifies enrolled students.",
         path: "@trainerTrack?tab=lectures",
         targets: ["trainer-lectures"],
+        when: (ctx) => ctx.trainerTracks.length > 0,
       },
       {
         section: "TRAINER PANEL · STUDENTS",
@@ -389,6 +401,7 @@ export const TOURS: TourDef[] = [
         text: "Manage enrolled students and check the problem-by-problem solve matrix to see which topics the whole class is getting stuck on.",
         path: "@trainerTrack?tab=students",
         targets: ["trainer-students"],
+        when: (ctx) => ctx.trainerTracks.length > 0,
       },
       {
         section: "TRAINER PANEL · ARCHIVE",
@@ -396,6 +409,7 @@ export const TOURS: TourDef[] = [
         text: "Don't rebuild lectures from scratch: open ARCHIVE to browse earlier semesters and clone lectures directly into the current semester.",
         path: "@trainerTrack?tab=archive",
         targets: ["trainer-archive"],
+        when: (ctx) => ctx.trainerTracks.length > 0,
       },
       {
         section: "HEAD OF TRAINING · ANNOUNCE",
@@ -419,9 +433,9 @@ export const TOURS: TourDef[] = [
       {
         section: "HIIT MANAGER · CREATE",
         title: "Launch a new HIIT campaign",
-        text: "Pick a name, slug, start/end dates, and theme. You can prepare the whole campaign as a draft before publishing it live.",
+        text: "Press + NEW to pick a name, slug, start/end dates, and theme. You can prepare the whole campaign as a draft before publishing it live.",
         path: "/hiit/manage",
-        targets: ["hiit-create"],
+        targets: ["hiit-create", "hiit-new"],
       },
       {
         section: "HIIT MANAGER · DAYS",
@@ -587,16 +601,15 @@ function resolvePath(path: string | undefined, ctx: TourContext): string | undef
   if (!path) return undefined;
   let out = path;
   if (out.includes("@profile")) {
-    if (!ctx.profile) return undefined;
-    out = out.replace("@profile", ctx.profile);
+    out = out.replace("@profile", ctx.profile!);
   }
   if (out.includes("@trainerTrack")) {
     const slug = ctx.trainerTracks[0]?.slug;
-    if (!slug) return "/training";
+    if (!slug) return undefined;
     out = out.replace("@trainerTrack", `/training/${enc(slug)}/manage`);
   }
   if (out.includes("@coachPlan")) {
-    const targetHandle = ctx.hasCoach && ctx.profile ? ctx.profile.replace(/^\/u\//, "") : ctx.trainees[0];
+    const targetHandle = ctx.hasCoach && ctx.profile ? ctx.profile.replace(/^\/u\//, "") : ctx.trainees[0] ? enc(ctx.trainees[0]) : null;
     if (!targetHandle) return "/coach";
     out = out.replace("@coachPlan", `/coach/${targetHandle}`);
   }
@@ -656,7 +669,7 @@ export function getPageNudge(pathname: string, ctx: TourContext): PageNudge | nu
       cta: "🗺 START ESSENTIALS",
     };
   }
-  if (/^\/training\/[^/]+\/manage/.test(pathname) && (ctx.trainerTracks.length > 0 || ctx.isHeadOfTraining)) {
+  if (/^\/training\/[^/]+\/manage/.test(pathname) && ctx.trainerTracks.length > 0) {
     return {
       id: "trainer",
       tourId: "trainer",
@@ -751,18 +764,18 @@ export function getRoleTips(ctx: TourContext): QuickTip[] {
     id: "calendar-sync",
     icon: "📅",
     title: "Never miss a round",
-    text: "Subscribe once to the calendar link on Contests so your phone alerts you 1h and 10m before rounds.",
-    href: "/contests",
-    hrefLabel: "CONTESTS ▶",
+    text: "Subscribe once to the calendar link on Rounds so your phone alerts you 1h and 10m before rounds.",
+    href: "/contests?tab=upcoming",
+    hrefLabel: "ROUNDS ▶",
   });
 
-  if (ctx.trainerTracks.length > 0 || ctx.isHeadOfTraining) {
+  if (ctx.trainerTracks.length > 0) {
     tips.push({
       id: "trainer-clone",
       icon: "📚",
       title: "Reuse past lectures",
       text: "In your Trainer Panel's ARCHIVE tab, clone lectures from previous semesters instead of rebuilding them.",
-      href: ctx.trainerTracks[0] ? `/training/${enc(ctx.trainerTracks[0].slug)}/manage?tab=archive` : "/training",
+      href: `/training/${enc(ctx.trainerTracks[0].slug)}/manage?tab=archive`,
       hrefLabel: "OPEN ARCHIVE ▶",
     });
   }

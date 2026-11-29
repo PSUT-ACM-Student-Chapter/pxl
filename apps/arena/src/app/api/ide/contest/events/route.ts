@@ -1,0 +1,78 @@
+import { z } from "zod";
+import { hmac } from "@/lib/crypto";
+import { extractBearerToken, recordContestEvents, verifyIdeToken } from "@/lib/ide-contest";
+import { IDE_CONTEST_EVENT_TYPES } from "@/lib/ide-contest-rules";
+import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
+
+// POST /api/ide/contest/events — receives batched anti-cheat & activity events
+// from ide.psutacm.com during an active Contest Mode session for a verified user.
+
+const eventSchema = z.object({
+  type: z.enum(IDE_CONTEST_EVENT_TYPES),
+  at: z.string().max(40).optional(),
+  meta: z
+    .object({
+      chars: z.number().int().min(0).max(100_000).optional(),
+      lines: z.number().int().min(0).max(10_000).optional(),
+      snippet: z.string().max(300).optional(),
+      blurGapMs: z.number().int().min(0).max(3_600_000).optional(),
+      awayMs: z.number().int().min(0).max(86_400_000).optional(),
+      fileName: z.string().max(80).optional(),
+      language: z.string().max(20).optional(),
+      templateName: z.string().max(80).optional(),
+      reason: z.string().max(160).optional(),
+    })
+    .optional(),
+});
+
+const snapshotSchema = z.object({
+  fileName: z.string().min(1).max(80),
+  language: z.string().min(1).max(20),
+  code: z.string().max(32_768),
+  reason: z.enum(["periodic", "run", "paste", "final"]).optional(),
+  at: z.string().max(40).optional(),
+});
+
+const bodySchema = z.object({
+  sessionId: z.string().uuid(),
+  clientInstanceId: z.string().min(1).max(64),
+  events: z.array(eventSchema).max(50),
+  snapshots: z.array(snapshotSchema).max(5).optional(),
+});
+
+export function OPTIONS(request: Request) {
+  return ideOptionsResponse(request, "POST, OPTIONS");
+}
+
+export async function POST(request: Request) {
+  const origin = request.headers.get("origin");
+  const headers = ideCorsHeaders(origin, "POST, OPTIONS");
+  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
+
+  const user = await verifyIdeToken(extractBearerToken(request));
+  if (!user) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const parsed = bodySchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return reply({ ok: false, error: "Invalid event payload." }, 400);
+
+  const ip = (
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-real-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",").at(-1) ??
+    "unknown"
+  ).trim();
+  const ipHash = hmac(`contest-ip:${parsed.data.sessionId}:${ip}`).slice(0, 16);
+
+  const res = await recordContestEvents({
+    sessionId: parsed.data.sessionId,
+    userId: user.id,
+    clientInstanceId: parsed.data.clientInstanceId,
+    ipHash,
+    events: parsed.data.events,
+    snapshots: parsed.data.snapshots,
+  });
+
+  if (!res.ok) return reply({ ok: false, error: res.error }, 404);
+  return reply({ ok: true, active: res.active, endsAt: res.endsAt });
+}

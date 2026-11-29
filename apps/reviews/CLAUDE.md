@@ -21,8 +21,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## Local development
 - `npm run db:local` (PGlite on :5433), then with `L=postgres://postgres:postgres@localhost:5433/postgres`:
   `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run db:migrate` and `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L DATABASE_POOL_MAX=1 npm run dev`.
-- **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live database URLs:
-  override both, as above.
+- **Never point a local copy at production.** Always override `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to point at
+  local PGlite as above.
 - Test accounts and data you create locally stay local; remove them when you're done.
 
 ## Anonymity comes first
@@ -37,8 +37,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - The site is an archive of semesters: never delete a past semester's lectures or reviews to "clean up".
 
 ## Commits, secrets, accounts
-- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
 - Accounts and hand-over: README → "Accounts & hand-over checklist".
 
 ## Code conventions that bite

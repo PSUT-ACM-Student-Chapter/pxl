@@ -12,7 +12,7 @@ import { Dropdown } from "@/components/nav/Dropdown";
 import { LoadingBar } from "@/components/nav/LoadingBar";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
-import { PxlTour, TourFooterButton } from "@/components/PxlTour";
+import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
@@ -35,6 +35,7 @@ import { coachingMenu } from "@/lib/coaching";
 import { getNotifyConfig, unreadNotificationCount } from "@/lib/notify";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
+import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
@@ -67,7 +68,7 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
-import { activeTournamentBanner, canCreateTournament } from "@/lib/tournaments";
+import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -80,7 +81,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, notifyGlobal, tournamentCreator, nowMs, returnCookie, reactions] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, notifyGlobal, tournamentRoles, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -94,14 +95,23 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
     user ? unreadNotificationCount(user.id) : 0,
-    getNotifyConfig().catch(() => null),
-    user ? canCreateTournament(user).catch(() => false) : false,
+    member && !user?.discordId ? getNotifyConfig().catch(() => null) : null,
+    user && !user.isAdmin ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
+    user ? activeContestCount().catch(() => 0) : 0,
+    user ? findActiveContestForUser(user.id).catch(() => null) : null,
   ]);
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
+  const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
+  const contestModeManager = Boolean(user?.isAdmin || user?.isCommittee || isTrainerOrHead);
+  const tournamentCreator = Boolean(
+    user?.isAdmin ||
+      (member && tournamentRoles.includes("members")) ||
+      (isTrainerOrHead && tournamentRoles.includes("training_managers")),
+  );
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
@@ -114,6 +124,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
     coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
     formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
+    contestModeManager,
+    activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,
     live: live.map((c) => c.name),
     incoming,
@@ -140,14 +152,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     isDeveloper: Boolean(user?.isDeveloper),
     isHeadOfTraining: Boolean(training?.head),
     trainerTracks: training?.trains ?? [],
-    hiitManager: Boolean(user?.isAdmin || training?.head || (training?.trains.length ?? 0) > 0),
+    hiitManager: Boolean(user?.isAdmin || isTrainerOrHead),
     formsManager: Boolean(viewer.formsManager),
+    contestModeManager,
     tournamentCreator,
     coachingManager: viewer.coaching.manager,
     hasCoach: viewer.coaching.hasCoach,
     trainees: viewer.coaching.trainees,
     hasDiscord: Boolean(user?.discordId),
-    discordInviteUrl: notifyGlobal?.discordInviteUrl ?? null,
+    discordInviteUrl: member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null,
   };
   const groups = navGroups(viewer);
   const account = accountItems(viewer);
@@ -193,7 +206,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
               ))}
               {live.length > 0 && (
-                <Link href="/live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
+                <Link href="/contests?tab=live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
                   <span className="blink">●</span> LIVE
                 </Link>
               )}
@@ -285,6 +298,19 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             }))}
           />
         )}
+        {studentContest && (
+          <aside aria-label="Active IDE Contest Mode" className="announcement border-b-[3px] border-line bg-signal text-white">
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
+              <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-white" aria-hidden />
+              <span className="min-w-0 flex-1">
+                IDE Contest Mode is active: <strong>{studentContest.title}</strong>
+              </span>
+              <a href="/api/ide/launch" target="_blank" rel="noopener noreferrer" className="chip">
+                OPEN PXL IDE (VERIFIED) ↗
+              </a>
+            </p>
+          </aside>
+        )}
         {announcement && (
           // Set by admins in /admin → ANNOUNCEMENT.
           <aside aria-label="Announcement" className={`announcement border-b-[3px] border-line ${ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky"}`}>
@@ -326,7 +352,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </aside>
         )}
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
-          {children}
+          <TourProvider context={tourContext}>{children}</TourProvider>
         </main>
         <footer className="site-footer border-t-[3px] border-line bg-console px-4 py-4 text-center font-term text-lg text-phosphor">
           <p>
@@ -352,7 +378,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
             user ? { href: "/coach", label: "Coach", icon: "🧑‍🏫", match: section("coach") } : { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
-            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 },
+            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}
         />

@@ -22,6 +22,7 @@ import {
   type VisibilityOperator,
 } from "@/lib/form-schema";
 import { saveFormAction, saveFormTemplateAction } from "../actions";
+import { CopyShareButton } from "./CopyShareButton";
 import { DateTimeField } from "./DateTimeField";
 import { FormRunner } from "./FormRunner";
 
@@ -108,10 +109,12 @@ export function FormBuilder({
   const [formId, setFormId] = useState<string | undefined>(initial.id);
   const [title, setTitle] = useState(initial.title);
   const [slug, setSlug] = useState(initial.slug);
+  const [savedSlug, setSavedSlug] = useState(initial.slug);
   const [slugTouched, setSlugTouched] = useState(!isNew && Boolean(initial.slug));
   const [description, setDescription] = useState(initial.description);
   const [category, setCategory] = useState<FormCategory>(initial.category);
   const [status, setStatus] = useState<FormStatus>(initial.status);
+  const [savedStatus, setSavedStatus] = useState<FormStatus>(initial.status);
   const [access, setAccess] = useState<FormAccess>(initial.access);
   const [listed, setListed] = useState(initial.listed);
   const [allowMultiple, setAllowMultiple] = useState(initial.allowMultiple);
@@ -339,7 +342,9 @@ export function FormBuilder({
       }
       setFormId(res.id);
       setSlug(res.slug);
+      setSavedSlug(res.slug);
       setStatus(nextStatus);
+      setSavedStatus(nextStatus);
       setDirty(false);
       if (nextStatus === "open" && notifyMembers) {
         setNotifyMembers(false);
@@ -472,6 +477,18 @@ export function FormBuilder({
               </button>
             )}
 
+            {formId && savedSlug && (
+              <CopyShareButton
+                path={`/forms/${savedSlug}`}
+                label="Share"
+                className={`${ctrlBase} ${
+                  savedStatus === "open"
+                    ? "bg-phosphor/35 text-ink hover:bg-phosphor/55"
+                    : "bg-surface text-ink hover:bg-sky/30"
+                }`}
+              />
+            )}
+
             <div className="relative">
               <button
                 type="button"
@@ -494,10 +511,10 @@ export function FormBuilder({
                   >
                     ★ Save as reusable template
                   </button>
-                  {formId && (
+                  {formId && savedSlug && (
                     <>
                       <Link
-                        href={`/forms/${slug}`}
+                        href={`/forms/${savedSlug}`}
                         target="_blank"
                         onClick={() => setMoreOpen(false)}
                         className="block px-3.5 py-2 text-xs font-semibold text-ink hover:bg-sky/35"
@@ -505,7 +522,7 @@ export function FormBuilder({
                         ↗ Open live form
                       </Link>
                       <Link
-                        href={`/forms/${slug}/responses`}
+                        href={`/forms/${savedSlug}/responses`}
                         onClick={() => setMoreOpen(false)}
                         className="block px-3.5 py-2 text-xs font-semibold text-ink hover:bg-sky/35"
                       >

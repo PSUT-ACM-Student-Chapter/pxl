@@ -159,6 +159,7 @@ export function HiitWorkspace({
               <span className="font-pixel text-[9px] text-ink/75">CAMPAIGNS ({editions.length})</span>
               <button
                 type="button"
+                data-tour="hiit-new"
                 onClick={() => setCreating((v) => !v)}
                 className="chip cursor-pointer"
               >

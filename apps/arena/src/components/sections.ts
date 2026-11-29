@@ -15,9 +15,9 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
 
 // /contests?tab=
 export const CONTEST_TABS = {
-  codeforces: { label: "CODEFORCES", icon: "▲", hint: "upcoming Codeforces rounds" },
-  atcoder: { label: "ATCODER", icon: "◆", hint: "upcoming AtCoder rounds" },
-  minidivs: { label: "MINI DIVS", icon: "◷", hint: "upcoming Mini Divs between members" },
+  upcoming: { label: "UPCOMING", icon: "📅", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
+  live: { label: "LIVE", icon: "●", hint: "follow PSUT live during a Codeforces round, or replay the last one" },
+  results: { label: "ROUND RESULTS", icon: "▲", hint: "rating changes: who gained, lost and ranked up in each rated round" },
 } as const;
 
 // /minidiv?tab=: JOIN (open lobbies and running rounds, then past ones) and
@@ -33,6 +33,7 @@ export const LEADERBOARD_VIEWS = {
   rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
   streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
   duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
+  weekly: { label: "WEEKLY WRAP-UP", icon: "📰", unit: "", blurb: "The story of every PSUT week: podiums, hardest solve, first bloods and duels." },
 } as const;
 export const GP_PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
 
@@ -47,12 +48,16 @@ export const PROFILE_TABS = [
 
 // /coach?tab= and /coach/manage?tab=.
 export const COACHING_TABS = {
-  trainee: { label: "GET COACHED", icon: "🎯", hint: "join the pool, star coaches, your coach" },
-  coach: { label: "COACH", icon: "🧑‍🏫", hint: "volunteer, your trainees, the pool" },
+  trainee: { label: "GET COACHED", icon: "🎯", hint: "your coach, offers, pool and available coaches" },
+  coach: { label: "COACH DASHBOARD", icon: "🧑‍🏫", hint: "all your trainees at a glance, triage and quick links" },
+  pool: { label: "THE POOL", icon: "🏊", hint: "students looking for a coach and your sent offers" },
+  settings: { label: "COACH SETTINGS", icon: "⚙", hint: "volunteer, capacity, bio and coaching status" },
 } as const;
 export const MANAGE_TABS = {
-  tree: { label: "TREE", icon: "🌳", hint: "approve coaches, pair members, who coaches whom" },
-  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers and red flags" },
+  overview: { label: "OVERVIEW", icon: "◉", hint: "club coaching health, approvals, red flags and pool" },
+  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers, filters and red flags" },
+  coaches: { label: "COACHES & POOL", icon: "🧑‍🏫", hint: "approve coaches, manage caps, pair members and pool" },
+  tree: { label: "TREE", icon: "🌳", hint: "who coaches whom across the club" },
 } as const;
 
 // /coach/<handle>?tab=, for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.

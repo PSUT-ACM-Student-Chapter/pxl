@@ -1,8 +1,0 @@
-# Never upload local secrets, the local database, or editor/agent files.
-.env*
-!.env.example
-.pglite
-.agents
-.claude
-node_modules
-.next

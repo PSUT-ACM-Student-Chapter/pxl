@@ -2,12 +2,7 @@ import type { Metadata } from "next";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { coachingMenu } from "@/lib/coaching";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
-import { getNotifyConfig } from "@/lib/notify";
-import { canCreateTournament } from "@/lib/tournaments";
-import type { TourContext } from "@/lib/tours";
-import { trainingMenu } from "@/lib/tracks";
 import { TourButton, TourHub } from "@/components/PxlTour";
 import { HelpForm } from "./HelpForm";
 import { Empty } from "@/components/Empty";
@@ -22,33 +17,9 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
   const me = await requireUser();
   const sp = await searchParams;
   const from = typeof sp.from === "string" && sp.from.startsWith("/") && !sp.from.startsWith("/help") ? sp.from.slice(0, 200) : "";
-  const [mine, training, coaching, notifyGlobal, tournamentCreator] = await Promise.all([
-    myFeedback(me.id),
-    trainingMenu(me.id),
-    coachingMenu(me.id),
-    getNotifyConfig(),
-    canCreateTournament(me).catch(() => false),
-  ]);
+  const mine = await myFeedback(me.id);
   // Seeing this page clears the "new reply" dot in the top bar (skip the write if already seen).
   if (mine.some((f) => f.reply && (!me.helpSeenAt || f.updatedAt > me.helpSeenAt))) await markHelpSeen(me.id);
-
-  const tourContext: TourContext = {
-    signedIn: true,
-    member: Boolean(me.cfHandle),
-    profile: me.cfHandle ? `/u/${encodeURIComponent(me.cfHandle)}` : null,
-    isAdmin: me.isAdmin,
-    isDeveloper: me.isDeveloper,
-    isHeadOfTraining: Boolean(training?.head),
-    trainerTracks: training?.trains ?? [],
-    hiitManager: Boolean(me.isAdmin || training?.head || (training?.trains.length ?? 0) > 0),
-    formsManager: Boolean(me.isAdmin || me.isCommittee || training?.head),
-    tournamentCreator,
-    coachingManager: Boolean(me.isAdmin || training?.head),
-    hasCoach: Boolean(coaching?.hasCoach),
-    trainees: coaching?.trainees ?? [],
-    hasDiscord: Boolean(me.discordId),
-    discordInviteUrl: notifyGlobal.discordInviteUrl ?? null,
-  };
 
   return (
     <div className="space-y-6">
@@ -64,7 +35,7 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
       </div>
 
       <Window title="TOURS_WITH_PXL.EXE" tour="help-tours">
-        <TourHub context={tourContext} />
+        <TourHub />
       </Window>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">

@@ -13,6 +13,8 @@ import {
   type FormSchema,
 } from "@/lib/form-schema";
 import { submitFormResponseAction } from "../actions";
+import { ArenaPromoCard } from "./ArenaPromoCard";
+import { CopyShareButton } from "./CopyShareButton";
 import { DateTimeField } from "./DateTimeField";
 
 export type FormRunnerProps = {
@@ -163,20 +165,28 @@ export function FormRunner({
             <span aria-hidden>✔</span>
             <span>{preview ? "PREVIEW SUBMITTED" : "RESPONSE RECORDED"}</span>
           </div>
-          <div className="space-y-4 p-6">
-            <h2 className="font-pixel text-sm leading-relaxed text-title">{title || "Untitled form"}</h2>
-            <p className="whitespace-pre-line text-sm leading-relaxed text-ink">{submittedMsg}</p>
-            <div className="flex flex-wrap gap-3 pt-2">
-              {preview ? (
+          <div className="space-y-5 p-6">
+            <div className="space-y-2">
+              <h2 className="font-pixel text-sm leading-relaxed text-title">{title || "Untitled form"}</h2>
+              <p className="whitespace-pre-line text-sm leading-relaxed text-ink">{submittedMsg}</p>
+            </div>
+            {preview ? (
+              <div className="flex flex-wrap gap-3 pt-1">
                 <button type="button" onClick={handleReset} className="btn">
                   ↻ TEST AGAIN
                 </button>
-              ) : (
-                <Link href="/forms" className="btn">
-                  ← BACK TO FORMS
-                </Link>
-              )}
-            </div>
+              </div>
+            ) : (
+              <>
+                <ArenaPromoCard viewer={viewer} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <CopyShareButton path={`/forms/${slug}`} />
+                  <Link href="/forms" className="chip text-xs">
+                    ← ALL FORMS
+                  </Link>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -192,17 +202,20 @@ export function FormRunner({
       <div className="border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
         <div className="h-2.5 w-full border-b-2 border-line bg-acm" />
         <div className={compact ? "space-y-2.5 p-4" : "space-y-3 p-5 sm:p-6"}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
-            {preview && <span className="bg-amber px-2 py-0.5 font-pixel text-[8px] text-ink">LIVE PREVIEW</span>}
-            {deadlineLabel && (
-              <span className="bg-panel px-2 py-0.5 text-xs font-semibold text-ink/80">Closes {deadlineLabel}</span>
-            )}
-            {spotsLeft != null && (
-              <span className="bg-sky px-2 py-0.5 text-xs font-semibold text-ink">
-                {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left
-              </span>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
+              {preview && <span className="bg-amber px-2 py-0.5 font-pixel text-[8px] text-ink">LIVE PREVIEW</span>}
+              {deadlineLabel && (
+                <span className="bg-panel px-2 py-0.5 text-xs font-semibold text-ink/80">Closes {deadlineLabel}</span>
+              )}
+              {spotsLeft != null && (
+                <span className="bg-sky px-2 py-0.5 text-xs font-semibold text-ink">
+                  {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left
+                </span>
+              )}
+            </div>
+            {!preview && slug && <CopyShareButton path={`/forms/${slug}`} />}
           </div>
           <h1 className={`font-pixel leading-relaxed text-title ${compact ? "text-sm" : "text-base sm:text-lg"}`}>
             {title || "Untitled form"}

@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   getPageNudge,
   getRoleTips,
   tourMatchesPath,
   toursForContext,
   type PageNudge,
+  type QuickTip,
   type ResolvedTour,
   type ResolvedTourStep,
   type TourContext,
@@ -30,6 +31,15 @@ const KEY_NUDGED = "pxl-tour-nudged";
 
 const EVENT_START = "pxl:tour";
 const EVENT_STATE = "pxl:tour-state";
+
+const GLOBAL_TARGETS = new Set(["nav", "tabs", "menu", "search", "theme", "account", "help"]);
+
+const TourCtx = createContext<TourContext | null>(null);
+
+/** Provides the viewer's TourContext from RootLayout to any client component (e.g. TourHub on /help). */
+export function TourProvider({ context, children }: { context: TourContext; children: React.ReactNode }) {
+  return <TourCtx.Provider value={context}>{children}</TourCtx.Provider>;
+}
 
 function readFlag(key: string): boolean {
   try {
@@ -107,6 +117,19 @@ function findTarget(ids: string[]) {
   return null;
 }
 
+/** True when `pathname` + `searchParams` match `targetPath` (including any query params it specifies). */
+function matchesStepLocation(targetPath: string | undefined, pathname: string, searchParams: URLSearchParams): boolean {
+  if (!targetPath) return true;
+  const [targetPathname, targetQuery] = targetPath.split("?");
+  if (pathname !== targetPathname) return false;
+  if (!targetQuery) return true;
+  const expected = new URLSearchParams(targetQuery);
+  for (const [k, v] of expected.entries()) {
+    if (searchParams.get(k) !== v) return false;
+  }
+  return true;
+}
+
 /** Starts a specific tour by ID, or opens the Tour Picker when omitted. */
 export function startTour(tourId?: string) {
   document.dispatchEvent(new CustomEvent(EVENT_START, { detail: { tourId: tourId ?? null } }));
@@ -160,11 +183,14 @@ function useTourPrefs() {
   return { muted, doneIds };
 }
 
-/** Inline Tour Hub for /help: lists all tours for the viewer's role, quick tips, and mute toggle. */
-export function TourHub({ context }: { context: TourContext }) {
-  const tours = useMemo(() => toursForContext(context), [context]);
-  const tips = useMemo(() => getRoleTips(context), [context]);
+/** Inline Tour Hub for /help: reads TourContext from RootLayout (zero extra queries). */
+export function TourHub() {
+  const context = useContext(TourCtx);
+  const tours = useMemo(() => (context ? toursForContext(context) : []), [context]);
+  const tips = useMemo(() => (context ? getRoleTips(context) : []), [context]);
   const { muted, doneIds } = useTourPrefs();
+
+  if (!context) return null;
 
   return (
     <div className="space-y-4">
@@ -172,80 +198,39 @@ export function TourHub({ context }: { context: TourContext }) {
         <p className="text-sm text-ink/80">
           Pick a short walkthrough for what you&apos;re working on — only tours for your role are shown.
         </p>
-        <button
-          type="button"
-          className="chip"
-          onClick={() => setMutedGlobal(!muted)}
-        >
+        <button type="button" className="chip" onClick={() => setMutedGlobal(!muted)}>
           {muted ? "🔔 RE-ENABLE AUTO-TIPS" : "🔕 STOP SHOWING AUTO-TIPS"}
         </button>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {tours.map((t) => {
-          const done = doneIds.includes(t.id);
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => startTour(t.id)}
-              className="flex flex-col justify-between gap-2 border-2 border-line bg-surface p-3 text-left transition-transform hover:-translate-y-0.5 hover:bg-panel"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-pixel text-[9px] leading-relaxed text-title">
-                    {t.icon} {t.title}
-                  </span>
-                  {done && (
-                    <span className="border border-line bg-phosphor px-1.5 py-0.5 font-pixel text-[7px] text-ink">
-                      ✓ DONE
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-ink/80">{t.summary}</p>
-              </div>
-              <p className="font-term text-base text-acm-dark">
-                ▶ {t.steps.length} step{t.steps.length === 1 ? "" : "s"}
-              </p>
-            </button>
-          );
-        })}
+        {tours.map((t) => (
+          <TourPickerCard key={t.id} tour={t} done={doneIds.includes(t.id)} onPick={() => startTour(t.id)} />
+        ))}
       </div>
 
       {tips.length > 0 && (
         <div className="border-t-2 border-ink/15 pt-3">
           <p className="font-pixel text-[8px] text-ink/70">QUICK TIPS FOR YOU</p>
-          <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-            {tips.map((tip) => (
-              <li key={tip.id} className="flex items-start justify-between gap-2 border-2 border-line bg-surface p-2.5 text-xs">
-                <div className="min-w-0">
-                  <p className="font-semibold">
-                    {tip.icon} {tip.title}
-                  </p>
-                  <p className="mt-0.5 text-ink/80">{tip.text}</p>
-                </div>
-                {tip.href &&
-                  (tip.external ? (
-                    <a href={tip.href} target="_blank" rel="noreferrer noopener" className="chip shrink-0">
-                      {tip.hrefLabel ?? "OPEN ↗"}
-                    </a>
-                  ) : (
-                    <Link href={tip.href} className="chip shrink-0">
-                      {tip.hrefLabel ?? "OPEN ▶"}
-                    </Link>
-                  ))}
-              </li>
-            ))}
-          </ul>
+          <QuickTipsList tips={tips} grid />
         </div>
       )}
     </div>
   );
 }
 
-/** Global tour controller mounted in RootLayout. */
+/** Global tour controller mounted in RootLayout (Suspense-wrapped for useSearchParams). */
 export function PxlTour({ context }: { context: TourContext }) {
+  return (
+    <Suspense>
+      <PxlTourInner context={context} />
+    </Suspense>
+  );
+}
+
+function PxlTourInner({ context }: { context: TourContext }) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const router = useRouter();
   const tours = useMemo(() => toursForContext(context), [context]);
   const tips = useMemo(() => getRoleTips(context), [context]);
@@ -264,14 +249,8 @@ export function PxlTour({ context }: { context: TourContext }) {
   );
   const steps = useMemo(() => activeTour?.steps ?? [], [activeTour]);
 
-  const relevantTours = useMemo(
-    () => tours.filter((t) => tourMatchesPath(t, pathname)),
-    [tours, pathname],
-  );
-  const otherTours = useMemo(
-    () => tours.filter((t) => !tourMatchesPath(t, pathname)),
-    [tours, pathname],
-  );
+  const relevantTours = useMemo(() => tours.filter((t) => tourMatchesPath(t, pathname)), [tours, pathname]);
+  const otherTours = useMemo(() => tours.filter((t) => !tourMatchesPath(t, pathname)), [tours, pathname]);
 
   const beginTour = useCallback(
     (tourId: string) => {
@@ -319,18 +298,21 @@ export function PxlTour({ context }: { context: TourContext }) {
     return () => document.removeEventListener(EVENT_START, onStart);
   }, [beginTour]);
 
-  // Contextual one-time nudge on eligible pages (silenced if globally muted or already dismissed).
+  // Contextual one-time nudge on eligible pages (clears immediately on navigation/mute).
   useEffect(() => {
+    const clear = setTimeout(() => setNudge(null), 0);
     const candidate = getPageNudge(pathname, context);
-    const t = setTimeout(() => {
-      if (!candidate || isMuted() || hasDismissedNudge(candidate.id) || activeTourId || pickerOpen) {
-        setNudge(null);
-        return;
-      }
-      setNudge(candidate);
+    if (!candidate || muted || hasDismissedNudge(candidate.id) || activeTourId || pickerOpen) {
+      return () => clearTimeout(clear);
+    }
+    const show = setTimeout(() => {
+      if (!isMuted() && !hasDismissedNudge(candidate.id)) setNudge(candidate);
     }, 800);
-    return () => clearTimeout(t);
-  }, [pathname, context, activeTourId, pickerOpen]);
+    return () => {
+      clearTimeout(clear);
+      clearTimeout(show);
+    };
+  }, [pathname, context, muted, activeTourId, pickerOpen]);
 
   // Prefetch the next couple of steps' routes so clicking Next is instant.
   const prefetched = useRef<Set<string>>(new Set());
@@ -360,14 +342,10 @@ export function PxlTour({ context }: { context: TourContext }) {
     }
   }, [curStep, router]);
 
-  // Spotlight the step's target immediately once rendered, tracking scroll & resize at 60fps.
-  const waitingForPage = Boolean(curStep?.path && pathname !== curStep.path.split("?")[0]);
+  // Spotlight the step's target immediately once its pathname + query params match, tracking at 60fps.
+  const waitingForPage = Boolean(curStep?.path && !matchesStepLocation(curStep.path, pathname, searchParams));
   useEffect(() => {
-    if (!curStep || waitingForPage) {
-      const clear = setTimeout(() => setBox(null), 0);
-      return () => clearTimeout(clear);
-    }
-    if (!curStep.targets.length) {
+    if (!curStep || waitingForPage || !curStep.targets.length) {
       const clear = setTimeout(() => setBox(null), 0);
       return () => clearTimeout(clear);
     }
@@ -376,15 +354,44 @@ export function PxlTour({ context }: { context: TourContext }) {
     let el: HTMLElement | null = null;
     let rafId = 0;
     let trackRaf = 0;
+    let pendingFindRaf = 0;
     let ro: ResizeObserver | null = null;
     let mo: MutationObserver | null = null;
     let giveUpTimer: ReturnType<typeof setTimeout> | null = null;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const observeRoot = curStep.targets.some((t) => GLOBAL_TARGETS.has(t))
+      ? document.body
+      : (document.getElementById("main") ?? document.body);
+
+    const startObserving = () => {
+      if (mo || cancelled) return;
+      mo = new MutationObserver(() => {
+        if (pendingFindRaf || cancelled) return;
+        pendingFindRaf = requestAnimationFrame(() => {
+          pendingFindRaf = 0;
+          tryFind();
+        });
+      });
+      mo.observe(observeRoot, { childList: true, subtree: true });
+      giveUpTimer = setTimeout(() => {
+        mo?.disconnect();
+        mo = null;
+      }, 4000);
+    };
 
     const place = () => {
       if (cancelled || !el) return;
       if (!el.isConnected) {
-        setBox(null);
+        ro?.disconnect();
+        ro = null;
+        el = null;
+        const replacement = findTarget(curStep.targets);
+        if (replacement) {
+          attach(replacement);
+        } else {
+          setBox(null);
+          startObserving();
+        }
         return;
       }
       const r = el.getBoundingClientRect();
@@ -407,7 +414,6 @@ export function PxlTour({ context }: { context: TourContext }) {
       }
       place();
 
-      // Track continuously during smooth scroll (~550ms) so the spotlight stays locked to the target.
       if (!inView && !reduce) {
         const until = performance.now() + 550;
         const tick = () => {
@@ -419,6 +425,7 @@ export function PxlTour({ context }: { context: TourContext }) {
       }
 
       if (typeof ResizeObserver !== "undefined") {
+        ro?.disconnect();
         ro = new ResizeObserver(place);
         ro.observe(target);
       }
@@ -430,17 +437,9 @@ export function PxlTour({ context }: { context: TourContext }) {
       if (found) attach(found);
     };
 
-    // Check immediately on the next frame (zero 150ms polling lag).
     rafId = requestAnimationFrame(() => {
       tryFind();
-      if (!el && !cancelled) {
-        mo = new MutationObserver(tryFind);
-        mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-tour", "class", "style"] });
-        giveUpTimer = setTimeout(() => {
-          mo?.disconnect();
-          mo = null;
-        }, 4000);
-      }
+      if (!el && !cancelled) startObserving();
     });
 
     window.addEventListener("resize", place, { passive: true });
@@ -450,6 +449,7 @@ export function PxlTour({ context }: { context: TourContext }) {
       cancelled = true;
       cancelAnimationFrame(rafId);
       cancelAnimationFrame(trackRaf);
+      cancelAnimationFrame(pendingFindRaf);
       if (giveUpTimer) clearTimeout(giveUpTimer);
       mo?.disconnect();
       ro?.disconnect();
@@ -470,15 +470,18 @@ export function PxlTour({ context }: { context: TourContext }) {
       if (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       if (e.key === "Escape") {
         if (pickerOpen) setPickerOpen(false);
-        else closeTour(false);
+        else closeTour(step >= steps.length);
       }
       if (!activeTour) return;
-      if (e.key === "ArrowRight") setStep((n) => Math.min(n + 1, steps.length));
+      if (e.key === "ArrowRight") {
+        if (step + 1 >= steps.length) markTourDone(activeTour.id);
+        setStep((n) => Math.min(n + 1, steps.length));
+      }
       if (e.key === "ArrowLeft") setStep((n) => Math.max(n - 1, 0));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [activeTour, pickerOpen, closeTour, steps.length]);
+  }, [activeTour, pickerOpen, closeTour, step, steps.length]);
 
   // 1. Tour Picker Modal
   if (pickerOpen) {
@@ -536,38 +539,13 @@ export function PxlTour({ context }: { context: TourContext }) {
             {tips.length > 0 && (
               <div className="space-y-2 border-t-2 border-ink/15 pt-3">
                 <p className="font-pixel text-[8px] text-ink/70">QUICK TIPS</p>
-                <ul className="space-y-2">
-                  {tips.slice(0, 4).map((tip) => (
-                    <li key={tip.id} className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-surface px-3 py-2 text-xs">
-                      <div className="min-w-0 flex-1">
-                        <strong>
-                          {tip.icon} {tip.title}:
-                        </strong>{" "}
-                        <span className="text-ink/80">{tip.text}</span>
-                      </div>
-                      {tip.href &&
-                        (tip.external ? (
-                          <a href={tip.href} target="_blank" rel="noreferrer noopener" className="chip shrink-0">
-                            {tip.hrefLabel ?? "OPEN ↗"}
-                          </a>
-                        ) : (
-                          <Link href={tip.href} onClick={() => setPickerOpen(false)} className="chip shrink-0">
-                            {tip.hrefLabel ?? "OPEN ▶"}
-                          </Link>
-                        ))}
-                    </li>
-                  ))}
-                </ul>
+                <QuickTipsList tips={tips.slice(0, 4)} onNavigate={() => setPickerOpen(false)} />
               </div>
             )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/15 bg-surface px-4 py-2.5 text-xs">
-            <button
-              type="button"
-              className="chip"
-              onClick={() => setMutedGlobal(!muted)}
-            >
+            <button type="button" className="chip" onClick={() => setMutedGlobal(!muted)}>
               {muted ? "🔔 AUTO-TIPS MUTED · RE-ENABLE" : "🔕 STOP SHOWING AUTO-TIPS"}
             </button>
             <Link href="/help" onClick={() => setPickerOpen(false)} className="font-semibold text-acm-dark underline">
@@ -753,5 +731,43 @@ function TourPickerCard({
         ▶ {tour.steps.length} step{tour.steps.length === 1 ? "" : "s"}
       </p>
     </button>
+  );
+}
+
+function QuickTipsList({
+  tips,
+  grid = false,
+  onNavigate,
+}: {
+  tips: QuickTip[];
+  grid?: boolean;
+  onNavigate?: () => void;
+}) {
+  return (
+    <ul className={grid ? "mt-2 grid gap-2 sm:grid-cols-2" : "space-y-2"}>
+      {tips.map((tip) => (
+        <li
+          key={tip.id}
+          className="flex flex-wrap items-start justify-between gap-2 border-2 border-line bg-surface px-3 py-2 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <strong>
+              {tip.icon} {tip.title}:
+            </strong>{" "}
+            <span className="text-ink/80">{tip.text}</span>
+          </div>
+          {tip.href &&
+            (tip.external ? (
+              <a href={tip.href} target="_blank" rel="noreferrer noopener" className="chip shrink-0">
+                {tip.hrefLabel ?? "OPEN ↗"}
+              </a>
+            ) : (
+              <Link href={tip.href} onClick={onNavigate} className="chip shrink-0">
+                {tip.hrefLabel ?? "OPEN ▶"}
+              </Link>
+            ))}
+        </li>
+      ))}
+    </ul>
   );
 }

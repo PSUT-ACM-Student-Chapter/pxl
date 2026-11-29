@@ -1025,7 +1025,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           }
         >
           <div className="lg:hidden">
-            <Tabs label="Coaching" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
+            <Tabs label="Coaching" tour="coach-plan" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
           </div>
           {body}
         </WithSideMenu>

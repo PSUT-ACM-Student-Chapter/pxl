@@ -12,6 +12,7 @@ const visitor: TourContext = {
   trainerTracks: [],
   hiitManager: false,
   formsManager: false,
+  contestModeManager: false,
   tournamentCreator: false,
   coachingManager: false,
   hasCoach: false,
@@ -33,7 +34,14 @@ const trainer: TourContext = {
   ...student,
   trainerTracks: [{ slug: "level-1", name: "Level 1" }],
   hiitManager: true,
+  contestModeManager: true,
   tournamentCreator: true,
+};
+
+const headWithoutTracks: TourContext = {
+  ...student,
+  isHeadOfTraining: true,
+  trainerTracks: [],
 };
 
 const dev: TourContext = {
@@ -60,6 +68,7 @@ describe("toursForContext", () => {
     const essentials = tours.find((t) => t.id === "essentials")!;
     assert.ok(essentials.steps.every((s) => !s.member));
     assert.ok(essentials.steps.some((s) => s.path === "/hiit"));
+    assert.ok(essentials.steps.some((s) => s.path === "/contests?tab=upcoming"));
   });
 
   it("gives students member tours without manager/admin/dev tours", () => {
@@ -71,7 +80,13 @@ describe("toursForContext", () => {
     assert.equal(coachTour.steps[2].path, "/coach/alice");
   });
 
-  it("gives trainers their track tour with resolved track path and HIIT/tournament steps", () => {
+  it("encodes trainee handles when resolving @coachPlan", () => {
+    const coachCtx: TourContext = { ...student, hasCoach: false, trainees: ["user name#1"] };
+    const coachTour = toursForContext(coachCtx).find((t) => t.id === "coaching")!;
+    assert.equal(coachTour.steps[2].path, "/coach/user%20name%231");
+  });
+
+  it("gives trainers their track tour with resolved track path and HIIT/tournament/contest-mode steps", () => {
     const tours = toursForContext(trainer);
     const ids = tours.map((t) => t.id);
     assert.ok(ids.includes("trainer"));
@@ -81,11 +96,17 @@ describe("toursForContext", () => {
 
     const trainerTour = tours.find((t) => t.id === "trainer")!;
     assert.equal(trainerTour.steps[0].path, "/training/level-1/manage");
-    // Head-of-training announce step is not included for a regular trainer.
     assert.ok(!trainerTour.steps.some((s) => s.path === "/training/announce"));
 
     const compete = tours.find((t) => t.id === "compete")!;
     assert.ok(compete.steps.some((s) => s.path === "/tournaments?tab=create"));
+    assert.ok(compete.steps.some((s) => s.path === "/contest-mode"));
+  });
+
+  it("gives head of training without assigned tracks only the announce step (no dead track steps)", () => {
+    const trainerTour = toursForContext(headWithoutTracks).find((t) => t.id === "trainer")!;
+    assert.equal(trainerTour.steps.length, 1);
+    assert.equal(trainerTour.steps[0].path, "/training/announce");
   });
 
   it("gives developers the dev tour without the admin tour", () => {
@@ -126,6 +147,7 @@ describe("getPageNudge & getRoleTips", () => {
     assert.equal(getPageNudge("/hiit/manage", student), null);
     assert.equal(getPageNudge("/hiit/manage", trainer)?.id, "hiit-manage");
     assert.equal(getPageNudge("/training/level-1/manage", trainer)?.id, "trainer");
+    assert.equal(getPageNudge("/training/level-1/manage", headWithoutTracks), null);
     assert.equal(getPageNudge("/admin", dev)?.id, "dev-admin");
     assert.equal(getPageNudge("/admin", admin)?.id, "admin-panel");
   });

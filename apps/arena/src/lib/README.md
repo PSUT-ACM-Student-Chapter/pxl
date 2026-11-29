@@ -11,7 +11,7 @@ database or network access and are safe to import from client components and uni
 | `discord.ts` | The PXL Discord bot: REST calls with `DISCORD_BOT_TOKEN`, creating `#arena` / `#arena-announcements` / `#contest-announcements`, `discordTick()` (Daily Gud, first bloods, winners, duels, rounds, Mini Divs, tournaments, HIIT, coaching DMs), `postRatedRound()`, and `discordName()` |
 | `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, replies, and the pinned guide |
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons |
-| `contest-reminders.ts` | 1-hour contest reminder logic called every 5 minutes by `/api/cron/reminders` (replaces the removed Vercel Workflow) |
+| `contest-reminders.ts` | 1-hour contest reminder logic called every 5 minutes by `/api/cron/reminders` |
 | `notify.ts`, `notify-rules.ts` | Multi-channel notification dispatcher (In-App, Discord DM, Email via Resend), dedupe, rate limiting, batches, and pure category/role/precedence rules |
 | `email.ts` | Resend email delivery and RFC 8058 HMAC-signed per-category unsubscribe tokens |
 | `reminders.ts`, `reminder-messages.ts` | Cooldown-protected smart reminder automations (`tournament_unregistered`, `hiit_streak_risk`, etc.) evaluated during cron sync |
