@@ -4,6 +4,7 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { TestAccountsClient } from "@/app/admin/sections/TestAccountsClient";
 import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
+import { googleAuthHref, sanitizeNextPath } from "@/lib/safe-next";
 
 const ERRORS: Record<string, string> = {
   domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee to add your email.`,
@@ -13,18 +14,13 @@ const ERRORS: Record<string, string> = {
   setup: "Google sign-in isn't configured on this server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
 };
 
-function safeNext(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const s = raw.trim();
-  return s.startsWith("/") && !s.startsWith("//") && !s.includes("\\") ? s : null;
-}
-
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  const { e, next: nextRaw } = await searchParams;
-  const next = safeNext(nextRaw);
+  const { e, next: rawNext } = await searchParams;
+  const next = sanitizeNextPath(typeof rawNext === "string" ? rawNext : null);
   if (await currentUser()) redirect(next ?? "/");
   const error = typeof e === "string" ? ERRORS[e] : undefined;
   const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
+  const isFormRedirect = Boolean(next?.startsWith("/forms/"));
 
   return (
     <div className="flex flex-col items-center gap-6">
@@ -32,11 +28,20 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <Window title="LOGIN.EXE" className="w-full max-w-md">
         <div className="space-y-4">
           <p>
-            Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>). Then link your Codeforces
-            handle and you&apos;re in.
+            {isFormRedirect ? (
+              <>
+                Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>) and we&apos;ll send
+                you right back to your form.
+              </>
+            ) : (
+              <>
+                Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>). Then link your
+                Codeforces handle and you&apos;re in.
+              </>
+            )}
           </p>
           {error && <Flash>{error}</Flash>}
-          <a href={next ? `/auth/google?next=${encodeURIComponent(next)}` : "/auth/google"} className="btn w-full">
+          <a href={googleAuthHref(next)} className="btn w-full">
             ▶ SIGN IN WITH GOOGLE
           </a>
           <p className="text-xs text-ink/70">
