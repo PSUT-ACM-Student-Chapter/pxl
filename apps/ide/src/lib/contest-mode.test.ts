@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyPasteSource, hashClipboardText, parseArenaAuthHash } from "./contest-mode";
+import { arenaLaunchUrl, classifyPasteSource, hashClipboardText, parseArenaAuthHash } from "./contest-mode";
 
 test("parseArenaAuthHash extracts token and optional join code", () => {
   assert.deepEqual(parseArenaAuthHash("#arena-auth=abc.def&contest=xy1234"), {
@@ -8,6 +8,19 @@ test("parseArenaAuthHash extracts token and optional join code", () => {
     joinCode: "XY1234",
   });
   assert.equal(parseArenaAuthHash("#v1:something"), null);
+});
+
+test("arenaLaunchUrl appends validated return_to origin when provided", () => {
+  assert.equal(arenaLaunchUrl("https://arena.psutacm.com"), "https://arena.psutacm.com/api/ide/launch");
+  assert.equal(
+    arenaLaunchUrl("http://localhost:3100/", "http://localhost:3001/some/path"),
+    "http://localhost:3100/api/ide/launch?return_to=http%3A%2F%2Flocalhost%3A3001",
+  );
+  assert.equal(arenaLaunchUrl("https://arena.psutacm.com", "not-a-url"), "https://arena.psutacm.com/api/ide/launch");
+  assert.equal(arenaLaunchUrl("https://arena.psutacm.com", "javascript:alert(1)"), "https://arena.psutacm.com/api/ide/launch");
+  assert.equal(arenaLaunchUrl("https://arena.psutacm.com", "data:text/html,hi"), "https://arena.psutacm.com/api/ide/launch");
+  assert.equal(arenaLaunchUrl("https://arena.psutacm.com", "file:///etc/passwd"), "https://arena.psutacm.com/api/ide/launch");
+  assert.equal(arenaLaunchUrl("https://arena.psutacm.com", "blob:https://ide.psutacm.com/id"), "https://arena.psutacm.com/api/ide/launch");
 });
 
 test("classifyPasteSource distinguishes internal, cross-tab IDE, and external pastes", () => {

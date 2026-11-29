@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatRemaining, type ActiveContestSession, type ArenaUser } from "@/lib/contest-mode";
+import { arenaLaunchUrl, formatRemaining, type ActiveContestSession, type ArenaUser } from "@/lib/contest-mode";
 
 export function ContestModeBadge({
   arenaOrigin,
+  returnOrigin,
   user,
   activeSession,
   globalContestOpen,
@@ -12,6 +13,7 @@ export function ContestModeBadge({
   onDisconnectArena,
 }: {
   arenaOrigin: string;
+  returnOrigin?: string | null;
   user: ArenaUser | null;
   activeSession: ActiveContestSession | null;
   globalContestOpen: boolean;
@@ -45,7 +47,7 @@ export function ContestModeBadge({
     };
   }, [open]);
 
-  const launchUrl = `${arenaOrigin}/api/ide/launch`;
+  const launchUrl = arenaLaunchUrl(arenaOrigin, returnOrigin);
 
   return (
     <div ref={box} className="relative flex shrink-0 items-center gap-1.5">
@@ -78,7 +80,7 @@ export function ContestModeBadge({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="hidden h-8 items-center gap-1.5 border-2 border-phosphor/60 bg-phosphor/10 px-2 font-mono text-xs text-paper hover:border-phosphor sm:inline-flex"
+          className="inline-flex h-8 items-center gap-1.5 border-2 border-phosphor/60 bg-phosphor/10 px-2 font-mono text-xs text-paper hover:border-phosphor"
           title={`Verified Arena account: ${user.handle ?? user.name}`}
         >
           <span className="inline-block h-2 w-2 rounded-full bg-phosphor" aria-hidden />
@@ -87,10 +89,11 @@ export function ContestModeBadge({
       ) : (
         <a
           href={launchUrl}
-          className="hidden h-8 items-center gap-1.5 border-2 border-paper/40 px-2 font-mono text-xs text-paper/85 hover:border-phosphor hover:text-phosphor sm:inline-flex"
+          className="inline-flex h-8 items-center gap-1.5 border-2 border-paper/40 px-2 font-mono text-xs text-paper/85 hover:border-phosphor hover:text-phosphor"
           title="Connect your verified PSUT Arena account (required for Contest Mode)"
         >
-          <span>Arena Sign-In</span>
+          <span className="sm:hidden">Sign In</span>
+          <span className="hidden sm:inline">Arena Sign-In</span>
         </a>
       )}
 

@@ -75,6 +75,19 @@ export function arenaOriginFromRunUrl(runUrl: string): string {
   }
 }
 
+/** Build the Arena -> IDE sign-in launch URL, preserving return_to when provided. */
+export function arenaLaunchUrl(arenaOrigin: string, returnTo?: string | null): string {
+  const base = `${arenaOrigin.replace(/\/+$/, "")}/api/ide/launch`;
+  if (!returnTo) return base;
+  try {
+    const parsed = new URL(returnTo);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return base;
+    return `${base}?return_to=${encodeURIComponent(parsed.origin)}`;
+  } catch {
+    return base;
+  }
+}
+
 /** Parse `#arena-auth=<token>&contest=<code?>` from location.hash if present. */
 export function parseArenaAuthHash(hash: string): { token: string; joinCode?: string } | null {
   const clean = hash.replace(/^#/, "");

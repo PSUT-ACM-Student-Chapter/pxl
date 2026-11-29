@@ -11,7 +11,7 @@ export function OPTIONS(request: Request) {
 
 export async function GET(request: Request) {
   const origin = request.headers.get("origin");
-  const headers = ideCorsHeaders(origin, "GET, OPTIONS");
+  const headers = { ...ideCorsHeaders(origin, "GET, OPTIONS"), "Cache-Control": "no-store" };
   const reply = (data: unknown, status = 200) => Response.json(data, { status, headers });
   if (!isAllowedIdeOrigin(origin)) return reply({ ok: false, error: "Forbidden." }, 403);
 
