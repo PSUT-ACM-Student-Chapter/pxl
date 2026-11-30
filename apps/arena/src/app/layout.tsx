@@ -116,7 +116,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     cachedLiveContests(),
     getAnnouncement(),
     activeTournamentBanner().catch(() => null),
-    activeFormBanner(user?.id).catch(() => null),
+    activeFormBanner(user ? { id: user.id, email: user.email } : null).catch(() => null),
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),

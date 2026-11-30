@@ -693,6 +693,7 @@ export async function submitFormResponseAction(
 
   if (!txResult.ok) return txResult;
 
+  revalidatePath("/", "layout");
   revalidatePath("/forms");
   revalidatePath(`/forms/${form.slug}`);
   revalidatePath(`/forms/${form.slug}/responses`);

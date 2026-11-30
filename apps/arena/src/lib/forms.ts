@@ -499,9 +499,12 @@ export type ActiveFormBanner = {
 };
 
 /**
- * Return the most urgent open, listed form with `showBanner !== false` that the viewer hasn't submitted yet.
+ * Return the most urgent open, listed form with `showBanner !== false` that the viewer hasn't submitted yet
+ * (neither directly nor listed as a teammate via their PSUT Student ID).
  */
-export async function activeFormBanner(userId?: string | null): Promise<ActiveFormBanner | null> {
+export async function activeFormBanner(
+  viewer?: { id: string; email?: string | null } | null,
+): Promise<ActiveFormBanner | null> {
   const now = new Date();
   const openForms = await db
     .select({
@@ -531,17 +534,29 @@ export async function activeFormBanner(userId?: string | null): Promise<ActiveFo
   if (eligible.length === 0) return null;
 
   const eligibleIds = eligible.map((f) => f.id);
+  const viewerSid = viewer?.email ? extractStudentIdFromEmail(viewer.email)?.toLowerCase() ?? null : null;
+  const userMatchCondition = viewer
+    ? viewerSid
+      ? or(
+          eq(formResponses.userId, viewer.id),
+          sql`lower(trim(coalesce(${formResponses.answers}->>'q_sid', ''))) = ${viewerSid}`,
+          sql`lower(trim(coalesce(${formResponses.answers}->>'q_m2_sid', ''))) = ${viewerSid}`,
+          sql`lower(trim(coalesce(${formResponses.answers}->>'q_m3_sid', ''))) = ${viewerSid}`,
+        )
+      : eq(formResponses.userId, viewer.id)
+    : null;
+
   const [counts, userSubs] = await Promise.all([
     db
       .select({ formId: formResponses.formId, n: count() })
       .from(formResponses)
       .where(inArray(formResponses.formId, eligibleIds))
       .groupBy(formResponses.formId),
-    userId
+    userMatchCondition
       ? db
           .select({ formId: formResponses.formId })
           .from(formResponses)
-          .where(and(inArray(formResponses.formId, eligibleIds), eq(formResponses.userId, userId)))
+          .where(and(inArray(formResponses.formId, eligibleIds), userMatchCondition))
       : Promise.resolve([]),
   ]);
 
