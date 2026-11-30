@@ -119,7 +119,6 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
   if (data.slug && !isValidSlug(desiredSlug)) {
     return { ok: false, error: "Link slug may only contain lowercase letters, numbers, and hyphens." };
   }
-  const slug = await uniqueFormSlug(desiredSlug || data.title, data.id);
 
   const syncDeadlineNudge = async (formId: string) => {
     if (!data.deadlineNudge) return;
@@ -166,6 +165,9 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     const [existing] = await db.select({ id: forms.id, slug: forms.slug }).from(forms).where(eq(forms.id, data.id));
     if (!existing) return { ok: false, error: "That form no longer exists." };
 
+    // Keep the existing share link stable when editing title/questions; only change slug if explicitly edited.
+    const slug = data.slug ? await uniqueFormSlug(desiredSlug, data.id) : existing.slug;
+
     await db
       .update(forms)
       .set({
@@ -189,6 +191,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     await syncDeadlineNudge(existing.id);
     await logAdmin(actor, "form.update", slug, `${data.title} (${data.status})`);
     queueFormNotice(existing.id, slug);
+    revalidatePath("/", "layout");
     revalidatePath("/forms");
     revalidatePath(`/forms/${existing.slug}`);
     revalidatePath(`/forms/${slug}`);
@@ -196,6 +199,8 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     revalidatePath(`/forms/${slug}/responses`);
     return { ok: true, id: existing.id, slug };
   }
+
+  const slug = await uniqueFormSlug(desiredSlug || data.title);
 
   const [created] = await db
     .insert(forms)

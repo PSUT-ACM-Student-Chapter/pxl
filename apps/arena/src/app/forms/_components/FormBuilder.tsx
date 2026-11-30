@@ -172,7 +172,7 @@ export function FormBuilder({
   const allTemplates = [...savedTemplates, ...FORM_TEMPLATES];
   const allBlockTemplates = [...customBlockTemplates, ...FORM_BLOCK_TEMPLATES];
   const flowIssues = detectFlowIssues(schema.sections);
-  const effectiveSlug = slug || slugifyFormTitle(title) || "my-form";
+  const effectiveSlug = slugifyFormTitle(slug) || slugifyFormTitle(title) || "my-form";
   const allQs = schema.sections.flatMap((s) => s.questions);
   const eventDetails: FormEventDetails = schema.eventDetails ?? { enabled: false, showTime: true };
 
@@ -602,9 +602,11 @@ export function FormBuilder({
         setMessage({ kind: "error", text: res.error });
         return;
       }
+      const prevSavedSlug = savedSlug;
       setFormId(res.id);
       setSlug(res.slug);
       setSavedSlug(res.slug);
+      setSlugTouched(false);
       setStatus(nextStatus);
       setSavedStatus(nextStatus);
       setDirty(false);
@@ -616,7 +618,7 @@ export function FormBuilder({
         kind: "ok",
         text: overrideStatus === "open" ? "Published! Students can fill this form now." : "Saved.",
       });
-      if (isNew) {
+      if (isNew || (prevSavedSlug && res.slug !== prevSavedSlug)) {
         router.replace(`/forms/${res.slug}/edit`);
       }
     });
@@ -760,7 +762,7 @@ export function FormBuilder({
               </button>
             )}
 
-            {formId && savedSlug && (
+            {formId && savedSlug && savedStatus !== "draft" && (
               <CopyShareButton
                 path={`/forms/${savedSlug}`}
                 label="Share"
@@ -976,12 +978,25 @@ export function FormBuilder({
                     placeholder={slugifyFormTitle(title) || "event-registration"}
                     className="mt-1 h-10 w-full border-2 border-control bg-surface px-3 text-sm text-ink focus:border-acm focus:outline-none"
                   />
-                  <p className="mt-1 break-all text-xs text-ink/70">
-                    Link:{" "}
-                    <code className="bg-panel px-1.5 py-0.5 text-ink">
-                      {appOrigin ? `${appOrigin.replace(/\/$/, "")}/forms/${effectiveSlug}` : `/forms/${effectiveSlug}`}
-                    </code>
-                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 break-all text-xs text-ink/70">
+                    <span>
+                      Link:{" "}
+                      <code className="bg-panel px-1.5 py-0.5 text-ink">
+                        {appOrigin
+                          ? `${appOrigin.replace(/\/$/, "")}/forms/${formId && !slugTouched && savedSlug ? savedSlug : effectiveSlug}`
+                          : `/forms/${formId && !slugTouched && savedSlug ? savedSlug : effectiveSlug}`}
+                      </code>
+                    </span>
+                    {!formId ? (
+                      <span className="text-[11px] font-semibold text-amber">Save &amp; publish to activate</span>
+                    ) : slugTouched && effectiveSlug !== savedSlug ? (
+                      <span className="text-[11px] font-semibold text-amber">Click Save to update link</span>
+                    ) : savedStatus === "draft" ? (
+                      <span className="text-[11px] font-semibold text-amber">Draft — publish so students can open</span>
+                    ) : savedSlug ? (
+                      <CopyShareButton path={`/forms/${savedSlug}`} label="COPY" className="chip !py-0.5 text-[11px]" />
+                    ) : null}
+                  </div>
                 </div>
               </div>
 
