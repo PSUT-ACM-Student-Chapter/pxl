@@ -109,7 +109,7 @@ export async function Gimme({ sp, userId, myRating }: { sp: Record<string, strin
             </div>
           </div>
           <fieldset className="hidden group-has-[#by-letter:checked]:block">
-            <legend className="label">Pick up to {MAX_POSITIONS}: PXL picks one at random (D also covers D1/D2; the rating stays hidden)</legend>
+            <legend className="label">Pick up to {MAX_POSITIONS}: PXL picks one at random (D also covers D1, the easy version; the rating stays hidden)</legend>
             <div className="-mx-4 overflow-x-auto px-4">
               <table className="mt-2 border-separate border-spacing-1 font-pixel text-[9px]">
                 <thead>

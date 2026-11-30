@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hidesRating, letterPick, matchingPositions, parsePositions, positionLabel, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
+import { hidesRating, letterPick, matchingPositions, nextVersionAfter, parsePositions, positionLabel, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
 
 test("BY LETTER picks round-trip through the stored topic", () => {
   const picks = [
@@ -20,6 +20,18 @@ test("BY LETTER picks round-trip through the stored topic", () => {
   assert.equal(parsePositions("@div9:D"), null);
   assert.equal(parsePositions("@div2:C,div2:Z"), null);
   assert.equal(parsePositions(`@${Array(9).fill("div2:A").join(",")}`), null);
+});
+
+test("the next harder version of a split problem", () => {
+  const v = ["C1", "C2", "C3"].map((index) => ({ key: `2061-${index}`, index }));
+  assert.deepEqual(nextVersionAfter(v, "C1", new Set()), { next: v[1], skipped: [] });
+  // C2 already solved: C3, and say C2 was skipped.
+  assert.deepEqual(nextVersionAfter(v, "C1", new Set(["2061-C2"])), { next: v[2], skipped: ["C2"] });
+  // All solved, or already the hardest: nothing.
+  assert.deepEqual(nextVersionAfter(v, "C1", new Set(["2061-C2", "2061-C3"])), { next: null, skipped: ["C2", "C3"] });
+  assert.deepEqual(nextVersionAfter(v, "C3", new Set()), { next: null, skipped: [] });
+  // Never steps down.
+  assert.deepEqual(nextVersionAfter(v, "C2", new Set(["2061-C3"])), { next: null, skipped: ["C3"] });
 });
 
 test("the bot's div + letter pick", () => {

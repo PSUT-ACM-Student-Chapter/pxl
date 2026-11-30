@@ -451,7 +451,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every midnight, the weekly winners and Arena announcements.
 
 ## ▶ Play
-**\`/gitgud\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range, \`div\` + \`letter\` rolls BY LETTER, e.g. a Div. 2 D). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
+**\`/gitgud\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range, \`div\` + \`letter\` rolls BY LETTER, e.g. a Div. 2 D). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**. BY LETTER on a split problem (D1/D2): **🔀** switches versions, and after a solve **⬆ Harder version** goes on to D2.
 **\`/gimme\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
 **\`/duel\`** \`@opponent\` \`rating\` \`minutes\` A 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.

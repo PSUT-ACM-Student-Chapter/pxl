@@ -69,6 +69,16 @@ export function letterPick(div?: string, letter?: string) {
   return picks?.length === 1 ? picks : null;
 }
 
+/**
+ * A split problem's next harder version after `index` (C1 → C2 → C3) that isn't in `solved`, from its versions
+ * sorted easiest first, and the harder ones passed over because they were solved.
+ */
+export function nextVersionAfter<T extends { key: string; index: string }>(versions: T[], index: string, solved: Set<string>) {
+  const harder = versions.filter((v) => v.index > index);
+  const next = harder.find((v) => !solved.has(v.key)) ?? null;
+  return { next, skipped: harder.filter((v) => !next || v.index < next.index).map((v) => v.index) };
+}
+
 /** "Div. 2 D". */
 export function positionLabel(p: Position) {
   return `${DIVISIONS.find((d) => d.id === p.div)!.label} ${p.letter}`;

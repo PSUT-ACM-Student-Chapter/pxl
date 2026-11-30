@@ -82,7 +82,11 @@ solved and makes it your active **gitgud** (one at a time, expires after 7 days;
 rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo
 (×1 → 1.2 → 1.5 → 2 for quests finished in a row; abandoning or expiring resets it). An accepted submission from
 *before* the roll voids the quest (no GP, combo kept). A gitgud rolled from a range (`quests.chosen_rating_to`) or BY LETTER
-hides its rating until it's finished; rerolls stay in the same range. Quest problems can be turned into an unrated duel.
+hides its rating until it's finished; rerolls stay in the same range. BY LETTER "D" matches D or D1 (the easy version of a
+split problem), never D2/D3, which can be far harder. On a split problem the gitgud offers its other versions with their GP:
+switching keeps the timer and isn't a reroll, and GP comes from the version solved. After solving one, **⬆ HARDER VERSION**
+starts the next one up you haven't solved as a new gitgud (`versionsOf`, `switchVersion`, `rollHarderVersion` in `quests.ts`).
+Quest problems can be turned into an unrated duel.
 (Code: `src/lib/quests.ts`, `questGp` in `src/lib/scoring.ts`.)
 
 ### From the PSUT TLE bot
