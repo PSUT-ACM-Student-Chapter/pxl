@@ -2,13 +2,51 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ContestModeBadge } from "@/components/ContestModeBadge";
 import type { Jump } from "@/components/Editor";
+import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
-import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, isLanguage, parseFileName, sameOutput } from "@/lib/ide";
-import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
+import {
+  ARENA_TOKEN_KEY,
+  arenaLaunchUrl,
+  arenaOriginFromRunUrl,
+  classifyPasteSource,
+  getOrCreateClientInstanceId,
+  hashClipboardText,
+  parseArenaAuthHash,
+  readCrossTabCopyRecords,
+  recordCrossTabCopy,
+  type ActiveContestSession,
+  type ArenaUser,
+  type ContestEventPayload,
+  type ContestPollResult,
+  type ContestSnapshotPayload,
+} from "@/lib/contest-mode";
+import {
+  downloadName,
+  isLanguage,
+  LANGUAGES,
+  LIMITS,
+  parseFileName,
+  sameOutput,
+  TEMPLATES,
+  type Language,
+  type RunResult,
+} from "@/lib/ide";
+import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
 import { decodeShare, encodeShare } from "@/lib/share";
+import {
+  defaultStarterFor,
+  moveFileInList,
+  normalizeFolder,
+  parseStoredTemplates,
+  renameFolderPath,
+  type IdeFile,
+  type IdeTemplate,
+  type TrashedFile,
+} from "@/lib/workspace";
 
 const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
   ssr: false,
@@ -20,12 +58,11 @@ const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor)
 });
 const MAX_UPLOAD_BYTES = 512_000;
 
-// PXL IDE, the standalone online compiler: files live in this browser
-// (localStorage), code runs on PXL Arena's sandboxed runner (no login, no
-// run limits), and share links carry the code in the URL's #hash.
-
 const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
+const ARENA_ORIGIN = arenaOriginFromRunUrl(RUN_URL);
 const STORE = "pxl-ide:files";
+const FOLDERS_STORE = "pxl-ide:folders";
+const OPEN_TABS_STORE = "pxl-ide:open-tabs";
 const TRASH = "pxl-ide:trash";
 const ACTIVE = "pxl-ide:active";
 const CUSTOM_TEMPLATES = "pxl-ide:templates";
@@ -38,31 +75,46 @@ const EXPLORER_WIDTH = "pxl-ide:explorer-width";
 const EXPLORER_OPEN = "pxl-ide:explorer-open";
 const PRESENT_SIZE = "pxl-ide:present-size";
 const DEFAULT_PRESENT_SIZE = 24;
-/** The input/output panel stays between 280px and 60% of the window. */
+
 const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof window === "undefined" ? 1600 : window.innerWidth) * 0.6));
-const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 170), 380));
+const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 190), 380));
 const clampFont = (n: number) => Math.min(Math.max(Math.round(n), 16), 36);
 
-type File = { id: string; name: string; language: Language; code: string; input: string; expected: string };
-type TrashedFile = File & { deletedAt: number };
-
 const newId = () => Math.random().toString(36).slice(2, 10);
-const blank = (language: Language = "cpp", name = "main", starter?: string): File => ({
+const blank = (language: Language = "cpp", name = "main", starter?: string, folder?: string): IdeFile => ({
   id: newId(),
   name,
   language,
   code: starter ?? TEMPLATES[language],
   input: "",
   expected: "",
+  ...(folder ? { folder } : {}),
 });
 
-/** Saved files, or null when there are none (or storage is blocked). */
-function load(): { files: File[]; active: string } | null {
+function loadWorkspace(): { files: IdeFile[]; folders: string[]; openTabs: string[]; active: string | null } | null {
   try {
-    const files = (JSON.parse(localStorage.getItem(STORE) ?? "null") as File[] | null)?.filter((f) => f && typeof f.id === "string" && isLanguage(f.language));
+    const files = (JSON.parse(localStorage.getItem(STORE) ?? "null") as IdeFile[] | null)?.filter(
+      (f) => f && typeof f.id === "string" && isLanguage(f.language),
+    );
     if (!files?.length) return null;
-    const active = localStorage.getItem(ACTIVE);
-    return { files: files.map((f) => ({ ...f, input: f.input ?? "", expected: f.expected ?? "" })), active: files.some((f) => f.id === active) ? active! : files[0].id };
+    const normalizedFiles = files.map((f) => ({
+      ...f,
+      input: f.input ?? "",
+      expected: f.expected ?? "",
+      folder: normalizeFolder(f.folder),
+    }));
+    const rawFolders = JSON.parse(localStorage.getItem(FOLDERS_STORE) ?? "[]") as unknown;
+    const folders = Array.isArray(rawFolders)
+      ? Array.from(new Set(rawFolders.map((p) => normalizeFolder(typeof p === "string" ? p : "")).filter((x): x is string => Boolean(x))))
+      : [];
+    const fileIdSet = new Set(normalizedFiles.map((f) => f.id));
+    const rawTabs = JSON.parse(localStorage.getItem(OPEN_TABS_STORE) ?? "null") as unknown;
+    const openTabs = Array.isArray(rawTabs)
+      ? rawTabs.filter((id): id is string => typeof id === "string" && fileIdSet.has(id))
+      : normalizedFiles.map((f) => f.id);
+    const savedActive = localStorage.getItem(ACTIVE);
+    const active = savedActive && openTabs.includes(savedActive) ? savedActive : openTabs[0] ?? null;
+    return { files: normalizedFiles, folders, openTabs, active };
   } catch {
     return null;
   }
@@ -80,78 +132,255 @@ function loadTrash(now = Date.now()): TrashedFile[] {
   }
 }
 
-function loadCustomTemplates(): Partial<Record<Language, string>> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(CUSTOM_TEMPLATES) ?? "{}") as Record<string, unknown> | null;
-    if (!raw || typeof raw !== "object") return {};
-    const out: Partial<Record<Language, string>> = {};
-    for (const [k, v] of Object.entries(raw)) {
-      if (isLanguage(k) && typeof v === "string" && v.trim()) out[k] = v.slice(0, LIMITS.codeChars);
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
 const VERDICT: Record<string, { label: string; tone: string }> = {
   ok: { label: "RAN OK", tone: "bg-phosphor" },
   accepted: { label: "MATCHES EXPECTED", tone: "bg-phosphor" },
   "wrong-answer": { label: "DIFFERENT FROM EXPECTED", tone: "bg-signal text-white" },
   "runtime-error": { label: "RUNTIME ERROR", tone: "bg-signal text-white" },
-  "time-limit": { label: `TIME LIMIT (5 s)`, tone: "bg-amber" },
+  "time-limit": { label: "TIME LIMIT (5 s)", tone: "bg-amber" },
   "compile-error": { label: "COMPILE ERROR", tone: "bg-signal text-white" },
 };
 
 export function Compiler({ logo }: { logo?: React.ReactNode }) {
-  const [files, setFiles] = useState<File[]>(() => [blank()]);
+  const [files, setFiles] = useState<IdeFile[]>(() => [blank()]);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [openTabs, setOpenTabs] = useState<string[]>(() => [files[0].id]);
   const [trash, setTrash] = useState<TrashedFile[]>([]);
-  const [customTemplates, setCustomTemplates] = useState<Partial<Record<Language, string>>>({});
-  const [activeId, setActiveId] = useState<string>(files[0].id);
+  const [templates, setTemplates] = useState<IdeTemplate[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(() => files[0].id);
   const [ready, setReady] = useState(false);
+
+  // Run state
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<{ language: Language; data: RunResult } | null>(null);
+
+  // UI state
   const [jump, setJump] = useState<Jump | null>(null);
   const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
   const [pendingReset, setPendingReset] = useState(false);
-  const [pendingDelete, setPendingDelete] = useState<File | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<IdeFile | null>(null);
   const [autoTimer, setAutoTimer] = useState(false);
   const [timerStart, setTimerStart] = useState(0);
   const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
   const [showExpected, setShowExpected] = useState(false);
-  const [renaming, setRenaming] = useState(false);
+  const [renamingFileId, setRenamingFileId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [showTrash, setShowTrash] = useState(false);
-  const [dragging, setDragging] = useState(false);
+  const [draggingOsFile, setDraggingOsFile] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
-  // Presentation mode for live-coding on a projector: hides chrome, enlarges code, collapses I/O until needed.
   const [presenting, setPresenting] = useState(false);
   const [presentSize, setPresentSize] = useState(DEFAULT_PRESENT_SIZE);
   const [showIo, setShowIo] = useState(true);
   const [showExplorer, setShowExplorer] = useState(true);
-  const [explorerWidth, setExplorerWidth] = useState(224);
-  // The input/output panel's width in px (desktop), dragged with the separator and remembered.
+  const [explorerTab, setExplorerTab] = useState<"files" | "templates">("files");
+  const [explorerWidth, setExplorerWidth] = useState(240);
   const [panel, setPanel] = useState(420);
-  const file = files.find((f) => f.id === activeId) ?? files[0];
 
-  // Load saved files, then a shared one from the link (as a new file), after mount.
+  // Contest Mode & Arena identity state
+  const [arenaToken, setArenaToken] = useState<string | null>(null);
+  const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
+  const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
+  const [globalContestOpen, setGlobalContestOpen] = useState(false);
+  const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
+
+  const tabIdRef = useRef("");
+  const clientInstanceRef = useRef("");
+  const ownCopyHashesRef = useRef<Set<string>>(new Set());
+  const eventQueueRef = useRef<ContestEventPayload[]>([]);
+  const snapshotQueueRef = useRef<ContestSnapshotPayload[]>([]);
+  const lastSnapshotHashRef = useRef<Map<string, string>>(new Map());
+  const activeFileRef = useRef<IdeFile | null>(null);
+  const lastReturnAtRef = useRef<number>(0);
+  const awayStartedAtRef = useRef<number | null>(null);
+  const joinedSessionRef = useRef<string | null>(null);
+  const activeContestRef = useRef<ActiveContestSession | null>(null);
+  const arenaTokenRef = useRef<string | null>(null);
+  const pendingJoinCodeRef = useRef<string | null>(null);
+  const pollSeqRef = useRef(0);
+
+  useEffect(() => {
+    activeContestRef.current = activeContest;
+    arenaTokenRef.current = arenaToken;
+  }, [activeContest, arenaToken]);
+
+  const file = useMemo(() => (activeId ? files.find((f) => f.id === activeId) ?? null : null), [files, activeId]);
+  useEffect(() => {
+    activeFileRef.current = file;
+  }, [file]);
+
+  const openTabFiles = useMemo(
+    () => openTabs.map((id) => files.find((f) => f.id === id)).filter((f): f is IdeFile => Boolean(f)),
+    [openTabs, files],
+  );
+
+  const enqueueContestEvent = useCallback((type: ContestEventPayload["type"], meta?: ContestEventPayload["meta"]) => {
+    if (!activeContestRef.current || !arenaTokenRef.current) return;
+    eventQueueRef.current.push({ type, at: new Date().toISOString(), ...(meta ? { meta } : {}) });
+    if (eventQueueRef.current.length > 100) eventQueueRef.current.splice(0, eventQueueRef.current.length - 100);
+  }, []);
+
+  const enqueueContestSnapshot = useCallback(
+    (reason: ContestSnapshotPayload["reason"], overrideFile?: IdeFile | null) => {
+      if (!activeContestRef.current || !arenaTokenRef.current) return;
+      const target = overrideFile ?? activeFileRef.current;
+      if (!target) return;
+      const trimmed = target.code.slice(0, 32_768);
+      if (!trimmed.trim()) return;
+      const fileKey = `${target.id}:${target.name}`;
+      const hash = hashClipboardText(trimmed);
+      if (lastSnapshotHashRef.current.get(fileKey) === hash && (reason === "periodic" || reason === "run")) return;
+      lastSnapshotHashRef.current.set(fileKey, hash);
+      snapshotQueueRef.current.push({
+        fileName: target.name || "main.cpp",
+        language: target.language,
+        code: trimmed,
+        reason,
+        at: new Date().toISOString(),
+      });
+      if (snapshotQueueRef.current.length > 5) {
+        snapshotQueueRef.current.splice(0, snapshotQueueRef.current.length - 5);
+      }
+    },
+    [],
+  );
+
+  const flushContestEvents = useCallback(async (keepalive = false) => {
+    const session = activeContestRef.current;
+    const token = arenaTokenRef.current;
+    if (!session || !token) return;
+    const batch = eventQueueRef.current.splice(0, 50);
+    const snapBatch = snapshotQueueRef.current.splice(0, 5);
+    if (!batch.length && !snapBatch.length && !keepalive) return;
+    try {
+      const res = await fetch(`${ARENA_ORIGIN}/api/ide/contest/events`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          sessionId: session.id,
+          clientInstanceId: clientInstanceRef.current || "default",
+          events: batch,
+          ...(snapBatch.length ? { snapshots: snapBatch } : {}),
+        }),
+        keepalive,
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as { ok?: boolean; active?: boolean } | null;
+        if (data && data.active === false) {
+          setActiveContest(null);
+          setNote({ text: `Contest Mode "${session.title}" has ended.` });
+        }
+      }
+    } catch {
+      // Put back a small batch if offline so it flushes next tick.
+      if (!keepalive) {
+        if (batch.length) eventQueueRef.current.unshift(...batch.slice(0, 20));
+        if (snapBatch.length) snapshotQueueRef.current.unshift(...snapBatch.slice(0, 2));
+      }
+    }
+  }, []);
+
+  const notifyArenaSignIn = useCallback((poll: ContestPollResult | null) => {
+    const isAuthed = poll ? (typeof poll.authenticated === "boolean" ? poll.authenticated : Boolean(poll.user)) : false;
+    if (!poll || !isAuthed) {
+      setNote({ text: "Could not complete Arena sign-in. Please try again." });
+    } else if (!poll.activeSession && poll.user) {
+      setNote({ text: `Signed in to Arena as ${poll.user.handle ? `@${poll.user.handle}` : poll.user.name}.` });
+    }
+  }, []);
+
+  const pollContestMode = useCallback(
+    async (tokenOverride?: string | null, codeOverride?: string | null) => {
+      const seq = ++pollSeqRef.current;
+      const tok = tokenOverride !== undefined ? tokenOverride : arenaTokenRef.current;
+      const code = codeOverride !== undefined ? codeOverride : pendingJoinCodeRef.current;
+      try {
+        const url = new URL(`${ARENA_ORIGIN}/api/ide/contest/active`);
+        if (code) url.searchParams.set("code", code);
+        const res = await fetch(url.toString(), {
+          headers: tok ? { authorization: `Bearer ${tok}` } : {},
+          cache: "no-store",
+        });
+        if (!res.ok || seq !== pollSeqRef.current) return null;
+        const data = (await res.json()) as ContestPollResult;
+        if (!data.ok || seq !== pollSeqRef.current) return null;
+        const isAuthed = typeof data.authenticated === "boolean" ? data.authenticated : Boolean(data.user);
+        if (tok && !isAuthed) {
+          try {
+            localStorage.removeItem(ARENA_TOKEN_KEY);
+          } catch {}
+          arenaTokenRef.current = null;
+          activeContestRef.current = null;
+          joinedSessionRef.current = null;
+          setArenaToken(null);
+          setArenaUser(null);
+          setActiveContest(null);
+          setGlobalContestOpen(Boolean(data.globalContestOpen));
+          return data;
+        }
+        setArenaUser(data.user);
+        setGlobalContestOpen(Boolean(data.globalContestOpen));
+        setActiveContest((prev) => {
+          const next = data.activeSession;
+          if (!prev && !next) return prev;
+          if (prev && next && prev.id === next.id && prev.endsAt === next.endsAt) return prev;
+          return next;
+        });
+        if (data.activeSession && joinedSessionRef.current !== data.activeSession.id) {
+          joinedSessionRef.current = data.activeSession.id;
+          activeContestRef.current = data.activeSession;
+          arenaTokenRef.current = tok ?? null;
+          enqueueContestEvent("session_join", { reason: code ? `code:${code}` : `scope:${data.activeSession.scope}` });
+          void flushContestEvents();
+          setNote({ text: `Contest Mode active: "${data.activeSession.title}". File uploads are locked.` });
+        }
+        if (code) pendingJoinCodeRef.current = null;
+        return data;
+      } catch {
+        return null;
+      }
+    },
+    [enqueueContestEvent, flushContestEvents],
+  );
+
+  // Initial mount: load workspace, templates, Arena auth token, check Contest Mode FIRST, then optional share link.
   useEffect(() => {
     const t = setTimeout(async () => {
-      const saved = load();
-      const savedTemplates = loadCustomTemplates();
-      let list = saved?.files ?? [blank("cpp", "main", savedTemplates.cpp)];
-      let active = saved?.active ?? list[0].id;
-      const shared = window.location.hash ? await decodeShare(window.location.hash) : null;
-      if (shared) {
-        const f: File = { id: newId(), name: shared.name, language: shared.language, code: shared.code, input: shared.input, expected: "" };
-        list = [...list, f].slice(-MAX_FILES);
-        active = f.id;
-        history.replaceState(null, "", window.location.pathname);
-        setNote({ text: `Opened the shared file "${shared.name}". It's saved in this browser now.` });
+      tabIdRef.current = `tab-${Math.random().toString(36).slice(2, 10)}`;
+      clientInstanceRef.current = getOrCreateClientInstanceId();
+      const saved = loadWorkspace();
+      const savedTemplates = parseStoredTemplates(localStorage.getItem(CUSTOM_TEMPLATES));
+      let list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
+      const savedFolders = saved?.folders ?? [];
+      let tabs = saved?.openTabs ?? [list[0].id];
+      let active = saved?.active ?? tabs[0] ?? null;
+
+      let token: string | null = null;
+      let joinCode: string | null = null;
+      try {
+        token = localStorage.getItem(ARENA_TOKEN_KEY);
+      } catch {}
+      const initialHash = window.location.hash;
+      const authHash = parseArenaAuthHash(initialHash);
+      if (authHash) {
+        token = authHash.token;
+        joinCode = authHash.joinCode ?? null;
+        try {
+          localStorage.setItem(ARENA_TOKEN_KEY, token);
+        } catch {}
+        history.replaceState(null, "", window.location.pathname + window.location.search);
       }
+
       setFiles(list);
+      setFolders(savedFolders);
+      setOpenTabs(tabs);
       setTrash(loadTrash());
-      setCustomTemplates(savedTemplates);
+      setTemplates(savedTemplates);
       setActiveId(active);
+      setArenaToken(token);
+      arenaTokenRef.current = token;
+      setReturnOrigin(window.location.origin);
+      if (joinCode) pendingJoinCodeRef.current = joinCode;
+
       try {
         const w = Number(localStorage.getItem(PANEL));
         if (w) setPanel(clampPanel(w));
@@ -164,27 +393,158 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         if (localStorage.getItem(AUTO_TIMER_KEY) === "1") setAutoTimer(true);
       } catch {}
       setReady(true);
+
+      // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
+      const poll = await pollContestMode(token, joinCode);
+      if (authHash) {
+        notifyArenaSignIn(poll);
+      } else if (initialHash) {
+        const shared = await decodeShare(initialHash);
+        if (shared) {
+          history.replaceState(null, "", window.location.pathname + window.location.search);
+          if (poll?.activeSession || poll?.globalContestOpen) {
+            enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
+            void flushContestEvents();
+            setNote({ text: "Importing shared links is blocked during Contest Mode." });
+          } else {
+            const f: IdeFile = { id: newId(), name: shared.name, language: shared.language, code: shared.code, input: shared.input, expected: "" };
+            list = [...list, f].slice(-MAX_FILES);
+            tabs = [...tabs.filter((id) => id !== f.id), f.id];
+            active = f.id;
+            setFiles(list);
+            setOpenTabs(tabs);
+            setActiveId(active);
+            setNote({ text: `Opened the shared file "${shared.name}". It's saved in this browser now.` });
+          }
+        }
+      }
     }, 0);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Save after changes (after loading, so the defaults never overwrite saved files): a moment after typing or
-  // dragging stops rather than on every key, and at once if the tab is closed or hidden first.
+  // Poll Arena every 30s when visible for active Contest Mode sessions & flush queued telemetry every 8s.
+  useEffect(() => {
+    if (!ready) return;
+    const pollId = setInterval(() => {
+      if (!document.hidden) void pollContestMode();
+    }, 30_000);
+    const flushId = setInterval(() => void flushContestEvents(), 8_000);
+    const onPageHide = () => void flushContestEvents(true);
+    const onAuthHashChange = () => {
+      const authHash = parseArenaAuthHash(window.location.hash);
+      if (!authHash) return;
+      try {
+        localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
+      } catch {}
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      setArenaToken(authHash.token);
+      arenaTokenRef.current = authHash.token;
+      if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
+      void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("hashchange", onAuthHashChange);
+    return () => {
+      clearInterval(pollId);
+      clearInterval(flushId);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("hashchange", onAuthHashChange);
+    };
+  }, [ready, pollContestMode, flushContestEvents, notifyArenaSignIn]);
+
+  // Anti-cheat listeners while Contest Mode is active: tab switches, window blur/focus, DevTools shortcuts.
+  useEffect(() => {
+    if (!activeContest) return;
+
+    const markAway = () => {
+      if (awayStartedAtRef.current === null) awayStartedAtRef.current = Date.now();
+    };
+    const markReturn = (kind: "tab_switch" | "window_blur") => {
+      if (awayStartedAtRef.current === null) return;
+      const now = Date.now();
+      const awayMs = Math.max(0, now - awayStartedAtRef.current);
+      awayStartedAtRef.current = null;
+      lastReturnAtRef.current = now;
+      enqueueContestEvent(kind, { awayMs, fileName: file?.name });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        markAway();
+      } else {
+        markReturn("tab_switch");
+      }
+    };
+    const onBlur = () => markAway();
+    const onFocus = () => markReturn("window_blur");
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F12" || ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "I" || e.key === "J" || e.key === "C"))) {
+        enqueueContestEvent("devtools_open", { reason: e.key, fileName: file?.name });
+      }
+    };
+
+    const onHashChange = () => {
+      if (window.location.hash && !parseArenaAuthHash(window.location.hash)) {
+        enqueueContestEvent("share_import", { reason: "hash-during-contest", fileName: file?.name });
+        void flushContestEvents();
+        history.replaceState(null, "", window.location.pathname);
+        setNote({ text: "Importing shared links is blocked during Contest Mode." });
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, [activeContest, enqueueContestEvent, flushContestEvents, file?.name]);
+
+  // Capture periodic code snapshots (every 45s if changed) and a final snapshot on pagehide during Contest Mode.
+  useEffect(() => {
+    if (!activeContest) return;
+    const capture = () => {
+      if (document.visibilityState === "hidden") return;
+      enqueueContestSnapshot("periodic");
+      void flushContestEvents();
+    };
+    const onPageHide = () => {
+      enqueueContestSnapshot("final");
+      void flushContestEvents(true);
+    };
+    const t = window.setInterval(capture, 45_000);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [activeContest, enqueueContestSnapshot, flushContestEvents]);
+
+  // Persist workspace to localStorage.
   useEffect(() => {
     if (!ready) return;
     const save = () => {
       try {
         localStorage.setItem(STORE, JSON.stringify(files));
+        localStorage.setItem(FOLDERS_STORE, JSON.stringify(folders));
+        localStorage.setItem(OPEN_TABS_STORE, JSON.stringify(openTabs));
         localStorage.setItem(TRASH, JSON.stringify(trash));
-        localStorage.setItem(CUSTOM_TEMPLATES, JSON.stringify(customTemplates));
-        localStorage.setItem(ACTIVE, activeId);
+        localStorage.setItem(CUSTOM_TEMPLATES, JSON.stringify(templates));
+        if (activeId) localStorage.setItem(ACTIVE, activeId);
+        else localStorage.removeItem(ACTIVE);
         localStorage.setItem(PANEL, String(Math.round(panel)));
         localStorage.setItem(EXPLORER_WIDTH, String(Math.round(explorerWidth)));
         localStorage.setItem(EXPLORER_OPEN, showExplorer ? "1" : "0");
         localStorage.setItem(AUTO_TIMER_KEY, autoTimer ? "1" : "0");
       } catch {}
     };
-    // Phones often background a tab without a pagehide, so going hidden saves too.
     const hidden = () => document.visibilityState === "hidden" && save();
     const t = setTimeout(save, 300);
     window.addEventListener("pagehide", save);
@@ -194,15 +554,78 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       window.removeEventListener("pagehide", save);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [files, trash, customTemplates, activeId, panel, explorerWidth, showExplorer, autoTimer, ready]);
+  }, [files, folders, openTabs, trash, templates, activeId, panel, explorerWidth, showExplorer, autoTimer, ready]);
 
-  // Auto-dismiss status toasts so the user never has to click "ok".
   useEffect(() => {
     if (!note) return;
     const t = setTimeout(() => setNote(null), note.undoId ? 7000 : 4500);
     return () => clearTimeout(t);
   }, [note]);
 
+  // Copy/Paste/Burst handlers hooked directly into CodeMirror!
+  const handleEditorCopy = useCallback((text: string) => {
+    if (!text.trim()) return;
+    const h = hashClipboardText(text);
+    ownCopyHashesRef.current.add(h);
+    if (ownCopyHashesRef.current.size > 40) {
+      const first = ownCopyHashesRef.current.values().next().value;
+      if (first) ownCopyHashesRef.current.delete(first);
+    }
+    recordCrossTabCopy(h, tabIdRef.current);
+  }, []);
+
+  const handleEditorPaste = useCallback(
+    (text: string) => {
+      if (!activeContestRef.current || !text) return;
+      const now = Date.now();
+      const source = classifyPasteSource(text, {
+        tabId: tabIdRef.current,
+        ownHashes: ownCopyHashesRef.current,
+        crossTabRecords: readCrossTabCopyRecords(),
+        now,
+      });
+      const lines = text.split("\n").length;
+      const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
+      enqueueContestEvent(source, {
+        chars: text.length,
+        lines,
+        snippet: source === "internal_paste" ? undefined : text.slice(0, 220),
+        ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
+        fileName: file?.name,
+        language: file?.language,
+      });
+      if (source !== "internal_paste") {
+        window.setTimeout(() => {
+          enqueueContestSnapshot("paste");
+          void flushContestEvents();
+        }, 250);
+      }
+    },
+    [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
+  );
+
+  const handleEditorBurst = useCallback(
+    (text: string) => {
+      if (!activeContestRef.current) return;
+      const now = Date.now();
+      const blurGapMs = lastReturnAtRef.current > 0 ? Math.max(0, now - lastReturnAtRef.current) : undefined;
+      enqueueContestEvent("code_burst", {
+        chars: text.length,
+        lines: text.split("\n").length,
+        snippet: text.slice(0, 220),
+        ...(blurGapMs !== undefined && blurGapMs <= 120_000 ? { blurGapMs } : {}),
+        fileName: file?.name,
+        language: file?.language,
+      });
+      window.setTimeout(() => {
+        enqueueContestSnapshot("paste");
+        void flushContestEvents();
+      }, 250);
+    },
+    [enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, file?.name, file?.language],
+  );
+
+  // Panel resizers
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
     const move = (ev: PointerEvent) => {
@@ -248,49 +671,77 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     window.addEventListener("pointercancel", up);
   };
 
-  const starterFor = useCallback((lang: Language) => customTemplates[lang] ?? TEMPLATES[lang], [customTemplates]);
+  const starterFor = useCallback((lang: Language) => defaultStarterFor(templates, lang), [templates]);
 
-  const update = useCallback((patch: Partial<File>) => setFiles((fs) => fs.map((f) => (f.id === activeId ? { ...f, ...patch } : f))), [activeId]);
+  const update = useCallback(
+    (patch: Partial<IdeFile>) => {
+      if (!activeId) return;
+      setFiles((fs) => fs.map((f) => (f.id === activeId ? { ...f, ...patch } : f)));
+    },
+    [activeId],
+  );
 
-  const switchTo = (id: string) => {
+  const openAndSelect = useCallback((id: string) => {
+    setOpenTabs((tabs) => (tabs.includes(id) ? tabs : [...tabs, id]));
     setActiveId(id);
     setResult(null);
     setPendingReset(false);
     setTimerPrompt(null);
-    setRenaming(false);
+    setRenamingFileId(null);
+  }, []);
+
+  /** Close an open tab ONLY — does NOT move the file to Trash! */
+  const closeTab = (id: string) => {
+    const idx = openTabs.indexOf(id);
+    const next = openTabs.filter((t) => t !== id);
+    setOpenTabs(next);
+    if (activeId === id) {
+      setActiveId(next[Math.max(0, idx - 1)] ?? next[0] ?? null);
+      setResult(null);
+    }
   };
 
-  const [renameDraft, setRenameDraft] = useState("");
-  const startRename = (name: string) => {
-    setRenameDraft(name);
-    setRenaming(true);
+  const startRename = (target: IdeFile) => {
+    setRenameDraft(target.name);
+    setRenamingFileId(target.id);
   };
+
   const commitRename = () => {
-    setRenaming(false);
+    const target = files.find((f) => f.id === renamingFileId);
+    setRenamingFileId(null);
+    if (!target) return;
     const parsed = parseFileName(renameDraft);
     if (!parsed.ok) {
       setNote({ text: `Unsupported extension ".${parsed.ext}". Use .cpp, .java, or .py (or no extension).` });
       return;
     }
     const nextName = parsed.base.slice(0, 40) || "untitled";
-    if (parsed.language && parsed.language !== file.language) {
-      const untouched = !file.code.trim() || file.code === starterFor(file.language) || Object.values(TEMPLATES).includes(file.code);
-      update({ name: nextName, language: parsed.language, ...(untouched ? { code: starterFor(parsed.language) } : {}) });
-      setResult(null);
+    if (parsed.language && parsed.language !== target.language) {
+      const untouched = !target.code.trim() || target.code === starterFor(target.language) || Object.values(TEMPLATES).includes(target.code);
+      setFiles((fs) =>
+        fs.map((f) =>
+          f.id === target.id
+            ? { ...f, name: nextName, language: parsed.language!, ...(untouched ? { code: starterFor(parsed.language!) } : {}) }
+            : f,
+        ),
+      );
+      if (target.id === activeId) setResult(null);
       setNote({ text: `Switched "${nextName}" to ${LANGUAGES[parsed.language].label}.` });
     } else {
-      update({ name: nextName });
+      setFiles((fs) => fs.map((f) => (f.id === target.id ? { ...f, name: nextName } : f)));
     }
   };
 
-  const addFile = () => {
+  const addFile = (folder?: string, langOverride?: Language, codeOverride?: string, nameOverride?: string) => {
     if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
-    const f = blank(file.language, `file${files.length + 1}`, starterFor(file.language));
-    setFiles([...files, f]);
-    switchTo(f.id);
+    const lang = langOverride ?? file?.language ?? "cpp";
+    const f = blank(lang, nameOverride ?? `file${files.length + 1}`, codeOverride ?? starterFor(lang), normalizeFolder(folder));
+    setFiles((fs) => [...fs, f]);
+    openAndSelect(f.id);
     if (!presenting) {
       setShowExplorer(true);
-      startRename(f.name);
+      setExplorerTab("files");
+      if (!nameOverride) startRename(f);
     }
     if (autoTimer) {
       setTimerStart((n) => n + 1);
@@ -300,21 +751,86 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }
   };
 
-  const saveDefaultTemplate = () => {
-    setCustomTemplates((m) => ({ ...m, [file.language]: file.code }));
-    setNote({ text: `Saved as your default ${LANGUAGES[file.language].label} starter template.` });
+  const createFolder = (rawPath: string) => {
+    const clean = normalizeFolder(rawPath);
+    if (!clean) return;
+    setFolders((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setNote({ text: `Created folder "${clean}". Drag files into it to organize.` });
   };
 
-  const resetDefaultTemplate = () => {
-    setCustomTemplates((m) => {
-      const next = { ...m };
-      delete next[file.language];
-      return next;
-    });
-    setNote({ text: `Reset your default ${LANGUAGES[file.language].label} starter template.` });
+  const renameFolder = (oldPath: string, newPath: string) => {
+    const res = renameFolderPath(files, folders, oldPath, newPath);
+    setFiles(res.files);
+    setFolders(res.folders);
   };
+
+  const deleteFolder = (path: string) => {
+    const clean = normalizeFolder(path);
+    if (!clean) return;
+    setFiles((fs) =>
+      fs.map((f) => {
+        const nf = normalizeFolder(f.folder);
+        if (nf === clean || nf?.startsWith(`${clean}/`)) return { ...f, folder: undefined };
+        return f;
+      }),
+    );
+    setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
+    setNote({ text: `Removed folder "${clean}" (its files were kept at root).` });
+  };
+
+  const moveFile = (fileId: string, targetFolder: string | undefined, beforeFileId?: string | null) => {
+    setFiles((fs) => moveFileInList(fs, fileId, targetFolder, beforeFileId));
+  };
+
+  // Templates CRUD
+  const saveAsTemplate = (name: string, setAsDefault: boolean) => {
+    if (!file) return;
+    const tpl: IdeTemplate = { id: newId(), name: name.trim().slice(0, 40) || "Template", language: file.language, code: file.code, isDefault: setAsDefault };
+    setTemplates((prev) => {
+      const base = setAsDefault ? prev.map((t) => (t.language === file.language ? { ...t, isDefault: false } : t)) : prev;
+      return [tpl, ...base].slice(0, 40);
+    });
+    setNote({ text: `Saved template "${tpl.name}" (${LANGUAGES[file.language].label}).` });
+  };
+
+  const saveDefaultTemplate = () => {
+    if (!file) return;
+    saveAsTemplate(`Default ${LANGUAGES[file.language].label}`, true);
+  };
+
+  const resetDefaultTemplate = (lang?: Language) => {
+    const targetLang = lang ?? file?.language ?? "cpp";
+    setTemplates((prev) => prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t)));
+    setNote({ text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.` });
+  };
+
+  const insertTemplate = (tpl: IdeTemplate) => {
+    if (!file) {
+      addFile(undefined, tpl.language, tpl.code, tpl.name);
+      return;
+    }
+    update({ language: tpl.language, code: tpl.code });
+    enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
+    setNote({ text: `Applied template "${tpl.name}" to "${file.name}".` });
+  };
+
+  const setDefaultTemplate = (id: string) => {
+    setTemplates((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (!target) return prev;
+      const nextVal = !target.isDefault;
+      return prev.map((t) => (t.language === target.language ? { ...t, isDefault: t.id === id ? nextVal : false } : t));
+    });
+  };
+
+  const deleteTemplate = (id: string) => setTemplates((prev) => prev.filter((t) => t.id !== id));
 
   const importLocalFile = async (picked: globalThis.File) => {
+    if (activeContest) {
+      enqueueContestEvent("upload_attempt", { fileName: picked.name });
+      void flushContestEvents();
+      return setNote({ text: "File uploads are locked during Contest Mode." });
+    }
     if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
     if (picked.size > MAX_UPLOAD_BYTES) return setNote({ text: `File is too large (max ${Math.round(MAX_UPLOAD_BYTES / 1024)} KB).` });
     const parsed = parseFileName(picked.name, { requireFile: true });
@@ -324,22 +840,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }
     const raw = await picked.text();
     const code = raw.slice(0, LIMITS.codeChars);
-    const language = parsed.language ?? file.language;
+    const language = parsed.language ?? file?.language ?? "cpp";
     const base = parsed.base.slice(0, 40) || "uploaded";
-    const f: File = { id: newId(), name: base, language, code, input: "", expected: "" };
+    const f: IdeFile = { id: newId(), name: base, language, code, input: "", expected: "" };
     setFiles((fs) => [...fs, f]);
-    switchTo(f.id);
+    openAndSelect(f.id);
     setNote({ text: `Uploaded "${picked.name}" (${LANGUAGES[language].label}).` });
   };
 
-  const removeFile = (target: File) => {
+  const removeFile = (target: IdeFile) => {
     const trashed: TrashedFile = { ...target, deletedAt: Date.now() };
     setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
     const rest = files.filter((f) => f.id !== target.id);
     const next = rest.length ? rest : [blank(target.language, "main", starterFor(target.language))];
     setFiles(next);
+    setOpenTabs((tabs) => {
+      const filtered = tabs.filter((id) => id !== target.id);
+      if (rest.length === 0) return [next[0].id];
+      return filtered;
+    });
     if (target.id === activeId) {
-      switchTo(next[Math.max(0, files.findIndex((f) => f.id === target.id) - 1)]?.id ?? next[0].id);
+      const nextOpen = openTabs.filter((id) => id !== target.id);
+      setActiveId(nextOpen[0] ?? (rest.length === 0 ? next[0].id : null));
     }
     setPendingDelete(null);
     setNote({ text: `Moved "${target.name || "untitled"}" to Trash (kept for ${TRASH_TTL_DAYS} days).`, undoId: trashed.id });
@@ -351,18 +873,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
     const { deletedAt: _, ...restoredBase } = item;
     void _;
-    const restored: File = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
+    const restored: IdeFile = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
     setTrash((t) => t.filter((x) => x.id !== id));
     setFiles((fs) => [...fs, restored]);
-    switchTo(restored.id);
+    openAndSelect(restored.id);
     setNote({ text: `Restored "${restored.name || "untitled"}".` });
   };
 
   const purgeFromTrash = (id: string) => setTrash((t) => t.filter((x) => x.id !== id));
   const emptyTrash = () => setTrash([]);
 
-  // A new language swaps in its starter code, unless you've written something.
   const changeLanguage = (language: Language) => {
+    if (!file) return;
     const untouched = !file.code.trim() || file.code === starterFor(file.language) || Object.values(TEMPLATES).includes(file.code);
     update({ language, ...(untouched ? { code: starterFor(language) } : {}) });
     setResult(null);
@@ -373,7 +895,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setPresenting(next);
     setShowIo(!next);
     if (next) {
-      setRenaming(false);
+      setRenamingFileId(null);
       setPendingReset(false);
     }
   }, [presenting]);
@@ -390,8 +912,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
 
   const run = useCallback(async () => {
-    if (running) return;
+    if (running || !file) return;
     setShowIo(true);
+    enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
+    enqueueContestSnapshot("run", file);
+    void flushContestEvents();
+
     const expected = showExpected && file.expected.trim() ? file.expected : undefined;
     const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
     const cachedRun = lastRunRef.current;
@@ -428,9 +954,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     } finally {
       setRunning(false);
     }
-  }, [running, file, showExpected]);
+  }, [running, file, showExpected, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents]);
 
   const share = async () => {
+    if (!file) return;
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -441,6 +968,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const download = () => {
+    if (!file) return;
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
@@ -449,10 +977,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // Browser-safe Alt+* shortcuts (use e.code so macOS Option+letter works too) + Escape for modals.
-  const shortcuts = useRef({ addFile, share, download, togglePresent });
+  const shortcuts = useRef({ addFile: () => addFile(), share, download, togglePresent });
   useEffect(() => {
-    shortcuts.current = { addFile, share, download, togglePresent };
+    shortcuts.current = { addFile: () => addFile(), share, download, togglePresent };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -488,8 +1015,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, []);
 
   const diagnostics = useMemo(() => (result ? parseDiagnostics(result.language, result.data) : []), [result]);
-  const goTo = (d: Diagnostic) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
+  const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
   const out = result?.data.ok ? result.data.runs[0] : null;
+  const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
+  const currentLang: Language = file?.language ?? "cpp";
 
   const output = !result ? (
     <p className="px-1 py-4 text-center text-sm text-ink/60">Press ▶ Run (Ctrl/⌘+Enter) and the output shows up here.</p>
@@ -504,7 +1033,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       <p className="border-2 border-line bg-amber/40 px-3 py-2 text-sm">{result.data.error}</p>
     )
   ) : out?.verdict === "compile-error" ? (
-    // The runner reports a failed compile as a run with that verdict and the compiler's messages.
     <>
       <Badge verdict="compile-error" />
       <Problems list={diagnostics} onPick={goTo} />
@@ -532,12 +1060,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     )
   );
 
-  const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
-
-  const ioVisible = showIo;
-
   return (
-    // The whole window, like a desktop editor: title bar, explorer, editor, input/output, status bar.
     <div
       className="flex min-h-dvh flex-col bg-[var(--code-bg)] text-ink md:h-dvh md:overflow-hidden"
       style={{ "--out-size": presenting ? "1rem" : "0.8rem" } as React.CSSProperties}
@@ -545,7 +1068,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:var(--out-size,.8rem);white-space:pre-wrap}`}</style>
 
       {/* Title bar */}
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
         <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
           {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
           {logo}
@@ -555,32 +1078,54 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </span>
           )}
         </a>
-        {presenting && (
+        {presenting && file && (
           <span className="max-w-44 truncate font-mono text-sm font-semibold text-phosphor" title={file.name || "untitled"}>
             {file.name || "untitled"}
           </span>
         )}
         <label className="sr-only" htmlFor="file-lang">Language</label>
-        <select id="file-lang" value={file.language} onChange={(e) => changeLanguage(e.target.value as Language)} className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper">
+        <select
+          id="file-lang"
+          value={currentLang}
+          disabled={!file}
+          onChange={(e) => changeLanguage(e.target.value as Language)}
+          className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-40"
+        >
           {(Object.keys(LANGUAGES) as Language[]).map((l) => (
             <option key={l} value={l}>{LANGUAGES[l].label}</option>
           ))}
         </select>
         <FileMenu
-          onNew={addFile}
-          onUpload={() => uploadRef.current?.click()}
+          onNew={() => addFile()}
+          onNewFolder={() => {
+            setShowExplorer(true);
+            setExplorerTab("files");
+          }}
+          onUpload={() => {
+            if (activeContest) {
+              enqueueContestEvent("upload_attempt", { reason: "menu" });
+              setNote({ text: "File uploads are locked during Contest Mode." });
+              return;
+            }
+            uploadRef.current?.click();
+          }}
+          uploadDisabled={Boolean(activeContest)}
           onDownload={download}
-          onReset={() => setPendingReset(true)}
-          onDelete={() => setPendingDelete(file)}
+          onOpenTemplates={() => {
+            setShowExplorer(true);
+            setExplorerTab("templates");
+          }}
+          onReset={() => file && setPendingReset(true)}
+          onDelete={() => file && setPendingDelete(file)}
           onOpenTrash={() => setShowTrash(true)}
           trashCount={trash.length}
         />
         <ThemeMenu />
         <PrefsMenu
           onSaveTemplate={saveDefaultTemplate}
-          onResetTemplate={resetDefaultTemplate}
-          hasCustomTemplate={Boolean(customTemplates[file.language])}
-          languageLabel={langShort(file.language)}
+          onResetTemplate={() => resetDefaultTemplate()}
+          hasCustomTemplate={templates.some((t) => t.language === currentLang && t.isDefault)}
+          languageLabel={langShort(currentLang)}
           autoTimer={autoTimer}
           onToggleAutoTimer={() => setAutoTimer((v) => !v)}
         />
@@ -595,7 +1140,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             e.target.value = "";
           }}
         />
-        <span className="ml-auto flex items-center gap-2 font-term text-lg sm:gap-3">
+
+        <span className="ml-auto flex items-center gap-1.5 font-term text-lg sm:gap-2">
           {presenting ? (
             <>
               <span className="flex items-center border-2 border-paper/40" role="group" aria-label="Editor font size">
@@ -616,11 +1162,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               >
                 I/O
               </button>
-              <button type="button" onClick={share} className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor sm:inline-flex sm:items-center" title="Copy a link to this file (Alt+S)">
-                share
-              </button>
-              <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
-                {running ? "RUNNING…" : "▶ RUN"}
+              <button
+                type="button"
+                onClick={run}
+                disabled={running || !file}
+                aria-busy={running}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+              >
+                {running ? "⟳ RUNNING…" : "▶ RUN"}
               </button>
               <button type="button" onClick={togglePresent} className="h-8 shrink-0 border-2 border-phosphor px-2 font-pixel text-[9px] text-phosphor hover:bg-phosphor hover:text-navy" title="Exit presentation mode (Alt+P)">
                 ✕ EXIT
@@ -628,10 +1177,47 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </>
           ) : (
             <>
+              <ContestModeBadge
+                arenaOrigin={ARENA_ORIGIN}
+                returnOrigin={returnOrigin}
+                user={arenaUser}
+                activeSession={activeContest}
+                globalContestOpen={globalContestOpen}
+                onJoinWithCode={(code) => {
+                  pendingJoinCodeRef.current = code;
+                  void pollContestMode(arenaToken, code);
+                }}
+                onDisconnectArena={() => {
+                  pollSeqRef.current += 1;
+                  try {
+                    localStorage.removeItem(ARENA_TOKEN_KEY);
+                  } catch {}
+                  arenaTokenRef.current = null;
+                  activeContestRef.current = null;
+                  joinedSessionRef.current = null;
+                  pendingJoinCodeRef.current = null;
+                  setArenaToken(null);
+                  setArenaUser(null);
+                  setActiveContest(null);
+                }}
+              />
+              {file && <IdeTimer fileId={file.id} startSignal={timerStart} className="max-sm:hidden" />}
+              <button
+                type="button"
+                onClick={run}
+                disabled={running || !file}
+                aria-busy={running}
+                title="Compile & run code (Ctrl/⌘+Enter)"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-line bg-phosphor px-3 font-mono text-xs font-bold text-navy hover:brightness-105 disabled:opacity-60"
+              >
+                <span>{running ? "⟳" : "▶"}</span>
+                <span>{running ? "RUNNING…" : "RUN"}</span>
+              </button>
               <button
                 type="button"
                 onClick={share}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor"
+                disabled={!file}
+                className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
                 title="Copy a share link to this file (Alt+S)"
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
@@ -645,16 +1231,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               <button
                 type="button"
                 onClick={togglePresent}
-                className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor sm:inline-flex sm:items-center"
+                className="hidden h-8 shrink-0 border-2 border-paper/40 px-2 hover:text-phosphor xl:inline-flex xl:items-center"
                 title="Presentation mode for projectors (Alt+P)"
               >
                 present
               </button>
-              <IdeTimer fileId={file.id} startSignal={timerStart} className="h-8 shrink-0 border-2 max-sm:hidden border-paper/40 px-2 tabular-nums hover:text-phosphor aria-pressed:border-phosphor aria-pressed:text-phosphor" />
-              <button type="button" onClick={run} disabled={running} aria-busy={running} className="h-8 shrink-0 border-2 border-line bg-signal px-3 font-pixel text-[9px] text-white hover:brightness-110 disabled:opacity-60">
-                {running ? "RUNNING…" : "▶ RUN"}
-              </button>
-              <a href="https://arena.psutacm.com" className="hidden hover:text-phosphor md:inline">arena ↗</a>
+              <a href={ARENA_ORIGIN} className="hidden hover:text-phosphor 2xl:inline">arena ↗</a>
             </>
           )}
         </span>
@@ -673,7 +1255,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             }}
             className="border-2 border-line bg-surface px-2 py-0.5 font-mono text-xs font-semibold hover:bg-acm hover:text-white"
           >
-            ⏱ Start timer
+            ▶ Start timer
           </button>
           <button
             type="button"
@@ -714,15 +1296,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         </div>
       )}
 
-      {pendingReset && (
+      {pendingReset && file && (
         <div role="dialog" aria-modal="true" aria-label="Reset file to starter template" className="fixed inset-0 z-50 grid place-items-center bg-navy/60 p-4" onClick={() => setPendingReset(false)}>
           <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
             <h2 className="font-pixel text-[10px] tracking-widest text-title">RESET TO TEMPLATE?</h2>
             <p className="mt-3 text-sm leading-relaxed">
               Are you sure you want to reset <strong className="font-mono">&ldquo;{file.name || "untitled"}&rdquo;</strong> back to your{" "}
-              {customTemplates[file.language] ? "saved default" : "built-in"} {LANGUAGES[file.language].label} template?
+              {templates.some((t) => t.language === file.language && t.isDefault) ? "saved default" : "built-in"} {LANGUAGES[file.language].label} template?
             </p>
-            <p className="mt-1.5 text-xs text-ink/75">Your current code in this file will be replaced.</p>
             <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
               <button type="button" onClick={() => setPendingReset(false)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
                 Cancel
@@ -787,10 +1368,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
             <h2 className="font-pixel text-[10px] tracking-widest text-title">MOVE TO TRASH?</h2>
             <p className="mt-3 text-sm leading-relaxed">
-              Are you sure you want to remove <strong className="font-mono">&ldquo;{pendingDelete.name || "untitled"}&rdquo;</strong>?
+              Move <strong className="font-mono">&ldquo;{pendingDelete.name || "untitled"}&rdquo;</strong> to Trash?
             </p>
             <p className="mt-1.5 text-xs text-ink/75">
-              It won&apos;t be lost — it will stay in <strong>Trash</strong> at the bottom so you can restore it anytime.
+              You can restore it anytime from <strong>Trash</strong> at the bottom of the Explorer.
             </p>
             <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
               <button type="button" onClick={() => setPendingDelete(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
@@ -809,15 +1390,46 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         </div>
       )}
 
+      {globalContestOpen && !arenaUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Contest Mode sign-in required"
+          className="fixed inset-0 z-50 grid place-items-center bg-navy/85 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md border-[3px] border-signal bg-panel p-5 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]">
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-3 w-3 animate-pulse rounded-full bg-signal" />
+              <h2 className="font-pixel text-[10px] tracking-widest text-signal">CONTEST MODE ACTIVE</h2>
+            </div>
+            <p className="mt-3 text-sm leading-relaxed">
+              A PSUT ACM Contest Mode session is currently live. Sign in with your verified <strong>PXL Arena</strong> account to continue using PXL IDE.
+            </p>
+            <p className="mt-2 font-mono text-xs text-ink/75">
+              Your local files stay safe in this browser. Once signed in, Contest Mode starts automatically — no join link needed.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <a
+                href={arenaLaunchUrl(ARENA_ORIGIN, returnOrigin)}
+                className="inline-flex items-center gap-2 border-2 border-line bg-acm px-4 py-2 font-mono text-xs font-bold text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110"
+              >
+                <span>Sign in with Arena to continue</span>
+                <span>→</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        {/* Explorer (desktop) */}
+        {/* Explorer + Templates sidebar (desktop) */}
         {!presenting && !showExplorer && (
           <button
             type="button"
             onClick={() => setShowExplorer(true)}
             className="hidden w-8 shrink-0 flex-col items-center justify-start gap-2 border-r-2 border-line/40 bg-panel pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm md:flex"
             aria-label="Show file explorer"
-            title="Show file explorer (Alt+B)"
+            title="Show file explorer & templates (Alt+B)"
           >
             <span className="font-mono text-base leading-none">›</span>
             <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">FILES</span>
@@ -825,107 +1437,41 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         )}
         {!presenting && showExplorer && (
           <>
-            <aside
-              aria-label="Files"
-              className="hidden shrink-0 flex-col bg-panel md:flex md:w-[var(--explorer)]"
-              style={{ "--explorer": `${explorerWidth}px` } as React.CSSProperties}
-            >
-              <div className="flex items-center justify-between gap-1 border-b border-line/20 px-3 py-2">
-                <span className="font-pixel text-[8px] tracking-widest text-ink/70">EXPLORER</span>
-                <span className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => uploadRef.current?.click()}
-                    className="inline-flex items-center gap-1 border border-line/50 bg-surface px-1.5 py-0.5 font-mono text-[11px] hover:border-acm hover:text-acm"
-                    aria-label="Upload file"
-                    title="Upload a file from your computer"
-                  >
-                    <UploadIcon className="h-3 w-3" />
-                    <span>upload</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={addFile}
-                    className="inline-flex h-6 w-6 items-center justify-center border border-line/50 bg-surface text-sm leading-none hover:border-acm hover:text-acm"
-                    aria-label="New file"
-                    title="New file (Alt+N)"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowExplorer(false)}
-                    className="inline-flex h-6 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm"
-                    aria-label="Collapse file explorer"
-                    title="Collapse file explorer (Alt+B)"
-                  >
-                    ‹
-                  </button>
-                </span>
-              </div>
-              <ul className="min-h-0 flex-1 overflow-y-auto py-1">
-                {files.map((f) => (
-                  <li key={f.id} className="group">
-                    {f.id === file.id && renaming ? (
-                      <input
-                        autoFocus
-                        onFocus={(e) => e.currentTarget.select()}
-                        value={renameDraft}
-                        maxLength={40}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        onBlur={commitRename}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") commitRename();
-                          if (e.key === "Escape") setRenaming(false);
-                        }}
-                        aria-label="File name"
-                        className="w-full border-y-2 border-acm bg-[var(--code-bg)] px-3 py-1 font-mono text-sm outline-none"
-                      />
-                    ) : (
-                      <div className={`flex items-center ${f.id === file.id ? "bg-acm/20 font-semibold" : "hover:bg-ink/5"}`}>
-                        <button
-                          type="button"
-                          onClick={() => switchTo(f.id)}
-                          onDoubleClick={() => { switchTo(f.id); startRename(f.name); }}
-                          aria-current={f.id === file.id ? "true" : undefined}
-                          title="Double-click to rename (tip: .cpp, .java, .py sets language)"
-                          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left font-mono text-sm"
-                        >
-                          <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(f.language)}</span>
-                          <span className="truncate">{f.name || "untitled"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(f)}
-                          aria-label={`Move ${f.name || "untitled"} to trash`}
-                          title="Move to trash"
-                          className="mr-1.5 flex h-6 w-6 shrink-0 items-center justify-center font-mono text-sm text-ink/45 opacity-70 hover:bg-signal/15 hover:text-signal hover:opacity-100 group-hover:opacity-100"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              <div className="flex items-center justify-between border-t-2 border-line/30 px-3 py-2 font-mono text-xs">
-                <span className="flex items-center gap-3">
-                  <button type="button" onClick={() => startRename(file.name)} className="hover:text-acm hover:underline">rename</button>
-                  <button type="button" onClick={() => setPendingReset(true)} className="hover:text-acm hover:underline" title="Reset this file back to your starter template">reset</button>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowTrash(true)}
-                  className="inline-flex items-center gap-1.5 border border-line/40 bg-surface px-2 py-1 text-ink/85 hover:border-acm hover:text-acm"
-                  aria-label={`Open trash (${trash.length} deleted files)`}
-                  title="View and restore deleted files"
-                >
-                  <TrashIcon className="h-3.5 w-3.5" />
-                  <span>Trash</span>
-                  {trash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{trash.length}</span>}
-                </button>
-              </div>
-            </aside>
+            <FileExplorer
+              files={files}
+              folders={folders}
+              activeFileId={activeId}
+              width={explorerWidth}
+              trashCount={trash.length}
+              renamingFileId={renamingFileId}
+              renameDraft={renameDraft}
+              onRenameDraftChange={setRenameDraft}
+              onCommitRename={commitRename}
+              onCancelRename={() => setRenamingFileId(null)}
+              onStartRename={startRename}
+              onSelectFile={openAndSelect}
+              onNewFile={(folder) => addFile(folder)}
+              onCreateFolder={createFolder}
+              onRenameFolder={renameFolder}
+              onDeleteFolder={deleteFolder}
+              onMoveFile={moveFile}
+              onDeleteFile={(f) => setPendingDelete(f)}
+              onUpload={() => uploadRef.current?.click()}
+              uploadDisabled={Boolean(activeContest)}
+              onResetFile={() => file && setPendingReset(true)}
+              onOpenTrash={() => setShowTrash(true)}
+              onCollapse={() => setShowExplorer(false)}
+              explorerTab={explorerTab}
+              onExplorerTabChange={setExplorerTab}
+              templates={templates}
+              currentLanguage={currentLang}
+              onSaveAsTemplate={saveAsTemplate}
+              onInsertTemplate={insertTemplate}
+              onNewFileFromTemplate={(t) => addFile(undefined, t.language, t.code, t.name)}
+              onSetDefaultTemplate={setDefaultTemplate}
+              onDeleteTemplate={deleteTemplate}
+              onResetBuiltInDefault={resetDefaultTemplate}
+            />
             <div
               role="separator"
               aria-orientation="vertical"
@@ -942,80 +1488,133 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           </>
         )}
 
-        {/* Editor with its tabs */}
+        {/* Editor with open tabs (closing a tab never deletes the file!) */}
         <section
           aria-label="Editor"
-          className={`flex min-h-[55dvh] min-w-0 flex-1 flex-col md:min-h-0 ${dragging ? "ring-4 ring-inset ring-acm" : ""}`}
+          className={`flex min-h-[55dvh] min-w-0 flex-1 flex-col md:min-h-0 ${draggingOsFile ? "ring-4 ring-inset ring-acm" : ""}`}
           onDragOver={(e) => {
             if (!e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
-            setDragging(true);
+            if (!activeContest) setDraggingOsFile(true);
           }}
           onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDraggingOsFile(false);
           }}
           onDrop={(e) => {
             if (!e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
-            setDragging(false);
+            setDraggingOsFile(false);
             const picked = e.dataTransfer.files?.[0];
             if (picked) void importLocalFile(picked);
           }}
         >
-          {(!presenting || files.length > 1) && (
-            <div role="tablist" aria-label="Open files" className="flex shrink-0 overflow-x-auto border-b-2 border-line/40 bg-panel">
-              {files.map((f) => (
-                <div
-                  key={f.id}
-                  className={`flex shrink-0 items-center border-r-2 border-line/30 ${f.id === file.id ? "-mb-0.5 border-b-2 border-b-[var(--code-bg)] bg-[var(--code-bg)] font-semibold" : "text-ink/70 hover:bg-ink/5"}`}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={f.id === file.id}
-                    onClick={() => switchTo(f.id)}
-                    className="py-1.5 pl-3 pr-1.5 font-mono text-sm"
+          {(!presenting || openTabFiles.length > 1) && (
+            <div role="tablist" aria-label="Open files" className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b-2 border-line/35 bg-panel">
+              {openTabFiles.map((f) => {
+                const isActive = f.id === activeId;
+                return (
+                  <div
+                    key={f.id}
+                    className={`flex shrink-0 items-center border-r border-line/30 transition ${
+                      isActive
+                        ? "border-t-2 border-t-acm bg-[var(--code-bg)] font-semibold text-ink"
+                        : "border-t-2 border-t-transparent text-ink/65 hover:bg-ink/5 hover:text-ink"
+                    }`}
                   >
-                    {f.name || "untitled"}
-                    <span className="ml-1.5 text-xs text-acm">{langShort(f.language)}</span>
-                  </button>
-                  {!presenting && (
                     <button
                       type="button"
-                      onClick={() => setPendingDelete(f)}
-                      aria-label={`Move ${f.name || "untitled"} to trash`}
-                      title="Move to trash"
-                      className="mr-1.5 flex h-5 w-5 items-center justify-center font-mono text-sm text-ink/45 hover:bg-signal/15 hover:text-signal"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => openAndSelect(f.id)}
+                      className="flex h-full items-center gap-1.5 pl-3 pr-1.5 font-mono text-xs"
                     >
-                      ×
+                      {f.folder && <span className="text-[11px] text-ink/50">{f.folder}/</span>}
+                      <span>{f.name || "untitled"}</span>
+                      <span className="rounded-xs bg-acm/15 px-1 py-0.5 text-[10px] font-bold text-acm">{langShort(f.language)}</span>
                     </button>
-                  )}
-                </div>
-              ))}
+                    {!presenting && (
+                      <button
+                        type="button"
+                        onClick={() => closeTab(f.id)}
+                        aria-label={`Close ${f.name || "untitled"} tab`}
+                        title="Close tab (keeps file in Explorer)"
+                        className="mr-1.5 flex h-5 w-5 items-center justify-center rounded-xs font-mono text-sm text-ink/45 hover:bg-ink/10 hover:text-ink"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
               {!presenting && (
                 <>
                   <button
                     type="button"
+                    disabled={Boolean(activeContest)}
                     onClick={() => uploadRef.current?.click()}
-                    className="inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+                    className="inline-flex shrink-0 items-center gap-1 px-2.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm disabled:opacity-40 md:hidden"
                     aria-label="Upload file"
-                    title="Upload file"
+                    title={activeContest ? "Uploads locked in Contest Mode" : "Upload file"}
                   >
-                    <UploadIcon className="h-3.5 w-3.5" />
+                    <span>{activeContest ? "🔒" : "↑"}</span>
                     <span>upload</span>
                   </button>
-                  <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
+                  <button type="button" onClick={() => addFile()} className="shrink-0 px-3 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">
+                    ＋
+                  </button>
                 </>
               )}
             </div>
           )}
+
           <div className="min-h-0 flex-1">
-            <Editor docId={file.id} value={file.code} language={file.language} onChange={(code) => update({ code })} onRun={run} label={`Code: ${file.name}`} diagnostics={diagnostics} jump={jump} fontSize={presenting ? presentSize : 15} />
+            {file ? (
+              <Editor
+                docId={file.id}
+                value={file.code}
+                language={file.language}
+                onChange={(code) => update({ code })}
+                onRun={run}
+                label={`Code: ${file.name}`}
+                diagnostics={diagnostics}
+                jump={jump}
+                fontSize={presenting ? presentSize : 15}
+                onCopyText={handleEditorCopy}
+                onPasteText={handleEditorPaste}
+                onCodeBurst={handleEditorBurst}
+              />
+            ) : (
+              <div className="grid h-full min-h-[420px] place-items-center bg-[var(--code-bg)] p-6 text-center font-mono text-sm text-ink/75">
+                <div className="space-y-3">
+                  <p>No file tab is open.</p>
+                  <div className="flex flex-wrap justify-center gap-2 text-xs">
+                    <button type="button" onClick={() => addFile()} className="border-2 border-line bg-acm px-3 py-1.5 font-semibold text-white">
+                      + New file
+                    </button>
+                    {files[0] && (
+                      <button type="button" onClick={() => openAndSelect(files[0].id)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-panel">
+                        Open {files[0].name}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExplorer(true);
+                        setExplorerTab("templates");
+                      }}
+                      className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-panel"
+                    >
+                      ★ Templates
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </section>
 
-        {/* Drag to resize (desktop) */}
-        {ioVisible && (
+        {/* Resize handle for I/O panel */}
+        {showIo && (
           <div
             role="separator"
             aria-orientation="vertical"
@@ -1032,7 +1631,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         )}
 
         {/* Input and output */}
-        {!ioVisible && (
+        {!showIo && (
           <button
             type="button"
             onClick={() => setShowIo(true)}
@@ -1044,8 +1643,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
           </button>
         )}
-        {ioVisible && (
-          <section aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0" style={{ "--panel": `${panel}px` } as React.CSSProperties}>
+        {showIo && (
+          <section
+            aria-label="Input and output"
+            className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0"
+            style={{ "--panel": `${panel}px` } as React.CSSProperties}
+          >
             <div className="flex shrink-0 flex-col gap-1 border-b-2 border-line/30 p-2">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
@@ -1064,11 +1667,29 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   </button>
                 </span>
               </div>
-              <textarea id="stdin" value={file.input} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`} />
+              <textarea
+                id="stdin"
+                value={file?.input ?? ""}
+                disabled={!file}
+                onChange={(e) => update({ input: e.target.value })}
+                rows={6}
+                spellCheck={false}
+                placeholder="what your program reads (stdin)"
+                className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+              />
               {showExpected && (
                 <>
                   <label htmlFor="expected" className="sr-only">Expected output</label>
-                  <textarea id="expected" value={file.expected} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`} />
+                  <textarea
+                    id="expected"
+                    value={file?.expected ?? ""}
+                    disabled={!file}
+                    onChange={(e) => update({ expected: e.target.value })}
+                    rows={3}
+                    spellCheck={false}
+                    placeholder="expected output"
+                    className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                  />
                 </>
               )}
             </div>
@@ -1082,20 +1703,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       {/* Status bar */}
       {!presenting && (
-        <footer className="flex h-6 shrink-0 items-center gap-3 overflow-hidden bg-acm px-3 font-mono text-xs whitespace-nowrap text-white">
-          <span>{LANGUAGES[file.language].label}</span>
+        <footer className={`flex h-6 shrink-0 items-center gap-3 overflow-hidden px-3 font-mono text-xs whitespace-nowrap text-white ${activeContest ? "bg-signal" : "bg-acm"}`}>
+          {activeContest && (
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-white" />
+              CONTEST MODE: {activeContest.title}
+            </span>
+          )}
+          <span>{LANGUAGES[currentLang].label}</span>
           <span className="hidden sm:inline">Ctrl/⌘+Enter run</span>
-          <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in this browser</span>
-          <button
-            type="button"
-            onClick={() => setShowTrash(true)}
-            className="ml-auto inline-flex items-center gap-1 hover:underline"
-            title="Open Trash"
-          >
-            <TrashIcon className="h-3.5 w-3.5" />
-            <span>Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
+          <span className="hidden md:inline">{files.length} file{files.length === 1 ? "" : "s"} · saved in browser</span>
+          <button type="button" onClick={() => setShowTrash(true)} className="ml-auto inline-flex items-center gap-1 hover:underline" title="Open Trash">
+            <span>🗑 Trash{trash.length > 0 ? ` (${trash.length})` : ""}</span>
           </button>
-          <span className="hidden lg:inline">· sandbox: 5 s per run · no internet</span>
+          <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
           <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
         </footer>
       )}
@@ -1103,29 +1724,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   );
 }
 
-function UploadIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className={className} aria-hidden="true">
-      <path d="M8 10V2.5M4.5 6L8 2.5 11.5 6M2.5 11.5v2h11v-2" />
-    </svg>
-  );
-}
-
-function TrashIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" className={className} aria-hidden="true">
-      <path d="M2.5 4.5h11M6 4.5V2.5h4v2M4 4.5l.7 9h6.6l.7-9M6.5 7v4M9.5 7v4" />
-    </svg>
-  );
-}
-
-/** A run's verdict as a colored tag. */
 function Badge({ verdict }: { verdict: string }) {
   const v = VERDICT[verdict];
   return <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] leading-relaxed ${v?.tone ?? "bg-surface"}`}>{v?.label ?? verdict}</span>;
 }
 
-/** Compiler and runtime errors as clickable lines (jump to them in the editor). */
 function Problems({ list, onPick }: { list: Diagnostic[]; onPick: (d: Diagnostic) => void }) {
   if (!list.length) return null;
   return (

@@ -9,7 +9,7 @@ Rules every committee member (and every Claude session) follows, for every app. 
 - CI and deploys: `.github/workflows/<app>.yml` (plus `arena-sync`, `arena-backup`, `reviews-backup`).
 
 ## Architecture
-Four separate Next.js 16 / React 19 apps on Vercel. They share no database, logins or packages; the only link between
+Four separate Next.js 16 / React 19 apps self-hosted on Coolify. They share no database, logins or packages; the only link between
 them is HTTP: the IDE runs code on the Arena's `/api/ide/public-run`, and the site reads the Arena's contest
 calendar (`/api/contests.ics`).
 
@@ -24,8 +24,8 @@ calendar (`/api/contests.ics`).
     - `boards.ts`, `badges.ts`, `duels.ts`, `minidiv.ts`, `training.ts`, `shop.ts`: the rest.
   - Pages live in `src/app/`; shared UI in `src/components/`. That includes `Tabs`, `Window` and `Flash`/`FormResult`,
     plus `format.ts` for the Amman date formatters.
-  - Background work: `/api/cron/sync` (GitHub Actions every ~30 min, Vercel Cron daily) and Vercel Workflow for the
-    1-hour round reminders (`src/workflows/`).
+  - Background work: Coolify Scheduled Tasks on `arena-prod` call `/api/cron/sync` (every 30 min, plus daily at 01:00 UTC
+    with `?daily=1`) and `/api/cron/reminders` (every 5 min for 1-hour round reminders and tournament slots).
 - **Reviews**: Postgres via Drizzle. Anonymous lecture reviews, a trainer portal, an admin dashboard, and comment
   moderation (`src/lib/moderation*.ts`).
 - **Site**: static. Content is data in `src/data/`.
@@ -64,8 +64,8 @@ calendar (`/api/contests.ics`).
 - Never point a local copy at a production database (see each app's README for the local PGlite setup).
 - Anything that deletes data: run that app's backup workflow first (`gh workflow run arena-backup.yml` /
   `reviews-backup.yml`) and say so in the PR. Migrations are additive while old code is live; never edit merged ones.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
-- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
 - Every site is an archive (semesters, committees, results): never delete past data to "clean up".
 
 ## Conventions

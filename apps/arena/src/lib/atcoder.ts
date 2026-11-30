@@ -2,7 +2,7 @@ import "server-only";
 import { after } from "next/server";
 import { type AtCoderContest, parseUpcoming } from "./atcoder-parse";
 import { bustTag, cached } from "./cache";
-import { getKv, setKv } from "./kv";
+import { getKv, setKv, tryLock, unlock } from "./kv";
 
 // AtCoder has no contest API (and the community one only lists contests after
 // they start), so we read the "Upcoming Contests" table on atcoder.jp — at most
@@ -53,7 +53,12 @@ export async function atcoderUpcoming(opts?: { backgroundRefresh?: boolean }): P
   if (opts?.backgroundRefresh && existing) {
     try {
       after(async () => {
-        await fetchAndStoreAtcoder(existing, Date.now());
+        if (!(await tryLock("atcoder:refresh", 30_000))) return;
+        try {
+          await fetchAndStoreAtcoder(existing, Date.now());
+        } finally {
+          await unlock("atcoder:refresh");
+        }
       });
     } catch {
       // Outside a Next.js request context — serve cached as-is.

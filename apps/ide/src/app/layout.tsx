@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: "#0b1f4b" };
 
 
-const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run").origin;
+const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL?.trim() || "https://arena.psutacm.com/api/ide/public-run").origin;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

@@ -74,7 +74,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
       )}
 
       {!edition || !view ? (
-        <Window title="HIIT.EXE">
+        <Window title="HIIT.EXE" tour="hiit-today">
           <div className="space-y-3">
             <p className="font-term text-xl text-ink/80">
               &gt; no HIIT edition is live right now. the next &ldquo;question a day keeps the moon away&rdquo; campaign will appear here!
@@ -116,7 +116,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
             </div>
           )}
 
-          <Window title={`${edition.slug.toUpperCase()}.HIIT · ${edition.startsOn} → ${edition.endsOn}`}>
+          <Window title={`${edition.slug.toUpperCase()}.HIIT · ${edition.startsOn} → ${edition.endsOn}`} tour="hiit-today">
             <HiitBoard
               days={view.days}
               today={view.today}
@@ -125,7 +125,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
             />
           </Window>
 
-          <Window title={`LEADERBOARD (${view.leaderboard.length})`}>
+          <Window title={`LEADERBOARD (${view.leaderboard.length})`} tour="hiit-board">
             {view.leaderboard.length === 0 ? (
               <p className="font-term text-xl text-ink/70">&gt; nobody has solved a problem in this edition yet. be the first!</p>
             ) : (

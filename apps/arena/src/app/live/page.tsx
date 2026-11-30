@@ -1,15 +1,9 @@
-import type { Metadata } from "next";
-import { liveTick, liveView } from "@/lib/live";
-import { LiveTerminal } from "./LiveTerminal";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "LIVE · PXL Arena" };
-
-export default async function LivePage() {
-  await liveTick().catch(() => {});
-  const view = await liveView();
-  return (
-    <div data-tour="live">
-      <LiveTerminal initial={view} />
-    </div>
-  );
+/**
+ * Legacy /live route: unified into /contests?tab=live.
+ * Keeps old bookmarks and Discord links working with zero breakage.
+ */
+export default function LiveRedirectPage() {
+  redirect("/contests?tab=live");
 }

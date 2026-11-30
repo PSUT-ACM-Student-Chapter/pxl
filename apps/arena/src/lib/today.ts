@@ -76,7 +76,8 @@ export async function todayFor(userId: string) {
   const { semester, roles, next, recommendations } = trainingData;
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
   const rank = weekBoard.findIndex((r) => r.id === userId);
-  const nextRound = contests?.upcoming[0] ?? null;
+  const now = Date.now();
+  const nextRound = contests?.upcoming.find((c) => c.start > now) ?? null;
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: hidesRating(quest) ? null : quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,

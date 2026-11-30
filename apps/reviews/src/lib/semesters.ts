@@ -131,12 +131,14 @@ const loadSemesterTotals = cached(
       from semesters s
       left join (
         select
-          semester_id,
+          l.semester_id,
           count(*)::int as lectures,
-          coalesce(sum(attendance), 0)::int as attendance,
-          count(distinct trainer_id)::int as trainers
-        from lectures
-        group by semester_id
+          coalesce(sum(l.attendance), 0)::int as attendance,
+          count(distinct l.trainer_id)::int as trainers
+        from lectures l
+        join trainers t on t.id = l.trainer_id
+        where t.test_expires_at is null
+        group by l.semester_id
       ) ls on ls.semester_id = s.id
       left join (
         select
@@ -145,6 +147,8 @@ const loadSemesterTotals = cached(
           round(avg(r.overall), 2) as overall
         from reviews r
         join lectures l on l.id = r.lecture_id
+        join trainers t on t.id = l.trainer_id
+        where t.test_expires_at is null
         group by l.semester_id
       ) rs on rs.semester_id = s.id
       order by s.starts_at

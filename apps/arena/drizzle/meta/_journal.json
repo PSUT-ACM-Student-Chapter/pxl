@@ -355,8 +355,22 @@
     {
       "idx": 50,
       "version": "7",
-      "when": 1796000599098,
-      "tag": "0050_perf_indexes",
+      "when": 1795833600000,
+      "tag": "0050_ide_contest_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1795920000000,
+      "tag": "0051_ide_contest_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796001302140,
+      "tag": "0052_perf_indexes",
       "breakpoints": true
     }
   ]

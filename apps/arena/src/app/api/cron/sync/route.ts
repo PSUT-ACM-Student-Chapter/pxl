@@ -11,11 +11,12 @@ import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
 import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 import { processDueTournamentSlots } from "@/lib/tournaments";
+import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 
 export const maxDuration = 120;
 
-// Called by Vercel Cron once a day (with ?daily=1) and by the free GitHub
-// Actions schedule every 3 hours during active Amman hours. Both send `Authorization: Bearer $CRON_SECRET`.
+// Called by Coolify Scheduled Tasks every 30 minutes (light) and daily at 01:00 UTC
+// (with ?daily=1). Sends `Authorization: Bearer $CRON_SECRET`.
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   const auth = request.headers.get("authorization") ?? "";
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
   const started = Date.now();
   const daily = new URL(request.url).searchParams.get("daily") === "1";
   await purgeExpiredTestAccounts().catch((e) => console.error("[cron] test account cleanup failed", e));
+  await archiveExpiredContestSessions().catch((e) => console.error("[cron] ide contest archival failed", e));
   const report = await syncAll({ daily, budgetMs: 40_000 });
   // Independent sync follow-ups run concurrently (CF calls still serialize through the shared 2 s queue).
   await Promise.allSettled([

@@ -6,6 +6,9 @@ import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { allQuestions, FORM_CATEGORIES, formatAnswerValue } from "@/lib/form-schema";
 import { canManageForms, formAcceptingState, getFormBySlug, getUserLatestResponse } from "@/lib/forms";
+import { googleConfigured } from "@/lib/google";
+import { googleAuthHref, loginHref } from "@/lib/safe-next";
+import { ArenaPromoCard } from "../_components/ArenaPromoCard";
 import { CopyShareButton } from "../_components/CopyShareButton";
 import { FormRunner } from "../_components/FormRunner";
 
@@ -38,6 +41,9 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
   const spotsLeft = form.maxResponses != null ? Math.max(0, form.maxResponses - responseCount) : null;
   const deadlineLabel = form.closesAt ? dateTimeFmt.format(form.closesAt) : null;
   const cat = FORM_CATEGORIES[form.category];
+  const formPath = `/forms/${form.slug}`;
+  const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
+  const signInHref = !devLogin && googleConfigured() ? googleAuthHref(formPath) : loginHref(formPath);
 
   return (
     <div className="space-y-5">
@@ -50,7 +56,7 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
             <span className="text-ink/75">{responseCount} response{responseCount === 1 ? "" : "s"}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <CopyShareButton path={`/forms/${form.slug}`} />
+            <CopyShareButton path={formPath} />
             <Link href={`/forms/${form.slug}/edit`} className="chip text-xs">
               ✎ EDIT
             </Link>
@@ -68,32 +74,8 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
         </div>
       )}
 
-      {/* Case 2: Requires login */}
-      {form.access === "signed_in" && !user ? (
-        <div className="mx-auto max-w-2xl">
-          <Window title="SIGN IN REQUIRED">
-            <div className="space-y-4">
-              <div className="flex items-center gap-2">
-                <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
-              </div>
-              <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
-              {form.description && <p className="whitespace-pre-line text-sm text-ink/85">{form.description}</p>}
-              <p className="border-t-2 border-ink/10 pt-3 text-sm text-ink">
-                This form requires a PSUT Arena account so your registration is linked to your student email.
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <Link href="/login" className="btn">
-                  SIGN IN WITH PSUT GOOGLE
-                </Link>
-                <Link href="/forms" className="btn btn-ghost">
-                  ← BACK TO FORMS
-                </Link>
-              </div>
-            </div>
-          </Window>
-        </div>
-      ) : existingResponse && !form.allowMultiple ? (
-        /* Case 3: Signed-in student already submitted */
+      {/* Case 2: Signed-in student already submitted */}
+      {existingResponse && !form.allowMultiple ? (
         <div className="mx-auto max-w-2xl">
           <Window title="ALREADY SUBMITTED ✔">
             <div className="space-y-4">
@@ -107,6 +89,8 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
               <p className="whitespace-pre-line text-sm text-ink/85">
                 {form.confirmationMessage?.trim() || "You have already submitted a response for this form."}
               </p>
+
+              <ArenaPromoCard viewer={user ? { handle: user.cfHandle } : null} />
 
               <div className="space-y-2 border-t-2 border-ink/15 pt-4">
                 <p className="font-pixel text-[9px] text-title">YOUR RECORDED ANSWERS</p>
@@ -124,16 +108,17 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
                 </dl>
               </div>
 
-              <div className="pt-2">
-                <Link href="/forms" className="btn btn-ghost">
-                  ← BACK TO FORMS
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                <CopyShareButton path={formPath} />
+                <Link href="/forms" className="chip text-xs">
+                  ← ALL FORMS
                 </Link>
               </div>
             </div>
           </Window>
         </div>
       ) : !state.open ? (
-        /* Case 4: Closed / Expired / Full */
+        /* Case 3: Closed / Expired / Full */
         <div className="mx-auto max-w-2xl">
           <Window title="FORM CLOSED">
             <div className="space-y-4">
@@ -149,9 +134,41 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
                       ? "This form is still a draft. Publish it to start collecting responses."
                       : "This form is no longer accepting responses."}
               </p>
-              <Link href="/forms" className="btn btn-ghost">
-                ← BACK TO FORMS
-              </Link>
+              <div className="flex flex-wrap items-center gap-3">
+                <Link href="/forms" className="btn btn-ghost">
+                  ← BACK TO FORMS
+                </Link>
+                {form.access === "signed_in" && !user && (
+                  <a href={signInHref} className="chip text-xs">
+                    ALREADY SUBMITTED? SIGN IN TO VIEW RECEIPT
+                  </a>
+                )}
+              </div>
+            </div>
+          </Window>
+        </div>
+      ) : form.access === "signed_in" && !user ? (
+        /* Case 4: Open form requiring login */
+        <div className="mx-auto max-w-2xl">
+          <Window title="SIGN IN REQUIRED">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2">
+                <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
+              </div>
+              <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
+              {form.description && <p className="whitespace-pre-line text-sm text-ink/85">{form.description}</p>}
+              <p className="border-t-2 border-ink/10 pt-3 text-sm text-ink">
+                Sign in with your PSUT Google account to link your registration to your student email — you&apos;ll come
+                right back here to fill out the form.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <a href={signInHref} className="btn">
+                  ▶ SIGN IN WITH PSUT GOOGLE
+                </a>
+                <Link href="/forms" className="btn btn-ghost">
+                  ← BACK TO FORMS
+                </Link>
+              </div>
             </div>
           </Window>
         </div>

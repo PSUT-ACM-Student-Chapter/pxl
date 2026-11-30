@@ -10,7 +10,7 @@
 | [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's Piston runner) | [README](apps/ide/README.md) |
 | [`infra/`](infra) | — | Self-hosted VPS deployment guide (Coolify + Docker) and internal Piston runner Compose stack | [DEPLOY](infra/DEPLOY.md) |
 
-Each app is a separate Next.js (`output: "standalone"`) project with its own `package.json`, lockfile, `Dockerfile`, `/api/health` probe, and Coolify application. Arena (`arena_prod`, `arena_dev`) and Reviews (`reviews_prod`) each have their own PostgreSQL 16 database on the VPS's internal Docker network — they never share a database or logins. Until 2026-11 they were four separate repos on Vercel (`pxl-arena`, `pxl-reviews`, `psutacm-site`, `pxl-ide`); their full history is here under each folder, and they now run self-hosted on our VPS via **Coolify**.
+Each app is a separate Next.js (`output: "standalone"`) project with its own `package.json`, lockfile, `Dockerfile`, `/api/health` probe, and Coolify application. Arena (`arena_prod`, `arena_dev`) and Reviews (`reviews_prod`) each have their own PostgreSQL 16 database on the VPS's internal Docker network — they never share a database or logins. Until 2026-11 they were four separate repos (`pxl-arena`, `pxl-reviews`, `psutacm-site`, `pxl-ide`); their full history is here under each folder, and they now run self-hosted on our VPS via **Coolify**.
 
 ## Architecture & VPS Hosting
 
@@ -19,7 +19,7 @@ All four apps and their backing services run on a single VPS managed by **Coolif
 - **5 Coolify apps:** `arena-prod`, `arena-dev`, `reviews`, `site`, `ide` (each built from its `Dockerfile` with **Auto Deploy OFF**).
 - **2 internal services (never exposed publicly):** `pxl-postgres` (PostgreSQL 16) and `pxl-piston` (self-hosted Piston sandbox for C++, Java, and Python execution).
 - **Zero-downtime startup migrations:** Arena and Reviews run `scripts/migrate.mjs` (Drizzle migrations guarded by a Postgres advisory lock) when the container boots, before `server.js` starts listening. If a migration fails, the container exits before `/api/health` passes and Traefik keeps serving the previous healthy container.
-- **Scheduled jobs:** Coolify Scheduled Tasks on `arena-prod` run the 30-minute Codeforces sync, daily 01:00 UTC full sync, and 5-minute 1-hour round reminders (replacing Vercel Cron & Vercel Workflow).
+- **Scheduled jobs:** Coolify Scheduled Tasks on `arena-prod` run the 30-minute Codeforces sync, daily 01:00 UTC full sync, and 5-minute 1-hour round reminders.
 
 See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environment variables, scheduled tasks, and Piston setup.
 

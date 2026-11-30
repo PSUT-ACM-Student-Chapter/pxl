@@ -58,7 +58,7 @@ export async function Notifications() {
         {!hasEmail && (
           <p className="mt-2 text-xs text-ink/75">
             To enable email delivery, add <code className="bg-surface px-1">RESEND_API_KEY</code> (and optionally{" "}
-            <code className="bg-surface px-1">EMAIL_FROM</code>) in Vercel environment variables.
+            <code className="bg-surface px-1">EMAIL_FROM</code>) in environment variables.
           </p>
         )}
       </Window>

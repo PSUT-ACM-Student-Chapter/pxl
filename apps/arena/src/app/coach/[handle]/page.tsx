@@ -1019,13 +1019,13 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         // Wide screens: the SideMenu. Phones: one sideways row of tabs.
         <WithSideMenu
           menu={
-            <div className="hidden lg:block">
+            <div className="hidden lg:block" data-tour="coach-plan">
               <SideMenu label="Coaching" groups={menu} current={tab} href={(id) => href(id as Tab)} />
             </div>
           }
         >
           <div className="lg:hidden">
-            <Tabs label="Coaching" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
+            <Tabs label="Coaching" tour="coach-plan" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
           </div>
           {body}
         </WithSideMenu>

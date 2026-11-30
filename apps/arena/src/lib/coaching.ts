@@ -114,6 +114,16 @@ export async function coachList() {
     .orderBy(asc(users.cfHandleLower));
 }
 
+/** Count of visible coach volunteers currently waiting for approval. */
+export async function pendingCoachCount() {
+  const [row] = await db
+    .select({ n: count() })
+    .from(coaches)
+    .innerJoin(users, eq(users.id, coaches.userId))
+    .where(and(isNull(coaches.approvedAt), isNull(coaches.leftAt), visibleMember));
+  return row?.n ?? 0;
+}
+
 // ---------------------------------------------------------------------------
 // Matching: the pool and stars
 // ---------------------------------------------------------------------------
@@ -309,10 +319,16 @@ export async function poolFor(coachId: string) {
     .select({ userId: solves.userId, rating: solves.problemRating, tags: solves.tags, help: solves.help, solvedAt: solves.solvedAt })
     .from(solves)
     .where(inArray(solves.userId, members.map((m) => m.id)));
+  const solvedByUser = new Map<string, typeof solved>();
+  for (const s of solved) {
+    const list = solvedByUser.get(s.userId);
+    if (list) list.push(s);
+    else solvedByUser.set(s.userId, [s]);
+  }
   const since = Date.now() - MONTH_MS;
   return members
     .map((m) => {
-      const mine = solved.filter((s) => s.userId === m.id);
+      const mine = solvedByUser.get(m.id) ?? [];
       return {
         ...m,
         handle: m.handle!,
@@ -322,6 +338,31 @@ export async function poolFor(coachId: string) {
       };
     })
     .sort((a, b) => Number(b.starredMe) - Number(a.starredMe));
+}
+
+/**
+ * Lightweight pool counts for a coach on non-pool tabs (avoids scanning
+ * historical `solves` when only the KPI total and starred-you count are shown).
+ */
+export async function poolCountsFor(coachId: string) {
+  const [rows, coachOf, stars] = await Promise.all([
+    db
+      .select({ id: users.id })
+      .from(coachPool)
+      .innerJoin(users, eq(users.id, coachPool.userId))
+      .where(visibleMember),
+    coachOfMap(),
+    db.select({ traineeId: coachStars.traineeId }).from(coachStars).where(eq(coachStars.coachId, coachId)),
+  ]);
+  const starredSet = new Set(stars.map((s) => s.traineeId));
+  let total = 0;
+  let starredMe = 0;
+  for (const m of rows) {
+    if (wouldCycle(coachOf, coachId, m.id)) continue;
+    total++;
+    if (starredSet.has(m.id)) starredMe++;
+  }
+  return { total, starredMe };
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,8 +1275,8 @@ export async function ruleResults(pairId: string, traineeId: string, now: Date) 
  * 30 days, as the RULES tab shows them, and only once the trainee was synced
  * after the deadline, as ruleDms waits: a solve in time may not be stored yet).
  */
-export async function traineeTable(now: Date) {
-  const pairs = (await coachingTree()).flatMap((p) => (p.traineeId ? [{ ...p, traineeId: p.traineeId }] : []));
+export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType<typeof coachingTree>>) {
+  const pairs = (preloadedTree ?? (await coachingTree())).flatMap((p) => (p.traineeId ? [{ ...p, traineeId: p.traineeId }] : []));
   if (!pairs.length) return [];
   const pairIds = pairs.map((p) => p.id);
   const traineeIds = pairs.map((p) => p.traineeId);
@@ -1269,10 +1310,21 @@ export async function traineeTable(now: Date) {
     ),
   );
   const today = dayKey(now);
+  const solveByUser = new Map(solveRows.map((r) => [r.userId, r]));
+  const assignedByPair = new Map<string, typeof assigned>();
+  for (const a of assigned) {
+    const list = assignedByPair.get(a.pairId);
+    if (list) list.push(a);
+    else assignedByPair.set(a.pairId, [a]);
+  }
+  const activeBlockByPair = new Map<string, (typeof blockRows)[number]>();
+  for (const b of blockRows) {
+    if (!activeBlockByPair.has(b.coachingId) && blockState(b, today) === "active") activeBlockByPair.set(b.coachingId, b);
+  }
   return pairs.map((p) => {
-    const s = solveRows.find((r) => r.userId === p.traineeId);
-    const mine = assigned.filter((a) => a.pairId === p.id);
-    const active = blockRows.find((b) => b.coachingId === p.id && blockState(b, today) === "active");
+    const s = solveByUser.get(p.traineeId);
+    const mine = assignedByPair.get(p.id) ?? [];
+    const active = activeBlockByPair.get(p.id);
     const inBlock = active ? mine.filter((a) => a.blockId === active.id) : [];
     return {
       ...p,
@@ -1286,3 +1338,141 @@ export async function traineeTable(now: Date) {
     };
   });
 }
+
+export type PairSummary = {
+  open: number;
+  overdue: number;
+  done: number;
+  total: number;
+  activeBlock: { name: string; startsOn: string; endsOn: string; done: number; total: number } | null;
+  nextDue: { problemKey: string; name: string; dueAt: Date } | null;
+};
+
+/**
+ * Lightweight batched plan snapshot for a set of active pairs: open/overdue/done
+ * assignment counts, active training block progress, and next upcoming deadline.
+ * Used by both the coach roster dashboard and the trainee overview card.
+ */
+export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<string, PairSummary>> {
+  const out = new Map<string, PairSummary>();
+  if (!pairIds.length) return out;
+
+  const [assigned, blockRows] = await Promise.all([
+    db
+      .select({
+        pairId: coachAssignments.coachingId,
+        problemKey: coachAssignments.problemKey,
+        name: coachAssignments.name,
+        blockId: coachAssignments.blockId,
+        dueAt: coachAssignments.dueAt,
+        solvedAt: solves.solvedAt,
+      })
+      .from(coachAssignments)
+      .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
+      .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, coachings.traineeId)))
+      .where(and(inArray(coachAssignments.coachingId, pairIds), isNull(coachAssignments.removedAt))),
+    db.select().from(coachBlocks).where(inArray(coachBlocks.coachingId, pairIds)),
+  ]);
+
+  const today = dayKey(now);
+  const assignedByPair = new Map<string, typeof assigned>();
+  for (const a of assigned) {
+    const list = assignedByPair.get(a.pairId);
+    if (list) list.push(a);
+    else assignedByPair.set(a.pairId, [a]);
+  }
+  const activeBlockByPair = new Map<string, (typeof blockRows)[number]>();
+  for (const b of blockRows) {
+    if (!activeBlockByPair.has(b.coachingId) && blockState(b, today) === "active") activeBlockByPair.set(b.coachingId, b);
+  }
+
+  for (const id of pairIds) {
+    const mine = assignedByPair.get(id) ?? [];
+    let open = 0;
+    let overdue = 0;
+    let done = 0;
+    let nextDue: { problemKey: string; name: string; dueAt: Date } | null = null;
+
+    for (const a of mine) {
+      const st = assignmentState(a, now);
+      if (st === "done") done++;
+      else if (st === "overdue") overdue++;
+      else open++;
+      if (!a.solvedAt && a.dueAt && a.dueAt > now) {
+        if (!nextDue || a.dueAt.getTime() < nextDue.dueAt.getTime()) {
+          nextDue = { problemKey: a.problemKey, name: a.name, dueAt: a.dueAt };
+        }
+      }
+    }
+
+    const active = activeBlockByPair.get(id);
+    const inBlock = active ? mine.filter((a) => a.blockId === active.id) : [];
+
+    out.set(id, {
+      open,
+      overdue,
+      done,
+      total: mine.length,
+      activeBlock: active
+        ? {
+            name: active.name,
+            startsOn: active.startsOn,
+            endsOn: active.endsOn,
+            done: inBlock.filter((a) => a.solvedAt).length,
+            total: inBlock.length,
+          }
+        : null,
+      nextDue,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Every visible student currently in the coaching pool, oldest first, with
+ * their pending offers and which coaches sent them (for the manager dashboard).
+ */
+export async function managerPoolList() {
+  const [rows, offers] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        handle: users.cfHandle,
+        name: users.name,
+        rating: users.cfRating,
+        note: coachPool.note,
+        joinedAt: coachPool.joinedAt,
+      })
+      .from(coachPool)
+      .innerJoin(users, eq(users.id, coachPool.userId))
+      .where(visibleMember)
+      .orderBy(asc(coachPool.joinedAt)),
+    db
+      .select({
+        traineeId: coachOffers.traineeId,
+        coachHandle: users.cfHandle,
+      })
+      .from(coachOffers)
+      .innerJoin(users, eq(users.id, coachOffers.coachId))
+      .where(and(eq(coachOffers.status, "pending"), visibleMember))
+      .orderBy(desc(coachOffers.createdAt)),
+  ]);
+  const byTrainee = new Map<string, string[]>();
+  for (const o of offers) {
+    if (!o.coachHandle) continue;
+    const list = byTrainee.get(o.traineeId) ?? [];
+    list.push(o.coachHandle);
+    byTrainee.set(o.traineeId, list);
+  }
+  return rows.map((r) => {
+    const pendingCoaches = byTrainee.get(r.id) ?? [];
+    return {
+      ...r,
+      handle: r.handle!,
+      pendingOffers: pendingCoaches.length,
+      pendingCoaches,
+    };
+  });
+}
+

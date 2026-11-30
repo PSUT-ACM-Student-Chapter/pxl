@@ -16,6 +16,8 @@ export type Viewer = {
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
   formsManager?: boolean;
+  contestModeManager?: boolean;
+  activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
   incoming: number;
@@ -53,7 +55,7 @@ export function navGroups(v: Viewer): NavGroup[] {
           dot: Boolean(v.hiit?.dot),
         },
         { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
-        { href: v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true },
+        { href: v.signedIn ? "/api/ide/launch" : v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true },
         // December's gift pile: in the menu for all of December and its last few days before (a countdown).
         ...(v.handle && v.gifts.show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }] : []),
       ],
@@ -74,24 +76,37 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "compete",
       icon: "⚔",
-      match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"],
+      match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"],
       items: [
-        { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
-        { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
+        {
+          href: "/contests",
+          label: v.live.length ? "● Rounds (Live)" : "Rounds",
+          hint: v.live.length ? `LIVE: ${v.live.join(" + ")}` : "upcoming contests, live tracker and round results",
+          dot: v.live.length > 0,
+        },
         { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming },
         { href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" },
         { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
+        ...(v.contestModeManager
+          ? [
+              {
+                href: "/contest-mode",
+                label: (v.activeContestModes ?? 0) > 0 ? "● IDE Contest Mode" : "IDE Contest Mode",
+                hint: "proctor PXL IDE sessions, lock uploads & review audits",
+                dot: (v.activeContestModes ?? 0) > 0,
+                badge: v.activeContestModes || undefined,
+              },
+            ]
+          : []),
       ],
     },
     {
       label: "community",
       icon: "▤",
-      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk", "/forms"],
+      match: ["/leaderboard", "/wrapup", "/stalk", "/forms"],
       items: [
         { href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" },
-        { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
-        { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
-        { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
+        { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels and weekly wrap-ups" },
         // Also opens anyone's solved list (the old "Stalk" page) from a handle search.
         { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" },
       ],
@@ -123,6 +138,7 @@ export function accountItems(v: Viewer): NavItem[] {
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
     ...(v.formsManager ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
+    ...(v.contestModeManager ? [{ href: "/contest-mode", label: "IDE Contest Mode", hint: "start proctoring & view audits", badge: v.activeContestModes || undefined }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
 }
@@ -145,7 +161,7 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
     // Tabs.
     ...GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })),
-    ...tab("/contests", "Contests", CONTEST_TABS),
+    ...tab("/contests", "Rounds", CONTEST_TABS),
     ...tab("/minidiv", "Mini Div", MINIDIV_TABS),
     ...Object.entries(LEADERBOARD_VIEWS).map(([id, b]) => ({ href: `/leaderboard?view=${id}`, label: `Scoreboards · ${b.label}`, hint: b.blurb })),
     ...Object.entries(GP_PERIODS).map(([id, p]) => ({ href: `/leaderboard?view=gp&period=${id}`, label: `Scoreboards · GIT GUD POINTS · ${p.label}`, hint: "GIT GUD points over this time" })),
