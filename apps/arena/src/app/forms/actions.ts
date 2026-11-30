@@ -829,14 +829,15 @@ export async function nudgeUnfinishedFormUsersAction(input: {
     return { ok: false, error: "No unfinished students in that group right now." };
   }
 
-  const chosenChannels = channels && channels.length > 0 ? channels : (["in_app", "discord"] as const);
+  const chosenChannels: ("in_app" | "discord" | "email")[] =
+    channels && channels.length > 0 ? channels : ["in_app", "discord"];
   const res = await notifyMany(targetIds, {
     category: "events",
     title,
     body,
     url: `/forms/${form.slug}`,
     actorId: actor.id,
-    onlyChannels: [...chosenChannels],
+    onlyChannels: chosenChannels,
     forceEmail: chosenChannels.includes("email") && (actor.isAdmin || actor.isCommittee),
     dedupeKey: `form:nudge:${form.id}:${audience}:${chosenChannels.join(",")}:${Math.floor(Date.now() / 300_000)}`,
   });
