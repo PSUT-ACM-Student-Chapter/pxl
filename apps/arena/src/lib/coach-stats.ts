@@ -279,7 +279,7 @@ export function failingTest(verdict: string, passedTests: number) {
 }
 
 // ---------------------------------------------------------------------------
-// Training rules (SPEC-coaching-v2.md, phase 3)
+// Training rules (coaching v2, phase 3)
 // ---------------------------------------------------------------------------
 
 export const RULE_NAMES = ["stretch", "minimum"] as const;
@@ -388,7 +388,7 @@ export function decidingProblems(rule: RuleSettings, c: ContestTaken, peak: numb
 }
 
 // ---------------------------------------------------------------------------
-// The managers' TRAINEES table (SPEC-coaching-v2.md, phase 4)
+// The managers' TRAINEES table (coaching v2, phase 4)
 // ---------------------------------------------------------------------------
 
 /** One active pair's row: days since the last solve (null: never), solves in 14 days, overdue assignments, rule FAILs in 30 days, the active block's done/total. */
@@ -421,7 +421,7 @@ export function sortTrainees<R extends TraineeRow>(rows: R[], sort: string) {
 }
 
 // ---------------------------------------------------------------------------
-// The tracker's NEXT tab (SPEC-coaching-v2.md, phase 5)
+// The tracker's NEXT tab (coaching v2, phase 5)
 // ---------------------------------------------------------------------------
 
 type Planned = { id: string; blockId: string | null; dueAt: Date | null; solvedAt: Date | null; assignedAt: Date };
@@ -463,7 +463,7 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
 }
 
 // ---------------------------------------------------------------------------
-// Hints (SPEC-coaching-v2.md, phase 6)
+// Hints (coaching v2, phase 6)
 // ---------------------------------------------------------------------------
 
 /** The most hints on one assignment. */
@@ -484,7 +484,7 @@ export function hintState(startedAt: Date | null, hints: { afterMin: number }[],
 }
 
 // ---------------------------------------------------------------------------
-// Time frames (SPEC-coaching-v2.md, phase 8)
+// Time frames (coaching v2, phase 8)
 // ---------------------------------------------------------------------------
 
 export const FRAMES = ["7d", "30d", "90d", "pair", "block", "custom"] as const;
@@ -536,7 +536,7 @@ export function frameNumbers(
 }
 
 // ---------------------------------------------------------------------------
-// Saved charts on DASHBOARD (SPEC-coaching-v2.md, phase 8)
+// Saved charts on DASHBOARD (coaching v2, phase 8)
 // ---------------------------------------------------------------------------
 
 /** What a chart counts: submissions, solves, rejected tries, the average solved rating, the share of solves that needed help (%). */
@@ -591,7 +591,7 @@ export function chartRows(count: ChartCount, by: ChartBy, data: { submissions: C
 }
 
 // ---------------------------------------------------------------------------
-// Study sessions (SPEC-coach-polish.md, phase 5)
+// Study sessions (coaching polish, phase 5)
 // ---------------------------------------------------------------------------
 
 /** A session asks "still there?" every 4 hours, and waits 1 hour for the answer. */
