@@ -7,7 +7,7 @@ import { COLOR, type Embed, linkButton, md, SITE, stamp } from "./discord";
 import { accept, createChallenge, respond } from "./duels";
 import { GIT_GUD_TAGS, letterPick, matchingPositions, parsePositions, type Position, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
 import { gimme } from "./practice";
-import { abandonQuest, activeQuest, checkQuest, rerollQuest, rollQuest } from "./quests";
+import { abandonQuest, activeQuest, checkQuest, harderVersion, rerollQuest, rollHarderVersion, rollQuest, switchVersion, versionsOf } from "./quests";
 import { isDoubleWeek, questGp } from "./scoring";
 
 // The PXL bot's interactive commands: /gitgud, /gimme and /duel, and their
@@ -47,7 +47,7 @@ export async function memberByDiscord(discordId: string): Promise<Member | null>
  * The card is public (it names whose gitgud it is); only its owner can press
  * the buttons, anyone else gets a private note.
  */
-async function questView(m: Member, note?: string): Promise<Reply> {
+async function questView(m: Member, note?: string, harderIndex?: string): Promise<Reply> {
   const q = await activeQuest(m.id);
   const whose = `**${md(m.cfHandle)}**'s gitgud`;
   if (!q) {
@@ -55,12 +55,22 @@ async function questView(m: Member, note?: string): Promise<Reply> {
     return {
       content: `${note ? `${note}\n` : ""}${whose}: none active. Roll one at your level, or use **/gitgud rating: to: topic:** to pick (to: for a range).`,
       embeds: [],
-      components: [row(button(`Roll a ${level}`, `quest:roll:${m.id}:${level}`, 1, "🎲"), linkButton("GIT GUD", `${SITE}/gitgud`))],
+      components: [
+        row(
+          // Right after a BY LETTER solve of C1: go straight on to C2.
+          ...(harderIndex ? [button(`Harder version: ${harderIndex}`, `quest:next:${m.id}`, 1, "⬆️")] : []),
+          button(`Roll a ${level}`, `quest:roll:${m.id}:${level}`, harderIndex ? 2 : 1, "🎲"),
+          linkButton("GIT GUD", `${SITE}/gitgud`),
+        ),
+      ],
     };
   }
   const elapsed = (Date.now() - q.rolledAt.getTime()) / 1000;
-  const gp = questGp({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll, elapsedSec: elapsed, rerolls: q.rerolls, comboBefore: q.comboBefore, doubleWeek: isDoubleWeek() });
+  const gpInput = { problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll, elapsedSec: elapsed, rerolls: q.rerolls, comboBefore: q.comboBefore, doubleWeek: isDoubleWeek() };
+  const gp = questGp(gpInput);
   const picks = parsePositions(q.chosenTag);
+  // BY LETTER on a split problem: switch versions freely (not a reroll); GP follows the one solved. Discord fits 5 buttons a row.
+  const others = picks ? (await versionsOf(q.problemKey)).filter((v) => v.key !== q.problemKey).slice(0, 5) : [];
   return {
     content: note ? `${note}\n${whose}` : whose,
     embeds: [
@@ -79,6 +89,7 @@ async function questView(m: Member, note?: string): Promise<Reply> {
         button("Reroll", `quest:reroll:${m.id}`, 2, "🔁"),
         button("Abandon", `quest:abandon:${m.id}`, 4, "✖️"),
       ),
+      ...(others.length ? [row(...others.map((v) => button(`${v.index} · +${questGp({ ...gpInput, problemRating: v.rating }).total} GP`, `quest:version:${m.id}:${v.key}`, 2, "🔀")))] : []),
     ],
   };
 }
@@ -202,7 +213,16 @@ export async function pressButton(customId: string, discordId: string): Promise<
       const r = await checkQuest(presser);
       if (!r.ok) return { edit: await questView(presser, `⚠ ${r.error}`) };
       await evaluateBadges([presser.id]).catch(() => {});
-      return { edit: await questView(presser, `✅ Gitgud solved: **+${r.gp} GP**! Roll the next one:`) };
+      const harder = await harderVersion(presser.id);
+      return { edit: await questView(presser, `✅ Gitgud solved: **+${r.gp} GP**! Roll the next one:`, harder?.next?.index) };
+    }
+    if (kind === "quest" && action === "version") {
+      const r = await switchVersion(presser.id, rest[0] ?? "");
+      return { edit: await questView(presser, r.ok ? "🔀 Switched version." : `⚠ ${r.error}`) };
+    }
+    if (kind === "quest" && action === "next") {
+      const r = await rollHarderVersion(presser);
+      return { edit: await questView(presser, r.ok ? `⬆️ ${r.message}` : `⚠ ${r.error}`) };
     }
     if (kind === "quest" && action === "reroll") {
       const r = await rerollQuest(presser.id);
