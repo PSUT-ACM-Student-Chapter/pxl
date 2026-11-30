@@ -15,6 +15,7 @@ import {
   nextIncrementedTitle,
   prefillAnswersForSchema,
   resolveNextSectionIndex,
+  resolveTeamPolicy,
   slugifyFormTitle,
   suggestTeamsFromSeekers,
   summarizeDailyTimeline,
@@ -422,5 +423,21 @@ test("suggestTeamsFromSeekers matches pairs with closest-rated solo and groups r
   assert.equal(suggestions[0].label, "Alpha + 1");
   assert.deepEqual(suggestions[0].members.map((m) => m.name), ["Pair A", "Solo High"]);
   assert.equal(suggestions[1].members.length, 3);
+});
+
+test("resolveTeamPolicy supports pairs or trios allowed while disallowing solo", () => {
+  const policy = resolveTeamPolicy({
+    enabled: true,
+    allowedSizes: [2, 3],
+    allowSoloSearch: false,
+    allowPairSearch: true,
+  });
+  assert.deepEqual(policy.allowedSizes, [2, 3]);
+  assert.equal(policy.soloAllowedToCompete, false);
+  assert.equal(policy.pairAllowedToCompete, true);
+  assert.equal(policy.trioAllowedToCompete, true);
+  assert.equal(policy.allowSoloSearch, false);
+  assert.equal(policy.allowPairSearch, true);
+  assert.equal(policy.summary, "Pairs (2) or Trios (3) allowed · Solo not allowed");
 });
 

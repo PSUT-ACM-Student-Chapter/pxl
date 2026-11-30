@@ -20,6 +20,7 @@ import {
   isValidSlug,
   prefillAnswersForSchema,
   questionSchema,
+  resolveTeamPolicy,
   slugifyFormTitle,
   TEAM_FINDER_NOTE_KEY,
   TEAM_FINDER_STATUS_KEY,
@@ -510,10 +511,46 @@ export async function submitFormResponseAction(
     }
   }
   if (form.schema.teamFinder?.enabled) {
+    const policy = resolveTeamPolicy(form.schema.teamFinder);
     const derivedTf = deriveTeamFinderStatusFromMode(effectiveRawAnswers.q_mode);
-    if (derivedTf) {
-      effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = derivedTf;
-      if (derivedTf === "full") delete effectiveRawAnswers[TEAM_FINDER_NOTE_KEY];
+    if (derivedTf === "solo" && !policy.soloAllowedToCompete && !policy.allowSoloSearch) {
+      return {
+        ok: false,
+        error: "Solo registration is not allowed for this contest.",
+        fieldErrors: { q_mode: "Solo registration is not allowed for this contest." },
+      };
+    }
+    if (derivedTf === "need_1" && !policy.pairAllowedToCompete && !policy.allowPairSearch) {
+      return {
+        ok: false,
+        error: "2-member registration is not allowed for this contest.",
+        fieldErrors: { q_mode: "2-member registration is not allowed for this contest." },
+      };
+    }
+    if (derivedTf === "full" && !policy.trioAllowedToCompete) {
+      return {
+        ok: false,
+        error: "3-member team registration is not allowed for this contest.",
+        fieldErrors: { q_mode: "3-member team registration is not allowed for this contest." },
+      };
+    }
+    if (derivedTf === "full") {
+      effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = "full";
+      delete effectiveRawAnswers[TEAM_FINDER_NOTE_KEY];
+    } else if (derivedTf === "solo") {
+      if (!policy.soloAllowedToCompete) {
+        effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = "solo";
+      } else if (!policy.allowSoloSearch) {
+        effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = "full";
+        delete effectiveRawAnswers[TEAM_FINDER_NOTE_KEY];
+      }
+    } else if (derivedTf === "need_1") {
+      if (!policy.pairAllowedToCompete) {
+        effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = "need_1";
+      } else if (!policy.allowPairSearch) {
+        effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = "full";
+        delete effectiveRawAnswers[TEAM_FINDER_NOTE_KEY];
+      }
     }
   }
 
