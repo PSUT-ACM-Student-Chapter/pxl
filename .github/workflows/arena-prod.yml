@@ -1,7 +1,8 @@
 # PXL Arena production release (arena.psutacm.com):
 # - Runs 4 times daily at :17 past 01:00, 07:00, 13:00, 19:00 UTC (04:17, 10:17, 16:17, 22:17 Amman;
-#   off :00 to avoid GitHub Actions' top-of-the-hour cron queue delays), promoting main → arena-prod
-#   branch only if apps/arena changed since the last release (and ARENA_PROD_PAUSED != 'true').
+#   off :00 to avoid GitHub Actions' top-of-the-hour cron queue delays), promoting the exact healthy
+#   commit live on dev-arena (verified to be on main and not behind arena-prod) only if apps/arena
+#   changed since the last release (and ARENA_PROD_PAUSED != 'true').
 # - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
 #   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
 # - Waits for Coolify's deployment to finish (polling /api/v1/deployments/<uuid>, falling back to
@@ -22,7 +23,7 @@ on:
         type: boolean
         default: false
       skip_dev_health:
-        description: "Emergency: skip checking dev.arena /api/health before deploying prod"
+        description: "Emergency: skip dev-arena health/commit check and promote main HEAD directly"
         type: boolean
         default: false
 
@@ -64,21 +65,64 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Check if apps/arena changed since arena-prod
+      - name: Resolve target commit and check for apps/arena changes
         id: diff
         if: steps.secrets.outputs.ready == 'true'
         run: |
-          if [ "${{ inputs.force }}" = "true" ]; then
+          set -euo pipefail
+          FORCE="${{ inputs.force }}"
+          SKIP_DEV="${{ inputs.skip_dev_health }}"
+          HAS_PROD=false
+          if git rev-parse -q --verify refs/remotes/origin/arena-prod >/dev/null; then
+            HAS_PROD=true
+          fi
+
+          # Fast exit if main itself has no apps/arena changes since arena-prod (unless forced).
+          if [ "$FORCE" != "true" ] && [ "$HAS_PROD" = "true" ] && git diff --quiet origin/arena-prod..HEAD -- apps/arena/; then
+            echo "No changes in apps/arena on main since arena-prod — nothing to release."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Unless bypassed for an emergency, verify dev-arena is healthy and promote its exact live commit.
+          if [ -n "$ARENA_DEV_URL" ] && [ "$SKIP_DEV" != "true" ]; then
+            DEV_HEALTH="$(curl --fail --max-time 15 -sS "$ARENA_DEV_URL/api/health")"
+            DEV_OK="$(printf '%s' "$DEV_HEALTH" | jq -r '.ok // false' 2>/dev/null || echo false)"
+            DEV_COMMIT="$(printf '%s' "$DEV_HEALTH" | jq -r '.commit // empty' 2>/dev/null || true)"
+            if [ "$DEV_OK" != "true" ]; then
+              echo "::error::dev-arena /api/health did not report ok=true."
+              exit 1
+            fi
+
+            if [ -n "$DEV_COMMIT" ]; then
+              if ! [[ "$DEV_COMMIT" =~ ^[0-9a-f]{7,40}$ ]]; then
+                echo "::error::dev-arena reported invalid commit SHA '$DEV_COMMIT'."
+                exit 1
+              fi
+              RESOLVED_SHA="$(git rev-parse --verify "${DEV_COMMIT}^{commit}")"
+              if ! git merge-base --is-ancestor "$RESOLVED_SHA" HEAD; then
+                echo "::error::dev-arena commit ${RESOLVED_SHA:0:7} is not an ancestor of main — refusing to promote."
+                exit 1
+              fi
+              if [ "$FORCE" != "true" ] && [ "$HAS_PROD" = "true" ] && ! git merge-base --is-ancestor origin/arena-prod "$RESOLVED_SHA"; then
+                echo "::warning::dev-arena (${RESOLVED_SHA:0:7}) is behind arena-prod — skipping to avoid rolling prod backward."
+                echo "changed=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Promoting healthy dev-arena commit ${RESOLVED_SHA:0:7}."
+              git checkout --detach "$RESOLVED_SHA"
+            else
+              echo "::warning::dev-arena /api/health did not report a commit SHA yet — falling back to main HEAD until dev deploys SOURCE_COMMIT."
+            fi
+          fi
+
+          if [ "$FORCE" = "true" ] || [ "$HAS_PROD" = "false" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! git rev-parse -q --verify refs/remotes/origin/arena-prod >/dev/null; then
-            echo "No arena-prod branch yet — treating as initial release."
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+
           if git diff --quiet origin/arena-prod..HEAD -- apps/arena/; then
-            echo "No changes in apps/arena since arena-prod — nothing to release."
+            echo "Healthy dev-arena commit ($(git rev-parse --short HEAD)) has no new apps/arena changes since arena-prod — waiting for dev to deploy latest main."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -100,12 +144,6 @@ jobs:
           npm run typecheck
           npm test
           npm run build
-
-      - name: Verify dev.arena health
-        if: steps.diff.outputs.changed == 'true' && env.ARENA_DEV_URL != '' && inputs.skip_dev_health != true
-        run: |
-          set -euo pipefail
-          curl --fail --max-time 15 -sS "$ARENA_DEV_URL/api/health"
 
       - name: Advance arena-prod branch to tested commit
         if: steps.diff.outputs.changed == 'true'
