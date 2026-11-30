@@ -4,8 +4,8 @@ import { LookFx } from "@/components/LookFx";
 import { themeScript } from "@/lib/themes";
 import "./globals.css";
 
-const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
-const vt323 = VT323({ weight: "400", subsets: ["latin"], variable: "--font-vt323" });
+const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start", preload: false });
+const vt323 = VT323({ weight: "400", subsets: ["latin"], variable: "--font-vt323", preload: false });
 const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], variable: "--font-plex-mono" });
 
 const DESCRIPTION = "A free online compiler for C++, Java and Python by the PSUT ACM Student Chapter. Write, run and share code in your browser: no sign-up.";

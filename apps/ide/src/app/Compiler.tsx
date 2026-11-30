@@ -6,13 +6,18 @@ import type { Jump } from "@/components/Editor";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
-import { Pxl } from "@/components/Pxl";
 import { downloadName, LANGUAGES, LIMITS, type Language, type RunResult, TEMPLATES, isLanguage, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
-import { runPythonInBrowser } from "@/lib/pyodide-runner";
 import { decodeShare, encodeShare } from "@/lib/share";
 
-const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), { ssr: false });
+const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full min-h-72 w-full items-center justify-center bg-[var(--code-bg)] font-mono text-xs text-ink/50">
+      Loading editor…
+    </div>
+  ),
+});
 const MAX_UPLOAD_BYTES = 512_000;
 
 // PXL IDE, the standalone online compiler: files live in this browser
@@ -98,7 +103,7 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
   "compile-error": { label: "COMPILE ERROR", tone: "bg-signal text-white" },
 };
 
-export function Compiler() {
+export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [files, setFiles] = useState<File[]>(() => [blank()]);
   const [trash, setTrash] = useState<TrashedFile[]>([]);
   const [customTemplates, setCustomTemplates] = useState<Partial<Record<Language, string>>>({});
@@ -135,7 +140,7 @@ export function Compiler() {
       const savedTemplates = loadCustomTemplates();
       let list = saved?.files ?? [blank("cpp", "main", savedTemplates.cpp)];
       let active = saved?.active ?? list[0].id;
-      const shared = await decodeShare(window.location.hash);
+      const shared = window.location.hash ? await decodeShare(window.location.hash) : null;
       if (shared) {
         const f: File = { id: newId(), name: shared.name, language: shared.language, code: shared.code, input: shared.input, expected: "" };
         list = [...list, f].slice(-MAX_FILES);
@@ -402,6 +407,7 @@ export function Compiler() {
     setNote(null);
     try {
       if (file.language === "python") {
+        const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
         const local = await runPythonInBrowser(file.code, file.input, expected);
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
@@ -542,7 +548,7 @@ export function Compiler() {
       <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
         <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
           {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
-          <Pxl size={22} animate={false} />
+          {logo}
           {!presenting && (
             <span className="font-pixel hidden text-[9px] lg:inline">
               PXL <span className="text-phosphor">IDE</span>
