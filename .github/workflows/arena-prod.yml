@@ -159,6 +159,7 @@ jobs:
           echo "Triggering Coolify deploy for commit ${TARGET_SHA:0:7}..."
 
           RESPONSE="$(curl --fail-with-body --connect-timeout 10 --max-time 30 -sS -X POST \
+            -H "Accept: application/json" \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_WEBHOOK")"
           echo "$RESPONSE"
@@ -171,25 +172,34 @@ jobs:
           if [[ "$DEPLOYMENT_UUID" =~ ^[A-Za-z0-9_-]+$ ]] && [ -n "$COOLIFY_BASE" ]; then
             echo "Waiting for Coolify deployment $DEPLOYMENT_UUID..."
             DEADLINE=$((SECONDS + 600))
+            CONSECUTIVE_ERRORS=0
             while [ "$SECONDS" -lt "$DEADLINE" ]; do
               HTTP_AND_BODY="$(curl --max-time 15 -sS -w '\n%{http_code}' \
+                -H "Accept: application/json" \
                 -H "Authorization: Bearer $COOLIFY_TOKEN" \
                 "$COOLIFY_BASE/api/v1/deployments/$DEPLOYMENT_UUID" || true)"
               HTTP_CODE="$(printf '%s' "$HTTP_AND_BODY" | tail -n1)"
               BODY="$(printf '%s' "$HTTP_AND_BODY" | sed '$d')"
 
-              if [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ]; then
-                echo "::warning::COOLIFY_TOKEN lacks 'read' permission to poll /api/v1/deployments/$DEPLOYMENT_UUID (HTTP $HTTP_CODE). Falling back to /api/health polling."
+              if [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ] || [ "$HTTP_CODE" = "301" ] || [ "$HTTP_CODE" = "302" ]; then
+                echo "::warning::COOLIFY_TOKEN lacks 'read' permission (or Coolify redirected) on /api/v1/deployments/$DEPLOYMENT_UUID (HTTP $HTTP_CODE). Falling back to /api/health polling."
                 POLL_FALLBACK=true
                 break
               fi
 
               if [ "$HTTP_CODE" != "200" ]; then
-                echo "Coolify status check returned HTTP ${HTTP_CODE:-error}; retrying in 10s..."
+                CONSECUTIVE_ERRORS=$((CONSECUTIVE_ERRORS + 1))
+                echo "Coolify status check returned HTTP ${HTTP_CODE:-error} (${CONSECUTIVE_ERRORS}/3); retrying in 10s..."
+                if [ "$CONSECUTIVE_ERRORS" -ge 3 ]; then
+                  echo "::warning::Coolify status endpoint failed 3 times in a row (last HTTP ${HTTP_CODE:-error}). Falling back to /api/health polling."
+                  POLL_FALLBACK=true
+                  break
+                fi
                 sleep 10
                 continue
               fi
 
+              CONSECUTIVE_ERRORS=0
               STATUS="$(printf '%s' "$BODY" | jq -r '.status // empty' 2>/dev/null || true)"
               echo "Coolify deployment status: ${STATUS:-unknown}"
               case "$STATUS" in
