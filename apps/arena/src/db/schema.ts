@@ -195,6 +195,7 @@ export const solves = pgTable(
     primaryKey({ columns: [t.userId, t.problemKey] }),
     index("solves_time_idx").on(t.solvedAt),
     index("solves_user_solved_at_idx").on(t.userId, t.solvedAt.desc()),
+    index("solves_problem_key_idx").on(t.problemKey),
   ],
 );
 
@@ -1512,6 +1513,7 @@ export const tournamentMatches = pgTable(
   (t) => [
     uniqueIndex("tournament_matches_slot_uniq").on(t.tournamentId, t.round, t.slot),
     index("tournament_matches_duel_idx").on(t.duelId),
+    index("tournament_matches_status_created_idx").on(t.tournamentId, t.status, t.createdAt),
   ],
 );
 
@@ -1523,20 +1525,24 @@ export const tournamentMatches = pgTable(
 
 export type HiitEditionStatus = "draft" | "active" | "finished";
 
-export const hiitEditions = pgTable("hiit_editions", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  slug: text("slug").notNull().unique(),
-  name: text("name").notNull(),
-  subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
-  description: text("description"),
-  // Amman dates ("YYYY-MM-DD"), inclusive.
-  startsOn: text("starts_on").notNull(),
-  endsOn: text("ends_on").notNull(),
-  status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
-  discordChannelId: text("discord_channel_id"),
-  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const hiitEditions = pgTable(
+  "hiit_editions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
+    description: text("description"),
+    // Amman dates ("YYYY-MM-DD"), inclusive.
+    startsOn: text("starts_on").notNull(),
+    endsOn: text("ends_on").notNull(),
+    status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
+    discordChannelId: text("discord_channel_id"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("hiit_editions_status_starts_idx").on(t.status, t.startsOn)],
+);
 
 export const hiitDays = pgTable(
   "hiit_days",
