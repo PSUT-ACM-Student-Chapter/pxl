@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hidesRating, matchingPositions, parsePositions, positionLabel, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
+import { hidesRating, letterPick, matchingPositions, parsePositions, positionLabel, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
 
 test("BY LETTER picks round-trip through the stored topic", () => {
   const picks = [
@@ -20,6 +20,16 @@ test("BY LETTER picks round-trip through the stored topic", () => {
   assert.equal(parsePositions("@div9:D"), null);
   assert.equal(parsePositions("@div2:C,div2:Z"), null);
   assert.equal(parsePositions(`@${Array(9).fill("div2:A").join(",")}`), null);
+});
+
+test("the bot's div + letter pick", () => {
+  assert.deepEqual(letterPick("div2", "D"), [{ div: "div2", letter: "D" }]);
+  assert.deepEqual(letterPick(..."edu-B".split("-")), [{ div: "edu", letter: "B" }]);
+  // Both are needed, and junk isn't a pick.
+  assert.equal(letterPick("div2"), null);
+  assert.equal(letterPick(undefined, "D"), null);
+  assert.equal(letterPick("div2", "Z"), null);
+  assert.equal(letterPick("div2", "D,div3:E"), null);
 });
 
 test("which pick a rolled problem came from", () => {
