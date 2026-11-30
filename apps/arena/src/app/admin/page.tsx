@@ -1,18 +1,21 @@
 import type { Metadata } from "next";
-import { ADMIN_GROUPS as GROUPS } from "@/components/sections";
+import { ADMIN_GROUPS as GROUPS, ADMIN_LEGACY_SECTION, ADMIN_TABS } from "@/components/sections";
 import { SideMenu, WithSideMenu } from "@/components/SideMenu";
+import { Tabs } from "@/components/Tabs";
 import { MEMBER_STATUSES, type MemberStatus } from "@/lib/admin";
-import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus } from "@/lib/feedback";
+import { parseAnalyticsRange } from "@/lib/analytics-math";
 import { DEVELOPER_SECTIONS, requireDeveloper } from "@/lib/auth";
+import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus, newFeedbackCount } from "@/lib/feedback";
 import { Access, Kinds } from "./sections/Access";
 import { Announce, Badges, Games, HomeLayout } from "./sections/Club";
 import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
+import { Growth } from "./sections/Growth";
+import { Ide } from "./sections/Ide";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Notifications } from "./sections/Notifications";
-import { Ide } from "./sections/Ide";
 import { Overview } from "./sections/Overview";
 import { TestAccounts } from "./sections/TestAccounts";
 import { Training } from "./sections/Training";
@@ -21,18 +24,32 @@ export const metadata: Metadata = { title: "Admin · PXL Arena" };
 // Preparing the IDE runner installs compilers in a sandbox (a minute or two).
 export const maxDuration = 300;
 
-// The admin panel, one tool at a time: ?section= picks it (overview by default). Developers see only DEVELOPER_SECTIONS.
+// The admin panel, consolidated into 7 task-oriented sections with sub-tabs (?section=&tab=).
+// Legacy ?section=<old> URLs resolve via ADMIN_LEGACY_SECTION. Developers see only DEVELOPER_SECTIONS.
 
 export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
-  const me = await requireDeveloper();
-  const sp = await searchParams;
+  const [me, sp, openFeedback] = await Promise.all([requireDeveloper(), searchParams, newFeedbackCount()]);
   const str = (v: string | string[] | undefined) => (typeof v === "string" ? v.trim() : "");
   const allowed = (id: string) => me.isAdmin || (DEVELOPER_SECTIONS as readonly string[]).includes(id);
   const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((s) => allowed(s.id)) })).filter((g) => g.items.length);
   const sections = groups.flatMap((g) => g.items);
-  const section = sections.find((s) => s.id === sp.section)?.id ?? "overview";
+
+  const rawSection = str(sp.section);
+  const legacy = Object.hasOwn(ADMIN_LEGACY_SECTION, rawSection) ? ADMIN_LEGACY_SECTION[rawSection] : undefined;
+  const requestedSection = legacy?.section ?? rawSection;
+  const section = sections.find((s) => s.id === requestedSection)?.id ?? "overview";
   const current = sections.find((s) => s.id === section)!;
+
+  const sectionTabs = ADMIN_TABS[section];
+  const requestedTab = str(sp.tab) || legacy?.tab || "";
+  const tab = sectionTabs ? (sectionTabs.find((t) => t.id === requestedTab)?.id ?? sectionTabs[0].id) : "";
+  const activeTab = sectionTabs?.find((t) => t.id === tab);
+
   const status = (MEMBER_STATUSES as readonly string[]).includes(str(sp.status)) ? (str(sp.status) as MemberStatus) : "all";
+  const rawPage = Number(sp.page);
+  const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+  const feedbackKind = Object.hasOwn(FEEDBACK_KINDS, str(sp.kind)) ? (str(sp.kind) as FeedbackKind) : undefined;
+  const range = parseAnalyticsRange(str(sp.range));
 
   return (
     <div className="space-y-6">
@@ -41,43 +58,84 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
         <p className="font-term text-xl text-acm-dark">&gt; signed in as {me.cfHandle ?? me.email}{me.isAdmin ? "" : " (developer)"}. everything you do here is logged.</p>
       </div>
 
-      <WithSideMenu menu={<div data-tour="admin-menu"><SideMenu label="Admin tools" groups={groups} current={section} href={(id) => `/admin?section=${id}`} /></div>}>
+      <WithSideMenu
+        menu={
+          <div data-tour="admin-menu">
+            <SideMenu
+              label="Admin tools"
+              groups={groups}
+              current={section}
+              href={(id) => `/admin?section=${id}`}
+              badges={openFeedback > 0 ? { feedback: String(openFeedback) } : {}}
+            />
+          </div>
+        }
+      >
         <section aria-labelledby="admin-section" data-tour="admin-section" className="space-y-6">
-          <h2 id="admin-section" className="font-pixel text-[11px] text-title">
-            {current.label} <span className="font-term text-lg text-ink/75">· {current.hint}</span>
-          </h2>
-          {section === "members" ? (
-            <Members me={me} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={Math.max(1, Number(sp.page) || 1)} />
-          ) : section === "access" ? (
-            <Access kind={str(sp.kind)} />
-          ) : section === "kinds" ? (
-            <Kinds />
+          <div className="space-y-3">
+            <h2 id="admin-section" className="font-pixel text-[11px] text-title">
+              {current.label} <span className="font-term text-lg text-ink/75">· {activeTab?.hint ?? current.hint}</span>
+            </h2>
+            {sectionTabs && (
+              <Tabs
+                label={`${current.label} tabs`}
+                wrap
+                tabs={sectionTabs.map((t) => ({
+                  href: `/admin?section=${section}&tab=${t.id}`,
+                  icon: t.icon,
+                  label: t.label,
+                  current: t.id === tab,
+                }))}
+              />
+            )}
+          </div>
+
+          {section === "people" ? (
+            tab === "access" ? (
+              <Access kind={str(sp.kind)} />
+            ) : tab === "kinds" ? (
+              <Kinds />
+            ) : (
+              <Members me={me} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={page} />
+            )
           ) : section === "training" ? (
             <Training />
-          ) : section === "badges" ? (
-            <Badges />
-          ) : section === "announce" ? (
-            <Announce />
-          ) : section === "home" ? (
-            <HomeLayout />
-          ) : section === "notifications" ? (
-            <Notifications />
-          ) : section === "games" ? (
-            <Games />
-          ) : section === "discord" ? (
-            <Discord />
-          ) : section === "ide" ? (
-            <Ide />
-          ) : section === "data" ? (
-            <Data admin={me.isAdmin} />
-          ) : section === "test-accounts" ? (
-            <TestAccounts />
           ) : section === "feedback" ? (
-            <Feedback admin={me.isAdmin} status={isFeedbackStatus(str(sp.status)) ? (str(sp.status) as FeedbackStatus) : undefined} kind={str(sp.kind) in FEEDBACK_KINDS ? (str(sp.kind) as FeedbackKind) : undefined} />
-          ) : section === "log" ? (
-            <Log action={str(sp.action)} />
+            <Feedback
+              admin={me.isAdmin}
+              status={isFeedbackStatus(str(sp.status)) ? (str(sp.status) as FeedbackStatus) : undefined}
+              kind={feedbackKind}
+            />
+          ) : section === "club" ? (
+            tab === "home" ? (
+              <HomeLayout />
+            ) : tab === "badges" ? (
+              <Badges />
+            ) : tab === "games" ? (
+              <Games />
+            ) : (
+              <Announce />
+            )
+          ) : section === "comms" ? (
+            tab === "discord" ? (
+              <Discord />
+            ) : (
+              <Notifications />
+            )
+          ) : section === "system" ? (
+            tab === "ide" ? (
+              <Ide />
+            ) : tab === "test-accounts" ? (
+              <TestAccounts />
+            ) : tab === "log" ? (
+              <Log action={str(sp.action)} />
+            ) : (
+              <Data admin={me.isAdmin} />
+            )
+          ) : tab === "growth" ? (
+            <Growth range={range} />
           ) : (
-            <Overview allowed={allowed} />
+            <Overview allowed={allowed} openFeedback={openFeedback} />
           )}
         </section>
       </WithSideMenu>

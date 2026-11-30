@@ -1,5 +1,5 @@
 import type { NavItem } from "@/components/nav/Dropdown";
-import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
 
 // The site's menus and the command palette's list, built per viewer from one
 // place so the two can't drift: search finds every page and every tab the
@@ -173,7 +173,14 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)),
     ...ADMIN_GROUPS.flatMap((g) => g.items)
       .filter((s) => v.adminSections.includes(s.id))
-      .map((s) => ({ href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint })),
+      .flatMap((s) => [
+        { href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint },
+        ...(ADMIN_TABS[s.id] ?? []).map((t) => ({
+          href: `/admin?section=${s.id}&tab=${t.id}`,
+          label: `Admin · ${s.label} · ${t.label}`,
+          hint: t.hint,
+        })),
+      ]),
   ];
   // The same page can be in two places (e.g. a menu item and a tab); keep the first.
   const seen = new Set<string>();
