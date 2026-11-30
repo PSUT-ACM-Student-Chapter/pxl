@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
 import { accountItems, loadsPage, matchPages, navGroups, searchEntries, type Viewer } from "./nav";
 
 const member: Viewer = {
@@ -34,7 +34,7 @@ test("search lists every menu item (but external links)", () => {
 test("search lists every tab of every page, for someone who may open them all", () => {
   const labels = searchEntries(admin).map((e) => e.label);
   const has = (label: string) => assert.ok(labels.some((l) => l.endsWith(`· ${label}`)), `tab ${label} is missing`);
-  for (const t of [...GIT_GUD_SECTIONS, ...Object.values(CONTEST_TABS), ...Object.values(MINIDIV_TABS), ...Object.values(LEADERBOARD_VIEWS), ...PROFILE_TABS, ...Object.values(COACHING_TABS), ...Object.values(MANAGE_TABS), ...ADMIN_GROUPS.flatMap((g) => g.items)]) has(t.label);
+  for (const t of [...GIT_GUD_SECTIONS, ...Object.values(CONTEST_TABS), ...Object.values(MINIDIV_TABS), ...Object.values(LEADERBOARD_VIEWS), ...PROFILE_TABS, ...Object.values(COACHING_TABS), ...Object.values(MANAGE_TABS), ...ADMIN_GROUPS.flatMap((g) => g.items), ...Object.values(ADMIN_TABS).flat()]) has(t.label);
   for (const g of PAIR_MENU)
     for (const t of g.items) {
       assert.ok(hrefs(admin).has(`/coach/petr?tab=${t.id}`), `trainee tab ${t.id} is missing`);
@@ -46,8 +46,12 @@ test("search only offers what the viewer can open", () => {
   const found = [...hrefs(member)];
   assert.ok(!found.some((h) => h.startsWith("/admin")), "a member gets no admin sections");
   assert.ok(!found.some((h) => h.startsWith("/coach/manage")), "a member gets no coaching manager");
-  const dev = [...hrefs({ ...member, adminSections: ["overview", "log"], adminLabel: "developer tools" })].filter((h) => h.startsWith("/admin?"));
-  assert.deepEqual(dev.sort(), ["/admin?section=log", "/admin?section=overview"]);
+  const dev = [...hrefs({ ...member, adminSections: ["overview", "system"], adminLabel: "developer tools" })].filter((h) => h.startsWith("/admin?"));
+  assert.ok(dev.includes("/admin?section=overview"));
+  assert.ok(dev.includes("/admin?section=overview&tab=growth"));
+  assert.ok(dev.includes("/admin?section=system"));
+  assert.ok(dev.includes("/admin?section=system&tab=log"));
+  assert.ok(!dev.some((h) => h.includes("section=people")), "developer cannot see people section");
   const out = [...hrefs({ ...member, signedIn: false, handle: null, coaching: { hasCoach: false, trainees: [], manager: false } })];
   assert.ok(!out.some((h) => h.startsWith("/coach")), "signed out: no coaching");
   assert.ok(out.includes("/login"));

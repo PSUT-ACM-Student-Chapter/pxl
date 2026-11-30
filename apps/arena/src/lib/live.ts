@@ -1,5 +1,6 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { after } from "next/server";
 import { db, liveEvents, users } from "@/db";
 import * as cf from "./cf";
 import { bustTag, cached } from "./cache";
@@ -27,14 +28,40 @@ function toInfo(c: cf.CfContest): ContestInfo {
   return { id: c.id, name: c.name, phase: c.phase, start: (c.startTimeSeconds ?? 0) * 1000, durationSec: c.durationSeconds };
 }
 
+function contestsMaxAge(state: ContestsState | null, now: number) {
+  const soon = state?.upcoming.some((c) => c.start - now < 10 * 60_000) ?? false;
+  return state && (state.live.length || soon) ? 60_000 : 5 * 60_000;
+}
+
 /** Live / upcoming / just-finished rounds, cached so pages don't hit Codeforces. */
-export async function contestsState(): Promise<ContestsState> {
-  const raw = await getKv("live:contests");
-  const cached = raw ? (JSON.parse(raw) as ContestsState) : null;
+export async function contestsState(opts?: { backgroundRefresh?: boolean }): Promise<ContestsState> {
   const now = Date.now();
-  const soon = cached?.upcoming.some((c) => c.start - now < 10 * 60_000) ?? false;
-  const maxAge = cached && (cached.live.length || soon) ? 60_000 : 5 * 60_000;
-  if (cached && now - cached.checkedAt < maxAge) return cached;
+  if (opts?.backgroundRefresh) {
+    const existing = await loadContestsState();
+    if (existing) {
+      if (now - existing.checkedAt >= contestsMaxAge(existing, now)) {
+        try {
+          after(async () => {
+            if (!(await tryLock("live:contests-refresh", 30_000))) return;
+            try {
+              await contestsState();
+            } catch (e) {
+              console.error("[live] background contest refresh failed", e);
+            } finally {
+              await unlock("live:contests-refresh");
+            }
+          });
+        } catch {
+          // Outside a Next.js request context — serve cached as-is.
+        }
+      }
+      return existing;
+    }
+  }
+
+  const raw = await getKv("live:contests");
+  const existing = raw ? (JSON.parse(raw) as ContestsState) : null;
+  if (existing && now - existing.checkedAt < contestsMaxAge(existing, now)) return existing;
 
   try {
     const list = await cf.contestList();
@@ -53,7 +80,7 @@ export async function contestsState(): Promise<ContestsState> {
     bustTag("live-contests");
     return state;
   } catch (e) {
-    if (cached) return cached;
+    if (existing) return existing;
     throw e;
   }
 }

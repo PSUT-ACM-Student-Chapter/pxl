@@ -241,7 +241,7 @@ export default async function TournamentsPage({
       )}
 
       {tab === "create" && canCreate && (
-        <Window title="NEW_BRACKET_WIZARD.CFG">
+        <Window title="NEW_BRACKET_WIZARD.CFG" tour="tournaments-create">
           <CreateTournamentForm
             memberReach={memberReach}
             discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null}

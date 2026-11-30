@@ -59,7 +59,6 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     const q = new URLSearchParams({ view: old.view, ...(old.period ? { period: old.period } : {}), ...(typeof sp.scope === "string" ? { scope: sp.scope } : {}) });
     redirect(`/leaderboard?${q}`);
   }
-
   const view: View =
     typeof sp.view === "string" && Object.hasOwn(VIEWS, sp.view)
       ? (sp.view as View)
@@ -107,7 +106,6 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
     );
   }
 
-  await syncIfStale();
   const boardView: BoardView = view;
   const id: BoardId = boardView === "gp" ? PERIODS[period].board : boardView;
   const filters = { batch: scope.batch };
@@ -115,7 +113,10 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
   // ?semester=<slug> on the GP and rating views: that semester's points or
   // rating gains, so every semester's scoreboard stays readable later on.
-  const semesterList = boardView === "gp" || boardView === "rating" ? await allSemesters() : [];
+  const [, semesterList] = await Promise.all([
+    syncIfStale(),
+    boardView === "gp" || boardView === "rating" ? allSemesters() : Promise.resolve([]),
+  ]);
   const semester = typeof sp.semester === "string" ? (semesterList.find((s) => s.slug === sp.semester) ?? null) : null;
   const [user, rawRows, years, synced, moves, members, gains] = await Promise.all([
     currentUser(),

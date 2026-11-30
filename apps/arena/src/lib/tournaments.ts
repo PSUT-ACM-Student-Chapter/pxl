@@ -16,6 +16,7 @@ import {
   users,
 } from "@/db";
 import { evaluateBadges } from "./badges";
+import { bustTag, cached } from "./cache";
 import * as cf from "./cf";
 import { notifyMany } from "./notify";
 import {
@@ -122,96 +123,100 @@ export type TournamentBanner = {
  * Site-wide banner for active tournaments (live brackets, open registration,
  * or a freshly crowned champion within the last 24 hours).
  */
-export async function activeTournamentBanner(): Promise<TournamentBanner | null> {
-  const active = await db
-    .select({
-      id: tournaments.id,
-      title: tournaments.title,
-      status: tournaments.status,
-      format: tournaments.format,
-      maxRating: tournaments.maxRating,
-      currentRound: tournaments.currentRound,
-      totalRounds: tournaments.totalRounds,
-    })
-    .from(tournaments)
-    .where(or(eq(tournaments.status, "running"), eq(tournaments.status, "registration")))
-    .orderBy(desc(tournaments.createdAt))
-    .limit(4);
+export const activeTournamentBanner = cached(
+  async (): Promise<TournamentBanner | null> => {
+    const active = await db
+      .select({
+        id: tournaments.id,
+        title: tournaments.title,
+        status: tournaments.status,
+        format: tournaments.format,
+        maxRating: tournaments.maxRating,
+        currentRound: tournaments.currentRound,
+        totalRounds: tournaments.totalRounds,
+      })
+      .from(tournaments)
+      .where(or(eq(tournaments.status, "running"), eq(tournaments.status, "registration")))
+      .orderBy(desc(tournaments.createdAt))
+      .limit(4);
 
-  const running = active.filter((t) => t.status === "running");
-  if (running.length === 1) {
-    const t = running[0];
-    return {
-      tone: "live",
-      icon: "🔥",
-      text: `LIVE TOURNAMENT: ${t.title} — Round ${t.currentRound}/${t.totalRounds || "?"} is underway!`,
-      href: `/tournaments/${t.id}`,
-      cta: "LIVE TREE ▶",
-    };
-  }
-  if (running.length > 1) {
-    return {
-      tone: "live",
-      icon: "🔥",
-      text: `${running.length} TOURNAMENTS LIVE NOW: ${running.map((t) => t.title).join(" · ")}`,
-      href: "/tournaments",
-      cta: "WATCH LIVE ▶",
-    };
-  }
+    const running = active.filter((t) => t.status === "running");
+    if (running.length === 1) {
+      const t = running[0];
+      return {
+        tone: "live",
+        icon: "🔥",
+        text: `LIVE TOURNAMENT: ${t.title} — Round ${t.currentRound}/${t.totalRounds || "?"} is underway!`,
+        href: `/tournaments/${t.id}`,
+        cta: "LIVE TREE ▶",
+      };
+    }
+    if (running.length > 1) {
+      return {
+        tone: "live",
+        icon: "🔥",
+        text: `${running.length} TOURNAMENTS LIVE NOW: ${running.map((t) => t.title).join(" · ")}`,
+        href: "/tournaments",
+        cta: "WATCH LIVE ▶",
+      };
+    }
 
-  const open = active.filter((t) => t.status === "registration");
-  if (open.length === 1) {
-    const t = open[0];
-    const gate = t.maxRating != null ? ` (≤ ${t.maxRating})` : "";
-    return {
-      tone: "open",
-      icon: "🏆",
-      text: `TOURNAMENT REGISTRATION OPEN: ${t.title}${gate} — join the lobby!`,
-      href: `/tournaments/${t.id}`,
-      cta: "JOIN LOBBY ▶",
-    };
-  }
-  if (open.length > 1) {
-    return {
-      tone: "open",
-      icon: "🏆",
-      text: `${open.length} TOURNAMENTS OPEN FOR REGISTRATION: ${open.map((t) => t.title).join(" + ")}`,
-      href: "/tournaments",
-      cta: "VIEW BRACKETS ▶",
-    };
-  }
+    const open = active.filter((t) => t.status === "registration");
+    if (open.length === 1) {
+      const t = open[0];
+      const gate = t.maxRating != null ? ` (≤ ${t.maxRating})` : "";
+      return {
+        tone: "open",
+        icon: "🏆",
+        text: `TOURNAMENT REGISTRATION OPEN: ${t.title}${gate} — join the lobby!`,
+        href: `/tournaments/${t.id}`,
+        cta: "JOIN LOBBY ▶",
+      };
+    }
+    if (open.length > 1) {
+      return {
+        tone: "open",
+        icon: "🏆",
+        text: `${open.length} TOURNAMENTS OPEN FOR REGISTRATION: ${open.map((t) => t.title).join(" + ")}`,
+        href: "/tournaments",
+        cta: "VIEW BRACKETS ▶",
+      };
+    }
 
-  // Freshly finished champion in the last 24 hours.
-  const [recent] = await db
-    .select({
-      id: tournaments.id,
-      title: tournaments.title,
-      winnerHandle: users.cfHandle,
-    })
-    .from(tournaments)
-    .leftJoin(users, eq(users.id, tournaments.winnerId))
-    .where(
-      and(
-        eq(tournaments.status, "finished"),
-        sql`${tournaments.createdAt} > now() - interval '7 days'`,
-        sql`exists (select 1 from ${tournamentMatches} m where m.tournament_id = ${tournaments.id} and m.status = 'finished' and m.created_at > now() - interval '24 hours')`,
-      ),
-    )
-    .orderBy(desc(tournaments.createdAt))
-    .limit(1);
+    // Freshly finished champion in the last 24 hours.
+    const [recent] = await db
+      .select({
+        id: tournaments.id,
+        title: tournaments.title,
+        winnerHandle: users.cfHandle,
+      })
+      .from(tournaments)
+      .leftJoin(users, eq(users.id, tournaments.winnerId))
+      .where(
+        and(
+          eq(tournaments.status, "finished"),
+          sql`${tournaments.createdAt} > now() - interval '7 days'`,
+          sql`exists (select 1 from ${tournamentMatches} m where m.tournament_id = ${tournaments.id} and m.status = 'finished' and m.created_at > now() - interval '24 hours')`,
+        ),
+      )
+      .orderBy(desc(tournaments.createdAt))
+      .limit(1);
 
-  if (recent?.winnerHandle) {
-    return {
-      tone: "champion",
-      icon: "🏆",
-      text: `${recent.winnerHandle} won ${recent.title}!`,
-      href: `/tournaments/${recent.id}`,
-      cta: "VIEW BRACKET ▶",
-    };
-  }
+    if (recent?.winnerHandle) {
+      return {
+        tone: "champion",
+        icon: "🏆",
+        text: `${recent.winnerHandle} won ${recent.title}!`,
+        href: `/tournaments/${recent.id}`,
+        cta: "VIEW BRACKET ▶",
+      };
+    }
 
-  return null;
-}
+    return null;
+  },
+  ["arena:tournament-banner"],
+  { revalidate: 60, tags: ["tournaments"] },
+);
 
 /** Process any immediately due tournament slot; future slots are picked up by /api/cron/reminders. */
 async function startScheduler(tournamentId: string) {
@@ -284,6 +289,7 @@ export async function createTournament(creatorId: string, input: CreateTournamen
     })
     .returning();
 
+  bustTag("tournaments");
   await startScheduler(created.id);
   await notifyTournamentOpen(created).catch((e) => console.error("[tournaments] discord open failed", e));
   return { ok: true, id: created.id };
@@ -589,6 +595,7 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
   });
 
   if (!res.ok) return res;
+  bustTag("tournaments");
   if (res.contestMeta) {
     const { createContestSession } = await import("./ide-contest");
     await createContestSession({
@@ -940,6 +947,7 @@ export async function recordMatchOutcome(
       }
       if (updatedNext && updatedNext.round > t.currentRound) {
         await db.update(tournaments).set({ currentRound: updatedNext.round }).where(eq(tournaments.id, t.id));
+        bustTag("tournaments");
       }
     } else if (!m.nextMatchId && winnerId) {
       finishedWinnerId = winnerId;
@@ -1007,6 +1015,7 @@ export async function recordMatchOutcome(
         }
       }
     });
+    if (shouldSchedule) bustTag("tournaments");
   }
 
   if (shouldSchedule) await startScheduler(t.id);
@@ -1019,6 +1028,7 @@ export async function recordMatchOutcome(
       .returning({ id: tournaments.id });
 
     if (claimedFinish.length) {
+      bustTag("tournaments");
       const participants = await db
         .select({ userId: tournamentPlayers.userId })
         .from(tournamentPlayers)
@@ -1084,6 +1094,7 @@ export async function respawnMatchDuel(tournamentId: string, matchId: string): P
 
 export async function cancelTournament(tournamentId: string): Promise<Result> {
   await db.update(tournaments).set({ status: "cancelled" }).where(eq(tournaments.id, tournamentId));
+  bustTag("tournaments");
   return { ok: true };
 }
 
