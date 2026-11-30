@@ -101,66 +101,79 @@ export async function renameSemester(id: string, name: string) {
   return { ok: true as const };
 }
 
+const loadSemesterTotals = cached(
+  async () => {
+    const rows = await db.execute<{
+      id: string;
+      slug: string;
+      name: string;
+      is_current: boolean;
+      starts_at: string;
+      ends_at: string | null;
+      lectures: number;
+      attendance: number;
+      trainers: number;
+      reviews: number;
+      overall: string | null;
+    }>(sql`
+      select
+        s.id,
+        s.slug,
+        s.name,
+        s.is_current,
+        s.starts_at,
+        s.ends_at,
+        coalesce(ls.lectures, 0)::int as lectures,
+        coalesce(ls.attendance, 0)::int as attendance,
+        coalesce(ls.trainers, 0)::int as trainers,
+        coalesce(rs.reviews, 0)::int as reviews,
+        rs.overall
+      from semesters s
+      left join (
+        select
+          semester_id,
+          count(*)::int as lectures,
+          coalesce(sum(attendance), 0)::int as attendance,
+          count(distinct trainer_id)::int as trainers
+        from lectures
+        group by semester_id
+      ) ls on ls.semester_id = s.id
+      left join (
+        select
+          l.semester_id,
+          count(*)::int as reviews,
+          round(avg(r.overall), 2) as overall
+        from reviews r
+        join lectures l on l.id = r.lecture_id
+        group by l.semester_id
+      ) rs on rs.semester_id = s.id
+      order by s.starts_at
+    `);
+    return [...rows].map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      isCurrent: r.is_current,
+      startsAt: r.starts_at,
+      endsAt: r.ends_at,
+      lectures: Number(r.lectures),
+      attendance: Number(r.attendance),
+      trainers: Number(r.trainers),
+      reviews: Number(r.reviews),
+      overall: r.overall == null ? null : Number(r.overall),
+    }));
+  },
+  ["reviews:semester-totals"],
+  { revalidate: 60, tags: ["semesters", "archive"] },
+);
+
 /** One row per semester for the archive table: lectures, reviews, students counted, average overall. */
 export async function semesterTotals() {
-  const rows = await db.execute<{
-    id: string;
-    slug: string;
-    name: string;
-    is_current: boolean;
-    starts_at: string;
-    ends_at: string | null;
-    lectures: number;
-    attendance: number;
-    trainers: number;
-    reviews: number;
-    overall: string | null;
-  }>(sql`
-    select
-      s.id,
-      s.slug,
-      s.name,
-      s.is_current,
-      s.starts_at,
-      s.ends_at,
-      coalesce(ls.lectures, 0)::int as lectures,
-      coalesce(ls.attendance, 0)::int as attendance,
-      coalesce(ls.trainers, 0)::int as trainers,
-      coalesce(rs.reviews, 0)::int as reviews,
-      rs.overall
-    from semesters s
-    left join (
-      select
-        semester_id,
-        count(*)::int as lectures,
-        coalesce(sum(attendance), 0)::int as attendance,
-        count(distinct trainer_id)::int as trainers
-      from lectures
-      group by semester_id
-    ) ls on ls.semester_id = s.id
-    left join (
-      select
-        l.semester_id,
-        count(*)::int as reviews,
-        round(avg(r.overall), 2) as overall
-      from reviews r
-      join lectures l on l.id = r.lecture_id
-      group by l.semester_id
-    ) rs on rs.semester_id = s.id
-    order by s.starts_at
-  `);
-  return [...rows].map((r) => ({
-    id: r.id,
-    slug: r.slug,
-    name: r.name,
-    isCurrent: r.is_current,
-    startsAt: new Date(r.starts_at),
-    endsAt: r.ends_at ? new Date(r.ends_at) : null,
-    lectures: Number(r.lectures),
-    attendance: Number(r.attendance),
-    trainers: Number(r.trainers),
-    reviews: Number(r.reviews),
-    overall: r.overall == null ? null : Number(r.overall),
+  const rows = await loadSemesterTotals();
+  return rows.map((r) => ({
+    ...r,
+    startsAt: new Date(r.startsAt),
+    endsAt: r.endsAt ? new Date(r.endsAt) : null,
   }));
 }
 

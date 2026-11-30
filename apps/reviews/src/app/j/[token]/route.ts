@@ -6,13 +6,16 @@ import { hit, isLimited } from "@/lib/rate-limit";
 export async function GET(_request: Request, ctx: RouteContext<"/j/[token]">) {
   const { token } = await ctx.params;
   // Build redirects from the Host header: request.url can be the bind address (0.0.0.0).
-  const base = await baseUrl();
+  const [base, limited, lecture] = await Promise.all([
+    baseUrl(),
+    isLimited("join"),
+    lectureForLiveCode(normalizeCode(token)),
+  ]);
   const home = new URL("/", base);
-  if (await isLimited("join")) {
+  if (limited) {
     home.searchParams.set("e", "limited");
     return Response.redirect(home, 303);
   }
-  const lecture = await lectureForLiveCode(normalizeCode(token));
   if (!lecture) {
     await hit("join");
     home.searchParams.set("e", "expired");
