@@ -41,8 +41,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
         <p className="font-term text-xl text-acm-dark">&gt; signed in as {me.cfHandle ?? me.email}{me.isAdmin ? "" : " (developer)"}. everything you do here is logged.</p>
       </div>
 
-      <WithSideMenu menu={<SideMenu label="Admin tools" groups={groups} current={section} href={(id) => `/admin?section=${id}`} />}>
-        <section aria-labelledby="admin-section" className="space-y-6">
+      <WithSideMenu menu={<div data-tour="admin-menu"><SideMenu label="Admin tools" groups={groups} current={section} href={(id) => `/admin?section=${id}`} /></div>}>
+        <section aria-labelledby="admin-section" data-tour="admin-section" className="space-y-6">
           <h2 id="admin-section" className="font-pixel text-[11px] text-title">
             {current.label} <span className="font-term text-lg text-ink/75">· {current.hint}</span>
           </h2>

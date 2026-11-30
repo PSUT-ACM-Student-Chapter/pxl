@@ -438,7 +438,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
 
         {/* ======================== TRAINEES TABLE ======================== */}
         {tab === "trainees" && (
-          <Window title={`ALL_TRAINEES (${table.length})`}>
+          <Window title={`ALL_TRAINEES (${table.length})`} tour="coach-manage-trainees">
             <ManagerTraineesClient rows={table} initialSort={String(sort ?? "")} />
           </Window>
         )}
@@ -590,7 +590,7 @@ export default async function ManageCoachingPage({ searchParams }: PageProps<"/c
 
         {/* ======================== COACHING TREE ======================== */}
         {tab === "tree" && (
-          <Window title={`THE_TREE (${tree.length} PAIR${tree.length === 1 ? "" : "S"})`}>
+          <Window title={`THE_TREE (${tree.length} PAIR${tree.length === 1 ? "" : "S"})`} tour="coach-manage-tree">
             {tree.length === 0 ? (
               <p className="font-term text-xl text-ink/70">&gt; nobody is paired yet.</p>
             ) : (

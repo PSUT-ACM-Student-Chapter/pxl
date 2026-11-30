@@ -88,7 +88,7 @@ export default async function FormsPage({
       </div>
 
       {/* Open Forms Directory for Students */}
-      <Window title="OPEN FORMS">
+      <Window title="OPEN FORMS" tour="forms-open">
         {filteredPublic.length === 0 ? (
           <div className="space-y-2 py-4 text-center">
             <p className="font-term text-2xl text-ink/70">&gt; no open forms right now.</p>
@@ -162,7 +162,7 @@ export default async function FormsPage({
 
       {/* Management Studio for Admins, Training Managers & Committee */}
       {isManager && (
-        <Window title="MANAGE FORMS (COMMITTEE & TRAINING MANAGERS)">
+        <Window title="MANAGE FORMS (COMMITTEE & TRAINING MANAGERS)" tour="forms-manage">
           {managedForms.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-ink/80">
@@ -266,7 +266,7 @@ export default async function FormsPage({
 
       {/* Saved Reusable Templates for Form Managers */}
       {isManager && (
-        <Window title="REUSABLE TEMPLATES">
+        <Window title="REUSABLE TEMPLATES" tour="forms-templates">
           <p className="mb-4 text-xs text-ink/75">
             Start new events in seconds without rebuilding questions. Click <strong>★ SAVE TEMPLATE</strong> on any form (or inside the builder) to add it here.
           </p>

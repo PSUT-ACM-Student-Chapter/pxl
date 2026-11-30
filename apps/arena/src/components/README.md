@@ -13,7 +13,7 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 | `Tabs.tsx` | Shared tab strip component | no |
 | `Empty.tsx` | An empty state: PXL says what's missing and offers the next step as a button | no |
 | `Meter.tsx` | A labelled progress bar (levels, rank progress) | no |
-| `PxlTour.tsx` | PXL's tour of the site: it opens each page and spotlights its `data-tour` parts (members see every page, visitors the public ones), the one-time offer on the home page, and `TourButton` / `startTour()` to open it | yes |
+| `PxlTour.tsx` | PXL's modular role-aware tours, Tour Picker modal, `/help` `TourHub`, footer `TourFooterButton`, one-time contextual nudges, and global mute switch (definitions in `lib/tours.ts`) | yes |
 | `Window.tsx` | The pixel "window" frame with a title bar used around almost every section (`tour` marks it for PXL's tour) | no |
 | `Pxl.tsx` | PXL, the chapter mascot, drawn as pixel art in several moods | no |
 | `PlayerPxl.tsx` | Unique deterministic per-handle PXL character avatars for tournaments and lobbies | no |

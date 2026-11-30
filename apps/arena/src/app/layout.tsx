@@ -12,7 +12,7 @@ import { Dropdown } from "@/components/nav/Dropdown";
 import { LoadingBar } from "@/components/nav/LoadingBar";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
-import { PxlTour } from "@/components/PxlTour";
+import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
@@ -32,8 +32,9 @@ import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
-import { unreadNotificationCount } from "@/lib/notify";
+import { getNotifyConfig, unreadNotificationCount } from "@/lib/notify";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
+import type { TourContext } from "@/lib/tours";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
@@ -67,7 +68,7 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
-import { activeTournamentBanner } from "@/lib/tournaments";
+import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -80,7 +81,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, notifyGlobal, tournamentRoles, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
@@ -94,6 +95,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
     user ? unreadNotificationCount(user.id) : 0,
+    member && !user?.discordId ? getNotifyConfig().catch(() => null) : null,
+    user && !user.isAdmin ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
@@ -102,7 +105,13 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   ]);
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
-  const contestModeManager = Boolean(user?.isAdmin || user?.isCommittee || training?.head || (training?.trains.length ?? 0) > 0);
+  const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
+  const contestModeManager = Boolean(user?.isAdmin || user?.isCommittee || isTrainerOrHead);
+  const tournamentCreator = Boolean(
+    user?.isAdmin ||
+      (member && tournamentRoles.includes("members")) ||
+      (isTrainerOrHead && tournamentRoles.includes("training_managers")),
+  );
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
@@ -134,6 +143,24 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       : null,
     reviewsUrl: REVIEWS_URL,
     ideUrl: IDE_URL,
+  };
+  const tourContext: TourContext = {
+    signedIn: Boolean(user),
+    member: Boolean(member),
+    profile: member ? `/u/${encodeURIComponent(member.cfHandle)}` : null,
+    isAdmin: Boolean(user?.isAdmin),
+    isDeveloper: Boolean(user?.isDeveloper),
+    isHeadOfTraining: Boolean(training?.head),
+    trainerTracks: training?.trains ?? [],
+    hiitManager: Boolean(user?.isAdmin || isTrainerOrHead),
+    formsManager: Boolean(viewer.formsManager),
+    contestModeManager,
+    tournamentCreator,
+    coachingManager: viewer.coaching.manager,
+    hasCoach: viewer.coaching.hasCoach,
+    trainees: viewer.coaching.trainees,
+    hasDiscord: Boolean(user?.discordId),
+    discordInviteUrl: member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null,
   };
   const groups = navGroups(viewer);
   const account = accountItems(viewer);
@@ -325,7 +352,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </aside>
         )}
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
-          {children}
+          <TourProvider context={tourContext}>{children}</TourProvider>
         </main>
         <footer className="site-footer border-t-[3px] border-line bg-console px-4 py-4 text-center font-term text-lg text-phosphor">
           <p>
@@ -341,7 +368,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               privacy
             </Link>{" "}
             ·{" "}
-            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
+            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>{" "}
+            · <TourFooterButton />
           </p>
         </footer>
         {/* Phones: four sections and MORE (every page, in <MoreSheet>); the tabs light up on the same paths as the top bar's sections. */}
@@ -359,7 +387,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
-        <PxlTour member={Boolean(member)} profile={member ? `/u/${encodeURIComponent(member.cfHandle)}` : null} />
+        <PxlTour context={tourContext} />
       </body>
     </html>
   );
