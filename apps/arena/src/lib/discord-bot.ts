@@ -7,6 +7,7 @@ import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
+import { DIVISIONS, LETTERS } from "./gitgud";
 import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
 import * as cf from "./cf";
@@ -59,6 +60,9 @@ const PERIOD_CHOICES = [
 ] as const;
 
 const topicOption = { type: STRING, name: "topic", description: "A topic (optional)", required: false, choices: GIMME_TOPICS.map((t) => ({ name: t, value: t })) };
+// BY LETTER, like the website's: two options, since 5 divisions × 8 letters is over Discord's 25 choices.
+const divOption = { type: STRING, name: "div", description: "BY LETTER: the division (with letter; replaces rating and topic)", required: false, choices: DIVISIONS.map((d) => ({ name: d.label, value: d.id })) };
+const letterOption = { type: STRING, name: "letter", description: "BY LETTER: the problem letter (with div)", required: false, choices: LETTERS.map((l) => ({ name: l, value: l })) };
 
 export const COMMANDS = [
   { name: "rank", description: "Your (or someone's) place on the GIT GUD boards, rating and streak", options: [{ type: USER, name: "member", description: "Someone else (leave empty for you)", required: false }] },
@@ -103,8 +107,8 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
-  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption] },
-  { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption] },
+  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption, divOption, letterOption] },
+  { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption, divOption, letterOption] },
   {
     name: "duel",
     description: "Challenge someone to a 1v1 on a random problem neither of you has tried",
@@ -230,8 +234,8 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
 
-  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"));
-  if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
+  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"), opt(i, "div"), opt(i, "letter"));
+  if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"), opt(i, "div"), opt(i, "letter"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
 
   if (name === "graph") {
@@ -447,8 +451,8 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every midnight, the weekly winners and Arena announcements.
 
 ## ▶ Play
-**\`/gitgud\`** \`rating\` \`to\` \`topic\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
-**\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your gitgud.
+**\`/gitgud\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range, \`div\` + \`letter\` rolls BY LETTER, e.g. a Div. 2 D). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
+**\`/gimme\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
 **\`/duel\`** \`@opponent\` \`rating\` \`minutes\` A 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.
 

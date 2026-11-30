@@ -5,7 +5,7 @@ import { evaluateBadges } from "./badges";
 import { answerStillHere } from "./coach-sessions";
 import { COLOR, type Embed, linkButton, md, SITE, stamp } from "./discord";
 import { accept, createChallenge, respond } from "./duels";
-import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel, ratingLabel, ratingRange } from "./gitgud";
+import { GIT_GUD_TAGS, letterPick, matchingPositions, parsePositions, type Position, positionsLabel, positionsTag, ratingLabel, ratingRange } from "./gitgud";
 import { gimme } from "./practice";
 import { abandonQuest, activeQuest, checkQuest, rerollQuest, rollQuest } from "./quests";
 import { isDoubleWeek, questGp } from "./scoring";
@@ -83,32 +83,47 @@ async function questView(m: Member, note?: string): Promise<Reply> {
   };
 }
 
-/** /gitgud: public. Problems (not linked, nothing left to roll) are shown to the sender only. */
-export async function questCommand(discordId: string, rating?: number, topic?: string, to?: number): Promise<Reply> {
+const pickBoth = "For BY LETTER, pick both a **div** and a **letter**.";
+/** A single BY LETTER pick as a button id segment ("div2-D"), read back with letterPick. */
+const pickSegment = (picks?: Position[] | null) => (picks?.length === 1 ? `${picks[0].div}-${picks[0].letter}` : "");
+
+/** /gitgud: public. Problems (not linked, nothing left to roll) are shown to the sender only. BY LETTER (div + letter) wins over a rating, like the website. */
+export async function questCommand(discordId: string, rating?: number, topic?: string, to?: number, div?: string, letter?: string): Promise<Reply> {
   const m = await memberByDiscord(discordId);
   if (!m) return { content: linkHint, flags: 64 };
-  if (rating && !(await activeQuest(m.id))) {
-    const range = ratingRange(rating, to);
-    const r = await rollQuest(m, range.from, topic ?? null, { ratingTo: range.to });
+  const picks = letterPick(div, letter);
+  if ((div || letter) && !picks) return { content: pickBoth, flags: 64 };
+  if ((rating || picks) && !(await activeQuest(m.id))) {
+    // BY LETTER ignores rating and topic: rollQuest picks by division and letter.
+    let r;
+    if (picks) r = await rollQuest(m, 800, positionsTag(picks));
+    else {
+      const range = ratingRange(rating!, to);
+      r = await rollQuest(m, range.from, topic ?? null, { ratingTo: range.to });
+    }
     if (!r.ok) return { content: `⚠ ${r.error}`, flags: 64 };
     return questView(m, "🎲 New gitgud rolled!");
   }
-  return questView(m, rating ? "You already have a gitgud: finish or abandon it first." : undefined);
+  return questView(m, rating || picks ? "You already have a gitgud: finish or abandon it first." : undefined);
 }
 
 // ---------------------------------------------------------------------------
 // /gimme
 // ---------------------------------------------------------------------------
 
-/** The "Another" button's id; Discord allows 100 characters, so the skipped problem is dropped if it wouldn't fit. */
-function again(memberId: string, from: number, to: number, topic: string, skip: string) {
-  const id = `gimme:again:${memberId}:${from}:${to}:${topic}:${skip}`;
-  return id.length <= 100 ? id : `gimme:again:${memberId}:${from}:${to}:${topic}:`;
+/**
+ * The "Another" button's id; Discord allows 100 characters, so the skipped problem is dropped if it wouldn't fit.
+ * A BY LETTER pick goes last ("div2-D"), so buttons posted before it existed still read the same.
+ */
+function again(memberId: string, from: number, to: number, topic: string, skip: string, pick: string) {
+  const id = `gimme:again:${memberId}:${from}:${to}:${topic}:${skip}:${pick}`;
+  return id.length <= 100 ? id : `gimme:again:${memberId}:${from}:${to}:${topic}::${pick}`;
 }
 
-async function gimmeView(m: Member, from: number, to: number, topic: string, skip?: string): Promise<Reply> {
-  const pick = await gimme(m.id, { from, to, tags: topic ? [topic] : [], ban: [], skip });
-  if (!pick) return { content: "Nothing unsolved matches. Try another rating or topic.", embeds: [], components: [] };
+async function gimmeView(m: Member, from: number, to: number, topic: string, skip?: string, picks?: Position[] | null): Promise<Reply> {
+  const pick = await gimme(m.id, { from, to, tags: topic ? [topic] : [], ban: [], positions: picks ?? undefined, skip });
+  if (!pick) return { content: `Nothing unsolved matches. Try another ${picks ? "division or letter" : "rating"} or topic.`, embeds: [], components: [] };
+  const segment = pickSegment(picks);
   return {
     content: "",
     embeds: [
@@ -116,21 +131,25 @@ async function gimmeView(m: Member, from: number, to: number, topic: string, ski
         title: `${pick.key.replace("-", "")} · ${pick.name}`,
         url: problemUrl(pick.key),
         color: COLOR.acm,
-        description: `${md(pick.contest ?? "")}\nRating ${from === to ? `**${pick.rating}**` : `||${pick.rating}||`}${topic ? ` · ${md(topic)}` : ""}`,
+        description: `${md(pick.contest ?? "")}\n${picks ? `**${positionsLabel(picks)}** · ` : ""}Rating ${from === to ? `**${pick.rating}**` : `||${pick.rating}||`}${topic ? ` · ${md(topic)}` : ""}`,
       },
     ],
     components: [
       row(
-        button("Make it my gitgud", `gimme:quest:${m.id}:${pick.key}`, 1, "🚩"),
-        button("Another", again(m.id, from, to, topic, pick.key), 2, "🔁"),
+        button("Make it my gitgud", `gimme:quest:${m.id}:${pick.key}${segment ? `:${segment}` : ""}`, 1, "🚩"),
+        button("Another", again(m.id, from, to, topic, pick.key, segment), 2, "🔁"),
       ),
     ],
   };
 }
 
-export async function gimmeCommand(discordId: string, rating?: number, to?: number, topic?: string): Promise<Reply> {
+export async function gimmeCommand(discordId: string, rating?: number, to?: number, topic?: string, div?: string, letter?: string): Promise<Reply> {
   const m = await memberByDiscord(discordId);
   if (!m) return { content: linkHint };
+  const picks = letterPick(div, letter);
+  if ((div || letter) && !picks) return { content: pickBoth };
+  // BY LETTER: any rating (the letter sets the difficulty), like the website's Gimme.
+  if (picks) return gimmeView(m, 800, 3500, topic ?? "", undefined, picks);
   const from = rating ?? Math.min(3500, Math.max(800, Math.round((m.cfRating || 800) / 100) * 100));
   return gimmeView(m, from, Math.max(from, to ?? from), topic ?? "");
 }
@@ -198,8 +217,10 @@ export async function pressButton(customId: string, discordId: string): Promise<
       return { edit: await questView(presser, r.ok ? "🎲 New gitgud rolled!" : `⚠ ${r.error}`) };
     }
     if (kind === "gimme" && action === "quest") {
-      // With a fixed problem, rollQuest uses that problem's own rating.
-      const r = await rollQuest(presser, levelOf(presser), null, { fixedKey: rest.join(":") });
+      // With a fixed problem, rollQuest uses that problem's own rating. A BY LETTER pick is kept, so the card hides the rating and a reroll stays at that letter.
+      const [key, segment] = rest;
+      const picks = segment ? letterPick(...segment.split("-")) : null;
+      const r = await rollQuest(presser, levelOf(presser), picks ? positionsTag(picks) : null, { fixedKey: key });
       if (!r.ok) return { edit: { content: `⚠ ${r.error}`, embeds: [], components: [] } };
       // Gimme is private, a gitgud is public: say so here, and post the card in the channel.
       return {
@@ -208,8 +229,9 @@ export async function pressButton(customId: string, discordId: string): Promise<
       };
     }
     if (kind === "gimme" && action === "again") {
-      const [from, to, topic, skip] = rest;
-      return { edit: await gimmeView(presser, Number(from), Number(to), topic ?? "", skip) };
+      const [from, to, topic, skip, segment] = rest;
+      const picks = segment ? letterPick(...segment.split("-")) : null;
+      return { edit: await gimmeView(presser, Number(from), Number(to), topic ?? "", skip || undefined, picks) };
     }
   }
 

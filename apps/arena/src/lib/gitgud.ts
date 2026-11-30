@@ -63,6 +63,12 @@ export function parsePositions(tag: string | null): Position[] | null {
   return list;
 }
 
+/** One BY LETTER pick from a division and a letter (the bot's div/letter options, "div2-D" in button ids): null unless both are valid. */
+export function letterPick(div?: string, letter?: string) {
+  const picks = div && letter ? parsePositions(`@${div}:${letter}`) : null;
+  return picks?.length === 1 ? picks : null;
+}
+
 /** "Div. 2 D". */
 export function positionLabel(p: Position) {
   return `${DIVISIONS.find((d) => d.id === p.div)!.label} ${p.letter}`;
