@@ -7,7 +7,7 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 1. **Docker `output: "standalone"` per app:** Zero provider lock-in — moving servers later is just deploying the same Dockerfiles.
 2. **Container-startup migrations (`scripts/migrate.mjs` with Postgres advisory lock):** Postgres stays 100% private on the internal Docker network (never exposed to the public internet). If a migration fails, the new container exits before `/api/health` passes and Traefik keeps serving the previous healthy container with zero downtime.
 3. **GitHub Actions as the deploy gatekeeper:** Turn **Auto Deploy OFF** on every Coolify app. GitHub Actions runs `lint`, `typecheck`, and tests first, then triggers Coolify’s deploy webhook.
-4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` deploys immediately to `dev.arena.psutacm.com`. Once daily at 01:00 UTC / 04:00 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions runs a full build + checks `dev.arena`'s `/api/health`, advances the `arena-prod` branch to the tested commit, and triggers Coolify to deploy `arena-prod`.
+4. **Arena `dev` → `prod` promotion (4x daily):** Every merge to `main` touching `apps/arena` deploys immediately to `dev-arena.psutacm.com`. Four times daily at 01:17, 07:17, 13:17, 19:17 UTC / 04:17, 10:17, 16:17, 22:17 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions runs a full build + checks `dev-arena`'s `/api/health`, advances the `arena-prod` branch to the tested commit, triggers Coolify to deploy `arena-prod`, and waits for the rollout to go live.
 
 ---
 
@@ -72,15 +72,15 @@ Add 3 Scheduled Tasks inside Coolify on **`arena-prod`** (replaces `.github/work
 Set these in **GitHub → Settings → Secrets and variables → Actions**:
 
 * **Secrets:**
-  * `COOLIFY_TOKEN` — API token from Coolify (**Keys & Tokens → API tokens**, `deploy` permission)
+  * `COOLIFY_TOKEN` — API token from Coolify (**Keys & Tokens → API tokens**, `deploy` + `read` permissions so Actions can both trigger deploys and poll `/api/v1/deployments/{uuid}` until live)
   * `COOLIFY_ARENA_DEV_WEBHOOK` — Deploy webhook URL from `arena-dev`
   * `COOLIFY_ARENA_PROD_WEBHOOK` — Deploy webhook URL from `arena-prod`
   * `COOLIFY_REVIEWS_WEBHOOK` — Deploy webhook URL from `reviews`
   * `COOLIFY_SITE_WEBHOOK` — Deploy webhook URL from `site`
   * `COOLIFY_IDE_WEBHOOK` — Deploy webhook URL from `ide`
-  * `ARENA_DEV_URL` — `https://dev.arena.psutacm.com` *(optional: lets the daily release verify dev health before promoting to prod)*
+  * `ARENA_DEV_URL` — `https://dev-arena.psutacm.com` *(optional: lets the scheduled release verify dev health before promoting to prod)*
 * **Variables (optional):**
-  * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the daily Arena prod auto-releases.
+  * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the scheduled Arena prod auto-releases.
 
 ---
 

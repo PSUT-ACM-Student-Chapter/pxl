@@ -35,7 +35,7 @@ See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environ
 Branch → PR → CI passes → merge (only when the person you're working for says so). GitHub Actions acts as the deploy gatekeeper in [`.github/workflows/`](.github/workflows/README.md):
 
 - **Reviews, Site, IDE:** merging to `main` runs `lint`, `typecheck`, and `test`, then triggers that app's Coolify deploy webhook (only for apps whose folder changed).
-- **Arena (`dev` → daily `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev-arena.psutacm.com`**. Runs at 0 minutes past the hour, **every 6 hours**, starting at 01:00 — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) runs a full build + checks `dev.arena`'s `/api/health`, fast-forwards the `arena-prod` branch to the tested commit, and triggers Coolify to deploy **`arena.psutacm.com`**.
+- **Arena (`dev` → `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev-arena.psutacm.com`**. Four times daily at **01:17, 07:17, 13:17, 19:17 UTC (04:17, 10:17, 16:17, 22:17 Amman)** — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) runs a full build + checks `dev.arena`'s `/api/health`, fast-forwards the `arena-prod` branch to the tested commit, triggers Coolify to deploy **`arena.psutacm.com`**, and waits for the rollout to go live.
 
 The rules everyone follows are in [`CLAUDE.md`](CLAUDE.md); each app's `CLAUDE.md` adds its own.
 

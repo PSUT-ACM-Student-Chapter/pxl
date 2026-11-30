@@ -1,17 +1,20 @@
 # PXL Arena production release (arena.psutacm.com):
-# - Runs at 0 minutes past the hour, every 6 hours, starting at 01:00, promoting main → arena-prod branch only if apps/arena changed
-#   since the last release (and only if repo variable ARENA_PROD_PAUSED != 'true').
+# - Runs 4 times daily at :17 past 01:00, 07:00, 13:00, 19:00 UTC (04:17, 10:17, 16:17, 22:17 Amman;
+#   off :00 to avoid GitHub Actions' top-of-the-hour cron queue delays), promoting main → arena-prod
+#   branch only if apps/arena changed since the last release (and ARENA_PROD_PAUSED != 'true').
 # - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
 #   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
+# - Waits for Coolify's deployment to finish (polling /api/v1/deployments/<uuid>, falling back to
+#   /api/health commit verification if COOLIFY_TOKEN lacks `read` permission) so green = live.
 # - Also supports emergency pushes via the "Run workflow" button (workflow_dispatch).
 #
-# Repository secrets: COOLIFY_TOKEN, COOLIFY_ARENA_PROD_WEBHOOK, optional ARENA_DEV_URL.
+# Repository secrets: COOLIFY_TOKEN (`deploy` + `read` permissions), COOLIFY_ARENA_PROD_WEBHOOK, optional ARENA_DEV_URL.
 # Repository variable (optional freeze switch): ARENA_PROD_PAUSED = 'true'.
 name: arena prod release
 
 on:
   schedule:
-    - cron: "0 1/6 * * *"
+    - cron: "17 1,7,13,19 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -33,7 +36,7 @@ permissions:
 jobs:
   promote:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_PROD_WEBHOOK }}
@@ -110,8 +113,104 @@ jobs:
           set -euo pipefail
           git push -f origin HEAD:refs/heads/arena-prod
 
-      - name: Trigger Coolify deploy (arena prod)
+      - name: Trigger Coolify deploy and wait for live rollout (arena prod)
         if: steps.diff.outputs.changed == 'true'
         run: |
           set -euo pipefail
-          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          TARGET_SHA="$(git rev-parse HEAD)"
+          echo "Triggering Coolify deploy for commit ${TARGET_SHA:0:7}..."
+
+          RESPONSE="$(curl --fail-with-body --connect-timeout 10 --max-time 30 -sS -X POST \
+            -H "Authorization: Bearer $COOLIFY_TOKEN" \
+            "$COOLIFY_WEBHOOK")"
+          echo "$RESPONSE"
+
+          DEPLOYMENT_UUID="$(printf '%s' "$RESPONSE" | jq -r '.deployments[0].deployment_uuid // .deployment_uuid // empty' 2>/dev/null || true)"
+          COOLIFY_BASE="$(printf '%s' "$COOLIFY_WEBHOOK" | sed -nE 's#^[[:space:]]*(https?://[^/[:space:]]+).*#\1#p')"
+
+          POLL_FALLBACK=false
+          DEPLOY_FINISHED=false
+          if [[ "$DEPLOYMENT_UUID" =~ ^[A-Za-z0-9_-]+$ ]] && [ -n "$COOLIFY_BASE" ]; then
+            echo "Waiting for Coolify deployment $DEPLOYMENT_UUID..."
+            DEADLINE=$((SECONDS + 600))
+            while [ "$SECONDS" -lt "$DEADLINE" ]; do
+              HTTP_AND_BODY="$(curl --max-time 15 -sS -w '\n%{http_code}' \
+                -H "Authorization: Bearer $COOLIFY_TOKEN" \
+                "$COOLIFY_BASE/api/v1/deployments/$DEPLOYMENT_UUID" || true)"
+              HTTP_CODE="$(printf '%s' "$HTTP_AND_BODY" | tail -n1)"
+              BODY="$(printf '%s' "$HTTP_AND_BODY" | sed '$d')"
+
+              if [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ]; then
+                echo "::warning::COOLIFY_TOKEN lacks 'read' permission to poll /api/v1/deployments/$DEPLOYMENT_UUID (HTTP $HTTP_CODE). Falling back to /api/health polling."
+                POLL_FALLBACK=true
+                break
+              fi
+
+              if [ "$HTTP_CODE" != "200" ]; then
+                echo "Coolify status check returned HTTP ${HTTP_CODE:-error}; retrying in 10s..."
+                sleep 10
+                continue
+              fi
+
+              STATUS="$(printf '%s' "$BODY" | jq -r '.status // empty' 2>/dev/null || true)"
+              echo "Coolify deployment status: ${STATUS:-unknown}"
+              case "$STATUS" in
+                finished|success)
+                  echo "Coolify deployment finished."
+                  DEPLOY_FINISHED=true
+                  break
+                  ;;
+                failed|cancelled|cancelled-by-user|error)
+                  echo "::error::Coolify deployment $DEPLOYMENT_UUID ended with status '$STATUS'. Re-run this workflow with force=true after fixing the issue."
+                  exit 1
+                  ;;
+                *)
+                  sleep 10
+                  ;;
+              esac
+            done
+
+            if [ "$POLL_FALLBACK" = "false" ] && [ "$DEPLOY_FINISHED" != "true" ]; then
+              echo "::error::Timed out waiting for Coolify deployment $DEPLOYMENT_UUID after 10 minutes. Re-run with force=true if needed."
+              exit 1
+            fi
+          else
+            echo "::warning::Coolify webhook response did not include a valid deployment_uuid; falling back to /api/health polling."
+            POLL_FALLBACK=true
+          fi
+
+          HEALTH_URL="https://arena.psutacm.com/api/health"
+          HEALTH_TIMEOUT=30
+          HEALTH_INTERVAL=5
+          if [ "$POLL_FALLBACK" = "true" ]; then
+            HEALTH_TIMEOUT=600
+            HEALTH_INTERVAL=15
+          fi
+
+          echo "Confirming live prod at $HEALTH_URL (expecting ${TARGET_SHA:0:7})..."
+          HEALTH_DEADLINE=$((SECONDS + HEALTH_TIMEOUT))
+          LAST_OK=false
+          LAST_COMMIT=""
+          HEALTH_BODY=""
+          while [ "$SECONDS" -lt "$HEALTH_DEADLINE" ]; do
+            HEALTH_BODY="$(curl --fail --max-time 15 -sS "$HEALTH_URL" 2>/dev/null || true)"
+            LAST_OK="$(printf '%s' "$HEALTH_BODY" | jq -r '.ok // false' 2>/dev/null || echo false)"
+            LAST_COMMIT="$(printf '%s' "$HEALTH_BODY" | jq -r '.commit // empty' 2>/dev/null || true)"
+
+            if [ "$LAST_OK" = "true" ] && [[ "$LAST_COMMIT" =~ ^[0-9a-f]{7,40}$ ]] && [[ "$TARGET_SHA" == "$LAST_COMMIT"* ]]; then
+              echo "Live prod confirmed healthy at commit ${LAST_COMMIT:0:7}."
+              exit 0
+            fi
+
+            echo "Health check: ok=${LAST_OK} commit=${LAST_COMMIT:-unknown} (waiting for ${TARGET_SHA:0:7})..."
+            sleep "$HEALTH_INTERVAL"
+          done
+
+          LAST_SNIPPET="$(printf '%s' "${HEALTH_BODY:-empty}" | tr '\r\n' ' ' | cut -c1-200)"
+          if [ "$POLL_FALLBACK" = "false" ] && [ "$LAST_OK" = "true" ] && [ -z "$LAST_COMMIT" ]; then
+            echo "::warning::Coolify finished and $HEALTH_URL is healthy, but SOURCE_COMMIT was not exposed in /api/health (last: $LAST_SNIPPET)."
+            exit 0
+          fi
+
+          echo "::error::Prod health check did not confirm healthy commit ${TARGET_SHA:0:7} within ${HEALTH_TIMEOUT}s (last: $LAST_SNIPPET). Re-run with force=true after checking Coolify logs."
+          exit 1
