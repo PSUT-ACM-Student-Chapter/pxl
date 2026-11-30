@@ -94,9 +94,13 @@ export async function questCommand(discordId: string, rating?: number, topic?: s
   const picks = letterPick(div, letter);
   if ((div || letter) && !picks) return { content: pickBoth, flags: 64 };
   if ((rating || picks) && !(await activeQuest(m.id))) {
-    const range = ratingRange(rating ?? 800, to);
-    // The rating is ignored for BY LETTER: rollQuest picks by division and letter.
-    const r = picks ? await rollQuest(m, 800, positionsTag(picks)) : await rollQuest(m, range.from, topic ?? null, { ratingTo: range.to });
+    // BY LETTER ignores rating and topic: rollQuest picks by division and letter.
+    let r;
+    if (picks) r = await rollQuest(m, 800, positionsTag(picks));
+    else {
+      const range = ratingRange(rating!, to);
+      r = await rollQuest(m, range.from, topic ?? null, { ratingTo: range.to });
+    }
     if (!r.ok) return { content: `⚠ ${r.error}`, flags: 64 };
     return questView(m, "🎲 New gitgud rolled!");
   }

@@ -61,7 +61,7 @@ const PERIOD_CHOICES = [
 
 const topicOption = { type: STRING, name: "topic", description: "A topic (optional)", required: false, choices: GIMME_TOPICS.map((t) => ({ name: t, value: t })) };
 // BY LETTER, like the website's: two options, since 5 divisions × 8 letters is over Discord's 25 choices.
-const divOption = { type: STRING, name: "div", description: "BY LETTER: the division (with letter; replaces the rating)", required: false, choices: DIVISIONS.map((d) => ({ name: d.label, value: d.id })) };
+const divOption = { type: STRING, name: "div", description: "BY LETTER: the division (with letter; replaces rating and topic)", required: false, choices: DIVISIONS.map((d) => ({ name: d.label, value: d.id })) };
 const letterOption = { type: STRING, name: "letter", description: "BY LETTER: the problem letter (with div)", required: false, choices: LETTERS.map((l) => ({ name: l, value: l })) };
 
 export const COMMANDS = [
