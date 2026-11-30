@@ -556,109 +556,158 @@ export function HomeLayoutForm({ current }: { current: HomeLayoutConfig }) {
   const [state, action] = useActionState<AdminState, FormData>(saveHomeLayout, undefined);
   const hiddenSet = new Set(layout.hidden);
   const isBuiltIn = sameHomeLayout(layout, DEFAULT_HOME_LAYOUT);
+  const hasChanges = !sameHomeLayout(layout, current);
+  const visibleBlocks = layout.order.filter((id) => !hiddenSet.has(id));
 
   return (
     <form action={action} className="space-y-4">
       <input type="hidden" name="layout" value={JSON.stringify(layout)} />
-      <ol className="space-y-2">
-        {layout.order.map((id, idx) => {
-          const meta = HOME_BLOCK_META[id];
-          const isHidden = hiddenSet.has(id);
-          const isDropTarget = dragging !== null && over === id && dragging !== id;
-          return (
-            <li
-              key={id}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData("text/plain", id);
-                setDragging(id);
-              }}
-              onDragOver={(e) => {
-                if (!dragging) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-                if (over !== id) setOver(id);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (!dragging || dragging === id) return;
-                setLayout((prev) => ({ ...prev, order: moveHomeBlock(prev.order, dragging, id) }));
-                setDragging(null);
-                setOver(null);
-              }}
-              onDragEnd={() => {
-                setDragging(null);
-                setOver(null);
-              }}
-              className={`flex cursor-grab flex-wrap items-center gap-3 border-2 border-line p-3 select-none active:cursor-grabbing ${
-                isHidden ? "bg-panel/60 opacity-65" : "bg-surface"
-              } ${dragging === id ? "opacity-40" : ""} ${
-                isDropTarget ? "outline-3 outline-dashed outline-amber outline-offset-2" : ""
-              }`}
+
+      {/* Top status & actions bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3 font-term text-lg">
+          <span>
+            <strong className="text-title">{visibleBlocks.length}</strong> visible
+          </span>
+          <span>
+            <strong className={hiddenSet.size > 0 ? "text-signal" : "text-ink/70"}>{hiddenSet.size}</strong> hidden
+          </span>
+          {hasChanges && <span className="bg-amber px-1.5 py-0.5 font-pixel text-[7px]">UNSAVED CHANGES</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isBuiltIn && (
+            <button
+              type="button"
+              onClick={() => setLayout({ order: [...DEFAULT_HOME_LAYOUT.order], hidden: [] })}
+              className="chip"
             >
-              <span className="font-sans text-sm text-ink/45" aria-hidden>
-                ⋮⋮
-              </span>
-              <span className="grid h-7 w-7 shrink-0 place-items-center border-2 border-line bg-sky font-pixel text-[9px]">
-                {idx + 1}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={`font-pixel text-[9px] text-title ${isHidden ? "line-through" : ""}`}>
-                    {meta.label.toUpperCase()}
-                  </span>
-                  <span className="border border-line/40 px-1 font-mono text-[10px] text-ink/70">
-                    {meta.span === "full" ? "full width" : "card"}
-                  </span>
-                </div>
-                <div className="text-xs text-ink/75">{meta.hint}</div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setLayout((prev) => ({ ...prev, hidden: toggleHomeBlock(prev.hidden, id) }))}
-                  aria-pressed={!isHidden}
-                  className={`chip ${isHidden ? "chip-danger" : ""}`}
-                >
-                  {isHidden ? "HIDDEN" : "VISIBLE"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLayout((prev) => ({ ...prev, order: shiftHomeBlock(prev.order, id, -1) }))}
-                  disabled={idx === 0}
-                  aria-label={`Move ${meta.label} up`}
-                  className="chip"
-                >
-                  ▲
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLayout((prev) => ({ ...prev, order: shiftHomeBlock(prev.order, id, 1) }))}
-                  disabled={idx === layout.order.length - 1}
-                  aria-label={`Move ${meta.label} down`}
-                  className="chip"
-                >
-                  ▼
-                </button>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-      <div className="flex flex-wrap items-center gap-2">
-        <SubmitButton>SAVE GLOBAL LAYOUT</SubmitButton>
-        {!isBuiltIn && (
-          <button
-            type="button"
-            onClick={() => setLayout({ order: [...DEFAULT_HOME_LAYOUT.order], hidden: [] })}
-            className="chip"
-          >
-            ↺ ORIGINAL LAYOUT
-          </button>
-        )}
+              ↺ RESET DEFAULT
+            </button>
+          )}
+          <SubmitButton>SAVE GLOBAL LAYOUT</SubmitButton>
+        </div>
       </div>
       <FormResult state={state} />
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] xl:items-start">
+        {/* Left: Drag-and-drop block list */}
+        <ol className="space-y-2">
+          {layout.order.map((id, idx) => {
+            const meta = HOME_BLOCK_META[id];
+            const isHidden = hiddenSet.has(id);
+            const isDropTarget = dragging !== null && over === id && dragging !== id;
+            return (
+              <li
+                key={id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", id);
+                  setDragging(id);
+                }}
+                onDragOver={(e) => {
+                  if (!dragging) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (over !== id) setOver(id);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (!dragging || dragging === id) return;
+                  setLayout((prev) => ({ ...prev, order: moveHomeBlock(prev.order, dragging, id) }));
+                  setDragging(null);
+                  setOver(null);
+                }}
+                onDragEnd={() => {
+                  setDragging(null);
+                  setOver(null);
+                }}
+                className={`flex cursor-grab items-center gap-2.5 border-2 border-line px-3 py-2 select-none active:cursor-grabbing ${
+                  isHidden ? "bg-panel/60 opacity-60" : "bg-surface"
+                } ${dragging === id ? "opacity-40" : ""} ${
+                  isDropTarget ? "outline-3 outline-dashed outline-amber outline-offset-2" : ""
+                }`}
+              >
+                <span className="font-sans text-sm text-ink/45" aria-hidden>
+                  ⋮⋮
+                </span>
+                <span className={`grid h-6 w-6 shrink-0 place-items-center border-2 border-line font-pixel text-[8px] ${isHidden ? "bg-panel" : "bg-sky"}`}>
+                  {idx + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`font-pixel text-[8px] text-title ${isHidden ? "line-through" : ""}`}>
+                      {meta.label.toUpperCase()}
+                    </span>
+                    <span className="border border-line/40 px-1 font-mono text-[10px] text-ink/70">
+                      {meta.span === "full" ? "full" : "half"}
+                    </span>
+                  </div>
+                  <div className="truncate text-xs text-ink/70">{meta.hint}</div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setLayout((prev) => ({ ...prev, hidden: toggleHomeBlock(prev.hidden, id) }))}
+                    aria-pressed={!isHidden}
+                    className={`chip !px-2 !py-1 !text-xs ${isHidden ? "chip-danger" : ""}`}
+                  >
+                    {isHidden ? "HIDDEN" : "SHOW"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayout((prev) => ({ ...prev, order: shiftHomeBlock(prev.order, id, -1) }))}
+                    disabled={idx === 0}
+                    aria-label={`Move ${meta.label} up`}
+                    className="chip !px-1.5 !py-1 !text-xs"
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayout((prev) => ({ ...prev, order: shiftHomeBlock(prev.order, id, 1) }))}
+                    disabled={idx === layout.order.length - 1}
+                    aria-label={`Move ${meta.label} down`}
+                    className="chip !px-1.5 !py-1 !text-xs"
+                  >
+                    ▼
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+
+        {/* Right: Live Home Page Wireframe Preview */}
+        <div className="border-[3px] border-line bg-panel p-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="mb-2 flex items-center justify-between border-b-2 border-line pb-1.5">
+            <span className="font-pixel text-[8px] text-title">LIVE HOME PREVIEW</span>
+            <span className="font-term text-sm text-ink/70">{visibleBlocks.length} blocks</span>
+          </div>
+          {visibleBlocks.length === 0 ? (
+            <p className="py-8 text-center font-term text-lg text-signal">&gt; all blocks are hidden!</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              {visibleBlocks.map((id, i) => {
+                const meta = HOME_BLOCK_META[id];
+                return (
+                  <div
+                    key={id}
+                    className={`border-2 border-line bg-surface p-2 ${meta.span === "full" ? "col-span-2" : "col-span-1"}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate font-pixel text-[7px] text-title">
+                        {i + 1}. {meta.label.toUpperCase()}
+                      </span>
+                      <span className="shrink-0 font-mono text-[9px] text-ink/55">{meta.span === "full" ? "100%" : "50%"}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
     </form>
   );
 }

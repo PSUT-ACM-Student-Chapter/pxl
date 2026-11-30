@@ -35,7 +35,8 @@ export async function Log({ action }: { action: string }) {
   return (
     <Window title="ACTIVITY_LOG">
       <form method="get" action="/admin" className="mb-4 flex flex-wrap items-end gap-3">
-        <input type="hidden" name="section" value="log" />
+        <input type="hidden" name="section" value="system" />
+        <input type="hidden" name="tab" value="log" />
         <div>
           <label htmlFor="log-action" className="label block">
             Show
@@ -51,7 +52,7 @@ export async function Log({ action }: { action: string }) {
         </div>
         <button className="btn !py-2">FILTER</button>
         {chosen && (
-          <Link href="/admin?section=log" className="chip">
+          <Link href="/admin?section=system&tab=log" className="chip">
             CLEAR
           </Link>
         )}
