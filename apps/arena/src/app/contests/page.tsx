@@ -50,12 +50,16 @@ function When({ at, live }: { at: Date | number; live: boolean }) {
 export default async function ContestsPage({ searchParams }: PageProps<"/contests">) {
   const sp = await searchParams;
   const tab: Tab = typeof sp.tab === "string" && sp.tab in TABS ? (sp.tab as Tab) : "codeforces";
-  const [state, base, atcoder] = await Promise.all([contestsState(), baseUrl(), atcoderUpcoming()]);
-  const divs = await db
-    .select()
-    .from(minidivs)
-    .where(inArray(minidivs.status, ["lobby", "running"]))
-    .orderBy(asc(minidivs.startsAt));
+  const [state, base, atcoder, divs] = await Promise.all([
+    contestsState({ backgroundRefresh: true }),
+    baseUrl(),
+    atcoderUpcoming({ backgroundRefresh: true }),
+    db
+      .select()
+      .from(minidivs)
+      .where(inArray(minidivs.status, ["lobby", "running"]))
+      .orderBy(asc(minidivs.startsAt)),
+  ]);
   const feed = `${base}/api/contests.ics`;
   const webcal = feed.replace(/^https?:/, "webcal:");
   const google = `https://calendar.google.com/calendar/render?cid=${encodeURIComponent(webcal)}`;

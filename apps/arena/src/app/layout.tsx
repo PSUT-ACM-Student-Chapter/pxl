@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { Gochi_Hand, IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { Suspense } from "react";
-import { and, eq, sql } from "drizzle-orm";
-import { db, duels } from "@/db";
+import { sql } from "drizzle-orm";
+import { dailySolves, db, duels, feedback, notifications, quests } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { FallingGifts } from "@/components/FallingGifts";
 import { HelpLink } from "@/components/HelpLink";
@@ -19,20 +19,17 @@ import { TestModeBanner } from "@/components/TestModeBanner";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser, DEVELOPER_SECTIONS, hasReturnSession } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
-import { dailySolvedToday } from "@/lib/daily";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
 import { currentLook, currentTheme } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
-import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
-import { allTimeGp } from "@/lib/quests";
+import { dailyWindow } from "@/lib/scoring";
 import { recentTestReactions } from "@/lib/test-accounts";
 import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
-import { unreadNotificationCount } from "@/lib/notify";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
@@ -52,18 +49,46 @@ export const metadata: Metadata = {
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
 const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com";
 
-async function incomingChallenges(userId: string) {
-  const [{ n }] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(duels)
-    .where(
-      and(
-        eq(duels.opponentId, userId),
-        eq(duels.status, "pending"),
-        sql`${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})`,
-      ),
-    );
-  return n;
+/** Fetch all per-user header badge counts in one SQL round trip instead of five. */
+async function navCounts(userId: string, helpSeenAt: Date | null, isMember: boolean) {
+  const todayDay = dailyWindow().day;
+  const [row] = await db.execute<{
+    incoming: number;
+    gp: number | null;
+    replies: number;
+    daily_done: number;
+    unread_notifications: number;
+  }>(sql`
+    select
+      (select count(*)::int from ${duels}
+        where ${duels.opponentId} = ${userId}
+          and ${duels.status} = 'pending'
+          and ${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})) as incoming,
+      ${
+        isMember
+          ? sql`(select coalesce(sum(${quests.gp}), 0)::int from ${quests} where ${quests.userId} = ${userId} and ${quests.status} = 'solved')`
+          : sql`null::int`
+      } as gp,
+      (select count(*)::int from ${feedback}
+        where ${feedback.userId} = ${userId}
+          and ${feedback.reply} is not null
+          ${helpSeenAt ? sql`and ${feedback.updatedAt} > ${helpSeenAt.toISOString()}::timestamptz` : sql``}) as replies,
+      ${
+        isMember
+          ? sql`(select count(*)::int from ${dailySolves} where ${dailySolves.userId} = ${userId} and ${dailySolves.day} = ${todayDay})`
+          : sql`1::int`
+      } as daily_done,
+      (select count(*)::int from ${notifications}
+        where ${notifications.userId} = ${userId}
+          and ${notifications.readAt} is null) as unread_notifications
+  `);
+  return {
+    incoming: row?.incoming ?? 0,
+    gp: row?.gp ?? null,
+    replies: row?.replies ?? 0,
+    dailyDone: row?.daily_done ?? 1,
+    unreadNotifications: row?.unread_notifications ?? 0,
+  };
 }
 
 import { activeTournamentBanner } from "@/lib/tournaments";
@@ -79,24 +104,21 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions] = await Promise.all([
+  const [theme, look, counts, live, announcement, tournamentBanner, training, coaching, hiit, nowMs, returnCookie, reactions] = await Promise.all([
     currentTheme(),
     currentLook(),
-    user ? incomingChallenges(user.id) : 0,
+    user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, gp: null, replies: 0, dailyDone: 1, unreadNotifications: 0 },
     cachedLiveContests(),
     getAnnouncement(),
     activeTournamentBanner().catch(() => null),
-    member ? allTimeGp(member.id) : null,
-    user ? unseenReplies(user.id, user.helpSeenAt) : 0,
-    member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
-    user ? unreadNotificationCount(user.id) : 0,
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
   ]);
+  const { incoming, gp, replies, dailyDone, unreadNotifications } = counts;
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
 

@@ -9,6 +9,7 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { parseHomeLayout } from "@/lib/home-blocks";
@@ -778,6 +779,7 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
     .update(tracks)
     .set({ description: parsed.data.description || null, discordChannelId: parsed.data.channel || null })
     .where(eq(tracks.slug, track.slug));
+  bustTag("tracks");
   await logAdmin(admin, "training.track.save", track.slug, parsed.data.channel ? `channel ${parsed.data.channel}` : "no channel");
   done();
   revalidatePath("/training");

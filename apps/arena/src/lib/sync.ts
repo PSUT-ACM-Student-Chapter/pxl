@@ -7,7 +7,7 @@ import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
 import { decrypt } from "./crypto";
-import { bustTag } from "./cache";
+import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
 
@@ -501,10 +501,19 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
   }
 }
 
+const loadLastSyncMs = cached(
+  async () => {
+    const v = await getKv("sync:last");
+    return v ? Number(v) : null;
+  },
+  ["arena:last-sync"],
+  { revalidate: 30, tags: ["sync"] },
+);
+
 /** When the last finished sync ended, or null if it never ran. */
 export const lastSyncAt = cache(async () => {
-  const v = await getKv("sync:last");
-  return v ? new Date(Number(v)) : null;
+  const ms = await loadLastSyncMs();
+  return ms != null ? new Date(ms) : null;
 });
 
 /** Called from pages: if data is stale, refresh in the background after responding. */
