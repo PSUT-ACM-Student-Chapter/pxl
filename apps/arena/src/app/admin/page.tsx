@@ -60,16 +60,18 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
 
       <WithSideMenu
         menu={
-          <SideMenu
-            label="Admin tools"
-            groups={groups}
-            current={section}
-            href={(id) => `/admin?section=${id}`}
-            badges={openFeedback > 0 ? { feedback: String(openFeedback) } : {}}
-          />
+          <div data-tour="admin-menu">
+            <SideMenu
+              label="Admin tools"
+              groups={groups}
+              current={section}
+              href={(id) => `/admin?section=${id}`}
+              badges={openFeedback > 0 ? { feedback: String(openFeedback) } : {}}
+            />
+          </div>
         }
       >
-        <section aria-labelledby="admin-section" className="space-y-6">
+        <section aria-labelledby="admin-section" data-tour="admin-section" className="space-y-6">
           <div className="space-y-3">
             <h2 id="admin-section" className="font-pixel text-[11px] text-title">
               {current.label} <span className="font-term text-lg text-ink/75">· {activeTab?.hint ?? current.hint}</span>

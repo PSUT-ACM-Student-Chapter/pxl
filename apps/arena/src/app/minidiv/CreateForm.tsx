@@ -22,7 +22,14 @@ function localInput(d: Date) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export function CreateForm({ counts, durations }: { counts: readonly number[]; durations: readonly number[] }) {
+export function CreateForm({
+  counts,
+  durations,
+}: {
+  counts: readonly number[];
+  durations: readonly number[];
+  canEnableContestMode?: boolean;
+}) {
   const [state, action] = useActionState<MinidivState, FormData>(create, undefined);
   const [mode, setMode] = useState<"rating" | "letters">("rating");
   const byLetter = mode === "letters";
@@ -110,6 +117,23 @@ export function CreateForm({ counts, durations }: { counts: readonly number[]; d
             {GIT_GUD_TAGS.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
+      </div>
+      <div className="space-y-2 border-2 border-line bg-surface p-3 text-sm">
+        <label className="flex items-start gap-2.5">
+          <input type="checkbox" name="enableIdeContestMode" value="1" className="mt-1 h-4 w-4 accent-signal" />
+          <span>
+            <strong className="font-mono">Enable PXL IDE Contest Mode</strong>
+            <span className="block text-xs text-ink/75">
+              Track players in PXL IDE: records pastes, tab switches, code snapshots, replay slider &amp; final-code similarity check.
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2.5 pl-6">
+          <input type="checkbox" name="enableIdeStrictMode" value="1" className="mt-0.5 h-4 w-4 accent-acm" />
+          <span className="text-xs text-ink/80">
+            <strong className="font-mono text-title">Strict Mode:</strong> a solve only counts if the player wrote a real contest file in PXL IDE.
+          </span>
+        </label>
       </div>
       {byLetter && (
         <p className="font-term text-lg text-ink/75">

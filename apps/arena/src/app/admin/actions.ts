@@ -9,6 +9,7 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { parseHomeLayout } from "@/lib/home-blocks";
@@ -275,6 +276,7 @@ export async function updateMember(form: FormData) {
       "sign-out": bump,
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
+    if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
   }
   await logAdmin(admin, `member.${action}`, label);
   done();
@@ -301,6 +303,7 @@ export async function setMemberBatch(form: FormData) {
   if (await testIntercept(admin, "admin", "member.batch", `Set member ${id} batch to ${batch ?? "cleared"}`, { id, batch })) return;
   const [m] = await db.update(users).set({ batch }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
   if (m) await logAdmin(admin, "member.batch", m.handle ?? m.email, batch ? String(batch) : "cleared");
+  bustTag("boards");
   done();
 }
 
@@ -488,6 +491,7 @@ export async function createClubBadge(_prev: AdminState, form: FormData): Promis
     .insert(clubBadges)
     .values({ slug, ...parsed.data, name: parsed.data.name.toUpperCase() })
     .onConflictDoUpdate({ target: clubBadges.slug, set: { icon: parsed.data.icon, description: parsed.data.description } });
+  bustTag("badges");
   await logAdmin(admin, "badge.save", parsed.data.name.toUpperCase());
   done();
   return { ok: `Badge "${parsed.data.name.toUpperCase()}" is ready to award.` };
@@ -513,6 +517,7 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
       .insert(userBadges)
       .values(found.map((f) => ({ userId: f.id, badgeId: `club:${slug}`, awardedBy: admin.id })))
       .onConflictDoNothing();
+    bustTag("badges");
     await logAdmin(admin, "badge.award", found.map((f) => f.handle).join(", "), slug);
   }
   done();
@@ -527,6 +532,7 @@ export async function revokeClubBadge(form: FormData) {
   const userId = uuid.parse(form.get("userId"));
   if (await testIntercept(admin, "admin", "badge.revoke", `Revoke club badge "${slug}" from ${userId}`, { slug, userId })) return;
   await db.delete(userBadges).where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, `club:${slug}`)));
+  bustTag("badges");
   await logAdmin(admin, "badge.revoke", userId, slug);
   done();
 }
@@ -537,6 +543,7 @@ export async function deleteClubBadge(form: FormData) {
   if (await testIntercept(admin, "admin", "badge.delete", `Delete club badge "${slug}"`, { slug })) return;
   await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
   await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
+  bustTag("badges");
   await logAdmin(admin, "badge.delete", slug);
   done();
 }
@@ -551,7 +558,7 @@ export async function setDiscordGuild(_prev: AdminState, form: FormData): Promis
   const id = String(form.get("guild") ?? "");
   const sim = await testIntercept(admin, "discord", "discord.server", `Set Discord server to ${id}`, { guildId: id });
   if (sim) return sim;
-  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
+  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN to the environment first." };
   const guild = (await botGuilds().catch(() => [])).find((g) => g.id === id);
   if (!guild) return { error: "The bot isn't in that server. Invite it first." };
   await saveDiscordConfig({ guildId: guild.id, guildName: guild.name });
@@ -778,6 +785,7 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
     .update(tracks)
     .set({ description: parsed.data.description || null, discordChannelId: parsed.data.channel || null })
     .where(eq(tracks.slug, track.slug));
+  bustTag("tracks");
   await logAdmin(admin, "training.track.save", track.slug, parsed.data.channel ? `channel ${parsed.data.channel}` : "no channel");
   done();
   revalidatePath("/training");

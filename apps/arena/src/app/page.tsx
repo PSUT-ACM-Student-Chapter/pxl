@@ -23,8 +23,11 @@ import { TodayRetro } from "./_home/TodayRetro";
 // Signed-in members land on "Today" (their Daily Gud, HIIT, gitgud, training, week, duels).
 // Everyone else gets who we are, HIIT + Training spotlights, and where to go.
 export default async function Home() {
-  const [user, ticker, live, unlocks, look, globalLayout, now] = await Promise.all([
-    currentUser(),
+  // Already resolved & React.cache()'d in RootLayout, so this resolves immediately.
+  const user = await currentUser();
+  const isVerifiedMember = Boolean(user?.cfHandle);
+
+  const [ticker, live, unlocks, look, globalLayout, now, , today, recentNotifs, unreadNotifs, members, publicHiit, trackList] = await Promise.all([
     recentSolves(20),
     cachedLiveContests(),
     recentUnlocks(8),
@@ -33,14 +36,6 @@ export default async function Home() {
     serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
-  ]);
-  const tickerItems = ticker.map((s) => ({ ...s, solvedAt: s.solvedAt.getTime(), url: problemUrl(s.problemKey) }));
-  const unlockItems = unlocks.map((u) => ({ ...u, at: u.at.getTime() }));
-  // On holidays PXL says so (src/lib/looks.ts).
-  const greeting = look.on ? LOOKS[look.look].greeting : undefined;
-  const isVerifiedMember = Boolean(user?.cfHandle);
-
-  const [today, recentNotifs, unreadNotifs, members, publicHiit, trackList] = await Promise.all([
     isVerifiedMember ? todayFor(user!.id) : null,
     user ? listNotifications(user.id, { limit: 5 }) : [],
     user ? unreadNotificationCount(user.id) : 0,
@@ -48,6 +43,10 @@ export default async function Home() {
     isVerifiedMember ? null : hiitSpotlight(),
     isVerifiedMember ? [] : allTracks(),
   ]);
+  const tickerItems = ticker.map((s) => ({ ...s, solvedAt: s.solvedAt.getTime(), url: problemUrl(s.problemKey) }));
+  const unlockItems = unlocks.map((u) => ({ ...u, at: u.at.getTime() }));
+  // On holidays PXL says so (src/lib/looks.ts).
+  const greeting = look.on ? LOOKS[look.look].greeting : undefined;
 
   const hiddenGlobal = new Set(globalLayout.hidden);
   const publicSections = globalLayout.order.filter(
@@ -71,7 +70,7 @@ export default async function Home() {
   return (
     <div className="space-y-10">
       {live.length > 0 && (
-        <Link href="/live" className="crt block px-4 py-3 text-xl hover:brightness-125">
+        <Link href="/contests?tab=live" className="crt block px-4 py-3 text-xl hover:brightness-125">
           <span className="blink text-signal">●</span> LIVE NOW: {live.map((c) => c.name).join(" + ")} · watch PSUT fight it out ▶
         </Link>
       )}

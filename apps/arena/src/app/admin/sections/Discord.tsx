@@ -177,7 +177,7 @@ export async function Discord() {
         <div className="space-y-3">
           <DiscordEventsForm events={config.events} labels={DISCORD_EVENTS} pings={config.pings} pingLabels={DISCORD_PINGS} />
           <p className="text-xs text-ink/75">
-            Posts run with the sync (daily 04:00 Amman + every ~30m); first bloods post immediately. Round reminders use scheduled Workflows.
+            Posts run with the scheduled sync (every 30 minutes and daily at 04:00 Amman); first bloods post immediately. 1-hour round reminders are checked every 5 minutes.
           </p>
           {eventsError && <p className="font-term text-xl text-signal">&gt; round events: {eventsError}</p>}
         </div>

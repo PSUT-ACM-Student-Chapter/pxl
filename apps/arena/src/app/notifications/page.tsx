@@ -65,7 +65,7 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
         <NotificationCategoryFilter categories={filterCats} selected={category} unreadOnly={unreadOnly} />
       </div>
 
-      <Window title={`INBOX.LOG (${items.length})`}>
+      <Window title={`INBOX.LOG (${items.length})`} tour="notifications-inbox">
         {items.length === 0 ? (
           <Empty
             mood={unreadOnly ? "happy" : "idle"}
