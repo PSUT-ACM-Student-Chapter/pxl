@@ -61,12 +61,18 @@ export function FormRunner({
   const sections = schema.sections;
   const isEditing = Boolean(editingResponseId);
   const hasSavedDraft = Boolean(!isEditing && initialDraft && Object.keys(initialDraft).length > 0);
-  const initialPrefill = prefillAnswersForSchema(schema, viewer);
-  const lockedPrefillIds = initialPrefill.prefilledIds;
   const [sectionIdx, setSectionIdx] = useState(0);
   const [history, setHistory] = useState<number[]>([]);
   const [answers, setAnswers] = useState<FormAnswers>(() => {
-    return initialDraft ? { ...initialDraft, ...initialPrefill.answers } : initialPrefill.answers;
+    const prefilled = prefillAnswersForSchema(schema, viewer).answers;
+    return initialDraft ? { ...prefilled, ...initialDraft } : prefilled;
+  });
+  const [prefilledIds, setPrefilledIds] = useState<Set<string>>(() => {
+    const ids = prefillAnswersForSchema(schema, viewer).prefilledIds;
+    if (initialDraft) {
+      for (const k of Object.keys(initialDraft)) ids.delete(k);
+    }
+    return ids;
   });
   const [otherText, setOtherText] = useState<Record<string, string>>({});
   const [otherSelected, setOtherSelected] = useState<Record<string, boolean>>({});
@@ -123,8 +129,6 @@ export function FormRunner({
   const nextSectionTitle = nextIdx != null ? sections[nextIdx]?.title.trim() : "";
 
   function setAnswer(qId: string, value: string | number | string[] | undefined) {
-    // Successfully auto-filled account fields are locked so students don't accidentally edit them.
-    if (lockedPrefillIds.has(qId)) return;
     interactedRef.current = true;
     setDraftSaved(false);
     setAnswers((prev) => {
@@ -142,6 +146,12 @@ export function FormRunner({
           if (derived === "full") delete next[TEAM_FINDER_NOTE_KEY];
         }
       }
+      return next;
+    });
+    setPrefilledIds((prev) => {
+      if (!prev.has(qId)) return prev;
+      const next = new Set(prev);
+      next.delete(qId);
       return next;
     });
     setErrors((prev) => {
@@ -169,6 +179,7 @@ export function FormRunner({
     setSectionIdx(0);
     setHistory([]);
     setAnswers(prefilled.answers);
+    setPrefilledIds(prefilled.prefilledIds);
     setOtherText({});
     setOtherSelected({});
     setErrors({});
@@ -434,7 +445,7 @@ export function FormRunner({
                 question={applyTeamPolicyToQuestion(item.question)}
                 value={answers[item.question.id]}
                 error={errors[item.question.id]}
-                prefilled={lockedPrefillIds.has(item.question.id)}
+                prefilled={prefilledIds.has(item.question.id)}
                 otherSelected={Boolean(otherSelected[item.question.id])}
                 otherText={otherText[item.question.id] ?? ""}
                 compact={compact}
@@ -466,7 +477,7 @@ export function FormRunner({
                       question={applyTeamPolicyToQuestion(q)}
                       value={answers[q.id]}
                       error={errors[q.id]}
-                      prefilled={lockedPrefillIds.has(q.id)}
+                      prefilled={prefilledIds.has(q.id)}
                       otherSelected={Boolean(otherSelected[q.id])}
                       otherText={otherText[q.id] ?? ""}
                       compact={compact}
@@ -639,9 +650,9 @@ function QuestionField({
           {prefilled && (
             <span
               className="bg-sky/60 px-1.5 py-0.5 font-pixel text-[7px] text-ink"
-              title="Auto-filled from your PSUT Arena account (locked)"
+              title="Auto-filled from your PSUT Arena account — you can still edit this"
             >
-              🔒 AUTO-FILLED
+              AUTO-FILLED
             </span>
           )}
         </div>
@@ -652,14 +663,9 @@ function QuestionField({
         <input
           id={`${inputId}-input`}
           type="text"
-          readOnly={Boolean(prefilled)}
-          aria-readonly={prefilled ? "true" : undefined}
-          title={prefilled ? "Auto-filled from your PSUT Arena account" : undefined}
-          className={`field ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
+          className="field"
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => {
-            if (!prefilled) onChange(e.target.value);
-          }}
+          onChange={(e) => onChange(e.target.value)}
           placeholder={q.placeholder || "Your answer"}
           maxLength={500}
         />
@@ -669,13 +675,9 @@ function QuestionField({
         <textarea
           id={`${inputId}-input`}
           rows={3}
-          readOnly={Boolean(prefilled)}
-          aria-readonly={prefilled ? "true" : undefined}
-          className={`field ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
+          className="field"
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => {
-            if (!prefilled) onChange(e.target.value);
-          }}
+          onChange={(e) => onChange(e.target.value)}
           placeholder={q.placeholder || "Write your answer..."}
           maxLength={5000}
         />
@@ -686,15 +688,12 @@ function QuestionField({
           <input
             id={`${inputId}-input`}
             type="number"
-            readOnly={Boolean(prefilled)}
-            aria-readonly={prefilled ? "true" : undefined}
-            className={`field max-w-44 ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
+            className="field max-w-44"
             value={value === undefined ? "" : String(value)}
             min={q.min}
             max={q.max}
             step={q.integerOnly ? 1 : "any"}
             onChange={(e) => {
-              if (prefilled) return;
               const raw = e.target.value;
               if (raw === "") onChange(undefined);
               else {
@@ -723,14 +722,9 @@ function QuestionField({
         <input
           id={`${inputId}-input`}
           type="email"
-          readOnly={Boolean(prefilled)}
-          aria-readonly={prefilled ? "true" : undefined}
-          title={prefilled ? "Auto-filled from your PSUT Arena account" : undefined}
-          className={`field ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
+          className="field"
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => {
-            if (!prefilled) onChange(e.target.value);
-          }}
+          onChange={(e) => onChange(e.target.value)}
           placeholder={q.placeholder || "name@std.psut.edu.jo"}
           maxLength={254}
         />
@@ -740,13 +734,9 @@ function QuestionField({
         <input
           id={`${inputId}-input`}
           type="tel"
-          readOnly={Boolean(prefilled)}
-          aria-readonly={prefilled ? "true" : undefined}
-          className={`field max-w-sm ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
+          className="field max-w-sm"
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => {
-            if (!prefilled) onChange(e.target.value);
-          }}
+          onChange={(e) => onChange(e.target.value)}
           placeholder={q.placeholder || "07X XXX XXXX"}
           maxLength={40}
         />
