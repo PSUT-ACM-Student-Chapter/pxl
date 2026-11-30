@@ -1,15 +1,41 @@
 import Link from "next/link";
-import { requireAdmin } from "@/lib/auth";
+import { TestModeBanner } from "@/components/TestModeBanner";
+import { hasReturnAdminSession, isTestAccount, requireAdmin } from "@/lib/auth";
 import { moderationCount } from "@/lib/stats";
+import { recentTestReactions } from "@/lib/test-accounts";
 import { logout } from "../actions";
 
 const link = "font-pixel text-xs text-navy hover:underline";
 
 export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
   const me = await requireAdmin();
-  const pending = await moderationCount();
+  const isTest = isTestAccount(me);
+  const [pending, hasReturn, reactions] = await Promise.all([
+    moderationCount(),
+    isTest ? hasReturnAdminSession() : Promise.resolve(false),
+    isTest ? recentTestReactions(me.testGroupId ?? me.id, 30) : Promise.resolve([]),
+  ]);
+  const nowMs = isTest ? new Date().getTime() : 0;
   return (
     <div className="space-y-6">
+      {isTest && me.testExpiresAt && (
+        <TestModeBanner
+          role="admin"
+          name={me.name}
+          groupId={me.testGroupId ?? me.id}
+          expiresAtMs={me.testExpiresAt.getTime()}
+          nowMs={nowMs}
+          hasReturn={hasReturn}
+          openCodes={[]}
+          reactions={reactions.map((r) => ({
+            id: r.id,
+            kind: r.kind,
+            action: r.action,
+            summary: r.summary,
+            at: r.at.toISOString(),
+          }))}
+        />
+      )}
       <nav className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <Link href="/admin" className={link}>▣ DASHBOARD</Link>
         <Link href="/admin/moderation" className={`${link} ${pending ? "!text-signal" : ""}`}>

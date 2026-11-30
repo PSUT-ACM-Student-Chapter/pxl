@@ -8,7 +8,6 @@ import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
-import { Pxl } from "@/components/Pxl";
 import {
   ARENA_TOKEN_KEY,
   arenaLaunchUrl,
@@ -37,7 +36,6 @@ import {
   type RunResult,
 } from "@/lib/ide";
 import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
-import { runPythonInBrowser } from "@/lib/pyodide-runner";
 import { decodeShare, encodeShare } from "@/lib/share";
 import {
   defaultStarterFor,
@@ -50,7 +48,14 @@ import {
   type TrashedFile,
 } from "@/lib/workspace";
 
-const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), { ssr: false });
+const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full min-h-72 w-full items-center justify-center bg-[var(--code-bg)] font-mono text-xs text-ink/50">
+      Loading editor…
+    </div>
+  ),
+});
 const MAX_UPLOAD_BYTES = 512_000;
 
 const RUN_URL = process.env.NEXT_PUBLIC_RUN_URL ?? "https://arena.psutacm.com/api/ide/public-run";
@@ -136,7 +141,7 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
   "compile-error": { label: "COMPILE ERROR", tone: "bg-signal text-white" },
 };
 
-export function Compiler() {
+export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [files, setFiles] = useState<IdeFile[]>(() => [blank()]);
   const [folders, setFolders] = useState<string[]>([]);
   const [openTabs, setOpenTabs] = useState<string[]>(() => [files[0].id]);
@@ -928,6 +933,7 @@ export function Compiler() {
     setNote(null);
     try {
       if (file.language === "python") {
+        const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
         const local = await runPythonInBrowser(file.code, file.input, expected);
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
@@ -1064,7 +1070,8 @@ export function Compiler() {
       {/* Title bar */}
       <header className="flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
         <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
-          <Pxl size={22} animate={false} />
+          {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
+          {logo}
           {!presenting && (
             <span className="font-pixel hidden text-[9px] lg:inline">
               PXL <span className="text-phosphor">IDE</span>

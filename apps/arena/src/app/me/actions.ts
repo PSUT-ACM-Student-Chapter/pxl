@@ -7,6 +7,7 @@ import { after } from "next/server";
 import { z } from "zod";
 import { db, handleChecks, solves, users } from "@/db";
 import { requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { encrypt } from "@/lib/crypto";
 import { evaluateBadges } from "@/lib/badges";
@@ -28,6 +29,7 @@ export async function confirmCheck(): Promise<FormState> {
   const user = await requireUser();
   const res = await confirmHandleCheck(user.id);
   if (!res.ok) return { error: res.error };
+  bustTag("boards");
   // Importing a long Codeforces history can take a few seconds: do it after responding.
   after(async () => {
     try {
@@ -57,6 +59,7 @@ export async function saveSettings(_prev: FormState, form: FormData): Promise<Fo
   const parsed = settingsSchema.safeParse({ batch: String(form.get("batch") ?? ""), hidden: form.get("hidden") === "on" });
   if (!parsed.success) return { error: "Pick your batch (the year you joined PSUT)." };
   await db.update(users).set({ batch: parsed.data.batch, hidden: parsed.data.hidden }).where(eq(users.id, user.id));
+  bustTag("boards");
   revalidatePath("/", "layout");
   // Straight to your batch's scoreboard: see who you're up against.
   if (user.cfHandle && !parsed.data.hidden) redirect(`/leaderboard?scope=batch:${parsed.data.batch}&joined=1`);

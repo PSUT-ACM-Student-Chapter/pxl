@@ -1,6 +1,7 @@
 import "server-only";
 import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { after } from "next/server";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
@@ -459,21 +460,34 @@ const NAME_TTL_MS = 86400_000;
  */
 export async function discordName(discordId: string) {
   const key = `discord:name:${discordId}`;
-  let cached: { name: string; at: number } | null = null;
+  let existing: { name: string; at: number } | null = null;
   try {
-    cached = JSON.parse((await getKv(key)) ?? "null");
+    existing = JSON.parse((await getKv(key)) ?? "null");
   } catch {
     // A broken entry: ask again.
   }
-  if (cached && Date.now() - cached.at < NAME_TTL_MS) return cached.name;
-  if (!discordConfigured()) return cached?.name ?? null;
-  try {
-    const u = await api<{ username: string }>(`/users/${discordId}`);
-    await setKv(key, JSON.stringify({ name: u.username, at: Date.now() }));
-    return u.username;
-  } catch {
-    return cached?.name ?? null;
+  if (existing && Date.now() - existing.at < NAME_TTL_MS) return existing.name;
+  if (!discordConfigured()) return existing?.name ?? null;
+  const refresh = async () => {
+    try {
+      const u = await api<{ username: string }>(`/users/${discordId}`);
+      await setKv(key, JSON.stringify({ name: u.username, at: Date.now() }));
+      return u.username;
+    } catch {
+      return existing?.name ?? null;
+    }
+  };
+  if (existing) {
+    try {
+      after(async () => {
+        await refresh();
+      });
+      return existing.name;
+    } catch {
+      // Outside a Next.js request context — refresh inline.
+    }
   }
+  return refresh();
 }
 
 /**

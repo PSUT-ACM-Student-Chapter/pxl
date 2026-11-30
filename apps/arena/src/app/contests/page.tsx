@@ -10,6 +10,7 @@ import { Window } from "@/components/Window";
 import { db, minidivs } from "@/db";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
+import { serverNow } from "@/lib/clock";
 import { contestsState, liveTick, liveView } from "@/lib/live";
 import { LiveTerminal } from "../live/LiveTerminal";
 import { RoundResultsView } from "./RoundResultsView";
@@ -79,8 +80,9 @@ type TimelineItem = {
 
 export default async function ContestsPage({ searchParams }: PageProps<"/contests">) {
   const sp = await searchParams;
-  const state = await contestsState();
-  const isLive = state.live.length > 0;
+  const [state, now] = await Promise.all([contestsState({ backgroundRefresh: true }), serverNow()]);
+  const cfRounds = [...state.live, ...state.upcoming].filter((c) => c.start + c.durationSec * 1000 > now);
+  const isLive = cfRounds.some((c) => c.start <= now);
   const rawTab = typeof sp.tab === "string" ? sp.tab : undefined;
   const rawSite = typeof sp.site === "string" ? sp.site : undefined;
   const roundParam = typeof sp.round === "string" ? sp.round : undefined;
@@ -104,15 +106,12 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
     site = rawSite as SiteFilter;
   }
 
-  const now = state.checkedAt;
-  const cfRounds = [...state.live, ...state.upcoming];
-
   // Fetch tab-specific data lazily so switching tabs stays fast.
   const [upcomingData, liveData] = await Promise.all([
     tab === "upcoming"
       ? Promise.all([
           baseUrl(),
-          atcoderUpcoming(),
+          atcoderUpcoming({ backgroundRefresh: true }),
           db
             .select()
             .from(minidivs)

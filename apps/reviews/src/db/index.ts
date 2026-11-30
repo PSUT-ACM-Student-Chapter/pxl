@@ -22,10 +22,12 @@ function databaseUrl() {
 function getDb(): ReviewsDb {
   if (!globalForDb.db) {
     const url = databaseUrl();
-    // `prepare: false` keeps us compatible with transaction poolers (Neon, Supabase).
-    // The local PGlite stand-in mixes up replies across connections, so dev uses 1.
-    const max = Number(process.env.DATABASE_POOL_MAX) || (process.env.NODE_ENV === "production" ? 5 : 1);
-    globalForDb.db = drizzle(postgres(url, { prepare: false, max, idle_timeout: 20, max_lifetime: 60 * 30, connect_timeout: 10 }), { schema });
+    // Direct VPS Postgres 16 benefits from prepared statements; local PGlite needs prepare: false
+    // and max: 1 (it mixes up replies across connections). Set DATABASE_PREPARE=false if using a transaction pooler.
+    const isProd = process.env.NODE_ENV === "production";
+    const max = Number(process.env.DATABASE_POOL_MAX) || (isProd ? 10 : 1);
+    const prepare = process.env.DATABASE_PREPARE !== "false" && isProd;
+    globalForDb.db = drizzle(postgres(url, { prepare, max, idle_timeout: 60, max_lifetime: 60 * 30, connect_timeout: 10 }), { schema });
   }
   return globalForDb.db;
 }
