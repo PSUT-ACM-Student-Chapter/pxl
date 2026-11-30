@@ -958,7 +958,7 @@ export const trackTemplates = pgTable("track_templates", {
 
 
 // ---------------------------------------------------------------------------
-// Coaching (see SPEC.md): members coach each other in a tree. Each member has
+// Coaching: members coach each other in a tree. Each member has
 // at most one active coach and may coach others at the same time; there are
 // no loops (checked in coaching.ts). Approval, the pool, stars and offers are
 // live state and go with the member; pairs and everything hanging off them
@@ -1296,7 +1296,7 @@ export const coachCharts = pgTable(
   (t) => [index("coach_charts_coaching_idx").on(t.coachingId, t.position)],
 );
 
-// A trainee's study session on one assigned problem or one TOPICS item (SPEC-coach-polish.md, phase 5).
+// A trainee's study session on one assigned problem or one TOPICS item (coaching polish, phase 5).
 export const coachSessions = pgTable(
   "coach_sessions",
   {

@@ -75,6 +75,14 @@ calendar (`/api/contests.ics`).
   Change every copy, or move it into a shared package first.
 - Pick work from the issues / PXL Roadmap board and write `Closes #N` in the PR.
 
+## Working notes (specs, plans, scratch): never committed
+- Specs, plans, notes, checklists and anything else written *for* a feature go in `.scratch/` at the repo root
+  (e.g. `.scratch/gitgud-versions.md`). Git ignores it, so it stays on your machine. Never put them in an app folder.
+- `.gitignore` also blocks `SPEC.md`, `SPEC-*.md`, `PLAN.md` and `PLAN-*.md` anywhere, as a backstop. Throwaway *scripts* still go in
+  `.tmp-test/` inside the app (so `@/` resolves), and are deleted afterwards.
+- What lasts goes where people already look: the PR description (what, why, thought process, how to check), the
+  READMEs, the `CLAUDE.md` files, or `infra/DEPLOY.md`. Don't add new top-level .md files for one feature.
+
 ## Don't "simplify" these: they handle real bugs or edge cases
 Arena, Discord (`src/lib/discord.ts`):
 - **Mini Div posts are claimed once per Mini Div** in `kv`. An insert that conflicts claims nothing.

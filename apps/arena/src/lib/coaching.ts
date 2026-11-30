@@ -11,7 +11,7 @@ import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester, isCurrentHead } from "./semesters";
 import { cleanText } from "./user-text";
 
-// Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
+// Coaching (see the coaching tables in schema.ts): members coach
 // each other in a tree. This module holds every rule and permission check;
 // server actions are public endpoints, so each write checks who's asking.
 
@@ -51,7 +51,7 @@ export async function volunteer(user: User, input: { capacity: number; bio: stri
   if (input.capacity > Math.max(MAX_CAPACITY, active ? existing.capacity : 0)) return { error: `Pick ${MAX_CAPACITY} or fewer (the head of training can raise it).` };
   const bio = input.bio || null;
   if (active) {
-    // Approval is of the member, not the bio: edits go live without a new review (SPEC.md, Roster).
+    // Approval is of the member, not the bio: edits go live without a new review.
     await db.update(coaches).set({ capacity: input.capacity, bio }).where(eq(coaches.userId, user.id));
     return { ok: "Saved." };
   }
@@ -139,9 +139,9 @@ export async function claimOnce(key: string) {
 }
 
 /**
- * DM `to` about something `from` did, if `to` linked Discord (SPEC.md, Discord).
+ * DM `to` about something `from` did, if `to` linked Discord.
  * Called after the change is saved; a failed DM never fails it. Only an
- * approved coach, a manager or the cron may cause a DM (SPEC-coaching-v2.md,
+ * approved coach, a manager or the cron may cause a DM (coaching v2,
  * phase 0c), so any member can't make the bot message people: a trainee's
  * accept or end only follows a coach's offer or a manager's pairing.
  */
@@ -648,7 +648,7 @@ export async function blockStartDms() {
 
 /**
  * The cron DMs the trainee when a training rule's result for a contest turns
- * FAIL (SPEC-coaching-v2.md, phase 3): once per pair, rule and contest,
+ * FAIL (coaching v2, phase 3): once per pair, rule and contest,
  * naming the contest and what was missing. Never NOT JUDGED or OPEN, and only
  * once the trainee's data was fetched after the deadline: the sync reaches a
  * member every few hours, so a solve made in time may not be stored yet.
@@ -738,7 +738,7 @@ export async function pairOfCoach(user: Who, pairId: string): Promise<Pair | nul
 }
 
 // ---------------------------------------------------------------------------
-// Training blocks (SPEC-coaching-v2.md, phase 1)
+// Training blocks (coaching v2, phase 1)
 // ---------------------------------------------------------------------------
 
 /** A pair's training blocks, by start date. */
@@ -1001,12 +1001,12 @@ export async function unsolvedTries(traineeId: string, pairId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Hints (SPEC-coaching-v2.md, phase 6)
+// Hints (coaching v2, phase 6)
 // ---------------------------------------------------------------------------
 
 /**
  * The current coach writes an assignment's hints, replacing the ones before,
- * also after START (SPEC-coach-problems.md): a hint the trainee opened can't
+ * also after START: a hint the trainee opened can't
  * change, nor the waits up to it. Its hint rows are locked, so an OPEN at the
  * same moment waits for this save. Body length and `afterMin` (1–1440) are
  * only checked in actions.ts.
@@ -1188,7 +1188,7 @@ export async function trackerData(traineeId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Training rules (SPEC-coaching-v2.md, phase 3)
+// Training rules (coaching v2, phase 3)
 // ---------------------------------------------------------------------------
 
 /** Both rules of a pair, with the defaults for one never saved (`onSince` null = off). */
@@ -1265,7 +1265,7 @@ export async function ruleResults(pairId: string, traineeId: string, now: Date) 
 }
 
 // ---------------------------------------------------------------------------
-// The managers' TRAINEES table (SPEC-coaching-v2.md, phase 4)
+// The managers' TRAINEES table (coaching v2, phase 4)
 // ---------------------------------------------------------------------------
 
 /**

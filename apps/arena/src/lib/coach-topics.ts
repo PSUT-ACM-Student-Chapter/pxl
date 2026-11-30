@@ -3,7 +3,7 @@ import { and, asc, eq, getTableColumns, inArray, isNull, or, sql } from "drizzle
 import { coachAssignments, coachings, coachTopics, db, solves, users } from "@/db";
 import { inPair, inPlan, lockCoaching, pairOfCoach, type Result, type Who } from "./coaching";
 
-// The pair's learning plan on PLAN (SPEC-coaching-v2.md, phase 6b): items
+// The pair's learning plan on PLAN (coaching v2, phase 6b): items
 // the current coach writes, whose status the trainee and the coach set. Split
 // from coaching.ts, whose permission helpers it uses.
 
