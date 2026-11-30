@@ -30,7 +30,7 @@ export function CopyShareButton({
   }
 
   async function copy() {
-    const url = `${window.location.origin}${path}`;
+    const url = new URL(path, window.location.origin).toString();
     try {
       await navigator.clipboard.writeText(url);
       markCopied();
