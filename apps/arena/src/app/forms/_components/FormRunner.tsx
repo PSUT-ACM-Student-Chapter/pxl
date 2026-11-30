@@ -9,6 +9,7 @@ import {
   isQuestionVisible,
   prefillAnswersForSchema,
   resolveNextSectionIndex,
+  resolveTeamPolicy,
   TEAM_FINDER_NOTE_KEY,
   TEAM_FINDER_STATUS_KEY,
   validateSectionAnswers,
@@ -289,23 +290,66 @@ export function FormRunner({
 
   const cat = FORM_CATEGORIES[category];
   const progressPct = Math.round(((safeIdx + 1) / sections.length) * 100);
-  const lockedTfStatus = deriveTeamFinderStatusFromMode(answers.q_mode);
-  const allowPairs = (schema.teamFinder?.teamSize ?? 3) >= 3 && schema.teamFinder?.allowPairs !== false;
+  const teamPolicy = resolveTeamPolicy(schema.teamFinder);
+  const modeKind = deriveTeamFinderStatusFromMode(answers.q_mode);
+  const storedTf =
+    answers[TEAM_FINDER_STATUS_KEY] === "solo" ||
+    answers[TEAM_FINDER_STATUS_KEY] === "need_1" ||
+    answers[TEAM_FINDER_STATUS_KEY] === "full"
+      ? (answers[TEAM_FINDER_STATUS_KEY] as TeamFinderStatus)
+      : null;
+
+  // Determine which Team Finder options are valid given both the contest policy and the student's q_mode choice.
+  let tfOptions: [TeamFinderStatus, string][] = [];
+  let lockedTfStatus: TeamFinderStatus | null = null;
+  if (modeKind === "full") {
+    lockedTfStatus = "full";
+  } else if (modeKind === "need_1") {
+    if (teamPolicy.pairAllowedToCompete && teamPolicy.allowPairSearch) {
+      tfOptions = [
+        ["full", "Compete as a pair of 2"],
+        ["need_1", "Pair (2) · looking for a 3rd"],
+      ];
+    } else if (teamPolicy.allowPairSearch) {
+      lockedTfStatus = "need_1";
+    } else {
+      lockedTfStatus = "full";
+    }
+  } else if (modeKind === "solo") {
+    if (teamPolicy.soloAllowedToCompete && teamPolicy.allowSoloSearch) {
+      tfOptions = [
+        ["full", "Compete Solo"],
+        ["solo", "Solo · looking for teammates"],
+      ];
+    } else if (teamPolicy.allowSoloSearch) {
+      lockedTfStatus = "solo";
+    } else {
+      lockedTfStatus = "full";
+    }
+  } else {
+    tfOptions = [
+      ["full", "Have a complete team"],
+      ...(teamPolicy.allowSoloSearch ? ([["solo", "Solo · need teammates"]] as [TeamFinderStatus, string][]) : []),
+      ...(teamPolicy.allowPairSearch ? ([["need_1", "Pair (2) · need a 3rd"]] as [TeamFinderStatus, string][]) : []),
+    ];
+  }
+
   const effectiveTfStatus: TeamFinderStatus =
     lockedTfStatus ??
-    (answers[TEAM_FINDER_STATUS_KEY] === "solo" || answers[TEAM_FINDER_STATUS_KEY] === "need_1"
-      ? (answers[TEAM_FINDER_STATUS_KEY] as TeamFinderStatus)
-      : "full");
-  const tfOptions: [TeamFinderStatus, string][] = allowPairs
-    ? [
-        ["full", "Have a full team"],
-        ["solo", "Solo · need teammates"],
-        ["need_1", "Pair (2) · need a 3rd"],
-      ]
-    : [
-        ["full", "Have a full team"],
-        ["solo", "Solo · need a teammate"],
-      ];
+    (storedTf && tfOptions.some(([v]) => v === storedTf) ? storedTf : (tfOptions[0]?.[0] ?? "full"));
+
+  // Filter q_mode options according to allowedSizes & search rules so disallowed sizes can't be picked.
+  function applyTeamPolicyToQuestion(q: FormQuestion): FormQuestion {
+    if (!schema.teamFinder?.enabled || q.id !== "q_mode" || !q.options?.length) return q;
+    const filtered = q.options.filter((opt) => {
+      const k = deriveTeamFinderStatusFromMode(opt.label);
+      if (k === "solo") return teamPolicy.soloAllowedToCompete || teamPolicy.allowSoloSearch;
+      if (k === "need_1") return teamPolicy.pairAllowedToCompete || teamPolicy.allowPairSearch;
+      if (k === "full") return teamPolicy.trioAllowedToCompete;
+      return true;
+    });
+    return filtered.length > 0 ? { ...q, options: filtered } : q;
+  }
 
   return (
     <form onSubmit={handleContinueOrSubmit} noValidate className={`${compact ? "space-y-4" : "mx-auto max-w-2xl space-y-5"}`}>
@@ -387,7 +431,7 @@ export function FormRunner({
             item.kind === "question" ? (
               <QuestionField
                 key={item.question.id}
-                question={item.question}
+                question={applyTeamPolicyToQuestion(item.question)}
                 value={answers[item.question.id]}
                 error={errors[item.question.id]}
                 prefilled={lockedPrefillIds.has(item.question.id)}
@@ -419,7 +463,7 @@ export function FormRunner({
                   {item.questions.map(({ question: q }) => (
                     <QuestionField
                       key={q.id}
-                      question={q}
+                      question={applyTeamPolicyToQuestion(q)}
                       value={answers[q.id]}
                       error={errors[q.id]}
                       prefilled={lockedPrefillIds.has(q.id)}
@@ -441,21 +485,27 @@ export function FormRunner({
         )}
       </div>
 
-      {/* Contest Team Finder Card (locked to registration mode when q_mode is chosen to prevent invalid combinations) */}
+      {/* Contest Team Finder Card (guided by contest allowedSizes + search rules) */}
       {schema.teamFinder?.enabled && willSubmit && lockedTfStatus === "full" && (
-        <div className="flex items-center justify-between gap-2 border-2 border-ink/20 bg-panel/50 px-4 py-3 text-xs text-ink/75">
-          <span>🤝 Team Finder: Registered as a full team — you&apos;re all set!</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-ink/20 bg-panel/50 px-4 py-3 text-xs text-ink/75">
+          <span>🤝 Team Finder: Registered as a complete team — you&apos;re all set!</span>
+          <span className="font-semibold text-acm-dark">{teamPolicy.summary}</span>
         </div>
       )}
-      {schema.teamFinder?.enabled && willSubmit && lockedTfStatus !== "full" && (
+      {schema.teamFinder?.enabled && willSubmit && lockedTfStatus !== "full" && (tfOptions.length > 0 || lockedTfStatus) && (
         <div className="space-y-3 border-2 border-line bg-panel/75 p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
-          <div>
-            <p className="font-pixel text-[9px] text-title">🤝 TEAM FINDER</p>
-            <p className="mt-0.5 text-xs text-ink/75">
-              {lockedTfStatus
-                ? "After you submit, you'll see other students searching for a team along with their Discord, email & Arena profile."
-                : "Looking for teammates? Opt in to appear on the Team Finder board after submitting."}
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="font-pixel text-[9px] text-title">🤝 TEAM FINDER</p>
+              <p className="mt-0.5 text-xs text-ink/75">
+                {lockedTfStatus
+                  ? "After you submit, you'll see other students searching for a team along with their Discord, email & Arena profile."
+                  : "Looking for teammates? Opt in to appear on the Team Finder board after submitting."}
+              </p>
+            </div>
+            <span className="bg-surface px-2 py-0.5 text-[11px] font-semibold text-acm-dark">
+              {teamPolicy.summary}
+            </span>
           </div>
 
           {lockedTfStatus ? (
@@ -466,7 +516,7 @@ export function FormRunner({
               </span>
             </div>
           ) : (
-            <div className={`grid gap-2 ${allowPairs ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+            <div className={`grid gap-2 ${tfOptions.length >= 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
               {tfOptions.map(([val, label]) => {
                 const active = effectiveTfStatus === val;
                 return (

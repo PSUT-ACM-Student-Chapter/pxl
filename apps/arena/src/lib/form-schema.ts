@@ -89,17 +89,82 @@ export type FormEventDetails = {
 };
 
 export type TeamFinderPairingMode = "similar" | "balanced";
+export type AllowedTeamSize = 1 | 2 | 3;
 
 export type FormTeamFinderConfig = {
   enabled: boolean;
+  /** Legacy max team size (1–3); superseded by `allowedSizes` when present. */
   teamSize?: number;
+  /** Which team sizes are allowed to compete (e.g. [2, 3] means pairs or trios are okay, solo is not). */
+  allowedSizes?: AllowedTeamSize[];
+  /** Let solo students register to find a team (even if competing solo isn't allowed). Defaults to true when max size >= 2. */
+  allowSoloSearch?: boolean;
+  /** Let pairs of 2 search for a 3rd teammate (only relevant when 3 is allowed). Defaults to true. */
+  allowPairSearch?: boolean;
   /** Whether to show automatic suggested team pairings on the Team Finder board (default true). */
   autoSuggest?: boolean;
   /** How solos are grouped: "similar" (close CF ratings) or "balanced" (snake-draft high+low mix). */
   pairingMode?: TeamFinderPairingMode;
-  /** Allow partial teams (e.g. pair of 2 looking for a 3rd). Ignored when teamSize <= 2. */
+  /** @deprecated Alias for allowPairSearch kept for backwards compatibility. */
   allowPairs?: boolean;
 };
+
+export type ResolvedTeamPolicy = {
+  allowedSizes: AllowedTeamSize[];
+  maxTeamSize: AllowedTeamSize;
+  soloAllowedToCompete: boolean;
+  pairAllowedToCompete: boolean;
+  trioAllowedToCompete: boolean;
+  allowSoloSearch: boolean;
+  allowPairSearch: boolean;
+  summary: string;
+};
+
+/** Normalize a FormTeamFinderConfig into clear, unambiguous team-size and search rules. */
+export function resolveTeamPolicy(cfg?: FormTeamFinderConfig | null): ResolvedTeamPolicy {
+  const legacyMax = (cfg?.teamSize === 1 || cfg?.teamSize === 2 || cfg?.teamSize === 3 ? cfg.teamSize : 3) as AllowedTeamSize;
+  const rawSizes =
+    cfg?.allowedSizes && cfg.allowedSizes.length > 0
+      ? ([...new Set(cfg.allowedSizes)].filter((n): n is AllowedTeamSize => n === 1 || n === 2 || n === 3).sort() as AllowedTeamSize[])
+      : legacyMax === 1
+        ? ([1] as AllowedTeamSize[])
+        : legacyMax === 2
+          ? ([1, 2] as AllowedTeamSize[])
+          : ([1, 2, 3] as AllowedTeamSize[]);
+
+  const allowedSizes: AllowedTeamSize[] = rawSizes.length > 0 ? rawSizes : [1, 2, 3];
+  const maxTeamSize = allowedSizes[allowedSizes.length - 1] ?? 3;
+  const soloAllowedToCompete = allowedSizes.includes(1);
+  const pairAllowedToCompete = allowedSizes.includes(2);
+  const trioAllowedToCompete = allowedSizes.includes(3);
+
+  const allowSoloSearch = maxTeamSize >= 2 && cfg?.allowSoloSearch !== false;
+  const allowPairSearch = trioAllowedToCompete && (cfg?.allowPairSearch ?? cfg?.allowPairs) !== false;
+
+  const sizeNames: Record<AllowedTeamSize, string> = { 1: "Solo (1)", 2: "Pairs (2)", 3: "Trios (3)" };
+  const allowedText =
+    allowedSizes.length === 1
+      ? `${sizeNames[allowedSizes[0]]} only`
+      : allowedSizes.length === 2
+        ? `${sizeNames[allowedSizes[0]]} or ${sizeNames[allowedSizes[1]]}`
+        : "Solo (1), Pairs (2), or Trios (3)";
+  const disallowed = ([1, 2, 3] as AllowedTeamSize[]).filter((s) => !allowedSizes.includes(s));
+  const summary =
+    disallowed.length === 1 && disallowed[0] === 1
+      ? `${allowedText} allowed · Solo not allowed`
+      : `${allowedText} allowed`;
+
+  return {
+    allowedSizes,
+    maxTeamSize,
+    soloAllowedToCompete,
+    pairAllowedToCompete,
+    trioAllowedToCompete,
+    allowSoloSearch,
+    allowPairSearch,
+    summary,
+  };
+}
 
 export const TEAM_FINDER_STATUS_KEY = "_tf_status";
 export const TEAM_FINDER_NOTE_KEY = "_tf_note";
@@ -228,6 +293,9 @@ const eventDetailsSchema: z.ZodType<FormEventDetails> = z.object({
 const teamFinderSchema: z.ZodType<FormTeamFinderConfig> = z.object({
   enabled: z.boolean(),
   teamSize: z.number().int().min(1).max(3).optional(),
+  allowedSizes: z.array(z.union([z.literal(1), z.literal(2), z.literal(3)])).min(1).max(3).optional(),
+  allowSoloSearch: z.boolean().optional(),
+  allowPairSearch: z.boolean().optional(),
   autoSuggest: z.boolean().optional(),
   pairingMode: z.enum(["similar", "balanced"]).optional(),
   allowPairs: z.boolean().optional(),

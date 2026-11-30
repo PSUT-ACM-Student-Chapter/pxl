@@ -14,7 +14,9 @@ import {
   nextIncrementedTitle,
   PREFILL_SOURCES,
   QUESTION_TYPES,
+  resolveTeamPolicy,
   slugifyFormTitle,
+  type AllowedTeamSize,
   type BranchTarget,
   type EventMode,
   type FormAccess,
@@ -634,6 +636,27 @@ export function FormBuilder({
   }
 
   const showSplit = tab === "questions" && splitPreview;
+  const teamPolicy = resolveTeamPolicy(schema.teamFinder);
+
+  function toggleAllowedTeamSize(size: AllowedTeamSize) {
+    const has = teamPolicy.allowedSizes.includes(size);
+    if (has && teamPolicy.allowedSizes.length === 1) return;
+    const nextSizes = (
+      has ? teamPolicy.allowedSizes.filter((s) => s !== size) : [...teamPolicy.allowedSizes, size].sort()
+    ) as AllowedTeamSize[];
+    const nextMax = nextSizes[nextSizes.length - 1] ?? 3;
+    setSchema((prev) => ({
+      ...prev,
+      teamFinder: {
+        ...prev.teamFinder,
+        enabled: true,
+        allowedSizes: nextSizes,
+        teamSize: nextMax,
+        allowPairSearch: nextSizes.includes(3) ? (prev.teamFinder?.allowPairSearch ?? true) : false,
+      },
+    }));
+    markDirty();
+  }
 
   // Shared toolbar control height so every single button/tab/select aligns perfectly.
   const ctrlBase =
@@ -1100,9 +1123,11 @@ export function FormBuilder({
                           ...prev.teamFinder,
                           enabled: e.target.checked,
                           teamSize: prev.teamFinder?.teamSize ?? 3,
+                          allowedSizes: prev.teamFinder?.allowedSizes ?? [2, 3],
+                          allowSoloSearch: prev.teamFinder?.allowSoloSearch ?? true,
+                          allowPairSearch: prev.teamFinder?.allowPairSearch ?? true,
                           autoSuggest: prev.teamFinder?.autoSuggest ?? true,
                           pairingMode: prev.teamFinder?.pairingMode ?? "similar",
-                          allowPairs: prev.teamFinder?.allowPairs ?? true,
                         },
                       }));
                       markDirty();
@@ -1110,74 +1135,113 @@ export function FormBuilder({
                     className="mt-0.5 h-4 w-4 accent-[var(--color-acm)]"
                   />
                   <span>
-                    <strong>🤝 Contest Team Finder &amp; Pairing</strong>
+                    <strong>🤝 Contest Team Rules &amp; Team Finder</strong>
                     <span className="block text-xs text-ink/70">
-                      Lets solo/pair students see others looking for a team (after submitting) with Discord, email &amp; suggested pairings.
+                      Set which team sizes are allowed (e.g. teams of 2 or 3 only, no solo) and let students search for teammates after submitting.
                     </span>
                   </span>
                 </label>
 
                 {schema.teamFinder?.enabled && (
-                  <div className="ml-6 space-y-3 border-l-2 border-acm/40 bg-panel/50 p-3 text-xs">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label htmlFor="tf-team-size" className="block font-semibold text-title">
-                          Team size
-                        </label>
-                        <select
-                          id="tf-team-size"
-                          value={schema.teamFinder.teamSize ?? 3}
-                          onChange={(e) => {
-                            const size = Number(e.target.value);
-                            setSchema((prev) => ({
-                              ...prev,
-                              teamFinder: {
-                                ...prev.teamFinder,
-                                enabled: true,
-                                teamSize: size,
-                                allowPairs: size <= 2 ? false : (prev.teamFinder?.allowPairs ?? true),
-                              },
-                            }));
-                            markDirty();
-                          }}
-                          className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
-                        >
-                          <option value={1}>1 member (Solo)</option>
-                          <option value={2}>2 members (Pairs)</option>
-                          <option value={3}>3 members (ICPC standard)</option>
-                        </select>
+                  <div className="ml-6 space-y-3.5 border-l-2 border-acm/40 bg-panel/50 p-3.5 text-xs">
+                    {/* 1. Allowed Team Sizes */}
+                    <div className="space-y-1.5">
+                      <p className="font-semibold text-title">1. Allowed team sizes to compete</p>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            [1, "Solo (1)"],
+                            [2, "Pair (2)"],
+                            [3, "Trio (3)"],
+                          ] as [AllowedTeamSize, string][]
+                        ).map(([size, label]) => {
+                          const active = teamPolicy.allowedSizes.includes(size);
+                          return (
+                            <button
+                              key={size}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => toggleAllowedTeamSize(size)}
+                              className={`inline-flex items-center gap-1.5 border-2 px-3 py-1.5 font-semibold transition-colors ${
+                                active
+                                  ? "border-acm bg-sky/45 text-title"
+                                  : "border-ink/20 bg-surface text-ink/60 hover:border-acm hover:text-ink"
+                              }`}
+                            >
+                              <span aria-hidden>{active ? "✔" : "+"}</span>
+                              <span>{label}</span>
+                            </button>
+                          );
+                        })}
                       </div>
-                      {(schema.teamFinder.teamSize ?? 3) >= 2 && (
-                        <div>
-                          <label htmlFor="tf-pairing-mode" className="block font-semibold text-title">
-                            Suggested pairing style
-                          </label>
-                          <select
-                            id="tf-pairing-mode"
-                            value={schema.teamFinder.pairingMode ?? "similar"}
-                            onChange={(e) => {
-                              setSchema((prev) => ({
-                                ...prev,
-                                teamFinder: {
-                                  ...prev.teamFinder,
-                                  enabled: true,
-                                  pairingMode: e.target.value as "similar" | "balanced",
-                                },
-                              }));
-                              markDirty();
-                            }}
-                            className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
-                          >
-                            <option value="similar">Similar CF rating (close skill)</option>
-                            <option value="balanced">Balanced mix (high + low rating)</option>
-                          </select>
-                        </div>
-                      )}
+                      <p className="text-[11px] font-medium text-acm-dark">{teamPolicy.summary}</p>
                     </div>
 
-                    {(schema.teamFinder.teamSize ?? 3) >= 2 && (
-                      <div className="flex flex-wrap gap-x-5 gap-y-2">
-                        <label className="flex cursor-pointer items-center gap-2">
+                    {/* 2. Who can search for teammates */}
+                    {teamPolicy.maxTeamSize >= 2 && (
+                      <div className="space-y-1.5 border-t border-ink/10 pt-2.5">
+                        <p className="font-semibold text-title">2. Who can use Team Finder to look for teammates?</p>
+                        <div className="space-y-1.5">
+                          <label className="flex cursor-pointer items-start gap-2">
+                            <input
+                              type="checkbox"
+                              checked={teamPolicy.allowSoloSearch}
+                              onChange={(e) => {
+                                setSchema((prev) => ({
+                                  ...prev,
+                                  teamFinder: { ...prev.teamFinder, enabled: true, allowSoloSearch: e.target.checked },
+                                }));
+                                markDirty();
+                              }}
+                              className="mt-0.5 h-3.5 w-3.5 accent-[var(--color-acm)]"
+                            />
+                            <span>
+                              <strong>Solo students looking for a team</strong>
+                              <span className="block text-[11px] text-ink/65">
+                                {teamPolicy.soloAllowedToCompete
+                                  ? "Lets solo students opt in to find teammates."
+                                  : "Uncheck this to disallow solo registrations completely."}
+                              </span>
+                            </span>
+                          </label>
+
+                          {teamPolicy.trioAllowedToCompete && (
+                            <label className="flex cursor-pointer items-start gap-2">
+                              <input
+                                type="checkbox"
+                                checked={teamPolicy.allowPairSearch}
+                                onChange={(e) => {
+                                  setSchema((prev) => ({
+                                    ...prev,
+                                    teamFinder: {
+                                      ...prev.teamFinder,
+                                      enabled: true,
+                                      allowPairSearch: e.target.checked,
+                                      allowPairs: e.target.checked,
+                                    },
+                                  }));
+                                  markDirty();
+                                }}
+                                className="mt-0.5 h-3.5 w-3.5 accent-[var(--color-acm)]"
+                              />
+                              <span>
+                                <strong>Pairs (2) looking for a 3rd teammate</strong>
+                                <span className="block text-[11px] text-ink/65">
+                                  {teamPolicy.pairAllowedToCompete
+                                    ? "Pairs can either compete as 2 or opt in to find a 3rd."
+                                    : "Pairs can register while searching for their 3rd member."}
+                                </span>
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. Pairing Suggestions */}
+                    {(teamPolicy.allowSoloSearch || teamPolicy.allowPairSearch) && (
+                      <div className="space-y-2 border-t border-ink/10 pt-2.5">
+                        <label className="flex cursor-pointer items-center gap-2 font-semibold text-title">
                           <input
                             type="checkbox"
                             checked={schema.teamFinder.autoSuggest !== false}
@@ -1190,25 +1254,28 @@ export function FormBuilder({
                             }}
                             className="h-3.5 w-3.5 accent-[var(--color-acm)]"
                           />
-                          <span>Show auto-suggested team pairings</span>
+                          <span>3. Show auto-suggested team pairings</span>
                         </label>
-
-                        {(schema.teamFinder.teamSize ?? 3) === 3 && (
-                          <label className="flex cursor-pointer items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={schema.teamFinder.allowPairs !== false}
-                              onChange={(e) => {
-                                setSchema((prev) => ({
-                                  ...prev,
-                                  teamFinder: { ...prev.teamFinder, enabled: true, allowPairs: e.target.checked },
-                                }));
-                                markDirty();
-                              }}
-                              className="h-3.5 w-3.5 accent-[var(--color-acm)]"
-                            />
-                            <span>Allow partial teams (pair needing a 3rd)</span>
-                          </label>
+                        {schema.teamFinder.autoSuggest !== false && (
+                          <select
+                            aria-label="Suggested pairing style"
+                            value={schema.teamFinder.pairingMode ?? "similar"}
+                            onChange={(e) => {
+                              setSchema((prev) => ({
+                                ...prev,
+                                teamFinder: {
+                                  ...prev.teamFinder,
+                                  enabled: true,
+                                  pairingMode: e.target.value as "similar" | "balanced",
+                                },
+                              }));
+                              markDirty();
+                            }}
+                            className="h-9 w-full max-w-xs border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                          >
+                            <option value="similar">Similar CF rating (close skill)</option>
+                            <option value="balanced">Balanced mix (high + low rating)</option>
+                          </select>
                         )}
                       </div>
                     )}
