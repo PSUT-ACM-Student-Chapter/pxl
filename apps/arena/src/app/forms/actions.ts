@@ -1,32 +1,51 @@
 "use server";
 
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { db, formResponses, forms, formTemplates } from "@/db";
+import { db, formBlockTemplates, formEngagements, formResponses, forms, formTemplates, reminderRules, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import {
+  allQuestions,
+  deriveTeamFinderStatusFromMode,
+  describeDeadline,
   detectFlowIssues,
   FORM_ACCESS,
   FORM_CATEGORIES,
   FORM_STATUSES,
+  formatEventSchedule,
   formSchemaValidator,
   isValidSlug,
+  prefillAnswersForSchema,
+  questionSchema,
   slugifyFormTitle,
+  TEAM_FINDER_NOTE_KEY,
+  TEAM_FINDER_STATUS_KEY,
   validateSubmission,
   type FormAccess,
+  type FormAnswers,
+  type FormBlockTemplate,
+  type FormBlockTemplateQuestion,
   type FormCategory,
   type FormSchema,
   type FormStatus,
 } from "@/lib/form-schema";
 import { formAcceptingState, requireFormManager, uniqueFormSlug } from "@/lib/forms";
 import { notifyMany, resolveAudienceIds } from "@/lib/notify";
+import { upsertReminderRule } from "@/lib/reminders";
 import { ammanDateTime } from "@/lib/track-input";
 
 const uuid = z.string().uuid();
 const categoryValues = Object.keys(FORM_CATEGORIES) as [FormCategory, ...FormCategory[]];
+
+const deadlineNudgeSchema = z.object({
+  enabled: z.boolean(),
+  hoursBefore: z.number().int().min(1).max(168),
+  cooldownHours: z.number().int().min(6).max(168).optional(),
+  customNote: z.string().trim().max(300).optional(),
+});
 
 const savePayloadSchema = z.object({
   id: z.string().uuid().optional(),
@@ -43,8 +62,16 @@ const savePayloadSchema = z.object({
   confirmationMessage: z.string().trim().max(2000).optional(),
   notifyMembers: z.boolean().optional(),
   forceEmail: z.boolean().optional(),
+  deadlineNudge: deadlineNudgeSchema.optional(),
   schema: formSchemaValidator,
 });
+
+export type DeadlineNudgeConfig = {
+  enabled: boolean;
+  hoursBefore: number;
+  cooldownHours?: number;
+  customNote?: string;
+};
 
 export type SaveFormInput = {
   id?: string;
@@ -61,6 +88,7 @@ export type SaveFormInput = {
   confirmationMessage?: string;
   notifyMembers?: boolean;
   forceEmail?: boolean;
+  deadlineNudge?: DeadlineNudgeConfig;
   schema: FormSchema;
 };
 
@@ -92,15 +120,39 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
   }
   const slug = await uniqueFormSlug(desiredSlug || data.title, data.id);
 
+  const syncDeadlineNudge = async (formId: string) => {
+    if (!data.deadlineNudge) return;
+    const shouldEnable = Boolean(data.deadlineNudge.enabled && closesAtDate && data.status === "open");
+    await upsertReminderRule({
+      kind: "form_deadline_nudge",
+      scopeId: formId,
+      createdBy: actor.id,
+      enabled: shouldEnable,
+      threshold: data.deadlineNudge.hoursBefore,
+      cooldownHours: data.deadlineNudge.cooldownHours ?? 12,
+      customNote: data.deadlineNudge.customNote ?? null,
+    });
+  };
+
   const queueFormNotice = (formId: string, finalSlug: string) => {
     if (!data.notifyMembers || data.status !== "open") return;
     after(async () => {
       const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actor.id);
       if (!ids.length) return;
+      const schedule = formatEventSchedule(data.schema.eventDetails);
+      const deadline = describeDeadline(closesAtDate);
+      const metaParts: string[] = [];
+      if (schedule?.when) metaParts.push(`When: ${schedule.when}`);
+      if (schedule?.location) metaParts.push(`Where: ${schedule.location}`);
+      if (deadline && deadline.urgency !== "closed") metaParts.push(`Deadline: ${deadline.label}`);
+      const baseBody =
+        data.description || `A new ${FORM_CATEGORIES[data.category].label.toLowerCase()} form is now open on PXL Arena.`;
+      const body = metaParts.length > 0 ? `${metaParts.join(" · ")}\n${baseBody}` : baseBody;
+
       await notifyMany(ids, {
         category: "events",
         title: `New Form: ${data.title}`,
-        body: data.description || `A new ${FORM_CATEGORIES[data.category].label.toLowerCase()} form is now open on PXL Arena.`,
+        body,
         url: `/forms/${finalSlug}`,
         actorId: actor.id,
         forceEmail: Boolean(data.forceEmail && (actor.isAdmin || actor.isCommittee)),
@@ -133,6 +185,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
       })
       .where(eq(forms.id, existing.id));
 
+    await syncDeadlineNudge(existing.id);
     await logAdmin(actor, "form.update", slug, `${data.title} (${data.status})`);
     queueFormNotice(existing.id, slug);
     revalidatePath("/forms");
@@ -163,6 +216,7 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
     })
     .returning({ id: forms.id, slug: forms.slug });
 
+  await syncDeadlineNudge(created.id);
   await logAdmin(actor, "form.create", created.slug, `${data.title} (${data.status})`);
   queueFormNotice(created.id, created.slug);
   revalidatePath("/forms");
@@ -218,6 +272,9 @@ export async function deleteFormAction(formData: FormData) {
   const id = uuid.parse(formData.get("id"));
   const [removed] = await db.delete(forms).where(eq(forms.id, id)).returning({ slug: forms.slug, title: forms.title });
   if (removed) {
+    await db
+      .delete(reminderRules)
+      .where(and(eq(reminderRules.kind, "form_deadline_nudge"), eq(reminderRules.scopeId, id)));
     await logAdmin(actor, "form.delete", removed.slug, removed.title);
     revalidatePath("/forms");
     revalidatePath(`/forms/${removed.slug}`);
@@ -337,6 +394,83 @@ export async function deleteFormTemplateAction(formData: FormData) {
   }
 }
 
+const saveBlockTemplateSchema = z.object({
+  name: z.string().trim().min(1, "Give the block template a name.").max(100),
+  blurb: z.string().trim().max(240).optional(),
+  title: z.string().trim().max(160),
+  description: z.string().trim().max(600).optional(),
+  questions: z.array(questionSchema).min(1, "A block needs at least one field to save as a template.").max(30),
+});
+
+export type SaveBlockTemplateResult =
+  | { ok: true; template: FormBlockTemplate }
+  | { ok: false; error: string };
+
+export async function saveFormBlockTemplateAction(input: {
+  name: string;
+  blurb?: string;
+  title: string;
+  description?: string;
+  questions: FormBlockTemplateQuestion[];
+}): Promise<SaveBlockTemplateResult> {
+  const actor = await requireFormManager();
+  const withDummyIds = input.questions.map((q, idx) => ({ ...q, id: `bt_${idx}` }));
+  const parsed = saveBlockTemplateSchema.safeParse({ ...input, questions: withDummyIds });
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Check block fields and try again." };
+  }
+  const d = parsed.data;
+  const cleanQuestions: FormBlockTemplateQuestion[] = d.questions.map((q) => {
+    const { id: _id, blockId: _blockId, visibilityRule: _vis, ...rest } = q;
+    void _id;
+    void _blockId;
+    void _vis;
+    return rest;
+  });
+
+  const [created] = await db
+    .insert(formBlockTemplates)
+    .values({
+      name: d.name,
+      blurb: d.blurb || `${cleanQuestions.length} field${cleanQuestions.length === 1 ? "" : "s"}`,
+      title: d.title || d.name,
+      description: d.description || null,
+      questions: cleanQuestions,
+      createdBy: actor.id,
+    })
+    .returning();
+
+  await logAdmin(actor, "form.block_template.create", created.id, created.name);
+  revalidatePath("/forms/new");
+  return {
+    ok: true,
+    template: {
+      id: created.id,
+      name: created.name,
+      blurb: created.blurb ?? `${cleanQuestions.length} field${cleanQuestions.length === 1 ? "" : "s"}`,
+      title: created.title,
+      description: created.description ?? undefined,
+      questions: created.questions,
+      isCustom: true,
+    },
+  };
+}
+
+export async function deleteFormBlockTemplateAction(id: string): Promise<{ ok: boolean }> {
+  const actor = await requireFormManager();
+  const parsed = uuid.safeParse(id);
+  if (!parsed.success) return { ok: false };
+  const [removed] = await db
+    .delete(formBlockTemplates)
+    .where(eq(formBlockTemplates.id, parsed.data))
+    .returning({ id: formBlockTemplates.id, name: formBlockTemplates.name });
+  if (removed) {
+    await logAdmin(actor, "form.block_template.delete", removed.id, removed.name);
+    revalidatePath("/forms/new");
+  }
+  return { ok: Boolean(removed) };
+}
+
 // ---------------------------------------------------------------------------
 // Student / Public form submission
 // ---------------------------------------------------------------------------
@@ -348,6 +482,7 @@ export type SubmitFormResult =
 export async function submitFormResponseAction(
   slug: string,
   rawAnswers: Record<string, unknown>,
+  editingResponseId?: string | null,
 ): Promise<SubmitFormResult> {
   const [form] = await db.select().from(forms).where(eq(forms.slug, slug));
   if (!form) return { ok: false, error: "This form could not be found." };
@@ -357,7 +492,32 @@ export async function submitFormResponseAction(
     return { ok: false, error: "Please sign in with your PSUT Google account to submit this form." };
   }
 
-  const validated = validateSubmission(form.schema, rawAnswers);
+  const isEdit = Boolean(editingResponseId);
+  if (isEdit && (!user || !form.schema.allowEdit)) {
+    return { ok: false, error: "Editing responses is not enabled for this form." };
+  }
+
+  // Enforce successfully auto-filled account fields server-side so they cannot be tampered with.
+  const effectiveRawAnswers: Record<string, unknown> = { ...rawAnswers };
+  if (user) {
+    const locked = prefillAnswersForSchema(form.schema, {
+      name: user.name,
+      email: user.email,
+      handle: user.cfHandle,
+    });
+    for (const qId of locked.prefilledIds) {
+      effectiveRawAnswers[qId] = locked.answers[qId];
+    }
+  }
+  if (form.schema.teamFinder?.enabled) {
+    const derivedTf = deriveTeamFinderStatusFromMode(effectiveRawAnswers.q_mode);
+    if (derivedTf) {
+      effectiveRawAnswers[TEAM_FINDER_STATUS_KEY] = derivedTf;
+      if (derivedTf === "full") delete effectiveRawAnswers[TEAM_FINDER_NOTE_KEY];
+    }
+  }
+
+  const validated = validateSubmission(form.schema, effectiveRawAnswers);
   if (!validated.ok) {
     return {
       ok: false,
@@ -367,13 +527,53 @@ export async function submitFormResponseAction(
     };
   }
 
+  const allFormQuestions = allQuestions(form.schema);
+  const uniqueQuestions = allFormQuestions.filter(
+    (q) => q.uniqueAcrossResponses && validated.answers[q.id] !== undefined,
+  );
+  // All digit-based unique fields on THIS form (e.g. Your Student ID, Member 2 Student ID, Member 3 Student ID)
+  // share one per-form uniqueness pool so a teammate cannot register the same student twice.
+  const sharedDigitUniqueIds = allFormQuestions
+    .filter((q) => q.uniqueAcrossResponses && q.digitsOnly)
+    .map((q) => q.id);
+
+  // Check for duplicate Student IDs within the same submission (e.g. entering yourself as Member 2).
+  if (sharedDigitUniqueIds.length > 1) {
+    const seenInSubmission = new Map<string, string>();
+    const selfDups: Record<string, string> = {};
+    for (const q of uniqueQuestions) {
+      if (!q.digitsOnly) continue;
+      const val = String(validated.answers[q.id]).trim().toLowerCase();
+      if (!val) continue;
+      if (seenInSubmission.has(val)) {
+        selfDups[q.id] = "This value is already entered in another field above.";
+      } else {
+        seenInSubmission.set(val, q.id);
+      }
+    }
+    if (Object.keys(selfDups).length > 0) {
+      return {
+        ok: false,
+        error: "Duplicate student IDs found within your submission.",
+        fieldErrors: selfDups,
+      };
+    }
+  }
+
   const txResult = await db.transaction(async (tx) => {
+    // Serialize concurrent submissions to this form so maxResponses, allowMultiple, and unique fields are race-free.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${form.id}))`);
+
     const [{ n }] = await tx
       .select({ n: count() })
       .from(formResponses)
       .where(eq(formResponses.formId, form.id));
 
-    const accepting = formAcceptingState(form, n);
+    // When editing an existing response, don't block on maxResponses cap (they already hold a spot).
+    const accepting = formAcceptingState(
+      { status: form.status, closesAt: form.closesAt, maxResponses: isEdit ? null : form.maxResponses },
+      n,
+    );
     if (!accepting.open) {
       const msg =
         accepting.reason === "full"
@@ -384,35 +584,270 @@ export async function submitFormResponseAction(
       return { ok: false as const, error: msg };
     }
 
-    if (user && !form.allowMultiple) {
-      const [existing] = await tx
-        .select({ id: formResponses.id })
+    if (uniqueQuestions.length > 0) {
+      // Strictly scoped to THIS form (eq(formResponses.formId, form.id)) — never searches other events/forms.
+      const others = await tx
+        .select({
+          id: formResponses.id,
+          respondentName: formResponses.respondentName,
+          answers: formResponses.answers,
+        })
         .from(formResponses)
-        .where(and(eq(formResponses.formId, form.id), eq(formResponses.userId, user.id)))
-        .limit(1);
-      if (existing) {
-        return { ok: false as const, error: "You have already submitted this form." };
+        .where(eq(formResponses.formId, form.id));
+      const dupErrors: Record<string, string> = {};
+      for (const q of uniqueQuestions) {
+        const mine = String(validated.answers[q.id]).trim().toLowerCase();
+        if (!mine) continue;
+        const fieldsToCheck = q.digitsOnly && sharedDigitUniqueIds.length > 1 ? sharedDigitUniqueIds : [q.id];
+        const clash = others.find(
+          (row) =>
+            row.id !== editingResponseId &&
+            fieldsToCheck.some((fid) => String(row.answers[fid] ?? "").trim().toLowerCase() === mine),
+        );
+        if (clash) {
+          const byName =
+            clash.respondentName || (typeof clash.answers.q_name === "string" ? clash.answers.q_name : null);
+          dupErrors[q.id] =
+            q.digitsOnly && byName
+              ? `This ${q.label.toLowerCase()} is already registered in this form (by ${byName}).`
+              : `This ${q.label.toLowerCase()} has already been submitted for this form.`;
+        }
+      }
+      if (Object.keys(dupErrors).length > 0) {
+        return {
+          ok: false as const,
+          error: "One or more fields are already registered in this form.",
+          fieldErrors: dupErrors,
+        };
       }
     }
 
-    await tx.insert(formResponses).values({
-      formId: form.id,
-      userId: user?.id ?? null,
-      respondentName: user?.name ?? null,
-      respondentEmail: user?.email ?? null,
-      answers: validated.answers,
-    });
+    if (isEdit && editingResponseId && user) {
+      const [owned] = await tx
+        .select({ id: formResponses.id })
+        .from(formResponses)
+        .where(
+          and(
+            eq(formResponses.id, editingResponseId),
+            eq(formResponses.formId, form.id),
+            eq(formResponses.userId, user.id),
+          ),
+        )
+        .limit(1);
+      if (!owned) {
+        return { ok: false as const, error: "Could not find your previous response to edit." };
+      }
+      await tx
+        .update(formResponses)
+        .set({ answers: validated.answers, submittedAt: new Date() })
+        .where(eq(formResponses.id, owned.id));
+    } else {
+      if (user && !form.allowMultiple) {
+        const [existing] = await tx
+          .select({ id: formResponses.id })
+          .from(formResponses)
+          .where(and(eq(formResponses.formId, form.id), eq(formResponses.userId, user.id)))
+          .limit(1);
+        if (existing) {
+          return { ok: false as const, error: "You have already submitted this form." };
+        }
+      }
+
+      await tx.insert(formResponses).values({
+        formId: form.id,
+        userId: user?.id ?? null,
+        respondentName: user?.name ?? null,
+        respondentEmail: user?.email ?? null,
+        answers: validated.answers,
+      });
+    }
+
+    if (user) {
+      const now = new Date();
+      const totalQ = allQuestions(form.schema).length;
+      await tx
+        .insert(formEngagements)
+        .values({
+          formId: form.id,
+          userId: user.id,
+          stage: "submitted",
+          answeredCount: Object.keys(validated.answers).length,
+          totalQuestions: totalQ,
+          draftAnswers: null,
+          openedAt: now,
+          lastActiveAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [formEngagements.formId, formEngagements.userId],
+          set: {
+            stage: "submitted",
+            answeredCount: Object.keys(validated.answers).length,
+            totalQuestions: totalQ,
+            draftAnswers: null,
+            lastActiveAt: now,
+          },
+        });
+    }
     return { ok: true as const };
   });
 
   if (!txResult.ok) return txResult;
 
+  revalidatePath("/", "layout");
   revalidatePath("/forms");
   revalidatePath(`/forms/${form.slug}`);
   revalidatePath(`/forms/${form.slug}/responses`);
 
   return {
     ok: true,
-    confirmationMessage: form.confirmationMessage?.trim() || "Thanks! Your response has been recorded.",
+    confirmationMessage: isEdit
+      ? "Your response has been updated!"
+      : form.confirmationMessage?.trim() || "Thanks! Your response has been recorded.",
   };
+}
+
+const draftAnswerValueSchema = z.union([
+  z.string().max(5000),
+  z.number().finite(),
+  z.array(z.string().max(300)).max(50),
+]);
+
+const saveDraftSchema = z.object({
+  answers: z.record(z.string().max(64), draftAnswerValueSchema),
+  lastSectionTitle: z.string().trim().max(200).optional(),
+});
+
+/**
+ * Persist partial form progress for a signed-in student so they can resume later
+ * and form managers can see drop-off points. Never downgrades "submitted".
+ */
+export async function saveFormDraftAction(
+  slug: string,
+  input: { answers: FormAnswers; lastSectionTitle?: string },
+): Promise<{ ok: boolean }> {
+  const user = await currentUser();
+  if (!user) return { ok: false };
+
+  const parsed = saveDraftSchema.safeParse(input);
+  if (!parsed.success) return { ok: false };
+
+  const [form] = await db.select().from(forms).where(eq(forms.slug, slug));
+  if (!form || form.status !== "open") return { ok: false };
+
+  const validIds = new Set(allQuestions(form.schema).map((q) => q.id));
+  if (form.schema.teamFinder?.enabled) {
+    validIds.add(TEAM_FINDER_STATUS_KEY);
+    validIds.add(TEAM_FINDER_NOTE_KEY);
+  }
+  const cleanAnswers: FormAnswers = {};
+  for (const [k, v] of Object.entries(parsed.data.answers)) {
+    if (!validIds.has(k)) continue;
+    if (v === "" || (Array.isArray(v) && v.length === 0)) continue;
+    cleanAnswers[k] = v;
+  }
+
+  const answeredCount = Object.keys(cleanAnswers).filter(
+    (k) => k !== TEAM_FINDER_STATUS_KEY && k !== TEAM_FINDER_NOTE_KEY,
+  ).length;
+  const totalQuestions = allQuestions(form.schema).length;
+  const nextStage = answeredCount > 0 ? "started" : "opened";
+  const now = new Date();
+  const lastSectionTitle = parsed.data.lastSectionTitle || null;
+
+  await db
+    .insert(formEngagements)
+    .values({
+      formId: form.id,
+      userId: user.id,
+      stage: nextStage,
+      answeredCount,
+      totalQuestions,
+      lastSectionTitle,
+      draftAnswers: answeredCount > 0 ? cleanAnswers : null,
+      openedAt: now,
+      lastActiveAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [formEngagements.formId, formEngagements.userId],
+      set: {
+        stage: sql`case when ${formEngagements.stage} = 'submitted' then 'submitted' else ${nextStage} end`,
+        answeredCount: sql`case when ${formEngagements.stage} = 'submitted' then ${formEngagements.answeredCount} else ${answeredCount} end`,
+        totalQuestions,
+        lastSectionTitle: sql`case when ${formEngagements.stage} = 'submitted' then ${formEngagements.lastSectionTitle} else ${lastSectionTitle} end`,
+        draftAnswers: sql`case when ${formEngagements.stage} = 'submitted' then null else ${answeredCount > 0 ? cleanAnswers : null} end`,
+        lastActiveAt: now,
+      },
+    });
+
+  return { ok: true };
+}
+
+const nudgeUnfinishedSchema = z.object({
+  formId: z.string().uuid(),
+  audience: z.enum(["all_unfinished", "started", "opened"]),
+  title: z.string().trim().min(1, "Enter a notification title.").max(140),
+  body: z.string().trim().min(1, "Enter a message.").max(800),
+  channels: z.array(z.enum(["in_app", "discord", "email"])).min(1, "Pick at least one delivery channel.").optional(),
+});
+
+export type NudgeUnfinishedResult =
+  | { ok: true; reached: number; targeted: number }
+  | { ok: false; error: string };
+
+/** Manager 1-click nudge to students who opened or partially filled a form without submitting. */
+export async function nudgeUnfinishedFormUsersAction(input: {
+  formId: string;
+  audience: "all_unfinished" | "started" | "opened";
+  title: string;
+  body: string;
+  channels?: ("in_app" | "discord" | "email")[];
+}): Promise<NudgeUnfinishedResult> {
+  const actor = await requireFormManager();
+  const parsed = nudgeUnfinishedSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Check your nudge message." };
+  }
+  const { formId, audience, title, body, channels } = parsed.data;
+  const [form] = await db.select().from(forms).where(eq(forms.id, formId));
+  if (!form) return { ok: false, error: "Form not found." };
+
+  const stages: ("opened" | "started")[] =
+    audience === "started" ? ["started"] : audience === "opened" ? ["opened"] : ["started", "opened"];
+
+  const [engRows, respRows] = await Promise.all([
+    db
+      .select({ userId: formEngagements.userId })
+      .from(formEngagements)
+      .innerJoin(users, eq(users.id, formEngagements.userId))
+      .where(and(eq(formEngagements.formId, formId), inArray(formEngagements.stage, stages), eq(users.banned, false))),
+    db.select({ userId: formResponses.userId }).from(formResponses).where(eq(formResponses.formId, formId)),
+  ]);
+
+  const submittedIds = new Set(respRows.map((r) => r.userId).filter((id): id is string => Boolean(id)));
+  const targetIds = engRows.map((r) => r.userId).filter((id) => !submittedIds.has(id));
+
+  if (targetIds.length === 0) {
+    return { ok: false, error: "No unfinished students in that group right now." };
+  }
+
+  const chosenChannels: ("in_app" | "discord" | "email")[] =
+    channels && channels.length > 0 ? channels : ["in_app", "discord"];
+  const res = await notifyMany(targetIds, {
+    category: "events",
+    title,
+    body,
+    url: `/forms/${form.slug}`,
+    actorId: actor.id,
+    onlyChannels: chosenChannels,
+    forceEmail: chosenChannels.includes("email") && (actor.isAdmin || actor.isCommittee),
+    dedupeKey: `form:nudge:${form.id}:${audience}:${chosenChannels.join(",")}:${Math.floor(Date.now() / 300_000)}`,
+  });
+
+  await logAdmin(
+    actor,
+    "form.nudge",
+    form.slug,
+    `audience=${audience} channels=${chosenChannels.join(",")} targeted=${targetIds.length} reached=${res.reached}`,
+  );
+  return { ok: true, reached: res.reached, targeted: targetIds.length };
 }

@@ -95,6 +95,9 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
   };
 }
 
+import { FormBanner } from "@/components/FormBanner";
+import { activeFormBanner } from "@/lib/forms";
+
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
   live: "bg-signal text-white",
@@ -106,13 +109,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, counts, live, announcement, tournamentBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, gp: null, replies: 0, dailyDone: 1, unreadNotifications: 0 },
     cachedLiveContests(),
     getAnnouncement(),
     activeTournamentBanner().catch(() => null),
+    activeFormBanner(user ? { id: user.id, email: user.email } : null).catch(() => null),
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
@@ -360,6 +364,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               </Link>
             </p>
           </aside>
+        )}
+        {formBanner && (
+          <FormBanner
+            id={formBanner.id}
+            slug={formBanner.slug}
+            title={formBanner.title}
+            category={formBanner.category}
+            closesAt={formBanner.closesAt}
+            eventSummary={formBanner.eventSummary}
+            blurb={formBanner.blurb}
+            nowMs={nowMs || undefined}
+          />
         )}
         {member && member.batch == null && (
           // Batch is required: until it's set, every page asks for it.

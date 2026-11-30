@@ -3,13 +3,20 @@ import { test } from "node:test";
 import {
   buildResponsesExport,
   computeVisitedSectionIndices,
+  describeDeadline,
   detectFlowIssues,
+  extractStudentIdFromEmail,
   FORM_TEMPLATES,
+  formatEventSchedule,
   formSchemaValidator,
+  groupSectionItems,
   isQuestionVisible,
   isValidSlug,
+  nextIncrementedTitle,
+  prefillAnswersForSchema,
   resolveNextSectionIndex,
   slugifyFormTitle,
+  suggestTeamsFromSeekers,
   summarizeDailyTimeline,
   summarizeQuestion,
   validateSubmission,
@@ -32,50 +39,66 @@ test("slugifyFormTitle & isValidSlug produce clean URL slugs", () => {
   assert.equal(isValidSlug("bad_slug"), false);
 });
 
-test("section branching (Cook the Code): Solo submits immediately; Team goes to Team Members", () => {
+test("block-based Contest template: Solo skips Member 2 & 3, Pair skips Member 3, Full Team validates all 3", () => {
   const contest = FORM_TEMPLATES.find((t) => t.id === "contest")!.schema;
 
-  // Solo path: skips section 1 (Team Members), does NOT require Team Name
+  // Solo path: hides Team Name, Member 2, and Member 3 blocks; strips stale answers
   const soloRes = validateSubmission(contest, {
     q_name: "Lina Ahmad",
     q_sid: "20240111",
-    q_mode: "Solo (You will be paired up with a team)",
-    // Stale answer from a skipped section should be stripped!
+    q_mode: "Solo (Looking for a team)",
     q_tname: "Leftover Team",
+    q_m2_name: "Ghost Member",
   });
   assert.equal(soloRes.ok, true);
   if (soloRes.ok) {
     assert.deepEqual(soloRes.visitedSectionIds, ["sec_main"]);
     assert.equal("q_tname" in soloRes.answers, false);
+    assert.equal("q_m2_name" in soloRes.answers, false);
   }
 
-  // Team path: visits sec_team and requires Team Name & Member 2
-  const teamMissing = validateSubmission(contest, {
+  // Pair of 2: requires Team Name & Member 2, but NOT Member 3
+  const pairValid = validateSubmission(contest, {
     q_name: "Lina Ahmad",
     q_sid: "20240111",
-    q_mode: "Team (2–3 members)",
+    q_mode: "Team of 2 (Looking for a 3rd)",
+    q_tname: "DP Wizards",
+    q_m2_name: "Omar Khaled",
+    q_m2_sid: "20240222",
   });
-  assert.equal(teamMissing.ok, false);
-  if (!teamMissing.ok) {
-    assert.equal(teamMissing.firstErrorSectionId, "sec_team");
-    assert.ok(teamMissing.errors.q_tname);
-    assert.ok(teamMissing.errors.q_m2_name);
-    assert.equal(teamMissing.errors.q_m3_name, undefined);
+  assert.equal(pairValid.ok, true);
+  if (pairValid.ok) {
+    assert.equal(pairValid.answers.q_tname, "DP Wizards");
+    assert.equal("q_m3_name" in pairValid.answers, false);
+  }
+
+  // Full Team: requires Member 3 and enforces 8-digit digitsOnly Student ID validation
+  const teamInvalid = validateSubmission(contest, {
+    q_name: "Lina Ahmad",
+    q_sid: "2024011A", // non-digit
+    q_mode: "Full Team (3 members)",
+    q_tname: "DP Wizards",
+    q_m2_name: "Omar Khaled",
+    q_m2_sid: "2024", // too short
+  });
+  assert.equal(teamInvalid.ok, false);
+  if (!teamInvalid.ok) {
+    assert.ok(teamInvalid.errors.q_sid?.includes("digits"));
+    assert.ok(teamInvalid.errors.q_m2_sid?.includes("8"));
+    assert.ok(teamInvalid.errors.q_m3_name);
   }
 
   const teamValid = validateSubmission(contest, {
     q_name: "Lina Ahmad",
     q_sid: "20240111",
-    q_mode: "Team (2–3 members)",
+    q_mode: "Full Team (3 members)",
     q_tname: "DP Wizards",
     q_m2_name: "Omar Khaled",
     q_m2_sid: "20240222",
+    q_m3_name: "Sara Nabil",
+    q_m3_sid: "20240333",
   });
   assert.equal(teamValid.ok, true);
-  if (teamValid.ok) {
-    assert.deepEqual(teamValid.visitedSectionIds, ["sec_main", "sec_team"]);
-    assert.equal(teamValid.answers.q_tname, "DP Wizards");
-  }
 });
 
 test("inline visibility rules (Treasure Hunt): meal & payment only required when joining lunch", () => {
@@ -225,9 +248,9 @@ test("number, email, scale and multiple_choice validation + visibility operators
 test("summarizeQuestion aggregates choices, scales and text answers", () => {
   const qChoice = FORM_TEMPLATES[1].schema.sections[0].questions[2];
   const sChoice = summarizeQuestion(qChoice, [
-    { q_mode: "Solo (You will be paired up with a team)" },
-    { q_mode: "Solo (You will be paired up with a team)" },
-    { q_mode: "Team (2–3 members)" },
+    { q_mode: "Solo (Looking for a team)" },
+    { q_mode: "Solo (Looking for a team)" },
+    { q_mode: "Full Team (3 members)" },
   ]);
   assert.equal(sChoice.kind, "choices");
   if (sChoice.kind === "choices") {
@@ -284,5 +307,120 @@ test("summarizeDailyTimeline sorts days and counts submissions per day", () => {
     { day: "2026-11-21", count: 1 },
     { day: "2026-11-22", count: 2 },
   ]);
+});
+
+test("extractStudentIdFromEmail extracts PSUT student ID digits from @std.psut.edu.jo emails", () => {
+  assert.equal(extractStudentIdFromEmail("moh20241012@std.psut.edu.jo"), "20241012");
+  assert.equal(extractStudentIdFromEmail("  ABC20210005@STD.PSUT.EDU.JO "), "20210005");
+  assert.equal(extractStudentIdFromEmail("moh20241012@gmail.com"), null);
+  assert.equal(extractStudentIdFromEmail("coach@std.psut.edu.jo"), null);
+  assert.equal(extractStudentIdFromEmail(null), null);
+});
+
+test("prefillAnswersForSchema populates name, student ID, email, and CF handle without touching non-prefill fields", () => {
+  const schema: FormSchema = {
+    version: 1,
+    sections: [
+      {
+        id: "s1",
+        title: "",
+        afterAction: "submit",
+        questions: [
+          { id: "q_name", type: "short_text", label: "Full Name", required: true, prefill: "full_name" },
+          { id: "q_sid", type: "short_text", label: "Student ID", required: true, prefill: "student_id" },
+          { id: "q_email", type: "email", label: "Email", required: true, prefill: "email" },
+          { id: "q_cf", type: "short_text", label: "CF", required: false, prefill: "cf_handle" },
+          { id: "q_mate", type: "short_text", label: "Teammate Name", required: false },
+        ],
+      },
+    ],
+  };
+
+  const { answers, prefilledIds } = prefillAnswersForSchema(schema, {
+    name: "Mohammad Ahmad",
+    email: "moh20241012@std.psut.edu.jo",
+    handle: "pxl_coder",
+  });
+
+  assert.deepEqual(answers, {
+    q_name: "Mohammad Ahmad",
+    q_sid: "20241012",
+    q_email: "moh20241012@std.psut.edu.jo",
+    q_cf: "pxl_coder",
+  });
+  assert.equal(prefilledIds.has("q_name"), true);
+  assert.equal(prefilledIds.has("q_sid"), true);
+  assert.equal(prefilledIds.has("q_mate"), false);
+});
+
+test("formatEventSchedule formats enabled event details and returns null when disabled", () => {
+  assert.equal(formatEventSchedule({ enabled: false, startsAt: "2026-12-05T14:00", location: "Lab 1" }), null);
+
+  const sameDay = formatEventSchedule({
+    enabled: true,
+    startsAt: "2026-12-05T14:00",
+    endsAt: "2026-12-05T16:30",
+    showTime: true,
+    location: "IT Building · Lab 204",
+  });
+  assert.ok(sameDay?.when?.includes("14:00"));
+  assert.ok(sameDay?.when?.includes("16:30"));
+  assert.equal(sameDay?.location, "IT Building · Lab 204");
+
+  const dateOnly = formatEventSchedule({
+    enabled: true,
+    startsAt: "2026-12-05",
+    showTime: false,
+  });
+  assert.ok(dateOnly?.when?.includes("2026"));
+  assert.equal(dateOnly?.location, null);
+});
+
+test("describeDeadline classifies normal, soon, urgent, and closed deadlines", () => {
+  const now = new Date("2026-12-01T12:00:00+03:00");
+  assert.equal(describeDeadline(new Date("2026-12-05T12:00:00+03:00"), now)?.urgency, "normal");
+  assert.equal(describeDeadline(new Date("2026-12-02T06:00:00+03:00"), now)?.urgency, "soon");
+  assert.equal(describeDeadline(new Date("2026-12-01T15:00:00+03:00"), now)?.urgency, "urgent");
+  assert.equal(describeDeadline(new Date("2026-12-01T11:00:00+03:00"), now)?.urgency, "closed");
+});
+
+test("groupSectionItems groups consecutive block questions and nextIncrementedTitle increments numbers", () => {
+  const items = groupSectionItems({
+    id: "s1",
+    title: "Team",
+    afterAction: "submit",
+    blocks: [{ id: "b1", title: "Team Member 2" }],
+    questions: [
+      { id: "q0", type: "short_text", label: "Team Name", required: true },
+      { id: "q1", type: "short_text", label: "Full Name", required: true, blockId: "b1" },
+      { id: "q2", type: "short_text", label: "Student ID", required: true, blockId: "b1" },
+    ],
+  });
+  assert.equal(items.length, 2);
+  assert.equal(items[0].kind, "question");
+  assert.equal(items[1].kind, "block");
+  if (items[1].kind === "block") {
+    assert.equal(items[1].questions.length, 2);
+  }
+
+  assert.equal(nextIncrementedTitle("Team Member 2"), "Team Member 3");
+  assert.equal(nextIncrementedTitle("Contact Details"), "Contact Details (Copy)");
+});
+
+test("suggestTeamsFromSeekers matches pairs with closest-rated solo and groups remaining solos", () => {
+  const suggestions = suggestTeamsFromSeekers(
+    [
+      { responseId: "r1", userId: "u1", name: "Pair A", handle: "pairA", rating: 1500, email: null, status: "need_1", teamName: "Alpha" },
+      { responseId: "r2", userId: "u2", name: "Solo High", handle: "s1", rating: 1520, email: null, status: "solo" },
+      { responseId: "r3", userId: "u3", name: "Solo Mid1", handle: "s2", rating: 1100, email: null, status: "solo" },
+      { responseId: "r4", userId: "u4", name: "Solo Mid2", handle: "s3", rating: 1050, email: null, status: "solo" },
+      { responseId: "r5", userId: "u5", name: "Solo Mid3", handle: "s4", rating: 1000, email: null, status: "solo" },
+    ],
+    3,
+  );
+  assert.equal(suggestions.length, 2);
+  assert.equal(suggestions[0].label, "Alpha + 1");
+  assert.deepEqual(suggestions[0].members.map((m) => m.name), ["Pair A", "Solo High"]);
+  assert.equal(suggestions[1].members.length, 3);
 });
 

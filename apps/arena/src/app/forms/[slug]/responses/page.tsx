@@ -3,7 +3,14 @@ import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
 import { FORM_CATEGORIES } from "@/lib/form-schema";
-import { formAcceptingState, getFormBySlug, listFormResponses, requireFormManager } from "@/lib/forms";
+import {
+  formAcceptingState,
+  getFormBySlug,
+  listFormEngagements,
+  listFormResponses,
+  listTeamSeekers,
+  requireFormManager,
+} from "@/lib/forms";
 import { dayKey } from "@/lib/scoring";
 import { setFormStatusAction } from "../../actions";
 import { ConfirmActionButton, CopyShareButton } from "../../_components/CopyShareButton";
@@ -20,7 +27,11 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   if (!found) notFound();
 
   const { form, responseCount } = found;
-  const responses = await listFormResponses(form.id);
+  const [responses, engagements, teamSeekers] = await Promise.all([
+    listFormResponses(form.id),
+    listFormEngagements(form.id),
+    form.schema.teamFinder?.enabled ? listTeamSeekers(form.id, { includeTeammateContacts: true }) : Promise.resolve([]),
+  ]);
   const nowMs = await serverNow();
   const now = new Date(nowMs);
   const accepting = formAcceptingState(form, responseCount, now);
@@ -48,6 +59,21 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     accountName: r.userName ?? r.respondentName,
     accountEmail: r.userEmail ?? r.respondentEmail,
     answers: r.answers,
+  }));
+
+  const submittedUserIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
+  const serializedEngagements = engagements.map((e) => ({
+    id: e.id,
+    userId: e.userId,
+    stage: submittedUserIds.has(e.userId) ? ("submitted" as const) : e.stage,
+    answeredCount: e.answeredCount,
+    totalQuestions: e.totalQuestions,
+    lastSectionTitle: e.lastSectionTitle,
+    openedLabel: dateTimeFmt.format(e.openedAt),
+    lastActiveLabel: dateTimeFmt.format(e.lastActiveAt),
+    userHandle: e.userHandle,
+    userName: e.userName,
+    userEmail: e.userEmail,
   }));
 
   return (
@@ -95,9 +121,14 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       </div>
 
       <ResponsesView
+        formId={form.id}
+        formTitle={form.title}
+        formCategory={form.category}
         slug={form.slug}
         schema={form.schema}
         responses={serialized}
+        engagements={serializedEngagements}
+        teamSeekers={teamSeekers}
         stats={{
           statusLabel: statusMeta.label,
           statusTone: statusMeta.tone,

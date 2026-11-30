@@ -5,23 +5,39 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
   detectFlowIssues,
+  EVENT_MODES,
+  FORM_BLOCK_TEMPLATES,
   FORM_CATEGORIES,
   FORM_TEMPLATES,
+  groupSectionItems,
   makeId,
+  nextIncrementedTitle,
+  PREFILL_SOURCES,
   QUESTION_TYPES,
   slugifyFormTitle,
   type BranchTarget,
+  type EventMode,
   type FormAccess,
+  type FormBlock,
+  type FormBlockTemplate,
   type FormCategory,
+  type FormEventDetails,
   type FormQuestion,
   type FormSchema,
   type FormSection,
   type FormStatus,
   type FormTemplate,
+  type PrefillSource,
   type QuestionType,
   type VisibilityOperator,
 } from "@/lib/form-schema";
-import { saveFormAction, saveFormTemplateAction } from "../actions";
+import {
+  deleteFormBlockTemplateAction,
+  saveFormAction,
+  saveFormBlockTemplateAction,
+  saveFormTemplateAction,
+  type DeadlineNudgeConfig,
+} from "../actions";
 import { CopyShareButton } from "./CopyShareButton";
 import { DateTimeField } from "./DateTimeField";
 import { FormRunner } from "./FormRunner";
@@ -39,6 +55,7 @@ export type InitialFormData = {
   maxResponses: number | null;
   closesAt: string; // Amman datetime-local string or ""
   confirmationMessage: string;
+  deadlineNudge?: DeadlineNudgeConfig;
   schema: FormSchema;
 };
 
@@ -92,14 +109,18 @@ function branchPillLabel(target: BranchTarget | undefined, sections: FormSection
 export function FormBuilder({
   initial,
   isNew = false,
+  appOrigin = "",
   responseCount = 0,
   savedTemplates = [],
+  savedBlockTemplates = [],
   initialTemplateId = "blank",
 }: {
   initial: InitialFormData;
   isNew?: boolean;
+  appOrigin?: string;
   responseCount?: number;
   savedTemplates?: FormTemplate[];
+  savedBlockTemplates?: FormBlockTemplate[];
   initialTemplateId?: string;
 }) {
   const router = useRouter();
@@ -124,8 +145,16 @@ export function FormBuilder({
     initial.maxResponses != null ? String(initial.maxResponses) : "",
   );
   const [closesAt, setClosesAt] = useState(initial.closesAt);
+  const [nudgeEnabled, setNudgeEnabled] = useState<boolean>(
+    initial.deadlineNudge?.enabled ?? Boolean(initial.closesAt),
+  );
+  const [nudgeTouched, setNudgeTouched] = useState<boolean>(Boolean(initial.deadlineNudge));
+  const [nudgeHoursBefore, setNudgeHoursBefore] = useState<number>(initial.deadlineNudge?.hoursBefore ?? 24);
+  const [nudgeNote, setNudgeNote] = useState<string>(initial.deadlineNudge?.customNote ?? "");
   const [confirmationMessage, setConfirmationMessage] = useState(initial.confirmationMessage);
   const [schema, setSchema] = useState<FormSchema>(() => cloneSchema(initial.schema));
+  const [customBlockTemplates, setCustomBlockTemplates] = useState<FormBlockTemplate[]>(savedBlockTemplates);
+  const [blockPickerSecIdx, setBlockPickerSecIdx] = useState<number | null>(null);
   const [activeTemplate, setActiveTemplate] = useState<string>(isNew ? initialTemplateId : "");
   const [showTemplates, setShowTemplates] = useState<boolean>(isNew && initialTemplateId === "blank");
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(
@@ -139,13 +168,238 @@ export function FormBuilder({
   const [pending, startTransition] = useTransition();
 
   const allTemplates = [...savedTemplates, ...FORM_TEMPLATES];
+  const allBlockTemplates = [...customBlockTemplates, ...FORM_BLOCK_TEMPLATES];
   const flowIssues = detectFlowIssues(schema.sections);
   const effectiveSlug = slug || slugifyFormTitle(title) || "my-form";
   const allQs = schema.sections.flatMap((s) => s.questions);
+  const eventDetails: FormEventDetails = schema.eventDetails ?? { enabled: false, showTime: true };
 
   function markDirty() {
     setDirty(true);
     setMessage(null);
+  }
+
+  function updateEventDetails(updater: (prev: FormEventDetails) => FormEventDetails) {
+    setSchema((prev) => {
+      const next = updater(prev.eventDetails ?? { enabled: false, showTime: true });
+      return { ...prev, eventDetails: next };
+    });
+    markDirty();
+  }
+
+  function insertBlockFromTemplate(secIdx: number, tpl: FormBlockTemplate) {
+    const newBlockId = makeId("blk");
+    const newBlock: FormBlock = {
+      id: newBlockId,
+      title: tpl.title || tpl.name,
+      ...(tpl.description ? { description: tpl.description } : {}),
+    };
+    const newQuestions: FormQuestion[] = tpl.questions.map((q) => ({
+      ...JSON.parse(JSON.stringify(q)),
+      id: makeId("q"),
+      blockId: newBlockId,
+      options: q.options?.map((o) => ({ ...o, id: makeId("opt") })),
+    }));
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) =>
+        i === secIdx
+          ? {
+              ...s,
+              blocks: [...(s.blocks ?? []), newBlock],
+              questions: [...s.questions, ...newQuestions],
+            }
+          : s,
+      ),
+    }));
+    setBlockPickerSecIdx(null);
+    if (newQuestions[0]) setActiveQuestionId(newQuestions[0].id);
+    markDirty();
+  }
+
+  function addQuestionToBlock(secIdx: number, blockId: string) {
+    const q: FormQuestion = { ...defaultQuestion("short_text"), blockId };
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) => {
+        if (i !== secIdx) return s;
+        const qs = [...s.questions];
+        let insertAt = qs.length;
+        for (let idx = qs.length - 1; idx >= 0; idx--) {
+          if (qs[idx].blockId === blockId) {
+            insertAt = idx + 1;
+            break;
+          }
+        }
+        qs.splice(insertAt, 0, q);
+        return { ...s, questions: qs };
+      }),
+    }));
+    setActiveQuestionId(q.id);
+    markDirty();
+  }
+
+  function updateBlock(secIdx: number, blockId: string, updater: (b: FormBlock) => FormBlock) {
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) =>
+        i === secIdx
+          ? { ...s, blocks: (s.blocks ?? []).map((b) => (b.id === blockId ? updater(b) : b)) }
+          : s,
+      ),
+    }));
+    markDirty();
+  }
+
+  function duplicateBlock(secIdx: number, blockId: string) {
+    const sec = schema.sections[secIdx];
+    const origBlock = sec?.blocks?.find((b) => b.id === blockId);
+    if (!sec || !origBlock) return;
+    const origQuestions = sec.questions.filter((q) => q.blockId === blockId);
+    const newBlockId = makeId("blk");
+    const clonedBlock: FormBlock = {
+      id: newBlockId,
+      title: nextIncrementedTitle(origBlock.title),
+      ...(origBlock.description ? { description: origBlock.description } : {}),
+    };
+    const clonedQuestions: FormQuestion[] = origQuestions.map((q) => ({
+      ...(JSON.parse(JSON.stringify(q)) as FormQuestion),
+      id: makeId("q"),
+      blockId: newBlockId,
+      options: q.options?.map((o) => ({ ...o, id: makeId("opt") })),
+    }));
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) => {
+        if (i !== secIdx) return s;
+        const blocks = [...(s.blocks ?? [])];
+        const bIdx = blocks.findIndex((b) => b.id === blockId);
+        blocks.splice(bIdx >= 0 ? bIdx + 1 : blocks.length, 0, clonedBlock);
+        const qs = [...s.questions];
+        let insertAt = qs.length;
+        for (let idx = qs.length - 1; idx >= 0; idx--) {
+          if (qs[idx].blockId === blockId) {
+            insertAt = idx + 1;
+            break;
+          }
+        }
+        qs.splice(insertAt, 0, ...clonedQuestions);
+        return { ...s, blocks, questions: qs };
+      }),
+    }));
+    if (clonedQuestions[0]) setActiveQuestionId(clonedQuestions[0].id);
+    markDirty();
+  }
+
+  function moveBlock(secIdx: number, blockId: string, dir: -1 | 1) {
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) => {
+        if (i !== secIdx) return s;
+        const items = groupSectionItems(s);
+        const itemIdx = items.findIndex((it) => it.kind === "block" && it.block.id === blockId);
+        const targetIdx = itemIdx + dir;
+        if (itemIdx < 0 || targetIdx < 0 || targetIdx >= items.length) return s;
+        const reordered = [...items];
+        const [moved] = reordered.splice(itemIdx, 1);
+        reordered.splice(targetIdx, 0, moved);
+        const nextQuestions: FormQuestion[] = [];
+        const nextBlocks: FormBlock[] = [];
+        for (const it of reordered) {
+          if (it.kind === "question") {
+            nextQuestions.push(it.question);
+          } else {
+            nextBlocks.push(it.block);
+            for (const entry of it.questions) nextQuestions.push(entry.question);
+          }
+        }
+        return { ...s, blocks: nextBlocks, questions: nextQuestions };
+      }),
+    }));
+    markDirty();
+  }
+
+  function ungroupBlock(secIdx: number, blockId: string) {
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) =>
+        i === secIdx
+          ? {
+              ...s,
+              blocks: (s.blocks ?? []).filter((b) => b.id !== blockId),
+              questions: s.questions.map((q) => (q.blockId === blockId ? { ...q, blockId: undefined } : q)),
+            }
+          : s,
+      ),
+    }));
+    markDirty();
+  }
+
+  function deleteBlock(secIdx: number, blockId: string) {
+    const sec = schema.sections[secIdx];
+    if (!sec) return;
+    const blockCount = sec.questions.filter((q) => q.blockId === blockId).length;
+    if (allQs.length - blockCount < 1) {
+      setMessage({ kind: "error", text: "A form needs at least one question." });
+      return;
+    }
+    setSchema((prev) => ({
+      ...prev,
+      sections: prev.sections.map((s, i) =>
+        i === secIdx
+          ? {
+              ...s,
+              blocks: (s.blocks ?? []).filter((b) => b.id !== blockId),
+              questions: s.questions.filter((q) => q.blockId !== blockId),
+            }
+          : s,
+      ),
+    }));
+    markDirty();
+  }
+
+  function handleSaveBlockAsTemplate(secIdx: number, blockId: string) {
+    const sec = schema.sections[secIdx];
+    const block = sec?.blocks?.find((b) => b.id === blockId);
+    if (!sec || !block) return;
+    const blockQs = sec.questions.filter((q) => q.blockId === blockId);
+    if (blockQs.length === 0) {
+      setMessage({ kind: "error", text: "Add at least one field to this block before saving it as a template." });
+      return;
+    }
+    const suggested = block.title.trim() || "Custom Block";
+    const name = window.prompt("Block template name (reusable across all forms):", suggested);
+    if (!name || !name.trim()) return;
+    setMessage(null);
+    startTransition(async () => {
+      const res = await saveFormBlockTemplateAction({
+        name: name.trim(),
+        title: block.title.trim() || name.trim(),
+        description: block.description,
+        questions: blockQs.map(({ id: _id, blockId: _bId, visibilityRule: _vis, ...rest }) => {
+          void _id;
+          void _bId;
+          void _vis;
+          return rest;
+        }),
+      });
+      if (!res.ok) {
+        setMessage({ kind: "error", text: res.error });
+        return;
+      }
+      setCustomBlockTemplates((prev) => [res.template, ...prev]);
+      setMessage({ kind: "ok", text: `Saved "${res.template.name}" as a reusable block template.` });
+    });
+  }
+
+  function handleDeleteBlockTemplate(tplId: string, tplName: string) {
+    if (!window.confirm(`Delete saved block template "${tplName}"?`)) return;
+    startTransition(async () => {
+      const res = await deleteFormBlockTemplateAction(tplId);
+      if (res.ok) {
+        setCustomBlockTemplates((prev) => prev.filter((t) => t.id !== tplId));
+      }
+    });
   }
 
   function applyTemplate(templateId: string) {
@@ -334,6 +588,12 @@ export function FormBuilder({
         confirmationMessage,
         notifyMembers,
         forceEmail,
+        deadlineNudge: {
+          enabled: nudgeEnabled && Boolean(closesAt),
+          hoursBefore: nudgeHoursBefore,
+          cooldownHours: 12,
+          customNote: nudgeNote.trim() || undefined,
+        },
         schema,
       });
       if (!res.ok) {
@@ -471,7 +731,7 @@ export function FormBuilder({
                 type="button"
                 onClick={() => handleSave("open")}
                 disabled={pending}
-                className={`${ctrlBase} bg-phosphor text-ink hover:bg-phosphor/85 disabled:opacity-60`}
+                className={`${ctrlBase} bg-phosphor text-navy hover:bg-phosphor/85 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber disabled:opacity-60`}
               >
                 Publish
               </button>
@@ -481,9 +741,9 @@ export function FormBuilder({
               <CopyShareButton
                 path={`/forms/${savedSlug}`}
                 label="Share"
-                className={`${ctrlBase} ${
+                className={`${ctrlBase} focus:outline-none focus-visible:ring-2 focus-visible:ring-amber ${
                   savedStatus === "open"
-                    ? "bg-phosphor/35 text-ink hover:bg-phosphor/55"
+                    ? "bg-phosphor text-navy hover:bg-phosphor/85"
                     : "bg-surface text-ink hover:bg-sky/30"
                 }`}
               />
@@ -630,15 +890,18 @@ export function FormBuilder({
       {tab === "preview" && (
         <div className="space-y-3">
           <p className="text-center text-xs text-ink/70">
-            Interactive student preview — test your sections and branching. Nothing is saved.
+            Interactive student preview — shows dynamic event details, deadline, and auto-fill with a sample PSUT student. Nothing is saved.
           </p>
           <FormRunner
+            key={`preview-${closesAt}-${JSON.stringify(schema.eventDetails ?? null)}`}
             slug={effectiveSlug}
             title={title || "Untitled form"}
             description={description}
             category={category}
             schema={schema}
             confirmationMessage={confirmationMessage}
+            closesAt={closesAt || null}
+            viewer={{ name: "Mohammad Ahmad", email: "moh20241012@std.psut.edu.jo", handle: "pxl_coder" }}
             preview
           />
         </div>
@@ -690,8 +953,11 @@ export function FormBuilder({
                     placeholder={slugifyFormTitle(title) || "event-registration"}
                     className="mt-1 h-10 w-full border-2 border-control bg-surface px-3 text-sm text-ink focus:border-acm focus:outline-none"
                   />
-                  <p className="mt-1 text-xs text-ink/65">
-                    Link: <code className="bg-panel px-1">/forms/{effectiveSlug}</code>
+                  <p className="mt-1 break-all text-xs text-ink/70">
+                    Link:{" "}
+                    <code className="bg-panel px-1.5 py-0.5 text-ink">
+                      {appOrigin ? `${appOrigin.replace(/\/$/, "")}/forms/${effectiveSlug}` : `/forms/${effectiveSlug}`}
+                    </code>
                   </p>
                 </div>
               </div>
@@ -756,6 +1022,47 @@ export function FormBuilder({
                   <span>List this form on /forms when open</span>
                 </label>
 
+                <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={schema.showBanner !== false}
+                    onChange={(e) => {
+                      setSchema((s) => ({ ...s, showBanner: e.target.checked }));
+                      markDirty();
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-[var(--color-acm)]"
+                  />
+                  <span>
+                    Show site-wide banner while open
+                    <span className="block text-xs text-ink/65">
+                      Displays a dismissible banner at the top of Arena (shifts to amber/red as the deadline nears) until the student submits.
+                    </span>
+                  </span>
+                </label>
+
+                {schema.showBanner !== false && (
+                  <div className="ml-6 space-y-1 border-l-2 border-acm/40 pl-3">
+                    <label htmlFor="form-banner-note" className="block text-xs font-semibold text-title">
+                      Banner highlight note (optional)
+                    </label>
+                    <input
+                      id="form-banner-note"
+                      type="text"
+                      value={schema.bannerNote ?? ""}
+                      onChange={(e) => {
+                        setSchema((prev) => ({ ...prev, bannerNote: e.target.value || undefined }));
+                        markDirty();
+                      }}
+                      placeholder="e.g. Win prizes & pizza — open to all PSUT students!"
+                      maxLength={160}
+                      className="h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                    />
+                    <p className="text-[11px] text-ink/65">
+                      Defaults to your event date/time + first line of the form description.
+                    </p>
+                  </div>
+                )}
+
                 <label className="flex cursor-pointer items-center gap-2.5 text-sm">
                   <input
                     type="checkbox"
@@ -768,6 +1075,145 @@ export function FormBuilder({
                   />
                   <span>Allow signed-in students to submit more than once</span>
                 </label>
+
+                <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(schema.allowEdit)}
+                    onChange={(e) => {
+                      setSchema((prev) => ({ ...prev, allowEdit: e.target.checked }));
+                      markDirty();
+                    }}
+                    className="h-4 w-4 accent-[var(--color-acm)]"
+                  />
+                  <span>Allow signed-in students to edit their response while the form is open</span>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(schema.teamFinder?.enabled)}
+                    onChange={(e) => {
+                      setSchema((prev) => ({
+                        ...prev,
+                        teamFinder: {
+                          ...prev.teamFinder,
+                          enabled: e.target.checked,
+                          teamSize: prev.teamFinder?.teamSize ?? 3,
+                          autoSuggest: prev.teamFinder?.autoSuggest ?? true,
+                          pairingMode: prev.teamFinder?.pairingMode ?? "similar",
+                          allowPairs: prev.teamFinder?.allowPairs ?? true,
+                        },
+                      }));
+                      markDirty();
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-[var(--color-acm)]"
+                  />
+                  <span>
+                    <strong>🤝 Contest Team Finder &amp; Pairing</strong>
+                    <span className="block text-xs text-ink/70">
+                      Lets solo/pair students see others looking for a team (after submitting) with Discord, email &amp; suggested pairings.
+                    </span>
+                  </span>
+                </label>
+
+                {schema.teamFinder?.enabled && (
+                  <div className="ml-6 space-y-3 border-l-2 border-acm/40 bg-panel/50 p-3 text-xs">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="tf-team-size" className="block font-semibold text-title">
+                          Team size
+                        </label>
+                        <select
+                          id="tf-team-size"
+                          value={schema.teamFinder.teamSize ?? 3}
+                          onChange={(e) => {
+                            const size = Number(e.target.value);
+                            setSchema((prev) => ({
+                              ...prev,
+                              teamFinder: {
+                                ...prev.teamFinder,
+                                enabled: true,
+                                teamSize: size,
+                                allowPairs: size <= 2 ? false : (prev.teamFinder?.allowPairs ?? true),
+                              },
+                            }));
+                            markDirty();
+                          }}
+                          className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                        >
+                          <option value={1}>1 member (Solo)</option>
+                          <option value={2}>2 members (Pairs)</option>
+                          <option value={3}>3 members (ICPC standard)</option>
+                        </select>
+                      </div>
+                      {(schema.teamFinder.teamSize ?? 3) >= 2 && (
+                        <div>
+                          <label htmlFor="tf-pairing-mode" className="block font-semibold text-title">
+                            Suggested pairing style
+                          </label>
+                          <select
+                            id="tf-pairing-mode"
+                            value={schema.teamFinder.pairingMode ?? "similar"}
+                            onChange={(e) => {
+                              setSchema((prev) => ({
+                                ...prev,
+                                teamFinder: {
+                                  ...prev.teamFinder,
+                                  enabled: true,
+                                  pairingMode: e.target.value as "similar" | "balanced",
+                                },
+                              }));
+                              markDirty();
+                            }}
+                            className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                          >
+                            <option value="similar">Similar CF rating (close skill)</option>
+                            <option value="balanced">Balanced mix (high + low rating)</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
+                    {(schema.teamFinder.teamSize ?? 3) >= 2 && (
+                      <div className="flex flex-wrap gap-x-5 gap-y-2">
+                        <label className="flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={schema.teamFinder.autoSuggest !== false}
+                            onChange={(e) => {
+                              setSchema((prev) => ({
+                                ...prev,
+                                teamFinder: { ...prev.teamFinder, enabled: true, autoSuggest: e.target.checked },
+                              }));
+                              markDirty();
+                            }}
+                            className="h-3.5 w-3.5 accent-[var(--color-acm)]"
+                          />
+                          <span>Show auto-suggested team pairings</span>
+                        </label>
+
+                        {(schema.teamFinder.teamSize ?? 3) === 3 && (
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={schema.teamFinder.allowPairs !== false}
+                              onChange={(e) => {
+                                setSchema((prev) => ({
+                                  ...prev,
+                                  teamFinder: { ...prev.teamFinder, enabled: true, allowPairs: e.target.checked },
+                                }));
+                                markDirty();
+                              }}
+                              className="h-3.5 w-3.5 accent-[var(--color-acm)]"
+                            />
+                            <span>Allow partial teams (pair needing a 3rd)</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <label className="flex cursor-pointer items-center gap-2.5 text-sm">
                   <input
@@ -807,12 +1253,82 @@ export function FormBuilder({
                     value={closesAt}
                     onChange={(v) => {
                       setClosesAt(v);
+                      if (v && !nudgeTouched) setNudgeEnabled(true);
+                      if (!v) setNudgeEnabled(false);
                       markDirty();
                     }}
                     includeTime
                     presetMode="deadline"
                   />
+                  <p className="mt-1.5 text-xs text-ink/70">
+                    Shown prominently to students with a live countdown on the form and directory.
+                  </p>
                 </div>
+
+                {closesAt && (
+                  <div className="space-y-3 border-2 border-line/25 bg-panel p-3.5">
+                    <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={nudgeEnabled}
+                        onChange={(e) => {
+                          setNudgeTouched(true);
+                          setNudgeEnabled(e.target.checked);
+                          markDirty();
+                        }}
+                        className="mt-0.5 h-4 w-4 accent-[var(--color-acm)]"
+                      />
+                      <span>
+                        <strong className="text-title">Smart deadline nudges</strong>
+                        <span className="block text-xs text-ink/75">
+                          Automatically nudges Arena members who haven&apos;t submitted yet as the deadline approaches
+                          (stops once closed or full).
+                        </span>
+                      </span>
+                    </label>
+
+                    {nudgeEnabled && (
+                      <div className="ml-6 grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="form-nudge-hours" className="block text-xs font-semibold text-ink/80">
+                            Start nudging
+                          </label>
+                          <select
+                            id="form-nudge-hours"
+                            value={nudgeHoursBefore}
+                            onChange={(e) => {
+                              setNudgeHoursBefore(Number(e.target.value));
+                              markDirty();
+                            }}
+                            className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                          >
+                            <option value={12}>12 hours before deadline</option>
+                            <option value={24}>24 hours before deadline</option>
+                            <option value={48}>48 hours before deadline</option>
+                            <option value={72}>72 hours before deadline</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="form-nudge-note" className="block text-xs font-semibold text-ink/80">
+                            Optional nudge note
+                          </label>
+                          <input
+                            id="form-nudge-note"
+                            type="text"
+                            value={nudgeNote}
+                            onChange={(e) => {
+                              setNudgeNote(e.target.value);
+                              markDirty();
+                            }}
+                            placeholder="e.g. Limited seats — register now!"
+                            maxLength={300}
+                            className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label htmlFor="form-max" className="label block">
@@ -860,7 +1376,7 @@ export function FormBuilder({
         <div className={showSplit ? "grid items-start gap-6 lg:grid-cols-2" : "mx-auto max-w-3xl"}>
           {/* Editor Column */}
           <div className="space-y-4">
-            {/* Title & Description Card */}
+            {/* Title, Description & Dynamic Event Details Card */}
             <div className="border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
               <div className="h-2.5 w-full border-b-2 border-line bg-acm" />
               <div className="space-y-3 p-5">
@@ -888,10 +1404,194 @@ export function FormBuilder({
                     setDescription(e.target.value);
                     markDirty();
                   }}
-                  placeholder="Event date, location, or instructions..."
+                  placeholder="Instructions, requirements, or details for students..."
                   className="w-full resize-y border-b border-ink/15 bg-transparent pb-1 text-sm text-ink placeholder:text-ink/40 focus:border-acm focus:outline-none"
                   maxLength={4000}
                 />
+
+                {/* Dynamic Event Date, Time & Location Toggle */}
+                <div className="border-t border-ink/10 pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-title">
+                      <input
+                        type="checkbox"
+                        checked={eventDetails.enabled}
+                        onChange={(e) =>
+                          updateEventDetails((prev) => ({
+                            ...prev,
+                            enabled: e.target.checked,
+                            showTime: prev.showTime ?? true,
+                          }))
+                        }
+                        className="h-4 w-4 accent-[var(--color-acm)]"
+                      />
+                      <span>📅 Dynamic Event Date, Time &amp; Location</span>
+                    </label>
+                    {closesAt && (
+                      <button
+                        type="button"
+                        onClick={() => setTab("settings")}
+                        className="bg-panel px-2 py-0.5 text-[11px] font-semibold text-ink/80 hover:bg-sky/35"
+                        title="Edit deadline in Settings"
+                      >
+                        ⏳ Deadline set
+                      </button>
+                    )}
+                  </div>
+
+                  {eventDetails.enabled && (
+                    <div className="mt-3 space-y-3 border-2 border-line/25 bg-panel p-3.5 text-xs">
+                      {/* Format Mode + TBD row */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-ink/80">Format:</span>
+                          {(Object.entries(EVENT_MODES) as [EventMode, { label: string }][]).map(([k, meta]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() =>
+                                updateEventDetails((prev) => ({
+                                  ...prev,
+                                  mode: prev.mode === k ? undefined : k,
+                                }))
+                              }
+                              className={`border px-2 py-0.5 text-[11px] font-semibold ${
+                                eventDetails.mode === k
+                                  ? "border-acm bg-sky/45 text-title"
+                                  : "border-ink/25 bg-surface text-ink/80 hover:border-acm"
+                              }`}
+                            >
+                              {meta.label}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="flex cursor-pointer items-center gap-1.5 font-semibold text-ink/80">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(eventDetails.tbd)}
+                            onChange={(e) =>
+                              updateEventDetails((prev) => ({
+                                ...prev,
+                                tbd: e.target.checked || undefined,
+                              }))
+                            }
+                            className="accent-[var(--color-acm)]"
+                          />
+                          <span>Date TBD</span>
+                        </label>
+                      </div>
+
+                      {!eventDetails.tbd && (
+                        <>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div>
+                              <span className="mb-1 block font-semibold text-ink/80">Starts</span>
+                              <DateTimeField
+                                id="event-starts-at"
+                                value={eventDetails.startsAt ?? ""}
+                                onChange={(v) => updateEventDetails((prev) => ({ ...prev, startsAt: v || undefined }))}
+                                includeTime={eventDetails.showTime !== false}
+                              />
+                            </div>
+                            <div>
+                              <span className="mb-1 block font-semibold text-ink/80">Ends (optional)</span>
+                              <DateTimeField
+                                id="event-ends-at"
+                                value={eventDetails.endsAt ?? ""}
+                                onChange={(v) => updateEventDetails((prev) => ({ ...prev, endsAt: v || undefined }))}
+                                includeTime={eventDetails.showTime !== false}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={eventDetails.showTime !== false}
+                                onChange={(e) =>
+                                  updateEventDetails((prev) => ({
+                                    ...prev,
+                                    showTime: e.target.checked,
+                                    startsAt: e.target.checked ? prev.startsAt : prev.startsAt?.slice(0, 10),
+                                    endsAt: e.target.checked ? prev.endsAt : prev.endsAt?.slice(0, 10),
+                                  }))
+                                }
+                                className="accent-[var(--color-acm)]"
+                              />
+                              <span>Show time</span>
+                            </label>
+
+                            {eventDetails.showTime !== false && eventDetails.startsAt?.includes("T") && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-[11px] text-ink/65">Duration:</span>
+                                {[
+                                  [1, "+1h"],
+                                  [2, "+2h"],
+                                  [3, "+3h"],
+                                  [5, "+5h (ICPC)"],
+                                ].map(([hrs, label]) => (
+                                  <button
+                                    key={hrs}
+                                    type="button"
+                                    onClick={() => {
+                                      const startD = new Date(`${eventDetails.startsAt}:00+03:00`);
+                                      if (Number.isNaN(startD.getTime())) return;
+                                      const endD = new Date(startD.getTime() + Number(hrs) * 3_600_000);
+                                      const parts = new Intl.DateTimeFormat("en-CA", {
+                                        timeZone: "Asia/Amman",
+                                        year: "numeric",
+                                        month: "2-digit",
+                                        day: "2-digit",
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                        hour12: false,
+                                      }).formatToParts(endD);
+                                      const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+                                      const hh = get("hour") === "24" ? "00" : get("hour");
+                                      updateEventDetails((prev) => ({
+                                        ...prev,
+                                        endsAt: `${get("year")}-${get("month")}-${get("day")}T${hh}:${get("minute")}`,
+                                      }));
+                                    }}
+                                    className="border border-ink/25 bg-surface px-1.5 py-0.5 text-[11px] font-semibold text-ink hover:border-acm hover:bg-sky/30"
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
+
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          aria-label="Event location"
+                          value={eventDetails.location ?? ""}
+                          onChange={(e) =>
+                            updateEventDetails((prev) => ({ ...prev, location: e.target.value || undefined }))
+                          }
+                          placeholder="📍 Location (e.g. IT Building · Lab 204)"
+                          maxLength={200}
+                          className="h-9 w-full border-2 border-control bg-surface px-3 text-xs text-ink focus:border-acm focus:outline-none"
+                        />
+                        <input
+                          type="url"
+                          aria-label="Event link"
+                          value={eventDetails.url ?? ""}
+                          onChange={(e) =>
+                            updateEventDetails((prev) => ({ ...prev, url: e.target.value || undefined }))
+                          }
+                          placeholder="🔗 Link (Discord, Zoom, or Codeforces URL)"
+                          maxLength={300}
+                          className="h-9 w-full border-2 border-control bg-surface px-3 text-xs text-ink focus:border-acm focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -958,83 +1658,412 @@ export function FormBuilder({
                   </div>
                 )}
 
-                {/* Question Cards */}
+                {/* Question Cards & Field Blocks */}
                 <div className="space-y-3">
-                  {sec.questions.map((q, qIdx) => (
-                    <QuestionEditorCard
-                      key={q.id}
-                      question={q}
-                      qIdx={qIdx}
-                      totalInSection={sec.questions.length}
-                      isActive={activeQuestionId === q.id}
-                      sections={schema.sections}
-                      currentSectionId={sec.id}
-                      allQuestionsList={allQs}
-                      earlierQuestions={earlierQuestions(secIdx, qIdx)}
-                      onFocus={() => setActiveQuestionId(q.id)}
-                      onChange={(updater) => updateQuestion(secIdx, qIdx, updater)}
-                      onMove={(dir) => moveQuestion(secIdx, qIdx, dir)}
-                      onDuplicate={() => duplicateQuestion(secIdx, qIdx)}
-                      onDelete={() => deleteQuestion(secIdx, qIdx)}
-                      onDragStart={() => setDragInfo({ secIdx, qIdx })}
-                      onDragOver={(e) => {
-                        if (dragInfo && dragInfo.secIdx === secIdx) e.preventDefault();
-                      }}
-                      onDrop={() => {
-                        if (dragInfo && dragInfo.secIdx === secIdx) {
-                          reorderQuestion(secIdx, dragInfo.qIdx, qIdx);
-                        }
-                        setDragInfo(null);
-                      }}
-                    />
-                  ))}
+                  {(() => {
+                    const items = groupSectionItems(sec);
+                    return items.map((item, itemIdx) =>
+                      item.kind === "question" ? (
+                        <QuestionEditorCard
+                          key={item.question.id}
+                          question={item.question}
+                          qIdx={item.qIdx}
+                          totalInSection={sec.questions.length}
+                          isActive={activeQuestionId === item.question.id}
+                          sections={schema.sections}
+                          currentSectionId={sec.id}
+                          allQuestionsList={allQs}
+                          earlierQuestions={earlierQuestions(secIdx, item.qIdx)}
+                          onFocus={() => setActiveQuestionId(item.question.id)}
+                          onChange={(updater) => updateQuestion(secIdx, item.qIdx, updater)}
+                          onMove={(dir) => moveQuestion(secIdx, item.qIdx, dir)}
+                          onDuplicate={() => duplicateQuestion(secIdx, item.qIdx)}
+                          onDelete={() => deleteQuestion(secIdx, item.qIdx)}
+                          onDragStart={() => setDragInfo({ secIdx, qIdx: item.qIdx })}
+                          onDragOver={(e) => {
+                            if (dragInfo && dragInfo.secIdx === secIdx) e.preventDefault();
+                          }}
+                          onDrop={() => {
+                            if (dragInfo && dragInfo.secIdx === secIdx) {
+                              reorderQuestion(secIdx, dragInfo.qIdx, item.qIdx);
+                            }
+                            setDragInfo(null);
+                          }}
+                        />
+                      ) : (
+                        <div
+                          key={item.block.id}
+                          className="space-y-3 border-2 border-line bg-panel/70 p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-4"
+                        >
+                          {/* Block Header */}
+                          <div className="space-y-2 border-b border-ink/15 pb-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="bg-acm/15 px-2 py-0.5 font-pixel text-[8px] text-title">
+                                ▤ BLOCK · {item.questions.length} FIELD{item.questions.length === 1 ? "" : "S"}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {itemIdx > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => moveBlock(secIdx, item.block.id, -1)}
+                                    className="inline-flex h-7 w-7 items-center justify-center border border-ink/25 bg-surface text-xs text-ink hover:border-acm"
+                                    title="Move block up"
+                                  >
+                                    ↑
+                                  </button>
+                                )}
+                                {itemIdx < items.length - 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => moveBlock(secIdx, item.block.id, 1)}
+                                    className="inline-flex h-7 w-7 items-center justify-center border border-ink/25 bg-surface text-xs text-ink hover:border-acm"
+                                    title="Move block down"
+                                  >
+                                    ↓
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => duplicateBlock(secIdx, item.block.id)}
+                                  className="inline-flex h-7 items-center border border-ink/25 bg-surface px-2 text-xs font-semibold text-ink hover:border-acm hover:bg-sky/30"
+                                  title="Duplicate entire block with all fields"
+                                >
+                                  ⧉ Duplicate
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveBlockAsTemplate(secIdx, item.block.id)}
+                                  disabled={pending}
+                                  className="inline-flex h-7 items-center border border-ink/25 bg-surface px-2 text-xs font-semibold text-ink hover:border-acm hover:bg-sky/30 disabled:opacity-60"
+                                  title="Save this block as a reusable template"
+                                >
+                                  ★ Save template
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => ungroupBlock(secIdx, item.block.id)}
+                                  className="inline-flex h-7 items-center border border-ink/25 bg-surface px-2 text-xs text-ink/75 hover:border-line hover:text-ink"
+                                  title="Keep fields as standalone questions"
+                                >
+                                  Ungroup
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => deleteBlock(secIdx, item.block.id)}
+                                  className="inline-flex h-7 w-7 items-center justify-center border border-signal/50 bg-surface text-xs text-signal hover:bg-signal hover:text-white"
+                                  title="Delete block and its fields"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              <input
+                                type="text"
+                                aria-label="Block title"
+                                value={item.block.title}
+                                onChange={(e) =>
+                                  updateBlock(secIdx, item.block.id, (b) => ({ ...b, title: e.target.value }))
+                                }
+                                placeholder="Block title (e.g. Team Member 2)"
+                                maxLength={160}
+                                className="h-9 w-full border-2 border-control bg-surface px-2.5 text-sm font-semibold text-title focus:border-acm focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                aria-label="Block description"
+                                value={item.block.description ?? ""}
+                                onChange={(e) =>
+                                  updateBlock(secIdx, item.block.id, (b) => ({
+                                    ...b,
+                                    description: e.target.value || undefined,
+                                  }))
+                                }
+                                placeholder="Block note (optional)"
+                                maxLength={600}
+                                className="h-9 w-full border-2 border-ink/20 bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                              />
+                            </div>
+
+                            {/* Block-level visibility condition */}
+                            {(() => {
+                              const firstQIdx = item.questions[0]?.qIdx ?? sec.questions.length;
+                              const eligibleSources = earlierQuestions(secIdx, firstQIdx).filter(
+                                (eq) => eq.blockId !== item.block.id,
+                              );
+                              const bRule = item.block.visibilityRule;
+                              const srcQ = bRule ? allQs.find((eq) => eq.id === bRule.questionId) : undefined;
+                              if (eligibleSources.length === 0 && !bRule) return null;
+                              return (
+                                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                                  <label className="flex cursor-pointer items-center gap-1.5 font-semibold text-ink/80">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(bRule)}
+                                      onChange={(e) => {
+                                        if (!e.target.checked) {
+                                          updateBlock(secIdx, item.block.id, (b) => ({ ...b, visibilityRule: undefined }));
+                                        } else {
+                                          const firstSrc = eligibleSources[0];
+                                          if (!firstSrc) return;
+                                          updateBlock(secIdx, item.block.id, (b) => ({
+                                            ...b,
+                                            visibilityRule: {
+                                              questionId: firstSrc.id,
+                                              operator: "equals",
+                                              value: firstSrc.options?.[0]?.label ?? "",
+                                            },
+                                          }));
+                                        }
+                                      }}
+                                      className="accent-[var(--color-acm)]"
+                                    />
+                                    <span>↳ Show block only if</span>
+                                  </label>
+                                  {bRule && (
+                                    <>
+                                      <select
+                                        aria-label="Block condition question"
+                                        value={bRule.questionId}
+                                        onChange={(e) => {
+                                          const nextSrc = allQs.find((eq) => eq.id === e.target.value);
+                                          updateBlock(secIdx, item.block.id, (b) => ({
+                                            ...b,
+                                            visibilityRule: {
+                                              questionId: e.target.value,
+                                              operator: b.visibilityRule?.operator ?? "equals",
+                                              value: nextSrc?.options?.[0]?.label ?? "",
+                                            },
+                                          }));
+                                        }}
+                                        className="h-8 border border-control bg-surface px-2 text-xs text-ink"
+                                      >
+                                        {eligibleSources.map((eq) => (
+                                          <option key={eq.id} value={eq.id}>
+                                            {eq.label || "Untitled"}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <select
+                                        aria-label="Block condition operator"
+                                        value={bRule.operator}
+                                        onChange={(e) =>
+                                          updateBlock(secIdx, item.block.id, (b) => ({
+                                            ...b,
+                                            visibilityRule: b.visibilityRule
+                                              ? { ...b.visibilityRule, operator: e.target.value as VisibilityOperator }
+                                              : undefined,
+                                          }))
+                                        }
+                                        className="h-8 border border-control bg-surface px-2 text-xs text-ink"
+                                      >
+                                        <option value="equals">is</option>
+                                        <option value="not_equals">is not</option>
+                                        <option value="includes">contains</option>
+                                      </select>
+                                      {srcQ?.options?.length ? (
+                                        <select
+                                          aria-label="Block condition value"
+                                          value={bRule.value}
+                                          onChange={(e) =>
+                                            updateBlock(secIdx, item.block.id, (b) => ({
+                                              ...b,
+                                              visibilityRule: b.visibilityRule
+                                                ? { ...b.visibilityRule, value: e.target.value }
+                                                : undefined,
+                                            }))
+                                          }
+                                          className="h-8 border border-control bg-surface px-2 text-xs text-ink"
+                                        >
+                                          {srcQ.options.map((opt) => (
+                                            <option key={opt.id} value={opt.label}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : (
+                                        <input
+                                          type="text"
+                                          value={bRule.value}
+                                          onChange={(e) =>
+                                            updateBlock(secIdx, item.block.id, (b) => ({
+                                              ...b,
+                                              visibilityRule: b.visibilityRule
+                                                ? { ...b.visibilityRule, value: e.target.value }
+                                                : undefined,
+                                            }))
+                                          }
+                                          placeholder="Value..."
+                                          className="h-8 w-36 border border-control bg-surface px-2 text-xs text-ink"
+                                        />
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
+
+                          {/* Questions inside block */}
+                          <div className="space-y-2.5">
+                            {item.questions.length === 0 ? (
+                              <p className="py-2 text-center text-xs text-ink/60">No fields in this block yet.</p>
+                            ) : (
+                              item.questions.map(({ question: q, qIdx }) => (
+                                <QuestionEditorCard
+                                  key={q.id}
+                                  question={q}
+                                  qIdx={qIdx}
+                                  totalInSection={sec.questions.length}
+                                  isActive={activeQuestionId === q.id}
+                                  sections={schema.sections}
+                                  currentSectionId={sec.id}
+                                  allQuestionsList={allQs}
+                                  earlierQuestions={earlierQuestions(secIdx, qIdx)}
+                                  onFocus={() => setActiveQuestionId(q.id)}
+                                  onChange={(updater) => updateQuestion(secIdx, qIdx, updater)}
+                                  onMove={(dir) => moveQuestion(secIdx, qIdx, dir)}
+                                  onDuplicate={() => duplicateQuestion(secIdx, qIdx)}
+                                  onDelete={() => deleteQuestion(secIdx, qIdx)}
+                                  onDragStart={() => setDragInfo({ secIdx, qIdx })}
+                                  onDragOver={(e) => {
+                                    if (dragInfo && dragInfo.secIdx === secIdx) e.preventDefault();
+                                  }}
+                                  onDrop={() => {
+                                    if (dragInfo && dragInfo.secIdx === secIdx) {
+                                      reorderQuestion(secIdx, dragInfo.qIdx, qIdx);
+                                    }
+                                    setDragInfo(null);
+                                  }}
+                                />
+                              ))
+                            )}
+                          </div>
+
+                          <div className="pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => addQuestionToBlock(secIdx, item.block.id)}
+                              className="inline-flex h-8 items-center border-2 border-dashed border-ink/35 bg-surface px-3 text-xs font-semibold text-ink hover:border-acm hover:bg-sky/30"
+                            >
+                              + Add field to block
+                            </button>
+                          </div>
+                        </div>
+                      ),
+                    );
+                  })()}
                 </div>
 
                 {/* Simple Section Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => addQuestion(secIdx, "short_text")}
-                      className="inline-flex h-9 items-center border-2 border-line bg-surface px-3.5 text-xs font-semibold text-ink hover:border-acm hover:bg-sky/30"
-                    >
-                      + Add question
-                    </button>
-                    {secIdx === schema.sections.length - 1 && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={addSection}
-                        className="inline-flex h-9 items-center border-2 border-dashed border-ink/35 bg-panel px-3.5 text-xs font-semibold text-ink/80 hover:border-line hover:text-ink"
+                        onClick={() => addQuestion(secIdx, "short_text")}
+                        className="inline-flex h-9 items-center border-2 border-line bg-surface px-3.5 text-xs font-semibold text-ink hover:border-acm hover:bg-sky/30"
                       >
-                        + Add section
+                        + Add question
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setBlockPickerSecIdx((cur) => (cur === secIdx ? null : secIdx))}
+                        className={`inline-flex h-9 items-center border-2 border-line px-3.5 text-xs font-semibold ${
+                          blockPickerSecIdx === secIdx
+                            ? "bg-sky/45 text-title"
+                            : "bg-panel text-ink hover:border-acm hover:bg-sky/30"
+                        }`}
+                      >
+                        + Add block
+                      </button>
+                      {secIdx === schema.sections.length - 1 && (
+                        <button
+                          type="button"
+                          onClick={addSection}
+                          className="inline-flex h-9 items-center border-2 border-dashed border-ink/35 bg-panel px-3.5 text-xs font-semibold text-ink/80 hover:border-line hover:text-ink"
+                        >
+                          + Add section
+                        </button>
+                      )}
+                    </div>
+
+                    {schema.sections.length > 1 && (
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="text-ink/70">After section {secIdx + 1}:</span>
+                        <select
+                          aria-label={`After section ${secIdx + 1}`}
+                          value={branchToString(sec.afterAction)}
+                          onChange={(e) =>
+                            updateSection(secIdx, (s) => ({ ...s, afterAction: stringToBranch(e.target.value) }))
+                          }
+                          className="h-9 border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
+                        >
+                          <option value="continue">
+                            {secIdx + 1 < schema.sections.length ? `Continue to Section ${secIdx + 2}` : "Submit form"}
+                          </option>
+                          {schema.sections.map((targetSec, ti) =>
+                            targetSec.id === sec.id ? null : (
+                              <option key={targetSec.id} value={`goto:${targetSec.id}`}>
+                                Go to Section {ti + 1}
+                                {targetSec.title ? `: ${targetSec.title}` : ""}
+                              </option>
+                            ),
+                          )}
+                          <option value="submit">Submit form</option>
+                        </select>
+                      </div>
                     )}
                   </div>
 
-                  {schema.sections.length > 1 && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-ink/70">After section {secIdx + 1}:</span>
-                      <select
-                        aria-label={`After section ${secIdx + 1}`}
-                        value={branchToString(sec.afterAction)}
-                        onChange={(e) =>
-                          updateSection(secIdx, (s) => ({ ...s, afterAction: stringToBranch(e.target.value) }))
-                        }
-                        className="h-9 border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
-                      >
-                        <option value="continue">
-                          {secIdx + 1 < schema.sections.length ? `Continue to Section ${secIdx + 2}` : "Submit form"}
-                        </option>
-                        {schema.sections.map((targetSec, ti) =>
-                          targetSec.id === sec.id ? null : (
-                            <option key={targetSec.id} value={`goto:${targetSec.id}`}>
-                              Go to Section {ti + 1}
-                              {targetSec.title ? `: ${targetSec.title}` : ""}
-                            </option>
-                          ),
-                        )}
-                        <option value="submit">Submit form</option>
-                      </select>
+                  {/* Block Picker Drawer */}
+                  {blockPickerSecIdx === secIdx && (
+                    <div className="border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+                      <div className="mb-2.5 flex items-center justify-between gap-2">
+                        <span className="font-pixel text-[9px] text-title">INSERT A FIELD BLOCK</span>
+                        <button
+                          type="button"
+                          onClick={() => setBlockPickerSecIdx(null)}
+                          className="text-xs text-ink/65 underline hover:text-ink"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {allBlockTemplates.map((bt) => (
+                          <div
+                            key={bt.id}
+                            className="flex items-start justify-between gap-2 border-2 border-ink/20 bg-panel/60 p-2.5 transition-colors hover:border-acm"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => insertBlockFromTemplate(secIdx, bt)}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-semibold text-title">{bt.name}</span>
+                                {bt.isCustom && (
+                                  <span className="bg-amber/40 px-1 py-0.5 text-[9px] font-semibold text-ink">
+                                    SAVED
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-ink/75">{bt.blurb}</p>
+                            </button>
+                            {bt.isCustom && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBlockTemplate(bt.id, bt.name)}
+                                className="shrink-0 px-1.5 py-0.5 text-[11px] text-ink/55 hover:text-signal"
+                                title="Delete saved block template"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1056,12 +2085,15 @@ export function FormBuilder({
                 </button>
               </div>
               <FormRunner
+                key={`split-${closesAt}-${JSON.stringify(schema.eventDetails ?? null)}`}
                 slug={effectiveSlug}
                 title={title || "Untitled form"}
                 description={description}
                 category={category}
                 schema={schema}
                 confirmationMessage={confirmationMessage}
+                closesAt={closesAt || null}
+                viewer={{ name: "Mohammad Ahmad", email: "moh20241012@std.psut.edu.jo", handle: "pxl_coder" }}
                 preview
                 compact
               />
@@ -1184,6 +2216,12 @@ function QuestionEditorCard({
             </p>
             {q.description && <p className="mt-0.5 text-xs text-ink/65">{q.description}</p>}
 
+            {q.prefill && q.prefill !== "none" && (
+              <p className="mt-1.5 mr-1.5 inline-block bg-phosphor/35 px-2 py-0.5 text-[11px] font-medium text-ink">
+                ⚡ Auto-fill: {PREFILL_SOURCES[q.prefill].label}
+              </p>
+            )}
+
             {q.visibilityRule && conditionSource && (
               <p className="mt-1.5 inline-block bg-sky/35 px-2 py-0.5 text-[11px] font-medium text-title">
                 ↳ Only if &ldquo;{conditionSource.label.slice(0, 30)}&rdquo; {q.visibilityRule.operator.replace("_", " ")} &ldquo;{q.visibilityRule.value}&rdquo;
@@ -1279,6 +2317,112 @@ function QuestionEditorCard({
           className="h-9 w-full border border-dashed border-ink/30 bg-panel/30 px-3 text-xs text-ink/80 focus:border-acm focus:outline-none"
           maxLength={160}
         />
+      )}
+
+      {(q.type === "short_text" || q.type === "email" || q.type === "number") && (
+        <div className="flex flex-wrap items-center gap-2 border border-dashed border-ink/25 bg-panel/40 px-3 py-2 text-xs">
+          <label htmlFor={`prefill-${q.id}`} className="font-semibold text-title">
+            ⚡ Auto-fill for signed-in students:
+          </label>
+          <select
+            id={`prefill-${q.id}`}
+            value={q.prefill ?? "none"}
+            onChange={(e) => {
+              const v = e.target.value as PrefillSource;
+              onChange((prev) => ({ ...prev, prefill: v === "none" ? undefined : v }));
+            }}
+            className="h-8 border-2 border-control bg-surface px-2 text-xs text-ink focus:border-acm focus:outline-none"
+          >
+            {Object.entries(PREFILL_SOURCES).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {(q.type === "short_text" || q.type === "long_text" || q.type === "email" || q.type === "phone") && (
+        <div className="space-y-2 border border-dashed border-ink/25 bg-panel/30 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-title">✓ Validation rules</span>
+            {q.type === "short_text" && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChange((prev) => ({
+                    ...prev,
+                    digitsOnly: true,
+                    minLength: 8,
+                    maxLength: 8,
+                    uniqueAcrossResponses: true,
+                  }))
+                }
+                className="border border-ink/25 bg-surface px-2 py-0.5 text-[11px] font-semibold text-acm-dark hover:border-acm hover:bg-sky/30"
+              >
+                Preset: PSUT ID (8 digits · unique)
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1.5">
+              <span>Min len</span>
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                value={q.minLength ?? ""}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    minLength: e.target.value === "" ? undefined : Math.max(1, Number(e.target.value)),
+                  }))
+                }
+                placeholder="Any"
+                className="h-8 w-20 border-2 border-control bg-surface px-2 text-xs"
+              />
+            </label>
+            <label className="flex items-center gap-1.5">
+              <span>Max len</span>
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                value={q.maxLength ?? ""}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    maxLength: e.target.value === "" ? undefined : Math.max(1, Number(e.target.value)),
+                  }))
+                }
+                placeholder="Any"
+                className="h-8 w-20 border-2 border-control bg-surface px-2 text-xs"
+              />
+            </label>
+            {q.type === "short_text" && (
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={Boolean(q.digitsOnly)}
+                  onChange={(e) => onChange((prev) => ({ ...prev, digitsOnly: e.target.checked || undefined }))}
+                  className="accent-[var(--color-acm)]"
+                />
+                <span>Numbers only (0–9)</span>
+              </label>
+            )}
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={Boolean(q.uniqueAcrossResponses)}
+                onChange={(e) =>
+                  onChange((prev) => ({ ...prev, uniqueAcrossResponses: e.target.checked || undefined }))
+                }
+                className="accent-[var(--color-acm)]"
+              />
+              <span>Unique across responses</span>
+            </label>
+          </div>
+        </div>
       )}
 
       {q.type === "date" && (
