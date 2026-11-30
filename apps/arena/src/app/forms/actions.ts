@@ -18,7 +18,6 @@ import {
   formatEventSchedule,
   formSchemaValidator,
   isValidSlug,
-  prefillAnswersForSchema,
   questionSchema,
   resolveTeamPolicy,
   slugifyFormTitle,
@@ -503,18 +502,7 @@ export async function submitFormResponseAction(
     return { ok: false, error: "Editing responses is not enabled for this form." };
   }
 
-  // Enforce successfully auto-filled account fields server-side so they cannot be tampered with.
   const effectiveRawAnswers: Record<string, unknown> = { ...rawAnswers };
-  if (user) {
-    const locked = prefillAnswersForSchema(form.schema, {
-      name: user.name,
-      email: user.email,
-      handle: user.cfHandle,
-    });
-    for (const qId of locked.prefilledIds) {
-      effectiveRawAnswers[qId] = locked.answers[qId];
-    }
-  }
   if (form.schema.teamFinder?.enabled) {
     const policy = resolveTeamPolicy(form.schema.teamFinder);
     const derivedTf = deriveTeamFinderStatusFromMode(effectiveRawAnswers.q_mode);
