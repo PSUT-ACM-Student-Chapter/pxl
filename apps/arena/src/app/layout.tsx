@@ -67,6 +67,8 @@ async function incomingChallenges(userId: string) {
   return n;
 }
 
+import { FormBanner } from "@/components/FormBanner";
+import { activeFormBanner } from "@/lib/forms";
 import { activeTournamentBanner } from "@/lib/tournaments";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
@@ -80,13 +82,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [theme, look, incoming, live, announcement, tournamentBanner, formBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? incomingChallenges(user.id) : 0,
     cachedLiveContests(),
     getAnnouncement(),
     activeTournamentBanner().catch(() => null),
+    activeFormBanner(user?.id).catch(() => null),
     member ? allTimeGp(member.id) : null,
     user ? unseenReplies(user.id, user.helpSeenAt) : 0,
     member ? dailySolvedToday(member.id) : 1,
@@ -311,6 +314,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               </Link>
             </p>
           </aside>
+        )}
+        {formBanner && (
+          <FormBanner
+            id={formBanner.id}
+            slug={formBanner.slug}
+            title={formBanner.title}
+            category={formBanner.category}
+            closesAt={formBanner.closesAt}
+            eventSummary={formBanner.eventSummary}
+            blurb={formBanner.blurb}
+            nowMs={nowMs || undefined}
+          />
         )}
         {member && member.batch == null && (
           // Batch is required: until it's set, every page asks for it.

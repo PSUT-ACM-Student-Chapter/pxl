@@ -1,21 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
+  deriveTeamFinderStatusFromMode,
   FORM_CATEGORIES,
+  groupSectionItems,
   isQuestionVisible,
+  prefillAnswersForSchema,
   resolveNextSectionIndex,
+  TEAM_FINDER_NOTE_KEY,
+  TEAM_FINDER_STATUS_KEY,
   validateSectionAnswers,
   type FormAnswers,
   type FormCategory,
   type FormQuestion,
   type FormSchema,
+  type TeamFinderStatus,
 } from "@/lib/form-schema";
-import { submitFormResponseAction } from "../actions";
+import { saveFormDraftAction, submitFormResponseAction } from "../actions";
 import { ArenaPromoCard } from "./ArenaPromoCard";
 import { CopyShareButton } from "./CopyShareButton";
 import { DateTimeField } from "./DateTimeField";
+import { EventMetaStrip } from "./EventMetaStrip";
 
 export type FormRunnerProps = {
   slug: string;
@@ -24,8 +31,10 @@ export type FormRunnerProps = {
   category: FormCategory;
   schema: FormSchema;
   confirmationMessage?: string | null;
-  deadlineLabel?: string | null;
+  closesAt?: string | null;
   spotsLeft?: number | null;
+  initialDraft?: FormAnswers | null;
+  editingResponseId?: string | null;
   viewer?: { name: string; email: string; handle: string | null } | null;
   /** When true, runs locally in the builder preview without writing to the database. */
   preview?: boolean;
@@ -40,39 +49,97 @@ export function FormRunner({
   category,
   schema,
   confirmationMessage,
-  deadlineLabel,
+  closesAt,
   spotsLeft,
+  initialDraft,
+  editingResponseId,
   viewer,
   preview = false,
   compact = false,
 }: FormRunnerProps) {
   const sections = schema.sections;
+  const isEditing = Boolean(editingResponseId);
+  const hasSavedDraft = Boolean(!isEditing && initialDraft && Object.keys(initialDraft).length > 0);
+  const initialPrefill = prefillAnswersForSchema(schema, viewer);
+  const lockedPrefillIds = initialPrefill.prefilledIds;
   const [sectionIdx, setSectionIdx] = useState(0);
   const [history, setHistory] = useState<number[]>([]);
-  const [answers, setAnswers] = useState<FormAnswers>({});
+  const [answers, setAnswers] = useState<FormAnswers>(() => {
+    return initialDraft ? { ...initialDraft, ...initialPrefill.answers } : initialPrefill.answers;
+  });
   const [otherText, setOtherText] = useState<Record<string, string>>({});
   const [otherSelected, setOtherSelected] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
+  const [draftSaved, setDraftSaved] = useState(false);
   const [pending, startTransition] = useTransition();
+  const interactedRef = useRef(false);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const safeIdx = sectionIdx < sections.length ? sectionIdx : 0;
   const currentSection = sections[safeIdx] ?? sections[0];
+
+  // Debounced auto-save of partial progress for signed-in students (not during edit of submitted response).
+  useEffect(() => {
+    if (preview || !viewer || submittedMsg || isEditing || !interactedRef.current) return;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    const secLabel = currentSection?.title.trim() || (sections.length > 1 ? `Section ${safeIdx + 1}` : undefined);
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      void saveFormDraftAction(slug, { answers, lastSectionTitle: secLabel }).then((r) => {
+        if (r.ok) setDraftSaved(true);
+      });
+    }, 1500);
+    return () => {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+    };
+  }, [answers, safeIdx, currentSection, sections.length, preview, viewer, submittedMsg, isEditing, slug]);
+
   if (!currentSection) return null;
 
-  const visibleQuestions = currentSection.questions.filter((q) => isQuestionVisible(q, answers));
+  const visibleQuestionIds = new Set(
+    currentSection.questions.filter((q) => isQuestionVisible(q, answers, currentSection.blocks)).map((q) => q.id),
+  );
+  const groupedItems = groupSectionItems(currentSection)
+    .map((item) =>
+      item.kind === "question"
+        ? visibleQuestionIds.has(item.question.id)
+          ? item
+          : null
+        : {
+            ...item,
+            questions: item.questions.filter((entry) => visibleQuestionIds.has(entry.question.id)),
+          },
+    )
+    .filter((item): item is NonNullable<typeof item> => item !== null && (item.kind === "question" || item.questions.length > 0));
+
   const nextIdx = resolveNextSectionIndex(sections, safeIdx, answers);
   const willSubmit = nextIdx === null;
   const nextSectionTitle = nextIdx != null ? sections[nextIdx]?.title.trim() : "";
 
   function setAnswer(qId: string, value: string | number | string[] | undefined) {
+    // Successfully auto-filled account fields are locked so students don't accidentally edit them.
+    if (lockedPrefillIds.has(qId)) return;
+    interactedRef.current = true;
+    setDraftSaved(false);
     setAnswers((prev) => {
       const next = { ...prev };
       if (value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) {
         delete next[qId];
       } else {
         next[qId] = value;
+      }
+      // Smart sync with Team Finder status when a student picks a standard registration mode.
+      if (schema.teamFinder?.enabled && qId === "q_mode") {
+        const derived = deriveTeamFinderStatusFromMode(value);
+        if (derived) {
+          next[TEAM_FINDER_STATUS_KEY] = derived;
+          if (derived === "full") delete next[TEAM_FINDER_NOTE_KEY];
+        }
       }
       return next;
     });
@@ -96,14 +163,17 @@ export function FormRunner({
   }
 
   function handleReset() {
+    interactedRef.current = true;
+    const prefilled = prefillAnswersForSchema(schema, viewer);
     setSectionIdx(0);
     setHistory([]);
-    setAnswers({});
+    setAnswers(prefilled.answers);
     setOtherText({});
     setOtherSelected({});
     setErrors({});
     setFormError(null);
     setSubmittedMsg(null);
+    setDraftSaved(false);
   }
 
   function handleContinueOrSubmit(e: React.FormEvent) {
@@ -125,6 +195,7 @@ export function FormRunner({
         setFormError("This form has a circular section link. Please contact the committee.");
         return;
       }
+      interactedRef.current = true;
       setHistory((h) => [...h, safeIdx]);
       setSectionIdx(nextIdx);
       setErrors({});
@@ -139,8 +210,13 @@ export function FormRunner({
       return;
     }
 
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+
     startTransition(async () => {
-      const res = await submitFormResponseAction(slug, answers);
+      const res = await submitFormResponseAction(slug, answers, editingResponseId);
       if (res.ok) {
         setSubmittedMsg(res.confirmationMessage);
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -156,6 +232,11 @@ export function FormRunner({
       }
     });
   }
+
+  const submittedLookingForTeam =
+    Boolean(viewer) &&
+    schema.teamFinder?.enabled &&
+    (answers[TEAM_FINDER_STATUS_KEY] === "solo" || answers[TEAM_FINDER_STATUS_KEY] === "need_1");
 
   if (submittedMsg) {
     return (
@@ -178,6 +259,19 @@ export function FormRunner({
               </div>
             ) : (
               <>
+                {submittedLookingForTeam && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-acm bg-sky/25 p-3.5 text-xs">
+                    <div>
+                      <p className="font-pixel text-[9px] text-title">🤝 TEAM FINDER UNLOCKED</p>
+                      <p className="mt-1 text-ink/80">
+                        See other students looking for teammates, their Discord &amp; email, and suggested pairings.
+                      </p>
+                    </div>
+                    <a href={`/forms/${slug}#team-finder`} className="btn !px-3 !py-1.5 !text-[9px]">
+                      OPEN TEAM FINDER →
+                    </a>
+                  </div>
+                )}
                 <ArenaPromoCard viewer={viewer} />
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyShareButton path={`/forms/${slug}`} />
@@ -195,6 +289,23 @@ export function FormRunner({
 
   const cat = FORM_CATEGORIES[category];
   const progressPct = Math.round(((safeIdx + 1) / sections.length) * 100);
+  const lockedTfStatus = deriveTeamFinderStatusFromMode(answers.q_mode);
+  const allowPairs = (schema.teamFinder?.teamSize ?? 3) >= 3 && schema.teamFinder?.allowPairs !== false;
+  const effectiveTfStatus: TeamFinderStatus =
+    lockedTfStatus ??
+    (answers[TEAM_FINDER_STATUS_KEY] === "solo" || answers[TEAM_FINDER_STATUS_KEY] === "need_1"
+      ? (answers[TEAM_FINDER_STATUS_KEY] as TeamFinderStatus)
+      : "full");
+  const tfOptions: [TeamFinderStatus, string][] = allowPairs
+    ? [
+        ["full", "Have a full team"],
+        ["solo", "Solo · need teammates"],
+        ["need_1", "Pair (2) · need a 3rd"],
+      ]
+    : [
+        ["full", "Have a full team"],
+        ["solo", "Solo · need a teammate"],
+      ];
 
   return (
     <form onSubmit={handleContinueOrSubmit} noValidate className={`${compact ? "space-y-4" : "mx-auto max-w-2xl space-y-5"}`}>
@@ -206,9 +317,6 @@ export function FormRunner({
             <div className="flex flex-wrap items-center gap-2">
               <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
               {preview && <span className="bg-amber px-2 py-0.5 font-pixel text-[8px] text-ink">LIVE PREVIEW</span>}
-              {deadlineLabel && (
-                <span className="bg-panel px-2 py-0.5 text-xs font-semibold text-ink/80">Closes {deadlineLabel}</span>
-              )}
               {spotsLeft != null && (
                 <span className="bg-sky px-2 py-0.5 text-xs font-semibold text-ink">
                   {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left
@@ -220,6 +328,7 @@ export function FormRunner({
           <h1 className={`font-pixel leading-relaxed text-title ${compact ? "text-sm" : "text-base sm:text-lg"}`}>
             {title || "Untitled form"}
           </h1>
+          <EventMetaStrip eventDetails={schema.eventDetails} closesAt={closesAt} compact={compact} />
           {description && <p className="whitespace-pre-line text-sm leading-relaxed text-ink/85">{description}</p>}
           {viewer && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink/15 pt-2.5 text-xs text-ink/75">
@@ -227,6 +336,11 @@ export function FormRunner({
                 Signed in as <strong className="text-ink">{viewer.name}</strong>
                 {viewer.handle ? ` (@${viewer.handle})` : ""} · {viewer.email}
               </span>
+              {!preview && (draftSaved || hasSavedDraft) && (
+                <span className="bg-panel px-2 py-0.5 text-[11px] font-semibold text-acm-dark">
+                  {draftSaved ? "✔ Progress saved" : "↻ Resumed your draft"}
+                </span>
+              )}
             </div>
           )}
           <p className="text-xs text-signal">* Required</p>
@@ -262,31 +376,128 @@ export function FormRunner({
         </div>
       )}
 
-      {/* Questions */}
+      {/* Questions & Field Blocks */}
       <div className="space-y-3.5">
-        {visibleQuestions.length === 0 ? (
+        {groupedItems.length === 0 ? (
           <div className="border-2 border-dashed border-ink/25 bg-surface p-6 text-center text-sm text-ink/70">
             No questions in this section yet.
           </div>
         ) : (
-          visibleQuestions.map((q) => (
-            <QuestionField
-              key={q.id}
-              question={q}
-              value={answers[q.id]}
-              error={errors[q.id]}
-              otherSelected={Boolean(otherSelected[q.id])}
-              otherText={otherText[q.id] ?? ""}
-              compact={compact}
-              onChange={(val) => setAnswer(q.id, val)}
-              onOtherChange={(selected, text) => {
-                setOtherSelected((prev) => ({ ...prev, [q.id]: selected }));
-                setOtherText((prev) => ({ ...prev, [q.id]: text }));
-              }}
-            />
-          ))
+          groupedItems.map((item) =>
+            item.kind === "question" ? (
+              <QuestionField
+                key={item.question.id}
+                question={item.question}
+                value={answers[item.question.id]}
+                error={errors[item.question.id]}
+                prefilled={lockedPrefillIds.has(item.question.id)}
+                otherSelected={Boolean(otherSelected[item.question.id])}
+                otherText={otherText[item.question.id] ?? ""}
+                compact={compact}
+                onChange={(val) => setAnswer(item.question.id, val)}
+                onOtherChange={(selected, text) => {
+                  setOtherSelected((prev) => ({ ...prev, [item.question.id]: selected }));
+                  setOtherText((prev) => ({ ...prev, [item.question.id]: text }));
+                }}
+              />
+            ) : (
+              <fieldset
+                key={item.block.id}
+                className="border-2 border-line bg-panel/60 p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-4"
+              >
+                {(item.block.title || item.block.description) && (
+                  <div className="mb-3 border-b border-ink/15 pb-2">
+                    {item.block.title && (
+                      <legend className="font-pixel text-[10px] leading-relaxed text-title">{item.block.title}</legend>
+                    )}
+                    {item.block.description && (
+                      <p className="mt-0.5 whitespace-pre-line text-xs text-ink/75">{item.block.description}</p>
+                    )}
+                  </div>
+                )}
+                <div className="space-y-3">
+                  {item.questions.map(({ question: q }) => (
+                    <QuestionField
+                      key={q.id}
+                      question={q}
+                      value={answers[q.id]}
+                      error={errors[q.id]}
+                      prefilled={lockedPrefillIds.has(q.id)}
+                      otherSelected={Boolean(otherSelected[q.id])}
+                      otherText={otherText[q.id] ?? ""}
+                      compact={compact}
+                      inBlock
+                      onChange={(val) => setAnswer(q.id, val)}
+                      onOtherChange={(selected, text) => {
+                        setOtherSelected((prev) => ({ ...prev, [q.id]: selected }));
+                        setOtherText((prev) => ({ ...prev, [q.id]: text }));
+                      }}
+                    />
+                  ))}
+                </div>
+              </fieldset>
+            ),
+          )
         )}
       </div>
+
+      {/* Contest Team Finder Card (locked to registration mode when q_mode is chosen to prevent invalid combinations) */}
+      {schema.teamFinder?.enabled && willSubmit && lockedTfStatus === "full" && (
+        <div className="flex items-center justify-between gap-2 border-2 border-ink/20 bg-panel/50 px-4 py-3 text-xs text-ink/75">
+          <span>🤝 Team Finder: Registered as a full team — you&apos;re all set!</span>
+        </div>
+      )}
+      {schema.teamFinder?.enabled && willSubmit && lockedTfStatus !== "full" && (
+        <div className="space-y-3 border-2 border-line bg-panel/75 p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
+          <div>
+            <p className="font-pixel text-[9px] text-title">🤝 TEAM FINDER</p>
+            <p className="mt-0.5 text-xs text-ink/75">
+              {lockedTfStatus
+                ? "After you submit, you'll see other students searching for a team along with their Discord, email & Arena profile."
+                : "Looking for teammates? Opt in to appear on the Team Finder board after submitting."}
+            </p>
+          </div>
+
+          {lockedTfStatus ? (
+            <div className="inline-flex items-center gap-2 border-2 border-acm bg-sky/35 px-3 py-1.5 text-xs font-semibold text-title">
+              <span>✔</span>
+              <span>
+                {lockedTfStatus === "solo" ? "Solo · looking for teammates" : "Pair (2) · looking for a 3rd"}
+              </span>
+            </div>
+          ) : (
+            <div className={`grid gap-2 ${allowPairs ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+              {tfOptions.map(([val, label]) => {
+                const active = effectiveTfStatus === val;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setAnswer(TEAM_FINDER_STATUS_KEY, val)}
+                    className={`border-2 px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                      active ? "border-acm bg-sky/40 text-title" : "border-ink/20 bg-surface text-ink hover:border-acm"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {(effectiveTfStatus === "solo" || effectiveTfStatus === "need_1") && (
+            <input
+              type="text"
+              aria-label="Team Finder pitch note"
+              value={typeof answers[TEAM_FINDER_NOTE_KEY] === "string" ? answers[TEAM_FINDER_NOTE_KEY] : ""}
+              onChange={(e) => setAnswer(TEAM_FINDER_NOTE_KEY, e.target.value)}
+              placeholder="Optional note (e.g. CF 1400, strong at graphs/DP, looking for 1 teammate!)"
+              maxLength={240}
+              className="field text-xs"
+            />
+          )}
+        </div>
+      )}
 
       {/* Navigation Footer */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -296,21 +507,31 @@ export function FormRunner({
               ← BACK
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleReset}
-            disabled={pending}
-            className="px-2 py-1 text-xs text-ink/65 underline hover:text-signal"
-          >
-            Clear form
-          </button>
+          {isEditing ? (
+            <Link href={`/forms/${slug}`} className="btn btn-ghost">
+              CANCEL
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={handleReset}
+              disabled={pending}
+              className="px-2 py-1 text-xs text-ink/65 underline hover:text-signal"
+            >
+              Clear form
+            </button>
+          )}
         </div>
 
         <button type="submit" disabled={pending} className="btn">
           {pending
-            ? "SUBMITTING..."
+            ? isEditing
+              ? "UPDATING..."
+              : "SUBMITTING..."
             : willSubmit
-              ? "SUBMIT FORM ✔"
+              ? isEditing
+                ? "UPDATE RESPONSE ✔"
+                : "SUBMIT FORM ✔"
               : nextSectionTitle
                 ? `NEXT: ${nextSectionTitle.slice(0, 22).toUpperCase()} →`
                 : "NEXT →"}
@@ -324,6 +545,8 @@ function QuestionField({
   question: q,
   value,
   error,
+  prefilled = false,
+  inBlock = false,
   otherSelected,
   otherText,
   compact,
@@ -333,6 +556,8 @@ function QuestionField({
   question: FormQuestion;
   value: string | number | string[] | undefined;
   error?: string;
+  prefilled?: boolean;
+  inBlock?: boolean;
   otherSelected: boolean;
   otherText: string;
   compact: boolean;
@@ -346,18 +571,30 @@ function QuestionField({
     <div
       id={inputId}
       className={`border-2 bg-surface transition-colors focus-within:border-acm ${
-        compact ? "p-4" : "p-4 sm:p-5"
-      } ${error ? "border-signal" : "border-line"} shadow-[2px_2px_0_0_var(--color-shadow)]`}
+        compact || inBlock ? "p-3.5 sm:p-4" : "p-4 sm:p-5"
+      } ${error ? "border-signal" : inBlock ? "border-line/40" : "border-line"} ${
+        inBlock ? "" : "shadow-[2px_2px_0_0_var(--color-shadow)]"
+      }`}
     >
       <div className="mb-3">
-        <label htmlFor={`${inputId}-input`} className="block text-sm font-semibold text-title">
-          {q.label || <span className="italic text-ink/45">Untitled question</span>}
-          {q.required && (
-            <span className="ml-1 text-signal" aria-label="required">
-              *
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor={`${inputId}-input`} className="block text-sm font-semibold text-title">
+            {q.label || <span className="italic text-ink/45">Untitled question</span>}
+            {q.required && (
+              <span className="ml-1 text-signal" aria-label="required">
+                *
+              </span>
+            )}
+          </label>
+          {prefilled && (
+            <span
+              className="bg-sky/60 px-1.5 py-0.5 font-pixel text-[7px] text-ink"
+              title="Auto-filled from your PSUT Arena account (locked)"
+            >
+              🔒 AUTO-FILLED
             </span>
           )}
-        </label>
+        </div>
         {q.description && <p className="mt-1 whitespace-pre-line text-xs text-ink/75">{q.description}</p>}
       </div>
 
@@ -365,9 +602,14 @@ function QuestionField({
         <input
           id={`${inputId}-input`}
           type="text"
-          className="field"
+          readOnly={Boolean(prefilled)}
+          aria-readonly={prefilled ? "true" : undefined}
+          title={prefilled ? "Auto-filled from your PSUT Arena account" : undefined}
+          className={`field ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            if (!prefilled) onChange(e.target.value);
+          }}
           placeholder={q.placeholder || "Your answer"}
           maxLength={500}
         />
@@ -377,9 +619,13 @@ function QuestionField({
         <textarea
           id={`${inputId}-input`}
           rows={3}
-          className="field"
+          readOnly={Boolean(prefilled)}
+          aria-readonly={prefilled ? "true" : undefined}
+          className={`field ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            if (!prefilled) onChange(e.target.value);
+          }}
           placeholder={q.placeholder || "Write your answer..."}
           maxLength={5000}
         />
@@ -390,12 +636,15 @@ function QuestionField({
           <input
             id={`${inputId}-input`}
             type="number"
-            className="field max-w-44"
+            readOnly={Boolean(prefilled)}
+            aria-readonly={prefilled ? "true" : undefined}
+            className={`field max-w-44 ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
             value={value === undefined ? "" : String(value)}
             min={q.min}
             max={q.max}
             step={q.integerOnly ? 1 : "any"}
             onChange={(e) => {
+              if (prefilled) return;
               const raw = e.target.value;
               if (raw === "") onChange(undefined);
               else {
@@ -424,9 +673,14 @@ function QuestionField({
         <input
           id={`${inputId}-input`}
           type="email"
-          className="field"
+          readOnly={Boolean(prefilled)}
+          aria-readonly={prefilled ? "true" : undefined}
+          title={prefilled ? "Auto-filled from your PSUT Arena account" : undefined}
+          className={`field ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            if (!prefilled) onChange(e.target.value);
+          }}
           placeholder={q.placeholder || "name@std.psut.edu.jo"}
           maxLength={254}
         />
@@ -436,9 +690,13 @@ function QuestionField({
         <input
           id={`${inputId}-input`}
           type="tel"
-          className="field max-w-sm"
+          readOnly={Boolean(prefilled)}
+          aria-readonly={prefilled ? "true" : undefined}
+          className={`field max-w-sm ${prefilled ? "cursor-not-allowed bg-panel/75 text-ink/80" : ""}`}
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            if (!prefilled) onChange(e.target.value);
+          }}
           placeholder={q.placeholder || "07X XXX XXXX"}
           maxLength={40}
         />

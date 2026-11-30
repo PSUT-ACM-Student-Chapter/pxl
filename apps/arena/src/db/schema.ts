@@ -17,7 +17,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { NotifyPrefs } from "@/lib/notify-rules";
-import type { FormAnswers, FormSchema } from "../lib/form-schema";
+import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
 
 /**
@@ -1654,6 +1654,52 @@ export const formTemplates = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
+);
+
+/** Reusable multi-field block templates saved by admins, heads of training, and committee members. */
+export const formBlockTemplates = pgTable(
+  "form_block_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    blurb: text("blurb"),
+    title: text("title").notNull(),
+    description: text("description"),
+    questions: jsonb("questions").$type<FormBlockTemplateQuestion[]>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_block_templates_updated_idx").on(t.updatedAt)],
+);
+
+/**
+ * Per-student engagement funnel for a form ("opened" -> "started" -> "submitted")
+ * plus resumable partial draft answers. Powers drop-off analytics, team-finder
+ * outreach, and personalized deadline nudges.
+ */
+export const formEngagements = pgTable(
+  "form_engagements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    stage: text("stage", { enum: ["opened", "started", "submitted"] }).notNull().default("opened"),
+    answeredCount: integer("answered_count").notNull().default(0),
+    totalQuestions: integer("total_questions").notNull().default(0),
+    lastSectionTitle: text("last_section_title"),
+    draftAnswers: jsonb("draft_answers").$type<FormAnswers>(),
+    openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("form_engagements_form_user_idx").on(t.formId, t.userId),
+    index("form_engagements_form_stage_idx").on(t.formId, t.stage, t.lastActiveAt),
+  ],
 );
 
 /**

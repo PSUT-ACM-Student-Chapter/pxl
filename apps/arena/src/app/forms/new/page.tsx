@@ -1,5 +1,6 @@
+import { baseUrl } from "@/lib/base-url";
 import { FORM_TEMPLATES, slugifyFormTitle, type FormTemplate } from "@/lib/form-schema";
-import { listFormTemplates, requireFormManager } from "@/lib/forms";
+import { listFormBlockTemplates, listFormTemplates, requireFormManager } from "@/lib/forms";
 import { FormBuilder } from "../_components/FormBuilder";
 
 export const metadata = {
@@ -13,7 +14,11 @@ export default async function NewFormPage({
 }) {
   await requireFormManager();
   const sp = await searchParams;
-  const savedRows = await listFormTemplates();
+  const [savedRows, savedBlockTemplates, appOrigin] = await Promise.all([
+    listFormTemplates(),
+    listFormBlockTemplates(),
+    baseUrl(),
+  ]);
 
   const savedTemplates: FormTemplate[] = savedRows.map((t) => ({
     id: t.id,
@@ -33,7 +38,9 @@ export default async function NewFormPage({
   return (
     <FormBuilder
       isNew
+      appOrigin={appOrigin}
       savedTemplates={savedTemplates}
+      savedBlockTemplates={savedBlockTemplates}
       initialTemplateId={chosen.id}
       initial={{
         slug: chosen.title ? slugifyFormTitle(chosen.title) : "",

@@ -1,5 +1,7 @@
 import { notFound } from "next/navigation";
-import { getFormBySlug, requireFormManager } from "@/lib/forms";
+import { baseUrl } from "@/lib/base-url";
+import { getFormBySlug, listFormBlockTemplates, requireFormManager } from "@/lib/forms";
+import { getReminderRulesForScope } from "@/lib/reminders";
 import { toAmmanInput } from "@/lib/track-input";
 import { FormBuilder } from "../../_components/FormBuilder";
 
@@ -10,14 +12,22 @@ export const metadata = {
 export default async function EditFormPage({ params }: { params: Promise<{ slug: string }> }) {
   await requireFormManager();
   const { slug } = await params;
-  const found = await getFormBySlug(slug);
+  const [found, savedBlockTemplates, appOrigin] = await Promise.all([
+    getFormBySlug(slug),
+    listFormBlockTemplates(),
+    baseUrl(),
+  ]);
   if (!found) notFound();
 
   const { form, responseCount } = found;
+  const rules = await getReminderRulesForScope(form.id);
+  const nudgeRule = rules.get("form_deadline_nudge");
 
   return (
     <FormBuilder
+      appOrigin={appOrigin}
       responseCount={responseCount}
+      savedBlockTemplates={savedBlockTemplates}
       initial={{
         id: form.id,
         slug: form.slug,
@@ -31,6 +41,14 @@ export default async function EditFormPage({ params }: { params: Promise<{ slug:
         maxResponses: form.maxResponses,
         closesAt: form.closesAt ? toAmmanInput(form.closesAt) : "",
         confirmationMessage: form.confirmationMessage ?? "",
+        deadlineNudge: nudgeRule
+          ? {
+              enabled: nudgeRule.enabled,
+              hoursBefore: nudgeRule.threshold,
+              cooldownHours: nudgeRule.cooldownHours,
+              customNote: nudgeRule.customNote ?? "",
+            }
+          : undefined,
         schema: form.schema,
       }}
     />

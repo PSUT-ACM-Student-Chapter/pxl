@@ -1,9 +1,8 @@
 import Link from "next/link";
 import { Window } from "@/components/Window";
-import { dateTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
-import { FORM_CATEGORIES, type FormCategory } from "@/lib/form-schema";
+import { describeDeadline, FORM_CATEGORIES, formatEventSchedule, type FormCategory } from "@/lib/form-schema";
 import { canManageForms, formAcceptingState, listFormTemplates, listManagedForms, listPublicForms } from "@/lib/forms";
 import {
   deleteFormAction,
@@ -104,6 +103,8 @@ export default async function FormsPage({
               const cat = FORM_CATEGORIES[f.category];
               const state = formAcceptingState(f, f.responseCount, now);
               const spotsLeft = f.maxResponses != null ? Math.max(0, f.maxResponses - f.responseCount) : null;
+              const schedule = formatEventSchedule(f.schema?.eventDetails);
+              const deadline = describeDeadline(f.closesAt, now);
               return (
                 <article
                   key={f.id}
@@ -133,20 +134,39 @@ export default async function FormsPage({
                       </Link>
                     </h2>
 
+                    {schedule && (
+                      <div className="mt-2 space-y-0.5 border-l-2 border-acm pl-2.5 text-xs text-ink/85">
+                        {schedule.when && <p className="font-semibold">📅 {schedule.when}</p>}
+                        {schedule.location && <p>📍 {schedule.location}</p>}
+                      </div>
+                    )}
+
                     {f.description && (
                       <p className="mt-1.5 line-clamp-3 whitespace-pre-line text-xs text-ink/80">{f.description}</p>
                     )}
                   </div>
 
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/10 pt-3">
-                    <div className="space-y-0.5 text-xs text-ink/70">
-                      {f.closesAt && <p>Closes {dateTimeFmt.format(f.closesAt)}</p>}
+                    <div className="space-y-0.5 text-xs text-ink/75">
+                      {deadline && (
+                        <p
+                          className={`font-semibold ${
+                            deadline.urgency === "urgent"
+                              ? "text-signal"
+                              : deadline.urgency === "soon"
+                                ? "text-amber-900 dark:text-amber"
+                                : ""
+                          }`}
+                        >
+                          ⏳ {deadline.countdown} · {deadline.label}
+                        </p>
+                      )}
                       {spotsLeft != null && (
                         <p>
                           {spotsLeft} of {f.maxResponses} spot{f.maxResponses === 1 ? "" : "s"} left
                         </p>
                       )}
-                      {!f.closesAt && spotsLeft == null && <p>Open for responses</p>}
+                      {!deadline && spotsLeft == null && <p>Open for responses</p>}
                     </div>
 
                     <Link href={`/forms/${f.slug}`} className="chip">
