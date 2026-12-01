@@ -1,6 +1,6 @@
 # PXL Arena (dev.arena.psutacm.com): checks every push that touches apps/arena, then deploys main
-# to the dev environment via Coolify. Production promotion happens every 4 hours (or on emergency
-# dispatch) in arena-prod.yml.
+# to the dev environment via Coolify. Production promotion happens 4 times daily (every 6 hours)
+# or on emergency dispatch in arena-prod.yml.
 #
 # Repository secrets: COOLIFY_TOKEN and COOLIFY_ARENA_DEV_WEBHOOK.
 # Without them the deploy is skipped (pushes still pass the checks).

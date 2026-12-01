@@ -7,7 +7,7 @@ if (process.env.SKIP_MIGRATIONS === "1") {
   process.exit(0);
 }
 
-const isPreview = process.env.APP_ENV === "preview" || process.env.VERCEL_ENV === "preview";
+const isPreview = process.env.APP_ENV === "preview";
 const url = isPreview ? process.env.PREVIEW_DATABASE_URL : process.env.DATABASE_URL;
 
 if (!url) {

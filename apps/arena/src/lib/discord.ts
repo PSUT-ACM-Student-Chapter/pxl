@@ -1,6 +1,7 @@
 import "server-only";
 import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { after } from "next/server";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
@@ -251,10 +252,10 @@ export async function postTrackAnnouncement(
  * Create (or repair) the @Arena role and the PXL ARENA category with
  * #arena-announcements, #contest-announcements, #arena and #arena-commands,
  * and set their permissions:
- *  - everyone can read and react in both, but only the bot (and server
- *    admins) can post, so the feeds stay clean;
- *  - in #arena people discuss a post in its thread and (later) use the
- *    bot's slash commands;
+ *  - #arena-announcements, #contest-announcements and #arena-commands are
+ *    read-and-react only for members (only the bot and server admins can post);
+ *  - in #arena everyone can talk, react, open threads and use the bot's slash
+ *    commands (Discord also requires SEND_MESSAGES for slash commands);
  *  - nobody can @everyone through these channels; only the bot can mention
  *    @Arena (the role isn't mentionable, so members can't spam it anywhere).
  * Running it again reuses the existing channels and re-applies the permissions.
@@ -288,8 +289,8 @@ export async function setupChannels(guildId: string) {
     {
       id: everyone,
       type: 0,
-      allow: bits(P.VIEW_CHANNEL, P.READ_MESSAGE_HISTORY, P.ADD_REACTIONS, P.CREATE_PUBLIC_THREADS, P.SEND_MESSAGES_IN_THREADS, P.USE_APPLICATION_COMMANDS),
-      deny: bits(P.SEND_MESSAGES, P.CREATE_PRIVATE_THREADS, P.MENTION_EVERYONE),
+      allow: bits(P.VIEW_CHANNEL, P.SEND_MESSAGES, P.READ_MESSAGE_HISTORY, P.ADD_REACTIONS, P.CREATE_PUBLIC_THREADS, P.SEND_MESSAGES_IN_THREADS, P.USE_APPLICATION_COMMANDS),
+      deny: bits(P.CREATE_PRIVATE_THREADS, P.MENTION_EVERYONE),
     },
     { id: me.id, type: 1, allow: botAllow, deny: "0" },
   ];
@@ -335,7 +336,7 @@ export async function setupChannels(guildId: string) {
   const arenaChannelId = await upsert(
     config.arenaChannelId,
     "arena",
-    `Live from PXL Arena: Daily Gud drops, first bloods, winners and duels. Reply in a post's thread · ${SITE}`,
+    `Live from PXL Arena: Daily Gud drops, first bloods, winners and duels. Chat and run PXL slash commands here · ${SITE}`,
     arenaOverwrites,
     false,
   );
@@ -459,21 +460,34 @@ const NAME_TTL_MS = 86400_000;
  */
 export async function discordName(discordId: string) {
   const key = `discord:name:${discordId}`;
-  let cached: { name: string; at: number } | null = null;
+  let existing: { name: string; at: number } | null = null;
   try {
-    cached = JSON.parse((await getKv(key)) ?? "null");
+    existing = JSON.parse((await getKv(key)) ?? "null");
   } catch {
     // A broken entry: ask again.
   }
-  if (cached && Date.now() - cached.at < NAME_TTL_MS) return cached.name;
-  if (!discordConfigured()) return cached?.name ?? null;
-  try {
-    const u = await api<{ username: string }>(`/users/${discordId}`);
-    await setKv(key, JSON.stringify({ name: u.username, at: Date.now() }));
-    return u.username;
-  } catch {
-    return cached?.name ?? null;
+  if (existing && Date.now() - existing.at < NAME_TTL_MS) return existing.name;
+  if (!discordConfigured()) return existing?.name ?? null;
+  const refresh = async () => {
+    try {
+      const u = await api<{ username: string }>(`/users/${discordId}`);
+      await setKv(key, JSON.stringify({ name: u.username, at: Date.now() }));
+      return u.username;
+    } catch {
+      return existing?.name ?? null;
+    }
+  };
+  if (existing) {
+    try {
+      after(async () => {
+        await refresh();
+      });
+      return existing.name;
+    } catch {
+      // Outside a Next.js request context — refresh inline.
+    }
   }
+  return refresh();
 }
 
 /**

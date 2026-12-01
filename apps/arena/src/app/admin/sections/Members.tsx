@@ -1,33 +1,71 @@
 import Link from "next/link";
 import { Avatar } from "@/components/Avatar";
+import { fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Window } from "@/components/Window";
-import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, searchMembers } from "@/lib/admin";
+import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, memberStatusCounts, searchMembers } from "@/lib/admin";
+import { pct } from "@/lib/analytics-math";
+import { serverNow } from "@/lib/clock";
+import { getPolicySnapshot, rolesForUsers } from "@/lib/policy";
 import { setMemberBatch, setMemberKind, updateMember } from "../actions";
 import { ConfirmButton, DeleteMemberForm } from "../forms";
-import { fullDateFmt } from "@/components/format";
+import { updateMemberRolesAction } from "../policy-actions";
 
-const STATUS_LABEL: Record<MemberStatus, string> = { all: "everyone", visible: "visible", hidden: "hidden", banned: "banned", admins: "admins", unlinked: "no handle yet" };
+const STATUS_LABEL: Record<MemberStatus, string> = { all: "Everyone", visible: "Visible", hidden: "Hidden", banned: "Banned", admins: "Admins", unlinked: "No handle yet" };
 
-type Me = { id: string };
+type Me = { id: string; cfHandle: string | null; email: string };
 
-/** Search, filter and manage members. Filters live in the URL so a search can be shared or reloaded. */
-export async function Members({ me, q, kind, status, page }: { me: Me; q: string; kind: string; status: MemberStatus; page: number }) {
-  const kinds = await memberKindsWithUsage();
+/** Searchable member directory with summary quick-filters and collapsible per-member management drawers. */
+export async function Members({ me, canEditRoles = true, q, kind, status, page }: { me: Me; canEditRoles?: boolean; q: string; kind: string; status: MemberStatus; page: number }) {
+  const [kinds, stats, now, snapshot] = await Promise.all([memberKindsWithUsage(), memberStatusCounts(), serverNow(), getPolicySnapshot()]);
   const validKind = kinds.some((k) => k.slug === kind) ? kind : "";
   const { rows, total, pages } = await searchMembers({ q, kind: validKind, status, page });
+  const assignedMap = await rolesForUsers(rows.map((r) => r.id));
+  const roleBySlug = new Map(snapshot.roles.map((r) => [r.slug, r]));
+  const maxYear = new Date(now).getFullYear();
+  const kindLabel = (slug: string) => kinds.find((k) => k.slug === slug)?.label ?? slug;
   const qs = (patch: Record<string, string | number>) => {
-    const p = new URLSearchParams({ section: "members" });
+    const p = new URLSearchParams({ section: "people", tab: "members" });
     const next = { q, kind: validKind, status, page, ...patch };
     for (const [k, v] of Object.entries(next)) if (v && !(k === "status" && v === "all") && !(k === "page" && v === 1)) p.set(k, String(v));
     return `/admin?${p}`;
   };
 
+  const quickFilters: { label: string; value: number; hint: string; target: MemberStatus }[] = [
+    { label: "ALL MEMBERS", value: stats.members, hint: `${stats.verified} verified (${pct(stats.verified, stats.members)}%)`, target: "all" },
+    { label: "UNLINKED", value: stats.unlinked, hint: "no CF handle yet", target: "unlinked" },
+    { label: "ADMINS", value: stats.admins, hint: "full panel access", target: "admins" },
+    { label: "HIDDEN", value: stats.hidden, hint: "off public boards", target: "hidden" },
+    { label: "BANNED", value: stats.banned, hint: "blocked sign-in", target: "banned" },
+  ];
+
   return (
     <div className="space-y-6">
-      <Window title="FIND_MEMBERS">
+      {/* Quick-filter summary strip */}
+      <ul className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        {quickFilters.map((f) => {
+          const active = status === f.target && !q && !validKind;
+          return (
+            <li key={f.label}>
+              <Link
+                href={qs({ status: f.target, q: "", kind: "", page: 1 })}
+                className={`block h-full border-[3px] border-line p-2.5 shadow-[3px_3px_0_0_var(--color-shadow)] ${
+                  active ? "bg-navy text-paper" : "bg-surface hover:bg-panel"
+                }`}
+              >
+                <span className={`block font-pixel text-[7px] tracking-widest ${active ? "text-glow" : "text-ink/70"}`}>{f.label}</span>
+                <span className={`mt-1 block font-pixel text-lg ${active ? "text-paper" : "text-title"}`}>{f.value}</span>
+                <span className={`block font-term text-sm leading-tight ${active ? "text-paper/85" : "text-ink/75"}`}>{f.hint}</span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+
+      <Window title="DIRECTORY">
         <form method="get" action="/admin" className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr_auto] sm:items-end">
-          <input type="hidden" name="section" value="members" />
+          <input type="hidden" name="section" value="people" />
+          <input type="hidden" name="tab" value="members" />
           <div>
             <label htmlFor="m-q" className="label block">
               Search
@@ -59,15 +97,15 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
               ))}
             </select>
           </div>
-          <button className="btn">⌕ SEARCH</button>
+          <button className="btn">⌕ FILTER</button>
         </form>
-        <div className="mt-3 flex flex-wrap items-center gap-3 font-term text-lg">
+
+        <div className="mt-3 flex flex-wrap items-center gap-3 border-b-2 border-ink/15 pb-3 font-term text-lg">
           <span>
-            &gt; {total} member{total === 1 ? "" : "s"}
-            {q || validKind || status !== "all" ? " match" : ""}
+            &gt; showing <strong>{rows.length}</strong> of <strong>{total}</strong> member{total === 1 ? "" : "s"}
           </span>
           {(q || validKind || status !== "all") && (
-            <Link href="/admin?section=members" className="chip">
+            <Link href="/admin?section=people&tab=members" className="chip">
               CLEAR FILTERS
             </Link>
           )}
@@ -75,96 +113,172 @@ export async function Members({ me, q, kind, status, page }: { me: Me; q: string
             ⇩ EXPORT CSV
           </a>
         </div>
-      </Window>
 
-      {rows.length === 0 ? (
-        <p className="font-term text-xl text-ink/70">&gt; nobody matches.</p>
-      ) : (
-        <ul className="space-y-3">
-          {rows.map((m) => (
-            <li key={m.id} className="border-[3px] border-line bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
-              <div className="flex flex-wrap items-start gap-3">
-                {m.cfHandle ? <Avatar seed={m.cfHandle} size={36} /> : <span className="grid h-9 w-9 place-items-center border-2 border-dashed border-ink/40 font-pixel text-[8px]">?</span>}
-                <div className="min-w-0 flex-1">
-                  <p className="flex flex-wrap items-baseline gap-x-2">
-                    {m.cfHandle ? <Handle handle={m.cfHandle} rating={m.cfRating} /> : <span className="font-semibold text-ink/70">no handle yet</span>}
-                    <span>{m.name}</span>
-                    {m.cfRating != null && <span className="font-term text-base text-ink/70">rating {m.cfRating}</span>}
-                  </p>
-                  <p className="break-all text-xs text-ink/75">{m.email}</p>
-                  <p className="mt-1 flex flex-wrap gap-1.5 font-pixel text-[7px] leading-relaxed">
-                    {m.isAdmin && <span className="bg-console px-1.5 py-0.5 text-paper">ADMIN</span>}
-                    {m.isCommittee && <span className="bg-grape px-1.5 py-0.5 text-white">COMMITTEE</span>}
-                    {m.isDeveloper && <span className="bg-crt px-1.5 py-0.5 text-phosphor">DEVELOPER</span>}
-                    {m.banned && <span className="bg-signal px-1.5 py-0.5 text-white">BANNED</span>}
-                    {m.hidden && <span className="bg-beige px-1.5 py-0.5">HIDDEN</span>}
-                    {m.id === me.id && <span className="bg-phosphor px-1.5 py-0.5">YOU</span>}
-                    <span className="bg-sky px-1.5 py-0.5">JOINED {fullDateFmt.format(m.createdAt).toUpperCase()}</span>
-                    {m.cfSyncedAt && <span className="bg-panel px-1.5 py-0.5">SYNCED {fullDateFmt.format(m.cfSyncedAt).toUpperCase()}</span>}
-                  </p>
-                </div>
-              </div>
+        {rows.length === 0 ? (
+          <p className="py-6 font-term text-xl text-ink/70">&gt; nobody matches these filters.</p>
+        ) : (
+          <ul className="divide-y-2 divide-ink/15">
+            {rows.map((m) => {
+              const memberRoleSlugs = new Set(assignedMap.get(m.id) ?? []);
+              if (m.isAdmin) memberRoleSlugs.add("admin");
+              if (m.isCommittee) memberRoleSlugs.add("committee");
+              if (m.isDeveloper) memberRoleSlugs.add("developer");
+              const memberRoles = [...memberRoleSlugs]
+                .map((s) => roleBySlug.get(s))
+                .filter((r): r is NonNullable<typeof r> => Boolean(r))
+                .sort((a, b) => b.priority - a.priority);
 
-              <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-3 border-t-2 border-ink/10 pt-3">
-                <form action={setMemberKind} className="flex items-end gap-2">
-                  <input type="hidden" name="id" value={m.id} />
-                  <div>
-                    <label htmlFor={`kind-${m.id}`} className="label block">
-                      Type
-                    </label>
-                    <select id={`kind-${m.id}`} name="kind" defaultValue={m.kind} className="field mt-1 w-auto !py-1.5">
-                      {kinds.map((k) => (
-                        <option key={k.slug} value={k.slug}>
-                          {k.label}
-                        </option>
+              return (
+                <li key={m.id} className="py-3">
+                  <div className="grid items-center gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto]">
+                    {/* Identity */}
+                    <div className="flex min-w-0 items-center gap-3">
+                      {m.cfHandle ? (
+                        <Avatar seed={m.cfHandle} size={34} />
+                      ) : (
+                        <span className="grid h-8.5 w-8.5 shrink-0 place-items-center border-2 border-dashed border-ink/40 font-pixel text-[8px]">?</span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          {m.cfHandle ? <Handle handle={m.cfHandle} rating={m.cfRating} /> : <span className="font-semibold text-ink/65">unlinked</span>}
+                          <span className="truncate text-sm font-medium">{m.name}</span>
+                          {m.id === me.id && <span className="bg-phosphor px-1 font-pixel text-[7px]">YOU</span>}
+                        </div>
+                        <p className="truncate text-xs text-ink/70">{m.email}</p>
+                      </div>
+                    </div>
+
+                    {/* Metadata columns */}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                      <span className="border border-line/50 bg-panel px-1.5 py-0.5 font-semibold">
+                        {kindLabel(m.kind)}
+                        {m.batch ? ` · ${m.batch}` : ""}
+                      </span>
+                      <span className="font-term text-base text-ink/80">
+                        {m.cfRating != null ? `CF ${m.cfRating}` : "unrated"}
+                      </span>
+                      {m.discordId && <span className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-acm-dark">DC ✓</span>}
+                      <span className="font-term text-sm text-ink/65">
+                        {m.lastSolvedAt ? `active ${fullDateFmt.format(m.lastSolvedAt)}` : `joined ${fullDateFmt.format(m.createdAt)}`}
+                      </span>
+                    </div>
+
+                    {/* Roles + status tags */}
+                    <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
+                      {memberRoles.map((r) => (
+                        <span key={r.slug} className={`px-1.5 py-0.5 font-pixel text-[7px] ${r.color}`}>
+                          {r.name.toUpperCase()}
+                        </span>
                       ))}
-                    </select>
+                      {m.banned && <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] text-white">BANNED</span>}
+                      {m.hidden && <span className="bg-beige px-1.5 py-0.5 font-pixel text-[7px]">HIDDEN</span>}
+                    </div>
                   </div>
-                  <button className="chip">SET</button>
-                </form>
-                <form action={setMemberBatch} className="flex items-end gap-2">
-                  <input type="hidden" name="id" value={m.id} />
-                  <div>
-                    <label htmlFor={`batch-${m.id}`} className="label block">
-                      Batch
-                    </label>
-                    <input id={`batch-${m.id}`} name="batch" type="number" min={2000} max={new Date().getFullYear()} defaultValue={m.batch ?? ""} className="field mt-1 w-24 !py-1.5" />
-                  </div>
-                  <button className="chip">SET</button>
-                </form>
 
-                <div className="flex flex-wrap gap-2">
-                  <MemberAction id={m.id} action={m.hidden ? "unhide" : "hide"} label={m.hidden ? "UNHIDE" : "HIDE"} />
-                  {m.cfHandle && <MemberAction id={m.id} action="resync" label="↻ RE-SYNC" />}
-                  {m.id !== me.id && <MemberAction id={m.id} action="sign-out" label="SIGN OUT EVERYWHERE" confirm={`Sign ${m.cfHandle ?? m.email} out on every device?`} />}
-                  {m.isAdmin
-                    ? m.id !== me.id && <MemberAction id={m.id} action="remove-admin" label="−ADMIN" confirm={`Remove admin rights from ${m.cfHandle ?? m.email}?`} danger />
-                    : <MemberAction id={m.id} action="make-admin" label="+ADMIN" confirm={`Make ${m.cfHandle ?? m.email} an admin? They'll be able to do everything you can.`} />}
-                  {m.isCommittee
-                    ? <MemberAction id={m.id} action="remove-committee" label="−COMMITTEE" confirm={`Remove committee form-builder access from ${m.cfHandle ?? m.email}?`} danger />
-                    : <MemberAction id={m.id} action="make-committee" label="+COMMITTEE" confirm={`Make ${m.cfHandle ?? m.email} a committee member? They'll be able to create and manage event forms.`} />}
-                  {m.isDeveloper
-                    ? <MemberAction id={m.id} action="remove-developer" label="−DEV" confirm={`Remove developer access from ${m.cfHandle ?? m.email}?`} danger />
-                    : <MemberAction id={m.id} action="make-developer" label="+DEV" confirm={`Make ${m.cfHandle ?? m.email} a developer? They'll get the admin panel's sync, IDE, activity log and feedback, nothing else.`} />}
-                  {m.banned
-                    ? <MemberAction id={m.id} action="unban" label="UNBAN" />
-                    : m.id !== me.id && <MemberAction id={m.id} action="ban" label="BAN" confirm={`Ban ${m.cfHandle ?? m.email}? They're signed out and can't sign back in.`} danger />}
-                  {m.cfHandle && <MemberAction id={m.id} action="unlink" label="UNLINK HANDLE" confirm={`Unlink ${m.cfHandle}? Their solves and rating history are removed until they link again.`} danger />}
-                </div>
-              </div>
+                  {/* Collapsible management drawer */}
+                  <details className="mt-2">
+                    <summary className="chip cursor-pointer text-xs">MANAGE ▾</summary>
+                    <div className="mt-2.5 grid gap-4 border-2 border-line bg-panel p-3 lg:grid-cols-3">
+                      {/* Column 1: Profile */}
+                      <div className="space-y-2.5">
+                        <p className="font-pixel text-[7px] tracking-widest text-ink/70">PROFILE</p>
+                        <form action={setMemberKind} className="flex items-end gap-2">
+                          <input type="hidden" name="id" value={m.id} />
+                          <div className="min-w-0 flex-1">
+                            <label htmlFor={`kind-${m.id}`} className="label block">
+                              Type
+                            </label>
+                            <select id={`kind-${m.id}`} name="kind" defaultValue={m.kind} className="field mt-1 !py-1.5">
+                              {kinds.map((k) => (
+                                <option key={k.slug} value={k.slug}>
+                                  {k.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <button className="chip">SET</button>
+                        </form>
+                        <form action={setMemberBatch} className="flex items-end gap-2">
+                          <input type="hidden" name="id" value={m.id} />
+                          <div className="min-w-0 flex-1">
+                            <label htmlFor={`batch-${m.id}`} className="label block">
+                              Batch
+                            </label>
+                            <input id={`batch-${m.id}`} name="batch" type="number" min={2000} max={maxYear} defaultValue={m.batch ?? ""} className="field mt-1 !py-1.5" />
+                          </div>
+                          <button className="chip">SET</button>
+                        </form>
+                        <p className="font-term text-sm text-ink/70">
+                          joined {fullDateFmt.format(m.createdAt)}
+                          {m.cfSyncedAt ? ` · synced ${fullDateFmt.format(m.cfSyncedAt)}` : ""}
+                        </p>
+                      </div>
 
-              {m.id !== me.id && (
-                <details className="mt-3">
-                  <summary className="chip chip-danger">DELETE ACCOUNT…</summary>
-                  <div className="mt-2">
-                    <DeleteMemberForm id={m.id} email={m.email} />
-                  </div>
-                </details>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+                      {/* Column 2: Roles */}
+                      <div className="space-y-2.5">
+                        <p className="font-pixel text-[7px] tracking-widest text-ink/70">ROLES &amp; PERMISSIONS</p>
+                        {canEditRoles ? (
+                          <form action={updateMemberRolesAction} className="space-y-2">
+                            <input type="hidden" name="userId" value={m.id} />
+                            <div className="flex flex-wrap gap-1.5">
+                              {snapshot.roles.map((r) => {
+                                const checked = memberRoleSlugs.has(r.slug);
+                                const lockedSelfAdmin = m.id === me.id && r.isSuper && checked;
+                                return (
+                                  <label
+                                    key={r.slug}
+                                    className={`inline-flex cursor-pointer items-center gap-1.5 border-2 border-line px-2 py-0.5 text-xs ${checked ? r.color : "bg-paper text-ink"}`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      name="roles"
+                                      value={r.slug}
+                                      defaultChecked={checked}
+                                      disabled={lockedSelfAdmin}
+                                      className="accent-navy"
+                                    />
+                                    {lockedSelfAdmin && <input type="hidden" name="roles" value={r.slug} />}
+                                    {r.name}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            <button className="chip">SAVE ROLES</button>
+                          </form>
+                        ) : (
+                          <p className="font-term text-base text-ink/70">&gt; role editing requires admin.members.roles</p>
+                        )}
+                      </div>
+
+                      {/* Column 3: Account & Safety */}
+                      <div className="space-y-2.5">
+                        <p className="font-pixel text-[7px] tracking-widest text-ink/70">ACCOUNT &amp; SAFETY</p>
+                        <div className="flex flex-wrap gap-2">
+                          <MemberAction id={m.id} action={m.hidden ? "unhide" : "hide"} label={m.hidden ? "UNHIDE" : "HIDE"} />
+                          {m.cfHandle && <MemberAction id={m.id} action="resync" label="↻ RE-SYNC" />}
+                          {m.id !== me.id && <MemberAction id={m.id} action="sign-out" label="SIGN OUT" confirm={`Sign ${m.cfHandle ?? m.email} out on every device?`} />}
+                          {m.banned
+                            ? <MemberAction id={m.id} action="unban" label="UNBAN" />
+                            : m.id !== me.id && <MemberAction id={m.id} action="ban" label="BAN" confirm={`Ban ${m.cfHandle ?? m.email}? They're signed out and can't sign back in.`} danger />}
+                          {m.cfHandle && <MemberAction id={m.id} action="unlink" label="UNLINK HANDLE" confirm={`Unlink ${m.cfHandle}? Their solves and rating history are removed until they link again.`} danger />}
+                        </div>
+                        {m.id !== me.id && (
+                          <details className="pt-1">
+                            <summary className="chip chip-danger cursor-pointer">DELETE ACCOUNT…</summary>
+                            <div className="mt-2">
+                              <DeleteMemberForm id={m.id} email={m.email} />
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    </div>
+                  </details>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Window>
 
       {pages > 1 && (
         <nav aria-label="Member pages" className="flex flex-wrap items-center gap-3 font-term text-xl">

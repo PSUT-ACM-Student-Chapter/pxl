@@ -1,13 +1,12 @@
 import "server-only";
-import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
-import { adminLog, allowlist, dailySolves, db, duels, handleChecks, memberKinds, minidivPlayers, minidivs, quests, ratingChanges, solves, users } from "@/db";
+import { and, asc, count, desc, eq, gte, ilike, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, solves, users } from "@/db";
 import { bustTag, cached } from "./cache";
-import { ratingBands } from "./chart-data";
 import { serverNow } from "./clock";
 import { DEFAULT_HOME_LAYOUT, type HomeLayoutConfig, normalizeHomeLayout } from "./home-blocks";
 import { getKv, setKv } from "./kv";
-import { addDaysKey, ammanMidnight, dayKey, median, weekStart } from "./scoring";
-import { notHidden, visibleMember } from "./filters";
+import { weekStart } from "./scoring";
+import { notHidden } from "./filters";
 
 // Helpers for the admin panel (/admin): the activity log, the overview
 // numbers, member search and the site announcement.
@@ -48,22 +47,47 @@ export async function memberKindsWithUsage() {
   }));
 }
 
-/** The numbers on the admin overview. */
+/** Lightweight 1-query member counts for the People → Members quick-filter strip. */
+export async function memberStatusCounts() {
+  const [totals] = await db
+    .select({
+      members: count(),
+      verified: sql<number>`count(*) filter (where ${users.cfHandle} is not null)::int`,
+      banned: sql<number>`count(*) filter (where ${users.banned})::int`,
+      hidden: sql<number>`count(*) filter (where ${users.hidden})::int`,
+      admins: sql<number>`count(*) filter (where ${users.isAdmin})::int`,
+    })
+    .from(users)
+    .where(isNull(users.testExpiresAt));
+  return { ...totals, unlinked: totals.members - totals.verified };
+}
+
+/** The numbers on the admin overview, with previous-week deltas and 30d MAU. */
 export async function overviewStats() {
-  const week = weekStart();
-  const [[totals], [active], [joined], [allowedN], [checks], [duelsN], [divs]] = await Promise.all([
+  const now = await serverNow();
+  const week = weekStart(new Date(now));
+  const prevWeek = new Date(week.getTime() - 7 * 86400_000);
+  const since30d = new Date(now - 30 * 86400_000);
+  const realUser = isNull(users.testExpiresAt);
+  const [totals, [active], [prevActive], [mau], [joined], [prevJoined], [allowedN], [checks], [duelsN], [divs]] = await Promise.all([
+    memberStatusCounts(),
     db
-      .select({
-        members: count(),
-        verified: sql<number>`count(*) filter (where ${users.cfHandle} is not null)::int`,
-        banned: sql<number>`count(*) filter (where ${users.banned})::int`,
-        hidden: sql<number>`count(*) filter (where ${users.hidden})::int`,
-        admins: sql<number>`count(*) filter (where ${users.isAdmin})::int`,
-      })
-      .from(users)
-      .where(isNull(users.testExpiresAt)),
-    db.select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() }).from(solves).innerJoin(users, eq(users.id, solves.userId)).where(and(gte(solves.solvedAt, week), isNull(users.testExpiresAt))),
-    db.select({ n: count() }).from(users).where(and(gte(users.createdAt, week), isNull(users.testExpiresAt))),
+      .select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() })
+      .from(solves)
+      .innerJoin(users, eq(users.id, solves.userId))
+      .where(and(gte(solves.solvedAt, week), realUser)),
+    db
+      .select({ n: sql<number>`count(distinct ${solves.userId})::int`, solves: count() })
+      .from(solves)
+      .innerJoin(users, eq(users.id, solves.userId))
+      .where(and(gte(solves.solvedAt, prevWeek), lt(solves.solvedAt, week), realUser)),
+    db
+      .select({ n: sql<number>`count(distinct ${solves.userId})::int` })
+      .from(solves)
+      .innerJoin(users, eq(users.id, solves.userId))
+      .where(and(gte(solves.solvedAt, since30d), realUser)),
+    db.select({ n: count() }).from(users).where(and(gte(users.createdAt, week), realUser)),
+    db.select({ n: count() }).from(users).where(and(gte(users.createdAt, prevWeek), lt(users.createdAt, week), realUser)),
     db
       .select({ n: count(), expired: sql<number>`count(*) filter (where ${allowlist.expiresAt} <= now())::int` })
       .from(allowlist),
@@ -75,8 +99,12 @@ export async function overviewStats() {
     ...totals,
     unlinked: totals.members - totals.verified,
     activeThisWeek: active.n,
+    activeLastWeek: prevActive.n,
     solvesThisWeek: active.solves,
+    solvesLastWeek: prevActive.solves,
+    mau: mau.n,
     joinedThisWeek: joined.n,
+    joinedLastWeek: prevJoined.n,
     allowlisted: allowedN.n,
     allowlistExpired: allowedN.expired,
     pendingChecks: checks.n,
@@ -202,76 +230,3 @@ export async function saveGlobalHomeLayoutAsAdmin(admin: Admin, layout: HomeLayo
   await logAdmin(admin, "home.layout", null, detail);
 }
 
-// ---------------------------------------------------------------------------
-// Club health analytics (weekly pulse, rating spread, 30-day feature usage).
-// ---------------------------------------------------------------------------
-
-export type ClubAnalytics = Awaited<ReturnType<typeof clubAnalytics>>;
-
-export async function clubAnalytics() {
-  const now = await serverNow();
-  const thisWeek = dayKey(weekStart(new Date(now)));
-  const weekKeys = Array.from({ length: 12 }, (_, i) => addDaysKey(thisWeek, -7 * (11 - i)));
-  const firstWeekMs = ammanMidnight(weekKeys[0]).getTime();
-  const since12w = new Date(firstWeekMs);
-  const since30d = new Date(now - 30 * 86400_000);
-  const weekMs = 7 * 86400_000;
-
-  const [recentSolves, ratedUsers, [practice30], [contest30], [quest30], [daily30], duelRows, [minidiv30]] = await Promise.all([
-    db.select({ userId: solves.userId, at: solves.solvedAt }).from(solves).where(gte(solves.solvedAt, since12w)),
-    db.select({ rating: users.cfRating }).from(users).where(visibleMember),
-    db
-      .select({ active: sql<number>`count(distinct ${solves.userId})::int`, events: count() })
-      .from(solves)
-      .where(gte(solves.solvedAt, since30d)),
-    db
-      .select({ active: sql<number>`count(distinct ${ratingChanges.userId})::int`, events: count() })
-      .from(ratingChanges)
-      .where(gte(ratingChanges.at, since30d)),
-    db
-      .select({ active: sql<number>`count(distinct ${quests.userId})::int`, events: count() })
-      .from(quests)
-      .where(and(eq(quests.status, "solved"), gte(quests.solvedAt, since30d))),
-    db
-      .select({ active: sql<number>`count(distinct ${dailySolves.userId})::int`, events: count() })
-      .from(dailySolves)
-      .where(gte(dailySolves.solvedAt, since30d)),
-    db.select({ a: duels.challengerId, b: duels.opponentId }).from(duels).where(gte(duels.createdAt, since30d)),
-    db
-      .select({ active: sql<number>`count(distinct ${minidivPlayers.userId})::int`, events: count() })
-      .from(minidivPlayers)
-      .where(gte(minidivPlayers.joinedAt, since30d)),
-  ]);
-
-  const buckets = weekKeys.map((week) => ({ week, users: new Set<string>(), solves: 0 }));
-  for (const s of recentSolves) {
-    const idx = Math.floor((s.at.getTime() - firstWeekMs) / weekMs);
-    if (idx >= 0 && idx < buckets.length) {
-      buckets[idx].users.add(s.userId);
-      buckets[idx].solves++;
-    }
-  }
-  const weekly = buckets.map((b) => ({ week: b.week, active: b.users.size, solves: b.solves }));
-
-  const ratings = ratedUsers.map((r) => r.rating).filter((r): r is number => r != null);
-  const bands = ratingBands(ratings);
-  const medianRating = ratings.length ? Math.round(median(ratings) ?? 0) : null;
-  const avgRating = ratings.length ? Math.round(ratings.reduce((a, b) => a + b, 0) / ratings.length) : null;
-
-  const duelUsers = new Set<string>();
-  for (const d of duelRows) {
-    duelUsers.add(d.a);
-    duelUsers.add(d.b);
-  }
-
-  const engagement30d = [
-    { label: "Practice solves", active: practice30.active, events: practice30.events, color: "var(--color-acm)" },
-    { label: "Rated contests", active: contest30.active, events: contest30.events, color: "var(--color-phosphor)" },
-    { label: "Gitgud quests", active: quest30.active, events: quest30.events, color: "var(--color-amber)" },
-    { label: "Daily Gud", active: daily30.active, events: daily30.events, color: "var(--color-grape)" },
-    { label: "Duels", active: duelUsers.size, events: duelRows.length, color: "var(--color-signal)" },
-    { label: "Mini Divs", active: minidiv30.active, events: minidiv30.events, color: "var(--color-acm-dark)" },
-  ];
-
-  return { weekly, bands, ratedCount: ratings.length, medianRating, avgRating, engagement30d };
-}

@@ -105,6 +105,19 @@ function buildInitialMatrix(prefs: NotifyPrefs, categories: NotifyCategory[]): R
   return out;
 }
 
+function serializePrefs(
+  categories: NotifyCategory[],
+  matrix: Record<NotifyCategory, ChannelPrefs>,
+  fallbackOn: boolean,
+  mutedTracks: string[],
+): string {
+  const cats = categories.map((cat) => {
+    const c = matrix[cat];
+    return `${cat}:${Number(Boolean(c?.inApp))}${Number(Boolean(c?.discord))}${Number(Boolean(c?.email))}`;
+  });
+  return `${cats.join("|")};fb=${Number(fallbackOn)};mt=${[...mutedTracks].sort().join(",")}`;
+}
+
 export function NotificationPrefsForm({
   prefs,
   categories,
@@ -120,11 +133,21 @@ export function NotificationPrefsForm({
   emailReady: boolean;
   discordInviteUrl?: string | null;
 }) {
-  const [state, action, pending] = useActionState<FormState, FormData>(saveNotificationPrefs, undefined);
   const [mode, setMode] = useState<"simple" | "advanced">("simple");
   const [matrix, setMatrix] = useState<Record<NotifyCategory, ChannelPrefs>>(() => buildInitialMatrix(prefs, categories));
   const [fallbackOn, setFallbackOn] = useState<boolean>(prefs.discordFallbackToEmail ?? true);
   const [mutedTracks, setMutedTracks] = useState<string[]>(() => prefs.mutedTracks ?? []);
+  const [savedSnap, setSavedSnap] = useState<string>(() =>
+    serializePrefs(categories, buildInitialMatrix(prefs, categories), prefs.discordFallbackToEmail ?? true, prefs.mutedTracks ?? []),
+  );
+  const [state, action, pending] = useActionState<FormState, FormData>(async (prev, form) => {
+    const snap = String(form.get("_snap") ?? "");
+    const res = await saveNotificationPrefs(prev, form);
+    if (res?.ok) setSavedSnap(snap);
+    return res;
+  }, undefined);
+  const currentSnap = serializePrefs(categories, matrix, fallbackOn, mutedTracks);
+  const isDirty = currentSnap !== savedSnap;
 
   const isTopicOn = (cat: NotifyCategory) => {
     const c = matrix[cat];
@@ -207,6 +230,7 @@ export function NotificationPrefsForm({
     }
     if (fallbackOn) form.set("discordFallbackToEmail", "on");
     for (const slug of mutedTracks) form.append("mutedTrack", slug);
+    form.set("_snap", currentSnap);
     startTransition(() => action(form));
   };
 
@@ -498,6 +522,12 @@ export function NotificationPrefsForm({
             ))}
           </div>
         </fieldset>
+      )}
+
+      {isDirty && (
+        <p className="border-2 border-amber bg-amber/15 px-3 py-2 text-xs font-semibold text-title">
+          ● You have unsaved changes — click <strong>SAVE NOTIFICATIONS</strong> below to apply them.
+        </p>
       )}
 
       <div className="flex flex-wrap items-center gap-3">

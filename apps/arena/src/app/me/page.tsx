@@ -100,7 +100,7 @@ export default async function MePage() {
       </Window>
 
       {user.cfHandle && (
-        <Window title="PRIVATE_GROUP_SOLVES">
+        <Window title="PRIVATE_GROUP_SOLVES" tour="me-apikey">
           <p className="mb-3">
             Codeforces hides solves inside <strong>private groups and mashups</strong> (like ACM training sheets) from public
             data, so your Arena count can be lower than your Codeforces profile. To count them, connect your own
@@ -161,7 +161,7 @@ export default async function MePage() {
         </Window>
       </div>
 
-      <Window title="DISCORD.LNK">
+      <Window title="DISCORD.LNK" tour="me-discord">
         {user.discordId ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className="flex-1">
@@ -174,9 +174,21 @@ export default async function MePage() {
             </form>
           </div>
         ) : (
-          <p>
-            Not connected. In the PSUT ACM Discord server, type <code className="bg-surface px-1">/link</code> and open the private link PXL sends you.
-          </p>
+          <div className="space-y-3">
+            <p>
+              Not connected. Join the PSUT ACM Discord server, type <code className="bg-surface px-1">/link</code>, and open the private link PXL sends you.
+            </p>
+            {notifyGlobal.discordInviteUrl && (
+              <a
+                href={notifyGlobal.discordInviteUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="btn btn-ghost inline-flex"
+              >
+                💬 JOIN PSUT ACM DISCORD ↗
+              </a>
+            )}
+          </div>
         )}
       </Window>
 

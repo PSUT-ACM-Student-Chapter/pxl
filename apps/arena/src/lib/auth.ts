@@ -78,7 +78,7 @@ export async function requireAdmin() {
  * test accounts and help reports. Everything else (members, allowlist,
  * training, club, Discord, the members CSV) stays admins only.
  */
-export const DEVELOPER_SECTIONS = ["overview", "test-accounts", "data", "ide", "log", "feedback"] as const;
+export const DEVELOPER_SECTIONS = ["overview", "feedback", "system"] as const;
 
 /** A signed-in admin or developer; anyone else is sent home. Call in the panel AND in actions developers may use. */
 export async function requireDeveloper() {

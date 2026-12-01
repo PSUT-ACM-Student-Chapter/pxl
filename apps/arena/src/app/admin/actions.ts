@@ -9,6 +9,7 @@ import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, membe
 import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { parseHomeLayout } from "@/lib/home-blocks";
@@ -17,17 +18,19 @@ import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
+import { setRoundHidden } from "@/lib/live";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
 import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { notifyUser, previewScopeReach, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { sendEmail } from "@/lib/email";
+import { getNotifyConfig, notifyUser, previewScopeReach, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
 import {
+  ACTIVE_NOTIFY_CATEGORY_KEYS,
   type AudienceReach,
   isNotifyCategory,
-  NOTIFY_CATEGORY_KEYS,
   type NotifyCategory,
   type NotifyChannel,
   readNotifyOverrides,
@@ -275,6 +278,7 @@ export async function updateMember(form: FormData) {
       "sign-out": bump,
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
+    if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
   }
   await logAdmin(admin, `member.${action}`, label);
   done();
@@ -301,6 +305,7 @@ export async function setMemberBatch(form: FormData) {
   if (await testIntercept(admin, "admin", "member.batch", `Set member ${id} batch to ${batch ?? "cleared"}`, { id, batch })) return;
   const [m] = await db.update(users).set({ batch }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
   if (m) await logAdmin(admin, "member.batch", m.handle ?? m.email, batch ? String(batch) : "cleared");
+  bustTag("boards");
   done();
 }
 
@@ -465,6 +470,18 @@ export async function cancelMinidivAsAdmin(form: FormData) {
   revalidatePath("/", "layout");
 }
 
+/** Hide a Codeforces round everywhere (an unrated round the name check missed), or show it again. From the Live tab. */
+export async function setLiveRoundHidden(form: FormData) {
+  const admin = await requireAdmin();
+  const hide = form.get("hide") === "1";
+  const round = { id: z.coerce.number().int().positive().parse(form.get("id")), name: z.string().trim().min(1).max(200).parse(form.get("name")) };
+  const action = hide ? "round.hide" : "round.show";
+  if (await testIntercept(admin, "admin", action, `${hide ? "Hide" : "Show"} round ${round.name}`, round)) return;
+  await setRoundHidden(round, hide);
+  await logAdmin(admin, action, round.name, String(round.id));
+  revalidatePath("/", "layout");
+}
+
 // ---------------------------------------------------------------------------
 // Club badges (Marathon finalist, PCPC team…)
 // ---------------------------------------------------------------------------
@@ -488,6 +505,7 @@ export async function createClubBadge(_prev: AdminState, form: FormData): Promis
     .insert(clubBadges)
     .values({ slug, ...parsed.data, name: parsed.data.name.toUpperCase() })
     .onConflictDoUpdate({ target: clubBadges.slug, set: { icon: parsed.data.icon, description: parsed.data.description } });
+  bustTag("badges");
   await logAdmin(admin, "badge.save", parsed.data.name.toUpperCase());
   done();
   return { ok: `Badge "${parsed.data.name.toUpperCase()}" is ready to award.` };
@@ -513,6 +531,7 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
       .insert(userBadges)
       .values(found.map((f) => ({ userId: f.id, badgeId: `club:${slug}`, awardedBy: admin.id })))
       .onConflictDoNothing();
+    bustTag("badges");
     await logAdmin(admin, "badge.award", found.map((f) => f.handle).join(", "), slug);
   }
   done();
@@ -527,6 +546,7 @@ export async function revokeClubBadge(form: FormData) {
   const userId = uuid.parse(form.get("userId"));
   if (await testIntercept(admin, "admin", "badge.revoke", `Revoke club badge "${slug}" from ${userId}`, { slug, userId })) return;
   await db.delete(userBadges).where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, `club:${slug}`)));
+  bustTag("badges");
   await logAdmin(admin, "badge.revoke", userId, slug);
   done();
 }
@@ -537,6 +557,7 @@ export async function deleteClubBadge(form: FormData) {
   if (await testIntercept(admin, "admin", "badge.delete", `Delete club badge "${slug}"`, { slug })) return;
   await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
   await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
+  bustTag("badges");
   await logAdmin(admin, "badge.delete", slug);
   done();
 }
@@ -551,7 +572,7 @@ export async function setDiscordGuild(_prev: AdminState, form: FormData): Promis
   const id = String(form.get("guild") ?? "");
   const sim = await testIntercept(admin, "discord", "discord.server", `Set Discord server to ${id}`, { guildId: id });
   if (sim) return sim;
-  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
+  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN to the environment first." };
   const guild = (await botGuilds().catch(() => [])).find((g) => g.id === id);
   if (!guild) return { error: "The bot isn't in that server. Invite it first." };
   await saveDiscordConfig({ guildId: guild.id, guildName: guild.name });
@@ -778,6 +799,7 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
     .update(tracks)
     .set({ description: parsed.data.description || null, discordChannelId: parsed.data.channel || null })
     .where(eq(tracks.slug, track.slug));
+  bustTag("tracks");
   await logAdmin(admin, "training.track.save", track.slug, parsed.data.channel ? `channel ${parsed.data.channel}` : "no channel");
   done();
   revalidatePath("/training");
@@ -851,13 +873,14 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
 
 export async function saveNotifySettings(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
+  const current = await getNotifyConfig();
   const channels = {
     inApp: form.get("ch:inApp") === "on",
     discord: form.get("ch:discord") === "on",
     email: form.get("ch:email") === "on",
   };
-  const categories = {} as Record<NotifyCategory, boolean>;
-  for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
+  const categories = { ...current.categories };
+  for (const k of ACTIVE_NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
   const rawInvite = String(form.get("discordInviteUrl") ?? "").trim();
   const discordInviteUrl = rawInvite ? sanitizeDiscordInviteUrl(rawInvite) : null;
   if (rawInvite && !discordInviteUrl) {
@@ -872,6 +895,26 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   );
   done();
   return { ok: "Notification settings saved." };
+}
+
+/** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
+export async function sendTestEmailAction(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  if (!admin.email) return { error: "Your account has no email address on file." };
+  const config = await getNotifyConfig();
+  const res = await sendEmail({
+    to: admin.email,
+    userId: admin.id,
+    category: "admin_ops",
+    title: "Test email from PXL Arena",
+    body: "If you can read this, Resend email delivery is configured and working properly.",
+    url: "/admin?section=notifications",
+    discordInviteUrl: config.discordInviteUrl ?? null,
+  });
+  await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
+  done();
+  if (!res.ok) return { error: `Resend failed: ${res.error ?? "unknown error"}` };
+  return { ok: `Test email sent to ${admin.email}.` };
 }
 
 const broadcastSchema = z.object({
@@ -934,10 +977,16 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
   }
   done();
   revalidatePath("/", "layout");
+  const errNote = res.emailError ? ` · Email error: ${res.emailError}` : "";
+  if (testOnly && res.emailError) {
+    return {
+      error: `Test finished with email error (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}): ${res.emailError}`,
+    };
+  }
   return {
     ok: testOnly
-      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
-      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
+      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}).`
+      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}${errNote}.`,
   };
 }
 

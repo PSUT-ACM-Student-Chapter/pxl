@@ -23,6 +23,15 @@ export async function markRead(form: FormData) {
   revalidatePath("/", "layout");
 }
 
+export async function markReadById(id: string) {
+  const user = await requireUser();
+  const parsed = uuid.safeParse(id);
+  if (!parsed.success) return;
+  await markNotificationRead(user.id, parsed.data);
+  revalidatePath("/notifications");
+  revalidatePath("/", "layout");
+}
+
 export async function markAllRead() {
   const user = await requireUser();
   await markAllNotificationsRead(user.id);
