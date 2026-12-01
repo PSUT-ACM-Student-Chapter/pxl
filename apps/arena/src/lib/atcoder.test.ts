@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { parseUpcoming, ratedRange } from "./atcoder-parse";
+import { isMainRound, parseUpcoming, ratedRange } from "./atcoder-parse";
 
 // A saved copy of https://atcoder.jp/contests/ (12 Oct 2026).
 const html = readFileSync(new URL("./__fixtures__/atcoder-contests.html", import.meta.url), "utf8");
@@ -26,4 +26,8 @@ test("rated ranges read naturally", () => {
   assert.equal(ratedRange("1600 - 2999"), "1600–2999");
   assert.equal(ratedRange("All"), "All");
   assert.equal(ratedRange(" "), "-");
+});
+
+test("only ABC, ARC and AGC are listed", () => {
+  assert.deepEqual(parseUpcoming(html).filter(isMainRound).map((c) => c.kind), ["ABC", "ARC", "AGC"]);
 });

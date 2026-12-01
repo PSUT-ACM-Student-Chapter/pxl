@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, like, lt, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { coachings, coachSubmissions, codeRuns, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
@@ -373,9 +373,12 @@ export async function syncProblems() {
       and s.problem_rating is null and p.rating is not null
       and s.solved_at > now() - interval '60 days'`);
   // Contest start times and lengths (for upsolving and in-round badges).
-  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds && !cf.isUnrated(c.name));
-  // Unrated rounds aren't kept, so Git Gud, quests and Mini Divs never pick their problems.
-  await db.delete(contests).where(sql`${contests.name} ~* ${cf.UNRATED_ROUND.source}`);
+  // Unrated rounds aren't kept, so no picker (normalProblem) offers their problems. A round members
+  // were rated in stays even if its name matches (old rated mirrors like "Bubble Cup 11 [Online Mirror, Div. 1]").
+  const ratedIn = db.selectDistinct({ id: ratingChanges.contestId }).from(ratingChanges);
+  const rated = new Set((await ratedIn).map((r) => r.id));
+  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds && (!cf.isUnrated(c.name) || rated.has(c.id)));
+  await db.delete(contests).where(and(sql`${contests.name} ~* ${cf.UNRATED_ROUND.source}`, notInArray(contests.id, ratedIn)));
   const contestRows = finished.map((c) => ({
     id: c.id,
     name: c.name.slice(0, 200),
