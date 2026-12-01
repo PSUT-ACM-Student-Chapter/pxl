@@ -30,7 +30,8 @@ import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
-import { getNotifyConfig } from "@/lib/notify";
+import { getNotifyConfig, listNotifications } from "@/lib/notify";
+import { NotificationBell } from "@/components/nav/NotificationBell";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
@@ -109,7 +110,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentTheme(),
     currentLook(),
     user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, gp: null, replies: 0, dailyDone: 1, unreadNotifications: 0 },
@@ -122,6 +123,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     hiitSpotlight(user?.id),
     member && !user?.discordId ? getNotifyConfig().catch(() => null) : null,
     user && !user.isAdmin ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
+    user ? listNotifications(user.id, { limit: 5 }) : [],
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
@@ -249,19 +251,18 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 )}
               </HelpLink>
               {user && (
-                <Link
-                  href="/notifications"
-                  aria-label={unreadNotifications > 0 ? `Notifications (${unreadNotifications} unread)` : "Notifications"}
-                  title="Notifications"
-                  className="nav-link relative border-b-[3px] border-transparent pb-0.5 hover:text-phosphor"
-                >
-                  <span aria-hidden>🔔</span>
-                  {unreadNotifications > 0 && (
-                    <span className="absolute -top-1.5 -right-2 min-w-4 border border-line bg-signal px-1 text-center font-sans text-[10px] leading-tight font-bold text-white">
-                      {unreadNotifications > 99 ? "99+" : unreadNotifications}
-                    </span>
-                  )}
-                </Link>
+                <NotificationBell
+                  unread={unreadNotifications}
+                  items={recentNotifications.map((n) => ({
+                    id: n.id,
+                    category: n.category,
+                    title: n.title,
+                    body: n.body,
+                    url: n.url,
+                    read: Boolean(n.readAt),
+                    createdAtIso: n.createdAt.toISOString(),
+                  }))}
+                />
               )}
               {user ? (
                 <Dropdown

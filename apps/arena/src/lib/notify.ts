@@ -37,7 +37,18 @@ import {
 import { SENDER_RATE_LIMIT } from "./reminder-messages";
 
 const CONFIG_KEY = "notify:config";
+const EMAIL_ERROR_KEY = "email:last-error";
 const DISCORD_CONCURRENCY = 5;
+
+/** Why the last Resend email call failed (null when the last send succeeded or none failed). */
+export async function lastEmailError(): Promise<string | null> {
+  return (await getKv(EMAIL_ERROR_KEY)) || null;
+}
+
+/** Record (or clear) the last Resend email error for /admin → NOTIFICATIONS. */
+export async function recordEmailStatus(error: string | null) {
+  await setKv(EMAIL_ERROR_KEY, error ?? "").catch(() => {});
+}
 
 export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
   const base = defaultGlobalConfig();
@@ -100,6 +111,7 @@ export type NotifyResult = {
   email: number;
   failed: number;
   throttled?: number;
+  emailError?: string;
 };
 
 async function claimOnceBatch(keys: string[]): Promise<Set<string>> {
@@ -289,18 +301,28 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       discordInviteUrl: global.discordInviteUrl ?? null,
     }));
 
+    let emailError: string | undefined;
     if (emailQueue.length === 1) {
       const res = await sendEmail(emailQueue[0]);
       if (res.ok) {
         emailCount++;
         emailTargets[0].delivered.add("email");
+        await setKv(EMAIL_ERROR_KEY, "").catch(() => {});
       } else {
         failedCount++;
+        emailError = res.error ?? "Email delivery failed.";
+        await setKv(EMAIL_ERROR_KEY, emailError).catch(() => {});
       }
     } else if (emailQueue.length > 1) {
       const res = await sendEmailBatch(emailQueue);
       emailCount += res.sent;
       failedCount += res.failed;
+      if (res.error) {
+        emailError = res.error;
+        await setKv(EMAIL_ERROR_KEY, emailError).catch(() => {});
+      } else if (res.sent > 0) {
+        await setKv(EMAIL_ERROR_KEY, "").catch(() => {});
+      }
       const deliveredSet = new Set(res.deliveredUserIds);
       for (const p of emailTargets) {
         if (deliveredSet.has(p.user.id)) p.delivered.add("email");
@@ -338,6 +360,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       email: emailCount,
       failed: failedCount,
       throttled: throttledUsers.size,
+      ...(emailError ? { emailError } : {}),
     };
   } catch (e) {
     console.error("[notify] notifyMany failed", (e as Error).message);

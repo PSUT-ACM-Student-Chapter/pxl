@@ -24,11 +24,12 @@ import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/tes
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { notifyUser, previewScopeReach, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { sendEmail } from "@/lib/email";
+import { getNotifyConfig, notifyUser, previewScopeReach, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
 import {
+  ACTIVE_NOTIFY_CATEGORY_KEYS,
   type AudienceReach,
   isNotifyCategory,
-  NOTIFY_CATEGORY_KEYS,
   type NotifyCategory,
   type NotifyChannel,
   readNotifyOverrides,
@@ -859,13 +860,14 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
 
 export async function saveNotifySettings(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
+  const current = await getNotifyConfig();
   const channels = {
     inApp: form.get("ch:inApp") === "on",
     discord: form.get("ch:discord") === "on",
     email: form.get("ch:email") === "on",
   };
-  const categories = {} as Record<NotifyCategory, boolean>;
-  for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
+  const categories = { ...current.categories };
+  for (const k of ACTIVE_NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
   const rawInvite = String(form.get("discordInviteUrl") ?? "").trim();
   const discordInviteUrl = rawInvite ? sanitizeDiscordInviteUrl(rawInvite) : null;
   if (rawInvite && !discordInviteUrl) {
@@ -880,6 +882,26 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   );
   done();
   return { ok: "Notification settings saved." };
+}
+
+/** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
+export async function sendTestEmailAction(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  if (!admin.email) return { error: "Your account has no email address on file." };
+  const config = await getNotifyConfig();
+  const res = await sendEmail({
+    to: admin.email,
+    userId: admin.id,
+    category: "admin_ops",
+    title: "Test email from PXL Arena",
+    body: "If you can read this, Resend email delivery is configured and working properly.",
+    url: "/admin?section=notifications",
+    discordInviteUrl: config.discordInviteUrl ?? null,
+  });
+  await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
+  done();
+  if (!res.ok) return { error: `Resend failed: ${res.error ?? "unknown error"}` };
+  return { ok: `Test email sent to ${admin.email}.` };
 }
 
 const broadcastSchema = z.object({
@@ -942,10 +964,16 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
   }
   done();
   revalidatePath("/", "layout");
+  const errNote = res.emailError ? ` · Email error: ${res.emailError}` : "";
+  if (testOnly && res.emailError) {
+    return {
+      error: `Test finished with email error (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}): ${res.emailError}`,
+    };
+  }
   return {
     ok: testOnly
-      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
-      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
+      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}).`
+      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}${errNote}.`,
   };
 }
 

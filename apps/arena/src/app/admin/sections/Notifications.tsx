@@ -5,14 +5,14 @@ import { Window } from "@/components/Window";
 import { db, hiitEditions, tournaments, tracks, users } from "@/db";
 import { pct } from "@/lib/analytics-math";
 import { discordConfigured } from "@/lib/discord";
-import { emailConfigured } from "@/lib/email";
-import { getNotifyConfig, previewScopeReach, recentNotificationBatches } from "@/lib/notify";
+import { emailConfigured, emailFrom } from "@/lib/email";
+import { getNotifyConfig, lastEmailError, previewScopeReach, recentNotificationBatches } from "@/lib/notify";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES } from "@/lib/notify-rules";
 import { getReminderRulesForKinds } from "@/lib/reminders";
-import { BroadcastForm, NotifyConfigForm, RunRemindersButton } from "./NotificationsForms";
+import { BroadcastForm, NotifyConfigForm, RunRemindersButton, TestEmailButton } from "./NotificationsForms";
 
 export async function Notifications() {
-  const [config, batchesRaw, trackList, history, openTournaments, activeHiit, initialReach, [memberReach]] = await Promise.all([
+  const [config, batchesRaw, trackList, history, openTournaments, activeHiit, initialReach, [memberReach], emailErr] = await Promise.all([
     getNotifyConfig(),
     db
       .selectDistinct({ batch: users.batch })
@@ -41,6 +41,7 @@ export async function Notifications() {
       })
       .from(users)
       .where(and(isNull(users.testExpiresAt), eq(users.banned, false))),
+    lastEmailError(),
   ]);
 
   const ruleMap = await getReminderRulesForKinds(
@@ -78,7 +79,7 @@ export async function Notifications() {
           <span className={`mt-1 block font-pixel text-base ${hasEmail && config.channels.email ? "text-acm-dark" : "text-ink/70"}`}>
             {!hasEmail ? "NOT SET" : config.channels.email ? "READY" : "PAUSED"}
           </span>
-          <span className="block font-term text-base text-ink/75">{hasEmail ? "API key configured" : "set RESEND_API_KEY"}</span>
+          <span className="block font-term text-base text-ink/75">{hasEmail ? emailFrom() : "set RESEND_API_KEY in Coolify"}</span>
         </li>
         <li className="border-[3px] border-line bg-surface p-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
           <span className="block font-pixel text-[8px] tracking-widest text-ink/70">DELIVERIES</span>
@@ -86,6 +87,16 @@ export async function Notifications() {
           <span className="block font-term text-base text-ink/75">across last {history.length} broadcasts</span>
         </li>
       </ul>
+      {(hasEmail || emailErr) && (
+        <div className="space-y-2 border-2 border-ink/15 bg-surface px-3 py-2.5">
+          {hasEmail && <TestEmailButton />}
+          {emailErr && (
+            <p className="font-term text-lg text-signal">
+              &gt; last email error: {emailErr}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Primary Workflow: Broadcast Composer */}
       <Window title="BROADCAST_AND_EVENT_INVITES">
