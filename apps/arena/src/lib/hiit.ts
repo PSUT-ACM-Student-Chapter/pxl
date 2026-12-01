@@ -6,6 +6,7 @@ import type { User } from "./auth";
 import { cached } from "./cache";
 import { visibleMember } from "./filters";
 import { bestDayStreak, isHiitDayUnlocked, isHiitEditorialUnlocked, isHiitOnTime } from "./hiit-rules";
+import { policyForUser } from "./policy";
 import { dayKey } from "./scoring";
 import { currentSemester } from "./semesters";
 import { manageableTracks } from "./tracks";
@@ -33,10 +34,13 @@ export type HiitLeader = {
   streak: number;
 };
 
-/** Admins, current heads of training, and current track trainers can manage HIIT editions. */
-export async function canManageHiit(user: Pick<User, "id" | "isAdmin"> | null): Promise<boolean> {
+/** Anyone whose policy grants `hiit.manage`, plus current track trainers. */
+export async function canManageHiit(
+  user: Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee"> | null,
+): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin) return true;
+  const policy = await policyForUser(user);
+  if (policy.can("hiit.manage")) return true;
   const sem = await currentSemester();
   return (await manageableTracks(user, sem)).length > 0;
 }

@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Tabs } from "@/components/Tabs";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { canManageIdeContest } from "@/lib/ide-contest";
 import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
+import { checkFeature } from "@/lib/policy";
 import { CreateForm } from "./CreateForm";
 import { Empty } from "@/components/Empty";
 import { weekdayTimeFmt } from "@/components/format";
@@ -45,13 +47,16 @@ function RoundList({ rows }: { rows: Round[] }) {
 
 export default async function MinidivPage({ searchParams }: PageProps<"/minidiv">) {
   const sp = await searchParams;
-  const tab: Tab = sp.tab === "host" ? "host" : "join";
   const me = await requireUser();
+  const gate = await checkFeature("minidiv");
+  if (!gate.visible) return <FeatureUnavailable title="Mini Div" decision={gate} />;
+  const tab: Tab = sp.tab === "host" && gate.writable ? "host" : "join";
   const [rows, canProctor] = await Promise.all([listMinidivs(), canManageIdeContest(me)]);
   const open = rows.filter((r) => r.status === "lobby" || r.status === "running");
   const past = rows.filter((r) => r.status === "finished" || r.status === "cancelled");
   return (
     <div className="space-y-6">
+      <FeatureReadOnlyBanner title="Mini Div" decision={gate} />
       <div className="flex items-end gap-4">
         <Pxl mood="wow" size={64} />
         <div>

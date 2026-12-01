@@ -183,9 +183,7 @@ export async function problemset() {
   return call<{ problems: CfProblem[] }>("problemset.problems");
 }
 
-// Unrated rounds by name. They aren't our focus: left out of every round list and the contests table.
-export const UNRATED_ROUND = /kotlin|unrated|mirror|testing|april fools|practice/i;
-export const isUnrated = (name: string) => UNRATED_ROUND.test(name);
+export { isUnrated, UNRATED_ROUND } from "./scoring";
 
 /** All Codeforces contests (not gyms), any phase. */
 export async function contestList() {

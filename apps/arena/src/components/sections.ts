@@ -74,12 +74,20 @@ export const PAIR_MENU = [
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
-// /admin?section=, grouped for its SideMenu (developers see only DEVELOPER_SECTIONS).
+// /admin?section=, grouped for its SideMenu (filtered by capabilities in policy-catalog.ts).
 export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
   {
     title: "DASHBOARD",
     items: [
       { id: "overview", label: "OVERVIEW", hint: "summary, growth and to-dos", icon: "◉", color: "bg-navy text-paper" },
+    ],
+  },
+  {
+    title: "POLICY",
+    items: [
+      { id: "roles", label: "ROLES", hint: "roles and capability matrix", icon: "⚿", color: "bg-console text-paper" },
+      { id: "features", label: "FEATURES", hint: "toggle, target, schedule experiences", icon: "◈", color: "bg-acm text-white" },
+      { id: "inspector", label: "INSPECTOR", hint: "why can or can't someone see a feature?", icon: "⌕", color: "bg-crt text-phosphor" },
     ],
   },
   {

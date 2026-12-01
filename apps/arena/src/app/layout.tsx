@@ -17,7 +17,9 @@ import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { getAnnouncement } from "@/lib/admin";
-import { currentUser, DEVELOPER_SECTIONS, hasReturnSession } from "@/lib/auth";
+import { currentUser, hasReturnSession } from "@/lib/auth";
+import { adminPanelLabel, allowedAdminSections, ARENA_FEATURE_KEYS, currentPolicy } from "@/lib/policy";
+import type { ArenaFeatureKey } from "@/lib/policy-catalog";
 import { serverNow } from "@/lib/clock";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
@@ -36,7 +38,6 @@ import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournam
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
-import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -110,7 +111,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+    currentPolicy(),
     currentTheme(),
     currentLook(),
     user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, gp: null, replies: 0, dailyDone: 1, unreadNotifications: 0 },
@@ -134,24 +136,26 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
   const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
-  const contestModeManager = Boolean(user?.isAdmin || user?.isCommittee || isTrainerOrHead);
+  const contestModeManager = Boolean(policy.isSuper || policy.can("forms.manage") || isTrainerOrHead);
   const tournamentCreator = Boolean(
-    user?.isAdmin ||
+    policy.can("tournaments.manage") ||
       (member && tournamentRoles.includes("members")) ||
       (isTrainerOrHead && tournamentRoles.includes("training_managers")),
   );
+
+  const featureNav = Object.fromEntries(ARENA_FEATURE_KEYS.map((k) => [k, policy.canNavFeature(k)])) as Record<ArenaFeatureKey, boolean>;
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
   const viewer: Viewer = {
     signedIn: Boolean(user),
     handle: member?.cfHandle ?? null,
-    adminSections: user?.isAdmin ? ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id)) : user?.isDeveloper ? DEVELOPER_SECTIONS : [],
-    adminLabel: user?.isAdmin ? "committee tools" : user?.isDeveloper ? "developer tools" : null,
+    adminSections: allowedAdminSections(policy),
+    adminLabel: adminPanelLabel(policy),
+    features: featureNav,
     training,
-    // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
-    coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
-    formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
+    coaching: { hasCoach: false, trainees: [], ...coaching, manager: policy.can("coaching.manage") },
+    formsManager: policy.can("forms.manage"),
     contestModeManager,
     activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,

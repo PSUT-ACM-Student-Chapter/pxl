@@ -40,7 +40,7 @@ has its own README (linked in the [repo map](#repo-map)).
 | `/hiit`, `/hiit/manage` | **HIIT** ("A question a day keeps the moon away"): seasonal daily problem campaigns with midnight Amman unlocks, progressive hints, next-day editorials, on-time vs upsolve streaks, leaderboard, and trainer/admin management workspace |
 | `/gifts` | December's gift pile: every problem solved that month piled up as gifts |
 | `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
-| `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
+| `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings. Admins see a red **HIDE THIS ROUND** override there for an unrated round the name check missed (stored in `kv` `live:hidden`; also lifts the duel block) |
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a subscribable `.ics` calendar feed |
 | `/wrapup`, `/ratings` | Weekly wrap-up calendar (`/wrapup`) and official rated round rating changes & rank-ups (`/ratings`) |
 | `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |

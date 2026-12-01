@@ -18,6 +18,7 @@ import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
+import { setRoundHidden } from "@/lib/live";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
 import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
@@ -466,6 +467,18 @@ export async function cancelMinidivAsAdmin(form: FormData) {
     .where(and(eq(minidivs.id, id), inArray(minidivs.status, ["lobby", "running"])))
     .returning({ title: minidivs.title });
   if (m) await logAdmin(admin, "minidiv.cancel", m.title);
+  revalidatePath("/", "layout");
+}
+
+/** Hide a Codeforces round everywhere (an unrated round the name check missed), or show it again. From the Live tab. */
+export async function setLiveRoundHidden(form: FormData) {
+  const admin = await requireAdmin();
+  const hide = form.get("hide") === "1";
+  const round = { id: z.coerce.number().int().positive().parse(form.get("id")), name: z.string().trim().min(1).max(200).parse(form.get("name")) };
+  const action = hide ? "round.hide" : "round.show";
+  if (await testIntercept(admin, "admin", action, `${hide ? "Hide" : "Show"} round ${round.name}`, round)) return;
+  await setRoundHidden(round, hide);
+  await logAdmin(admin, action, round.name, String(round.id));
   revalidatePath("/", "layout");
 }
 
