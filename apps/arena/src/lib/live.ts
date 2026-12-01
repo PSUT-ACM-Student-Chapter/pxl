@@ -64,7 +64,8 @@ export async function contestsState(opts?: { backgroundRefresh?: boolean }): Pro
   if (existing && now - existing.checkedAt < contestsMaxAge(existing, now)) return existing;
 
   try {
-    const list = (await cf.contestList()).filter((c) => !cf.isUnrated(c.name));
+    const hidden = await hiddenRoundIds();
+    const list = (await cf.contestList()).filter((c) => !cf.isUnrated(c.name) && !hidden.has(c.id));
     const live = list.filter((c) => LIVE_PHASES.has(c.phase)).map(toInfo);
     const upcoming = list
       .filter((c) => c.phase === "BEFORE" && c.startTimeSeconds && c.startTimeSeconds * 1000 - now < 14 * 86400_000)
@@ -83,6 +84,26 @@ export async function contestsState(opts?: { backgroundRefresh?: boolean }): Pro
     if (existing) return existing;
     throw e;
   }
+}
+
+// Rounds an admin hid from the Live tab (an unrated round the name check missed, e.g. a 7-day one).
+export type HiddenRound = { id: number; name: string };
+
+export async function hiddenRounds(): Promise<HiddenRound[]> {
+  return JSON.parse((await getKv("live:hidden")) ?? "[]") as HiddenRound[];
+}
+
+export async function hiddenRoundIds() {
+  return new Set((await hiddenRounds()).map((r) => r.id));
+}
+
+/** Hide a round everywhere (like an unrated one), or show it again. Refetches the round lists. */
+export async function setRoundHidden(round: HiddenRound, hide: boolean) {
+  const rest = (await hiddenRounds()).filter((r) => r.id !== round.id);
+  await setKv("live:hidden", JSON.stringify(hide ? [...rest, round] : rest));
+  await setKv("live:contests", "");
+  bustTag("live-contests");
+  await contestsState().catch(() => {});
 }
 
 const loadContestsState = cached(
