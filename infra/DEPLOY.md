@@ -41,6 +41,8 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
 * `ALLOWLIST_ONLY` — set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
 * `DISCORD_BOT_TOKEN` — live PXL bot on `arena-prod`; separate **PXL Dev** test bot on `arena-dev`
+* `RESEND_API_KEY` — Resend API key for outbound notification emails (required for email delivery; verify your sending domain in Resend)
+* `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
 
 ### `reviews`
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`

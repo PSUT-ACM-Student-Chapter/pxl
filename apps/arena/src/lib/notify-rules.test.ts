@@ -147,6 +147,9 @@ test("visibleCategoriesForRoles exposes operational categories only to matching 
   const dev = visibleCategoriesForRoles({ isDeveloper: true });
   assert.ok(dev.includes("admin_ops"));
   assert.ok(!dev.includes("trainer_ops"));
+  assert.ok(!member.includes("minidivs"));
+  assert.ok(!member.includes("quests"));
+  assert.ok(!member.includes("digest"));
 });
 
 test("effectiveCategoryPrefs merges sparse overrides onto defaults", () => {
