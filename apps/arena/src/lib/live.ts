@@ -101,7 +101,13 @@ export async function hiddenRoundIds() {
 export async function setRoundHidden(round: HiddenRound, hide: boolean) {
   const rest = (await hiddenRounds()).filter((r) => r.id !== round.id);
   await setKv("live:hidden", JSON.stringify(hide ? [...rest, round] : rest));
-  await setKv("live:contests", "");
+  // Mark the saved lists stale instead of clearing them, so they still serve if Codeforces is down.
+  const raw = await getKv("live:contests");
+  if (raw) {
+    const state = JSON.parse(raw) as ContestsState;
+    const keep = (list: ContestInfo[]) => list.filter((c) => !hide || c.id !== round.id);
+    await setKv("live:contests", JSON.stringify({ checkedAt: 0, live: keep(state.live), upcoming: keep(state.upcoming), recent: keep(state.recent) }));
+  }
   bustTag("live-contests");
   await contestsState().catch(() => {});
 }

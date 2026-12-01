@@ -470,22 +470,15 @@ export async function cancelMinidivAsAdmin(form: FormData) {
 }
 
 /** Hide a Codeforces round everywhere (an unrated round the name check missed), or show it again. From the Live tab. */
-async function setRoundHiddenAsAdmin(form: FormData, hide: boolean) {
+export async function setLiveRoundHidden(form: FormData) {
   const admin = await requireAdmin();
+  const hide = form.get("hide") === "1";
   const round = { id: z.coerce.number().int().positive().parse(form.get("id")), name: z.string().trim().min(1).max(200).parse(form.get("name")) };
   const action = hide ? "round.hide" : "round.show";
   if (await testIntercept(admin, "admin", action, `${hide ? "Hide" : "Show"} round ${round.name}`, round)) return;
   await setRoundHidden(round, hide);
   await logAdmin(admin, action, round.name, String(round.id));
   revalidatePath("/", "layout");
-}
-
-export async function hideLiveRound(form: FormData) {
-  await setRoundHiddenAsAdmin(form, true);
-}
-
-export async function showLiveRound(form: FormData) {
-  await setRoundHiddenAsAdmin(form, false);
 }
 
 // ---------------------------------------------------------------------------

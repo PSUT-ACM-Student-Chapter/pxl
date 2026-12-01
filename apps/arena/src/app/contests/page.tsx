@@ -13,7 +13,7 @@ import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
 import { currentUser } from "@/lib/auth";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
-import { hideLiveRound, showLiveRound } from "../admin/actions";
+import { setLiveRoundHidden } from "../admin/actions";
 import { ConfirmButton } from "../admin/forms";
 import { LiveTerminal } from "../live/LiveTerminal";
 import { RoundResultsView } from "./RoundResultsView";
@@ -216,7 +216,8 @@ async function LiveOverride({ running }: { running: { id: number; name: string }
         {running.map((c) => (
           <li key={c.id} className="flex flex-wrap items-center gap-3 text-sm">
             <span className="min-w-0 flex-1">{c.name}</span>
-            <form action={hideLiveRound}>
+            <form action={setLiveRoundHidden}>
+              <input type="hidden" name="hide" value="1" />
               <input type="hidden" name="id" value={c.id} />
               <input type="hidden" name="name" value={c.name} />
               <ConfirmButton message={`Hide "${c.name}" everywhere? Everyone stops seeing it as live.`}>HIDE THIS ROUND</ConfirmButton>
@@ -226,7 +227,7 @@ async function LiveOverride({ running }: { running: { id: number; name: string }
         {hidden.map((c) => (
           <li key={c.id} className="flex flex-wrap items-center gap-3 text-sm">
             <span className="min-w-0 flex-1 text-ink/70">Hidden: {c.name}</span>
-            <form action={showLiveRound}>
+            <form action={setLiveRoundHidden}>
               <input type="hidden" name="id" value={c.id} />
               <input type="hidden" name="name" value={c.name} />
               <button className="chip">SHOW AGAIN</button>
