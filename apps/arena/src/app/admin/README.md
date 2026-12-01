@@ -5,6 +5,8 @@ Admins (`users.is_admin`) can open all of it. **Developers** (`users.is_develope
 SYSTEM (Sync & Data without the members CSV, PXL IDE, Test Accounts, and Activity Log). The page and the actions of
 those sections call `requireDeveloper()`; every other action and the CSV export call `requireAdmin()`.
 Every action is written to the activity log (`admin_log` table), shown under **SYSTEM → ACTIVITY LOG**.
+One admin action lives outside `/admin`: **HIDE THIS ROUND** / **SHOW AGAIN** on the Live tab (`/contests?tab=live`),
+logged as `round.hide` / `round.show`.
 
 The panel is consolidated into 7 task-oriented sections (`?section=`) with sub-tabs (`?tab=`). Old `?section=<legacy>`
 URLs continue to resolve via `ADMIN_LEGACY_SECTION` (`src/components/sections.ts`):
