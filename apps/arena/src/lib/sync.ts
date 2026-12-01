@@ -373,7 +373,9 @@ export async function syncProblems() {
       and s.problem_rating is null and p.rating is not null
       and s.solved_at > now() - interval '60 days'`);
   // Contest start times and lengths (for upsolving and in-round badges).
-  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds);
+  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds && !cf.isUnrated(c.name));
+  // Unrated rounds aren't kept, so Git Gud, quests and Mini Divs never pick their problems.
+  await db.delete(contests).where(sql`${contests.name} ~* ${cf.UNRATED_ROUND.source}`);
   const contestRows = finished.map((c) => ({
     id: c.id,
     name: c.name.slice(0, 200),
