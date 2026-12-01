@@ -1,12 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { CloudSyncStatus } from "@/lib/cloud-sync";
 import { arenaLaunchUrl, formatRemaining, type ActiveContestSession, type ArenaUser } from "@/lib/contest-mode";
+
+const SYNC_LABEL: Partial<Record<CloudSyncStatus, { text: string; cls: string; title: string }>> = {
+  loading: { text: "☁ …", cls: "text-paper/70", title: "Loading your Arena cloud workspace…" },
+  saving: { text: "☁ …", cls: "text-amber", title: "Syncing files to your Arena account…" },
+  synced: { text: "☁", cls: "text-phosphor", title: "Files synced with your Arena account across devices" },
+  offline: { text: "☁ !", cls: "text-signal", title: "Cloud sync offline — changes are saved locally" },
+};
 
 export function ContestModeBadge({
   arenaOrigin,
   returnOrigin,
   user,
+  syncStatus = "idle",
   activeSession,
   globalContestOpen,
   onJoinWithCode,
@@ -15,6 +24,7 @@ export function ContestModeBadge({
   arenaOrigin: string;
   returnOrigin?: string | null;
   user: ArenaUser | null;
+  syncStatus?: CloudSyncStatus;
   activeSession: ActiveContestSession | null;
   globalContestOpen: boolean;
   onJoinWithCode: (code: string) => void;
@@ -48,6 +58,7 @@ export function ContestModeBadge({
   }, [open]);
 
   const launchUrl = arenaLaunchUrl(arenaOrigin, returnOrigin);
+  const syncBadge = SYNC_LABEL[syncStatus];
 
   return (
     <div ref={box} className="relative flex shrink-0 items-center gap-1.5">
@@ -81,16 +92,17 @@ export function ContestModeBadge({
           type="button"
           onClick={() => setOpen((v) => !v)}
           className="inline-flex h-8 items-center gap-1.5 border-2 border-phosphor/60 bg-phosphor/10 px-2 font-mono text-xs text-paper hover:border-phosphor"
-          title={`Verified Arena account: ${user.handle ?? user.name}`}
+          title={syncBadge ? `${user.handle ?? user.name} — ${syncBadge.title}` : `Verified Arena account: ${user.handle ?? user.name}`}
         >
           <span className="inline-block h-2 w-2 rounded-full bg-phosphor" aria-hidden />
           <span className="max-w-28 truncate">{user.handle ? `@${user.handle}` : user.name}</span>
+          {syncBadge && <span className={`text-[10px] ${syncBadge.cls}`}>{syncBadge.text}</span>}
         </button>
       ) : (
         <a
           href={launchUrl}
           className="inline-flex h-8 items-center gap-1.5 border-2 border-paper/40 px-2 font-mono text-xs text-paper/85 hover:border-phosphor hover:text-phosphor"
-          title="Connect your verified PSUT Arena account (required for Contest Mode)"
+          title="Sign in with your PXL Arena account to sync your files across devices"
         >
           <span className="sm:hidden">Sign In</span>
           <span className="hidden sm:inline">Arena Sign-In</span>

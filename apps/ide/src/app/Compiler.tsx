@@ -9,6 +9,13 @@ import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
 import {
+  mergeWorkspaces,
+  workspaceEndpointUrl,
+  workspaceFingerprint,
+  type CloudSyncStatus,
+  type CloudWorkspaceData,
+} from "@/lib/cloud-sync";
+import {
   ARENA_TOKEN_KEY,
   arenaLaunchUrl,
   arenaOriginFromRunUrl,
@@ -179,6 +186,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   // Contest Mode & Arena identity state
   const [arenaToken, setArenaToken] = useState<string | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
@@ -197,11 +205,182 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const arenaTokenRef = useRef<string | null>(null);
   const pendingJoinCodeRef = useRef<string | null>(null);
   const pollSeqRef = useRef(0);
+  const cloudHydratedForRef = useRef<string | null>(null);
+  const cloudVersionRef = useRef<number | undefined>(undefined);
+  const lastSyncedFpRef = useRef<string>("");
+  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[] }>({
+    files,
+    folders,
+    templates,
+  });
 
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
   }, [activeContest, arenaToken]);
+
+  useEffect(() => {
+    latestWorkspaceRef.current = { files, folders, templates };
+  }, [files, folders, templates]);
+
+  const pushCloudWorkspace = useCallback(
+    async (
+      token: string,
+      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[] },
+      keepalive = false,
+    ): Promise<void> => {
+      const fp = workspaceFingerprint(snapshot.files, snapshot.folders, snapshot.templates);
+      if (fp === lastSyncedFpRef.current) return;
+      if (!keepalive) setSyncStatus("saving");
+      try {
+        const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+          method: "PUT",
+          keepalive,
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            files: snapshot.files,
+            folders: snapshot.folders,
+            templates: snapshot.templates,
+            ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
+          }),
+        });
+        if (res.status === 409) {
+          const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData } | null;
+          if (conflictBody?.workspace) {
+            cloudVersionRef.current = conflictBody.workspace.version;
+            const merged = mergeWorkspaces(snapshot, conflictBody.workspace);
+            setFiles(merged.files);
+            setFolders(merged.folders);
+            setTemplates(merged.templates);
+            lastSyncedFpRef.current = "";
+            if (!keepalive) {
+              await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+                method: "PUT",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  files: merged.files,
+                  folders: merged.folders,
+                  templates: merged.templates,
+                  expectedVersion: cloudVersionRef.current,
+                }),
+              })
+                .then(async (retryRes) => {
+                  if (retryRes.ok) {
+                    const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
+                    if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
+                    lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+                    setSyncStatus("synced");
+                  } else {
+                    setSyncStatus("offline");
+                  }
+                })
+                .catch(() => setSyncStatus("offline"));
+            }
+            return;
+          }
+        }
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { version?: number } | null;
+          if (typeof data?.version === "number") cloudVersionRef.current = data.version;
+          lastSyncedFpRef.current = fp;
+          if (!keepalive) setSyncStatus("synced");
+        } else if (!keepalive) {
+          setSyncStatus("offline");
+        }
+      } catch {
+        if (!keepalive) setSyncStatus("offline");
+      }
+    },
+    [],
+  );
+
+  // Pull & merge cloud workspace once per Arena sign-in. Anonymous visitors skip this completely.
+  useEffect(() => {
+    if (!ready || !arenaUser || !arenaToken) return;
+    if (cloudHydratedForRef.current === arenaUser.id) return;
+    let cancelled = false;
+    const userId = arenaUser.id;
+    const token = arenaToken;
+
+    const timer = setTimeout(() => {
+      setSyncStatus("loading");
+      void (async () => {
+        try {
+          const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+            headers: { authorization: `Bearer ${token}` },
+          });
+          if (cancelled) return;
+          if (!res.ok) {
+            setSyncStatus("offline");
+            return;
+          }
+          const data = (await res.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null };
+          if (cancelled) return;
+          const cloud = data.workspace ?? null;
+          cloudVersionRef.current = cloud?.version;
+          const merged = mergeWorkspaces(latestWorkspaceRef.current, cloud);
+          cloudHydratedForRef.current = userId;
+          setFiles(merged.files);
+          setFolders(merged.folders);
+          setTemplates(merged.templates);
+          setOpenTabs((prev) => {
+            const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
+            return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
+          });
+          setActiveId((prev) => (merged.files.some((f) => f.id === prev) ? prev : merged.files[0]?.id ?? null));
+
+          if (merged.needsUpload) {
+            lastSyncedFpRef.current = "";
+            await pushCloudWorkspace(token, {
+              files: merged.files,
+              folders: merged.folders,
+              templates: merged.templates,
+            });
+          } else {
+            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+            setSyncStatus("synced");
+          }
+        } catch {
+          if (!cancelled) setSyncStatus("offline");
+        }
+      })();
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [ready, arenaUser, arenaToken, pushCloudWorkspace]);
+
+  // Debounced auto-save to Arena cloud whenever files, folders, or templates change while signed in.
+  useEffect(() => {
+    if (!ready || !arenaUser || !arenaToken) return;
+    if (cloudHydratedForRef.current !== arenaUser.id) return;
+    const fp = workspaceFingerprint(files, folders, templates);
+    if (fp === lastSyncedFpRef.current) return;
+
+    const token = arenaToken;
+    const snapshot = { files, folders, templates };
+    const timer = setTimeout(() => {
+      void pushCloudWorkspace(token, snapshot);
+    }, 1500);
+
+    const flush = () => {
+      clearTimeout(timer);
+      void pushCloudWorkspace(token, latestWorkspaceRef.current, true);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [ready, arenaUser, arenaToken, files, folders, templates, pushCloudWorkspace]);
 
   const file = useMemo(() => (activeId ? files.find((f) => f.id === activeId) ?? null : null), [files, activeId]);
   useEffect(() => {
@@ -1181,6 +1360,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 arenaOrigin={ARENA_ORIGIN}
                 returnOrigin={returnOrigin}
                 user={arenaUser}
+                syncStatus={syncStatus}
                 activeSession={activeContest}
                 globalContestOpen={globalContestOpen}
                 onJoinWithCode={(code) => {
@@ -1196,6 +1376,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   activeContestRef.current = null;
                   joinedSessionRef.current = null;
                   pendingJoinCodeRef.current = null;
+                  cloudHydratedForRef.current = null;
+                  cloudVersionRef.current = undefined;
+                  lastSyncedFpRef.current = "";
+                  setSyncStatus("idle");
                   setArenaToken(null);
                   setArenaUser(null);
                   setActiveContest(null);

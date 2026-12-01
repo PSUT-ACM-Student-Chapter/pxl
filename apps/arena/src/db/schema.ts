@@ -19,6 +19,7 @@ import {
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
+import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -1860,5 +1861,17 @@ export const ideContestArchives = pgTable("ide_contest_archives", {
   rawBytes: integer("raw_bytes").notNull().default(0),
   compressedBytes: integer("compressed_bytes").notNull().default(0),
   payloadGzip: text("payload_gzip").notNull(),
+});
+
+/** Cross-device cloud workspace for signed-in PXL Arena members on ide.psutacm.com. */
+export const ideWorkspaces = pgTable("ide_workspaces", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  files: jsonb("files").$type<IdeCloudFile[]>().notNull().default([]),
+  folders: text("folders").array().notNull().default([]),
+  templates: jsonb("templates").$type<IdeCloudTemplate[]>().notNull().default([]),
+  version: integer("version").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
