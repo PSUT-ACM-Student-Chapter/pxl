@@ -18,6 +18,7 @@ import {
 import { evaluateBadges } from "./badges";
 import * as cf from "./cf";
 import { notifyMany } from "./notify";
+import { hasCapabilityByUserId } from "./policy";
 import {
   notifyTournamentFinished,
   notifyTournamentOpen,
@@ -99,7 +100,7 @@ export async function canManageTournament(
   user: { id: string; isAdmin: boolean } | null,
 ): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin) return true;
+  if (await hasCapabilityByUserId(user, "tournaments.manage")) return true;
   const [t] = await db.select({ createdBy: tournaments.createdBy }).from(tournaments).where(eq(tournaments.id, tournamentId));
   return Boolean(t && t.createdBy === user.id);
 }

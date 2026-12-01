@@ -7,8 +7,9 @@ import { assignmentState, blockProblem, blockState, contestsTaken, decidingProbl
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { notifyUser } from "./notify";
+import { hasCapabilityByUserId } from "./policy";
 import { addDaysKey, dayKey } from "./scoring";
-import { currentSemester, isCurrentHead } from "./semesters";
+import { currentSemester } from "./semesters";
 import { cleanText } from "./user-text";
 
 // Coaching (see SPEC.md and the coaching tables in schema.ts): members coach
@@ -22,9 +23,9 @@ export type Result = { error: string } | { ok: string };
 export const MAX_CAPACITY = 5;
 export const MAX_MANAGER_CAPACITY = 10;
 
-/** Admins and the current head(s) of training run coaching. */
+/** Anyone whose policy grants `coaching.manage` (admins, custom roles, current semester heads). */
 export async function isManager(user: Who) {
-  return user.isAdmin || (await isCurrentHead(user.id));
+  return hasCapabilityByUserId(user, "coaching.manage");
 }
 
 /** Members without a verified handle, hidden or banned, can't take part. */

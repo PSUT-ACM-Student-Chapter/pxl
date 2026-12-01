@@ -4,23 +4,22 @@ import { redirect } from "next/navigation";
 import { db, formResponses, forms, formTemplates, users } from "@/db";
 import { requireUser, type User } from "./auth";
 import { isValidSlug, slugifyFormTitle } from "./form-schema";
-import { isCurrentHead } from "./semesters";
+import { policyForUser } from "./policy";
 
 // Server-side queries and permissions for custom event / registration forms.
-// Admins, current-semester heads of training, and committee members can create,
-// edit and review forms.
+// Evaluated through the unified policy engine (`forms.manage` capability).
 
 export type FormRow = typeof forms.$inferSelect;
 export type FormResponseRow = typeof formResponses.$inferSelect;
 export type FormTemplateRow = typeof formTemplates.$inferSelect;
 
-type FormActor = Pick<User, "id" | "isAdmin" | "isCommittee">;
+type FormActor = Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee">;
 
-/** Admins, committee members, and this semester's head(s) of training may manage forms. */
+/** Anyone whose resolved policy grants `forms.manage` (roles or current semester head). */
 export async function canManageForms(user: FormActor | null | undefined): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin || user.isCommittee) return true;
-  return isCurrentHead(user.id);
+  const policy = await policyForUser(user);
+  return policy.can("forms.manage");
 }
 
 /** Require a signed-in form manager; anyone else is sent to /forms. */

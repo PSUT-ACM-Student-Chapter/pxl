@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
 import { COACHING_TABS } from "@/components/sections";
@@ -9,6 +10,7 @@ import { Window } from "@/components/Window";
 import { requireMember } from "@/lib/auth";
 import { type TraineePulse, traineePulses } from "@/lib/coach-pulse";
 import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach, myTrainees, offersFor, openCoaches, poolEntry, poolFor, renewalQuestions, sentOffers } from "@/lib/coaching";
+import { checkFeature } from "@/lib/policy";
 import { signed } from "@/lib/rating-moves";
 import { ConfirmSubmit } from "../training/forms";
 import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
@@ -25,6 +27,8 @@ type Tab = (typeof TABS)[number];
  */
 export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const me = await requireMember();
+  const gate = await checkFeature("coaching");
+  if (!gate.visible) return <FeatureUnavailable title="1:1 Coaching" decision={gate} />;
   const [row, manager, coach, pool, questions] = await Promise.all([coachRow(me.id), isManager(me), myCoach(me.id), poolEntry(me.id), renewalQuestions(me.id)]);
   const volunteered = Boolean(row && !row.leftAt);
   const asked = (await searchParams).tab;

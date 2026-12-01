@@ -17,6 +17,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { NotifyPrefs } from "@/lib/notify-rules";
+import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
 import type { FormAnswers, FormSchema } from "../lib/form-schema";
 
 /**
@@ -1670,3 +1671,69 @@ export const testReactions = pgTable(
   },
   (t) => [index("test_reactions_group_idx").on(t.testGroupId, t.at)],
 );
+
+// ---------------------------------------------------------------------------
+// Policy Engine: decoupled roles, capabilities, feature & experience policies.
+// ---------------------------------------------------------------------------
+
+export const roles = pgTable("roles", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  color: text("color").notNull().default("bg-panel text-ink"),
+  isSystem: boolean("is_system").notNull().default(false),
+  isSuper: boolean("is_super").notNull().default(false),
+  capabilities: text("capabilities").array().notNull().default([]),
+  priority: integer("priority").notNull().default(10),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const userRoles = pgTable(
+  "user_roles",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    roleSlug: text("role_slug")
+      .notNull()
+      .references(() => roles.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    assignedBy: uuid("assigned_by").references(() => users.id, { onDelete: "set null" }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.roleSlug] }),
+    index("user_roles_role_idx").on(t.roleSlug),
+  ],
+);
+
+export const featurePolicies = pgTable("feature_policies", {
+  key: text("key").primaryKey(),
+  mode: text("mode").$type<FeatureMode>().notNull().default("enabled"),
+  audience: jsonb("audience").$type<AudienceRule>().notNull().default({}),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  endsAt: timestamp("ends_at", { withTimezone: true }),
+  message: text("message"),
+  navVisible: boolean("nav_visible").notNull().default(true),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const featureUserOverrides = pgTable(
+  "feature_user_overrides",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    featureKey: text("feature_key").notNull(),
+    effect: text("effect").$type<OverrideEffect>().notNull(),
+    note: text("note"),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.featureKey] }),
+    index("feature_user_overrides_feature_idx").on(t.featureKey),
+  ],
+);
+

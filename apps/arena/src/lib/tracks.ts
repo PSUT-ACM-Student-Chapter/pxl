@@ -23,6 +23,7 @@ import {
 import { currentUser, type User } from "./auth";
 import { SITE } from "./discord";
 import { visibleMember } from "./filters";
+import { hasCapabilityByUserId } from "./policy";
 import { lectureXp, trackRank, type TrackKind } from "./track-input";
 
 // Training tracks (Beginner, Intermediate, Skillful): what members read on
@@ -70,22 +71,13 @@ export async function getTrack(slug: string) {
 type Editor = Pick<User, "id" | "isAdmin">;
 type Sem = { id: string; isCurrent: boolean };
 
-/** Head of training in this semester? */
-async function headIn(userId: string, semesterId: string) {
-  const [row] = await db
-    .select({ u: semesterHeads.userId })
-    .from(semesterHeads)
-    .where(and(eq(semesterHeads.semesterId, semesterId), eq(semesterHeads.userId, userId)));
-  return Boolean(row);
-}
-
 /**
  * Track slugs this user may edit in a semester: every track for admins and
  * that semester's heads, else the ones they train in it. Trainers and heads
  * edit only while their semester is current; the archive is admins-only.
  */
 export async function manageableTracks(user: Editor, semester: Sem) {
-  if (user.isAdmin || (semester.isCurrent && (await headIn(user.id, semester.id)))) return (await allTracks()).map((t) => t.slug);
+  if (user.isAdmin || (semester.isCurrent && (await hasCapabilityByUserId(user, "training.manage_all")))) return (await allTracks()).map((t) => t.slug);
   if (!semester.isCurrent) return [];
   const rows = await db
     .select({ slug: trackTrainers.trackSlug })
