@@ -24,8 +24,11 @@ export function pickRandom<T>(rows: T[]): T | null {
   return rows.length ? rows[Math.floor(Math.random() * rows.length)] : null;
 }
 
-/** Problems fit for quests, duels, dailies and practice: not interactive, not "*special" (joke/unusual rules). */
-export const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`;
+/**
+ * Problems fit for quests, duels, dailies and practice: not interactive, not "*special" (joke/unusual rules),
+ * and from a contest we keep (unrated rounds aren't in `contests`, see syncProblems).
+ */
+export const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags})) and ${problems.contestId} in (select ${contests.id} from ${contests})`;
 
 /**
  * BY LETTER: problems at one division + letter (e.g. Div. 2 D; "D" also covers

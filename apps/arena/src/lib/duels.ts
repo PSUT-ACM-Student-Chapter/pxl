@@ -209,7 +209,7 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
   try {
     // The judge queue is slow during official rounds, which would decide duels unfairly.
     contests = await cf.contestList();
-    const live = contests.find((c) => c.phase === "CODING");
+    const live = contests.find((c) => c.phase === "CODING" && !cf.isUnrated(c.name));
     if (live) return { ok: false, error: `"${live.name}" is running on Codeforces right now. Duel after it ends!` };
     tried = await attempted(handles);
   } catch {

@@ -64,7 +64,7 @@ export async function contestsState(opts?: { backgroundRefresh?: boolean }): Pro
   if (existing && now - existing.checkedAt < contestsMaxAge(existing, now)) return existing;
 
   try {
-    const list = await cf.contestList();
+    const list = (await cf.contestList()).filter((c) => !cf.isUnrated(c.name));
     const live = list.filter((c) => LIVE_PHASES.has(c.phase)).map(toInfo);
     const upcoming = list
       .filter((c) => c.phase === "BEFORE" && c.startTimeSeconds && c.startTimeSeconds * 1000 - now < 14 * 86400_000)
