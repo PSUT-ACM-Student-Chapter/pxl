@@ -44,9 +44,8 @@ export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
     );
   }
 
-  if (await hasReviewed(lecture.id)) return <AlreadyReviewed title={lecture.title} />;
-
   // A shared link alone isn't enough: you need the live code from the room.
+  // Check the cookie pass before hitting the DB for hasReviewed.
   if (!(await hasPass(lecture.id))) {
     return (
       <div className="flex flex-col items-center gap-6">
@@ -60,6 +59,8 @@ export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
       </div>
     );
   }
+
+  if (await hasReviewed(lecture.id)) return <AlreadyReviewed title={lecture.title} />;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">

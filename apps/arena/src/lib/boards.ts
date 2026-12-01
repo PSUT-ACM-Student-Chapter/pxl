@@ -301,6 +301,17 @@ function matches(r: Row, filters: { batch?: number }) {
   return !filters.batch || r.batch === filters.batch;
 }
 
+const loadRankMoves = cached(
+  async (id: "gg-week" | "gg-month" | "gg-all", today: string) => {
+    const start = id === "gg-week" ? weekStart() : id === "gg-month" ? monthStart() : undefined;
+    const since = id === "gg-week" ? ammanMidnight(today) : new Date(Date.now() - 7 * 86400_000);
+    if (start && since.getTime() <= start.getTime()) return null;
+    return gitGudBoard(start, since);
+  },
+  ["arena:rank-moves"],
+  { revalidate: 300, tags: ["boards", "sync"] },
+);
+
 /**
  * Ranks on the points boards as they stood earlier, so the board can show ▲/▼:
  * since midnight (Amman) on the weekly board, since 7 days ago on the monthly
@@ -308,10 +319,9 @@ function matches(r: Row, filters: { batch?: number }) {
  */
 export async function rankMoves(id: BoardId, filters: { batch?: number } = {}) {
   if (id !== "gg-week" && id !== "gg-month" && id !== "gg-all") return null;
-  const start = id === "gg-week" ? weekStart() : id === "gg-month" ? monthStart() : undefined;
-  const since = id === "gg-week" ? ammanMidnight(dayKey(new Date())) : new Date(Date.now() - 7 * 86400_000);
-  if (start && since.getTime() <= start.getTime()) return null;
-  const rows = (await gitGudBoard(start, since)).filter((r) => matches(r, filters));
+  const baseRows = await loadRankMoves(id, dayKey(new Date()));
+  if (!baseRows) return null;
+  const rows = baseRows.filter((r) => matches(r, filters));
   return { ranks: new Map(rows.map((r, i) => [r.id, i + 1])), since: id === "gg-week" ? "this morning" : "a week ago" };
 }
 
@@ -338,7 +348,7 @@ export async function semesterBoard(kind: "gp" | "rating", s: { startsAt: Date; 
 
 /** Rating gained this season per member (the "most improved" numbers), for the rating board. */
 export async function seasonGains() {
-  return new Map((await improved()).map((r) => [r.id, r.value]));
+  return new Map((await loadBoard("improved")).map((r) => [r.id, r.value]));
 }
 
 /** Midnight today in Amman: when the daily board started. */
@@ -368,30 +378,44 @@ export const batches = cached(
   { revalidate: 600, tags: ["boards", "sync"] },
 );
 
+const loadRecentSolves = cached(
+  async (limit: number) => {
+    const rows = await db
+      .select({
+        handle: sql<string>`${users.cfHandle}`,
+        rating: users.cfRating,
+        problemKey: solves.problemKey,
+        problemName: solves.problemName,
+        problemRating: solves.problemRating,
+        points: solves.points,
+        solvedAt: solves.solvedAt,
+      })
+      .from(solves)
+      .innerJoin(users, eq(users.id, solves.userId))
+      .where(and(visibleMember, eq(solves.private, false), gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
+      .orderBy(desc(solves.solvedAt))
+      .limit(limit);
+    return rows.map((r) => ({ ...r, solvedAt: r.solvedAt.toISOString() }));
+  },
+  ["arena:recent-solves"],
+  { revalidate: 60, tags: ["boards", "sync"] },
+);
+
 /** Latest solves for the CRT ticker. */
 export async function recentSolves(limit = 12) {
-  return db
-    .select({
-      handle: sql<string>`${users.cfHandle}`,
-      rating: users.cfRating,
-      problemKey: solves.problemKey,
-      problemName: solves.problemName,
-      problemRating: solves.problemRating,
-      points: solves.points,
-      solvedAt: solves.solvedAt,
-    })
-    .from(solves)
-    .innerJoin(users, eq(users.id, solves.userId))
-    .where(and(visibleMember, eq(solves.private, false), gte(solves.solvedAt, new Date(Date.now() - 14 * 86400_000))))
-    .orderBy(desc(solves.solvedAt))
-    .limit(limit);
+  const rows = await loadRecentSolves(limit);
+  return rows.map((r) => ({ ...r, solvedAt: new Date(r.solvedAt) }));
 }
 
 /** Number of visible (verified, not hidden or banned) members. */
-export async function memberCount() {
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visibleMember);
-  return n;
-}
+export const memberCount = cached(
+  async () => {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(users).where(visibleMember);
+    return n;
+  },
+  ["arena:member-count"],
+  { revalidate: 300, tags: ["boards", "sync"] },
+);
 
 // ---------------------------------------------------------------------------
 // Profiles
@@ -439,7 +463,7 @@ export async function profile(handle: string, viewerId?: string) {
     db.select().from(solves).where(eq(solves.userId, member.id)).orderBy(desc(solves.solvedAt)),
     db.select().from(ratingChanges).where(eq(ratingChanges.userId, member.id)).orderBy(asc(ratingChanges.at)),
     profileDuels(member.id),
-    gitGudBoard(weekStart()),
+    board("gg-week"),
     db
       .select({
         week: sql<number>`coalesce(sum(${quests.gp}) filter (where ${quests.solvedAt} >= ${weekStart().toISOString()}::timestamptz), 0)::int`,

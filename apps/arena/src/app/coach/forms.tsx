@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useState } from "react";
+import { useActionState, useId, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
@@ -70,34 +70,58 @@ export function OfferForm({ trainee, handle }: { trainee: string; handle: string
 }
 
 /** Accept a coach's offer (shows why if it can't be accepted any more). */
-export function AcceptOffer({ offer }: { offer: string }) {
+export function AcceptOffer({
+  offer,
+  className = "inline-flex min-h-9 items-center justify-center gap-1.5 border-2 border-control bg-acm px-3.5 py-1.5 font-pixel text-[8px] text-white shadow-[2px_2px_0_0_var(--color-shadow)] cursor-pointer hover:bg-acm-dark active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60",
+}: {
+  offer: string;
+  className?: string;
+}) {
   const [state, action, pending] = useActionState<CoachState, FormData>(acceptOfferAction, undefined);
   return (
     <form action={action}>
       <input type="hidden" name="offer" value={offer} />
-      <SubmitButton pending={pending} pendingText="ACCEPTING…">✓ ACCEPT</SubmitButton>
+      <SubmitButton pending={pending} className={className} pendingText="ACCEPTING…">
+        ✓ ACCEPT
+      </SubmitButton>
       <FormResult state={state} />
     </form>
   );
 }
 
 /** A manager pairs two members directly (coaching panel). */
-export function PairForm() {
+export function PairForm({ coachHandles = [], traineeHandles = [] }: { coachHandles?: string[]; traineeHandles?: string[] }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(pairDirectlyAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const coachListId = useId();
+  const traineeListId = useId();
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-2">
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="block">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="block min-w-48 flex-1">
           <span className="label">Coach (handle)</span>
-          <input name="coach" required className="field mt-1 w-auto" />
+          <input name="coach" required list={coachHandles.length ? coachListId : undefined} placeholder="e.g. tourist" className="field mt-1" />
         </label>
-        <label className="block">
+        <label className="block min-w-48 flex-1">
           <span className="label">Trainee (handle)</span>
-          <input name="trainee" required className="field mt-1 w-auto" />
+          <input name="trainee" required list={traineeHandles.length ? traineeListId : undefined} placeholder="e.g. student_handle" className="field mt-1" />
         </label>
         <SubmitButton pending={pending}>PAIR</SubmitButton>
       </div>
+      {coachHandles.length > 0 && (
+        <datalist id={coachListId}>
+          {coachHandles.map((h) => (
+            <option key={h} value={h} />
+          ))}
+        </datalist>
+      )}
+      {traineeHandles.length > 0 && (
+        <datalist id={traineeListId}>
+          {traineeHandles.map((h) => (
+            <option key={h} value={h} />
+          ))}
+        </datalist>
+      )}
       <FormResult state={state} />
     </form>
   );

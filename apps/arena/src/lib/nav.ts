@@ -1,5 +1,5 @@
 import type { NavItem } from "@/components/nav/Dropdown";
-import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
 import type { ArenaFeatureKey } from "./policy-catalog";
 
 // The site's menus and the command palette's list, built per viewer from one
@@ -19,6 +19,8 @@ export type Viewer = {
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
   formsManager?: boolean;
+  contestModeManager?: boolean;
+  activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
   incoming: number;
@@ -61,7 +63,7 @@ export function navGroups(v: Viewer): NavGroup[] {
       ? [{ href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" }]
       : []),
     ...(featOn(v, "ide_link")
-      ? [{ href: v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true }]
+      ? [{ href: v.signedIn ? "/api/ide/launch" : v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true }]
       : []),
     ...(v.handle && v.gifts.show && featOn(v, "gifts")
       ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }]
@@ -81,11 +83,26 @@ export function navGroups(v: Viewer): NavGroup[] {
   ];
 
   const competeItems: NavItem[] = [
-    { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
-    { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
+    {
+      href: "/contests",
+      label: v.live.length ? "● Rounds (Live)" : "Rounds",
+      hint: v.live.length ? `LIVE: ${v.live.join(" + ")}` : "upcoming contests, live tracker and round results",
+      dot: v.live.length > 0,
+    },
     ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
     ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" }] : []),
     ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }] : []),
+    ...(v.contestModeManager
+      ? [
+          {
+            href: "/contest-mode",
+            label: (v.activeContestModes ?? 0) > 0 ? "● IDE Contest Mode" : "IDE Contest Mode",
+            hint: "proctor PXL IDE sessions, lock uploads & review audits",
+            dot: (v.activeContestModes ?? 0) > 0,
+            badge: v.activeContestModes || undefined,
+          },
+        ]
+      : []),
   ];
 
   const communityItems: NavItem[] = [
@@ -94,9 +111,7 @@ export function navGroups(v: Viewer): NavGroup[] {
       : []),
     ...(featOn(v, "leaderboard")
       ? [
-          { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
-          { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
-          { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
+          { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels and weekly wrap-ups" },
           { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" as const },
         ]
       : []),
@@ -106,8 +121,8 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training"], items: learnItems }] : []),
     ...(v.signedIn && featOn(v, "coaching") ? [{ label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] }] : []),
-    ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"], items: competeItems }] : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/ratings", "/stalk", "/forms"], items: communityItems }] : []),
+    ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"], items: competeItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms"], items: communityItems }] : []),
   ];
   return groups;
 }
@@ -135,6 +150,7 @@ export function accountItems(v: Viewer): NavItem[] {
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
     ...(v.formsManager && featOn(v, "forms") ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
+    ...(v.contestModeManager ? [{ href: "/contest-mode", label: "IDE Contest Mode", hint: "start proctoring & view audits", badge: v.activeContestModes || undefined }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
 }
@@ -157,7 +173,7 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
     // Tabs.
     ...(featOn(v, "gitgud") ? GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })) : []),
-    ...tab("/contests", "Contests", CONTEST_TABS),
+    ...tab("/contests", "Rounds", CONTEST_TABS),
     ...(featOn(v, "minidiv") ? tab("/minidiv", "Mini Div", MINIDIV_TABS) : []),
     ...(featOn(v, "leaderboard")
       ? [
@@ -175,7 +191,14 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...(featOn(v, "coaching") ? v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)) : []),
     ...ADMIN_GROUPS.flatMap((g) => g.items)
       .filter((s) => v.adminSections.includes(s.id))
-      .map((s) => ({ href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint })),
+      .flatMap((s) => [
+        { href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint },
+        ...(ADMIN_TABS[s.id] ?? []).map((t) => ({
+          href: `/admin?section=${s.id}&tab=${t.id}`,
+          label: `Admin · ${s.label} · ${t.label}`,
+          hint: t.hint,
+        })),
+      ]),
   ];
   // The same page can be in two places (e.g. a menu item and a tab); keep the first.
   const seen = new Set<string>();

@@ -5,6 +5,7 @@ import { Tabs } from "@/components/Tabs";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
+import { canManageIdeContest } from "@/lib/ide-contest";
 import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
 import { checkFeature } from "@/lib/policy";
 import { CreateForm } from "./CreateForm";
@@ -50,7 +51,7 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
   const gate = await checkFeature("minidiv");
   if (!gate.visible) return <FeatureUnavailable title="Mini Div" decision={gate} />;
   const tab: Tab = sp.tab === "host" && gate.writable ? "host" : "join";
-  const rows = await listMinidivs();
+  const [rows, canProctor] = await Promise.all([listMinidivs(), canManageIdeContest(me)]);
   const open = rows.filter((r) => r.status === "lobby" || r.status === "running");
   const past = rows.filter((r) => r.status === "finished" || r.status === "cancelled");
   return (
@@ -97,7 +98,7 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
         <Window title="HOST.EXE" tour="div-form">
           {me.cfHandle ? (
             <>
-              <CreateForm counts={COUNTS} durations={DURATIONS} />
+              <CreateForm counts={COUNTS} durations={DURATIONS} canEnableContestMode={canProctor} />
               <p className="mt-4 max-w-3xl text-sm leading-relaxed text-ink/75">
                 Any number of players can join the lobby. At the start, PXL picks problems within ±300 of the players&apos;
                 average rating (plus your difficulty choice) that no player has solved, ordered A (easiest) to the hardest. By letter,

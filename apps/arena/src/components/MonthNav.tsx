@@ -16,10 +16,27 @@ export function shiftMonth(month: string, by: number) {
  * buttons named after the month they go to, and a "jump to" list of every
  * month with records (a plain GET form, so it works without JavaScript).
  */
-export function MonthNav({ month, first, last, path }: { month: string; first: string; last: string; path: string }) {
+export function MonthNav({
+  month,
+  first,
+  last,
+  path,
+  extraParams,
+}: {
+  month: string;
+  first: string;
+  last: string;
+  path: string;
+  extraParams?: Record<string, string>;
+}) {
   const months: string[] = [];
   for (let m = last; m >= first; m = shiftMonth(m, -1)) months.push(m);
-  const href = (m: string) => (m === last ? path : `${path}?month=${m}`);
+  const href = (m: string) => {
+    const q = new URLSearchParams(extraParams);
+    if (m !== last) q.set("month", m);
+    const qs = q.toString();
+    return qs ? `${path}?${qs}` : path;
+  };
   const prev = shiftMonth(month, -1);
   const next = shiftMonth(month, 1);
   const short = (m: string) => monthLabel(m).replace(/^(\w{3})\w*/, "$1");
@@ -35,10 +52,12 @@ export function MonthNav({ month, first, last, path }: { month: string; first: s
       )}
 
       <form method="get" action={path} className="order-last col-span-2 flex items-center justify-center gap-2 sm:order-none">
+        {extraParams &&
+          Object.entries(extraParams).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
         <label htmlFor={`${path.slice(1)}-month`} className="sr-only">
           Jump to month
         </label>
-        <select id={`${path.slice(1)}-month`} name="month" defaultValue={month} className="field w-auto !py-1.5 font-pixel !text-[10px] text-title">
+        <select key={month} id={`${path.slice(1)}-month`} name="month" defaultValue={month} className="field w-auto !py-1.5 font-pixel !text-[10px] text-title">
           {months.map((m) => (
             <option key={m} value={m}>
               {monthLabel(m)}

@@ -19,6 +19,9 @@ export function ratedRange(text: string) {
   return t.replace(/\s*-\s*/, "–") || "-";
 }
 
+/** Only ABC, ARC and AGC (the Codeforces-style rounds) are our focus: the rest are never listed. */
+export const isMainRound = (c: AtCoderContest) => c.kind === "ABC" || c.kind === "ARC" || c.kind === "AGC";
+
 /** Parse the upcoming-contests table (exported for tests). */
 export function parseUpcoming(html: string): AtCoderContest[] {
   const start = html.indexOf('id="contest-table-upcoming"');

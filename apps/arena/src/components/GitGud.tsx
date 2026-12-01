@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
-import { abandon, type ActionResult, reroll, roll, rollByLetter, solvedIt } from "@/app/quest-actions";
+import { abandon, type ActionResult, harder, reroll, roll, rollByLetter, solvedIt, switchTo } from "@/app/quest-actions";
 import { DIVISIONS, type DivisionId, GIT_GUD_TAGS, type Letter, LETTERS, MAX_POSITIONS, type Position, positionLabel } from "@/lib/gitgud";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
@@ -21,6 +21,8 @@ export type QuestProps = {
   position?: string | null;
   /** "1400–1700" when it was rolled from a rating range. */
   ratingRange?: string | null;
+  /** BY LETTER on a split problem: all its versions (C1, C2…), to switch between. */
+  versions?: { key: string; index: string; rating: number }[];
 };
 
 function problemHref(key: string) {
@@ -230,8 +232,13 @@ export function GitGud({
           {result?.ok && result.message && <Flash kind="ok">{result.message} Roll another one?</Flash>}
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
+        {result?.ok && result.next && (
+          <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => run(harder)}>
+            {pending ? "ROLLING…" : `⬆ HARDER VERSION: ${result.next}`}
+          </button>
+        )}
         <p className="font-term text-lg text-acm-dark">
-          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1/D2). Its rating stays hidden until you solve it; GP still comes from it." : ratingTo > rating ? "PXL picks a problem you've never solved, anywhere in that range. Its rating stays hidden until you solve it; GP still comes from it." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
+          &gt; {mode === "letter" ? "PXL picks one of your picks at random, then that problem from a recent round you haven't solved (D also covers D1, the easy version; switch to D2 once it's rolled). Its rating stays hidden until you solve it; GP still comes from it." : ratingTo > rating ? "PXL picks a problem you've never solved, anywhere in that range. Its rating stays hidden until you solve it; GP still comes from it." : "PXL picks a problem you've never solved."} solve it on Codeforces, then press ✔ I SOLVED IT.
         </p>
         <details>
           <summary className="chip">HOW GP WORKS</summary>
@@ -249,7 +256,8 @@ export function GitGud({
   }
 
   const elapsed = Math.max(0, (now - quest.rolledAt) / 1000);
-  const gp = questGp({ problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: elapsed, rerolls: quest.rerolls, comboBefore: quest.comboBefore, doubleWeek });
+  const gpInput = { problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: elapsed, rerolls: quest.rerolls, comboBefore: quest.comboBefore, doubleWeek };
+  const gp = questGp(gpInput);
   const nextReroll = questGp({ problemRating: quest.problemRating, ratingAtRoll: quest.ratingAtRoll, elapsedSec: 0, rerolls: quest.rerolls + 1, comboBefore: quest.comboBefore, doubleWeek });
   const abandonIn = ABANDON_COOLDOWN_SEC - elapsed;
   const speedLeft = elapsed <= 3600 ? 3600 - elapsed : elapsed <= 86400 ? 86400 - elapsed : 0;
@@ -323,7 +331,35 @@ export function GitGud({
           ✕ ABANDON{abandonIn > 0 ? ` (in ${hms(abandonIn)})` : ""}
         </button>
       </div>
-      <div aria-live="polite">{result && !result.ok && <Flash>{result.error}</Flash>}</div>
+      {/* BY LETTER on a split problem: switch versions freely (not a reroll); GP follows the one you solve. */}
+      {quest.versions && quest.versions.length > 1 && (
+        <div className="flex flex-wrap gap-3">
+          {quest.versions
+            .filter((v) => v.key !== quest.problemKey)
+            .map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                disabled={pending}
+                className="btn btn-ghost"
+                title="Switch to this version: keeps your timer and isn't a reroll"
+                onClick={() =>
+                  run(() => {
+                    const form = new FormData();
+                    form.set("problem", v.key);
+                    return switchTo(form);
+                  })
+                }
+              >
+                ⇄ {v.index} · +{questGp({ ...gpInput, problemRating: v.rating }).total} GP
+              </button>
+            ))}
+        </div>
+      )}
+      <div aria-live="polite">
+        {result?.ok && result.message && <Flash kind="ok">{result.message}</Flash>}
+        {result && !result.ok && <Flash>{result.error}</Flash>}
+      </div>
     </div>
   );
 }

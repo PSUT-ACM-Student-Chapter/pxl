@@ -199,7 +199,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
         </div>
       </div>
 
-      <Tabs label="Trainer panel sections" tabs={tabs} wrap />
+      <Tabs label="Trainer panel sections" tabs={tabs} tour="trainer-tabs" wrap />
 
       {/* TAB 1: TEACHER DASHBOARD */}
       {tab === "dashboard" && (
@@ -243,7 +243,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
           </div>
 
           {semester.isCurrent && trackReminderRules && (
-            <Window title="SMART_REMINDERS.AUTO">
+            <Window title="SMART_REMINDERS.AUTO" tour="trainer-reminders">
               <div className="space-y-3">
                 <p className="text-sm text-ink/80">
                   Automatically nudge enrolled students who haven&apos;t finished the latest published lecture&apos;s problem set (cooldown-protected so nobody gets spammed).
@@ -258,7 +258,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
           )}
 
           {/* Per-Lecture Health Table + Create Lecture CTA */}
-          <Window title={`LECTURE_HEALTH (${dash.lectures.length})`}>
+          <Window title={`LECTURE_HEALTH (${dash.lectures.length})`} tour="trainer-health">
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-term text-lg text-ink/75">
@@ -377,22 +377,24 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
 
       {/* TAB 2: UNIFIED MASTER-DETAIL LECTURE WORKSPACE (Create + Reorder + Edit + Problems + Resources + Reviews) */}
       {tab === "lectures" && (
-        <LectureWorkspace
-          track={track.slug}
-          trackName={track.name}
-          semester={semester.slug}
-          sortMode={track.sortMode}
-          hasDiscord={hasDiscord}
-          studentReach={studentReach}
-          discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
-          lectures={managedLectures}
-          allResources={editableResources.map((r) => ({ id: r.id, title: r.title, lectureId: r.lectureId }))}
-          pastSemesters={pastSemesters}
-          savedTemplates={savedTemplates}
-          initialLectureId={initialLectureId}
-          initialSubTab={initialSubTab}
-          startCreating={startCreating}
-        />
+        <div data-tour="trainer-lectures">
+          <LectureWorkspace
+            track={track.slug}
+            trackName={track.name}
+            semester={semester.slug}
+            sortMode={track.sortMode}
+            hasDiscord={hasDiscord}
+            studentReach={studentReach}
+            discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+            lectures={managedLectures}
+            allResources={editableResources.map((r) => ({ id: r.id, title: r.title, lectureId: r.lectureId }))}
+            pastSemesters={pastSemesters}
+            savedTemplates={savedTemplates}
+            initialLectureId={initialLectureId}
+            initialSubTab={initialSubTab}
+            startCreating={startCreating}
+          />
+        </div>
       )}
 
       {/* TAB 3: SEARCHABLE & DRAGGABLE RESOURCES & ANNOUNCEMENTS */}
@@ -537,7 +539,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
       {/* TAB 4: STUDENTS & TRAINING PROGRESS MATRIX */}
       {tab === "students" && (
         <div className="space-y-6">
-          <Window title={`STUDENTS (${students.length})`}>
+          <Window title={`STUDENTS (${students.length})`} tour="trainer-students">
             <div className="space-y-4">
               <StudentsForm track={track.slug} semester={semester.slug} />
               {students.length > 0 && (
@@ -644,7 +646,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
       {tab === "archive" && (
         <div className="space-y-6">
           {pastSemesters.length === 0 ? (
-            <Window title="PAST_SEMESTERS.ARC">
+            <Window title="PAST_SEMESTERS.ARC" tour="trainer-archive">
               <p className="font-term text-xl text-ink/75">
                 &gt; no previous semesters with lectures for {track.name} yet. Once a semester finishes, its lectures, notes, and problem sets will automatically appear here for trainers to reference or clone into future semesters.
               </p>
@@ -673,7 +675,7 @@ export default async function ManagePage({ params, searchParams }: PageProps<"/t
                 )}
               </div>
 
-              <Window title="CLONE_INTO_THIS_SEMESTER">
+              <Window title="CLONE_INTO_THIS_SEMESTER" tour="trainer-archive">
                 <div className="space-y-2">
                   <p className="text-sm text-ink/80">
                     Copy all lectures and problem sets from a past semester into <strong>{semester.name}</strong> as drafts so you can tweak dates and notes before publishing.

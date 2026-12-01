@@ -10,7 +10,7 @@
 | [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's Piston runner) | [README](apps/ide/README.md) |
 | [`infra/`](infra) | — | Self-hosted VPS deployment guide (Coolify + Docker) and internal Piston runner Compose stack | [DEPLOY](infra/DEPLOY.md) |
 
-Each app is a separate Next.js (`output: "standalone"`) project with its own `package.json`, lockfile, `Dockerfile`, `/api/health` probe, and Coolify application. Arena (`arena_prod`, `arena_dev`) and Reviews (`reviews_prod`) each have their own PostgreSQL 16 database on the VPS's internal Docker network — they never share a database or logins. Until 2026-11 they were four separate repos on Vercel (`pxl-arena`, `pxl-reviews`, `psutacm-site`, `pxl-ide`); their full history is here under each folder, and they now run self-hosted on our VPS via **Coolify**.
+Each app is a separate Next.js (`output: "standalone"`) project with its own `package.json`, lockfile, `Dockerfile`, `/api/health` probe, and Coolify application. Arena (`arena_prod`, `arena_dev`) and Reviews (`reviews_prod`) each have their own PostgreSQL 16 database on the VPS's internal Docker network — they never share a database or logins. Until 2026-11 they were four separate repos (`pxl-arena`, `pxl-reviews`, `psutacm-site`, `pxl-ide`); their full history is here under each folder, and they now run self-hosted on our VPS via **Coolify**.
 
 ## Architecture & VPS Hosting
 
@@ -19,7 +19,7 @@ All four apps and their backing services run on a single VPS managed by **Coolif
 - **5 Coolify apps:** `arena-prod`, `arena-dev`, `reviews`, `site`, `ide` (each built from its `Dockerfile` with **Auto Deploy OFF**).
 - **2 internal services (never exposed publicly):** `pxl-postgres` (PostgreSQL 16) and `pxl-piston` (self-hosted Piston sandbox for C++, Java, and Python execution).
 - **Zero-downtime startup migrations:** Arena and Reviews run `scripts/migrate.mjs` (Drizzle migrations guarded by a Postgres advisory lock) when the container boots, before `server.js` starts listening. If a migration fails, the container exits before `/api/health` passes and Traefik keeps serving the previous healthy container.
-- **Scheduled jobs:** Coolify Scheduled Tasks on `arena-prod` run the 30-minute Codeforces sync, daily 01:00 UTC full sync, and 5-minute 1-hour round reminders (replacing Vercel Cron & Vercel Workflow).
+- **Scheduled jobs:** Coolify Scheduled Tasks on `arena-prod` run the 30-minute Codeforces sync, daily 01:00 UTC full sync, and 5-minute 1-hour round reminders.
 
 See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environment variables, scheduled tasks, and Piston setup.
 
@@ -35,7 +35,7 @@ See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environ
 Branch → PR → CI passes → merge (only when the person you're working for says so). GitHub Actions acts as the deploy gatekeeper in [`.github/workflows/`](.github/workflows/README.md):
 
 - **Reviews, Site, IDE:** merging to `main` runs `lint`, `typecheck`, and `test`, then triggers that app's Coolify deploy webhook (only for apps whose folder changed).
-- **Arena (`dev` → daily `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev-arena.psutacm.com`**. Once daily at **01:00 UTC (04:00 Amman)** — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) runs a full build + checks `dev.arena`'s `/api/health`, fast-forwards the `arena-prod` branch to the tested commit, and triggers Coolify to deploy **`arena.psutacm.com`**.
+- **Arena (`dev` → `prod`):** merging to `main` touching `apps/arena` deploys immediately to **`dev-arena.psutacm.com`**. Four times daily at **01:17, 07:17, 13:17, 19:17 UTC (04:17, 10:17, 16:17, 22:17 Amman)** — or on demand via `workflow_dispatch` — [`arena-prod.yml`](.github/workflows/arena-prod.yml) promotes the exact healthy commit live on `dev-arena` (`/api/health`), runs a full build, fast-forwards `arena-prod` to that commit, triggers Coolify to deploy **`arena.psutacm.com`**, and waits for the rollout to go live.
 
 The rules everyone follows are in [`CLAUDE.md`](CLAUDE.md); each app's `CLAUDE.md` adds its own.
 

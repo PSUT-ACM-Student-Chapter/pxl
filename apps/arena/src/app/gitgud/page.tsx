@@ -14,7 +14,7 @@ import { requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activeQuest, recentQuests, weekGp } from "@/lib/quests";
+import { activeQuest, recentQuests, versionsOf, weekGp } from "@/lib/quests";
 import { comboMultiplier, isDoubleWeek, PROBLEM_RATINGS } from "@/lib/scoring";
 import { Suspense } from "react";
 import { Gimme, Retry, RetryLoading, Upsolve } from "./practice-tabs";
@@ -151,10 +151,12 @@ async function QuestTab({
   defaultRating: number;
   defaultTag: string;
 }) {
-  const [recent, now, me] = await Promise.all([
+  const [recent, now, me, versions] = await Promise.all([
     recentQuests(userId, 8),
     serverNow(),
     db.select({ rating: users.cfRating }).from(users).where(eq(users.id, userId)),
+    // BY LETTER on a split problem: its versions, to switch between.
+    active && parsePositions(active.chosenTag) ? versionsOf(active.problemKey) : [],
   ]);
   const wake = active ? null : await wakeUpQuest(userId, me[0]?.rating ?? null);
   return (
@@ -192,6 +194,7 @@ async function QuestTab({
               ratingAtRoll: active.ratingAtRoll,
               position: parsePositions(active.chosenTag) ? positionsLabel(matchingPositions(parsePositions(active.chosenTag)!, active.problemKey.split("-")[1])) : null,
               ratingRange: active.chosenRatingTo ? ratingLabel(active.chosenRating, active.chosenRatingTo) : null,
+              versions: versions.map((v) => ({ key: v.key, index: v.index, rating: v.rating })),
             }
           }
           combo={combo}

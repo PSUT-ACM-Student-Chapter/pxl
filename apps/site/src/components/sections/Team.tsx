@@ -1,4 +1,5 @@
-import { type Committee, PastCommittees, PlayerCard } from "@/components/Committees";
+import { PastCommittees } from "@/components/Committees";
+import { type Committee, PlayerCard } from "@/components/PlayerCard";
 import { SectionHead } from "@/components/SectionHead";
 import { Window } from "@/components/Window";
 import committeesData from "@/data/committees.json";

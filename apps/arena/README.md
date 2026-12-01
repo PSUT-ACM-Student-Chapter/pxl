@@ -46,7 +46,7 @@ has its own README (linked in the [repo map](#repo-map)).
 | `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |
 | `/training`, `/training/<track>` | Semester-archived training overview & tracks (`Beginner`, `Intermediate`, `Skillful`), lectures (`draft`/`scheduled`/`live`/`published`), attached problem sets with progressive hints & manual checks, resources, PXL Reviews links/summaries, and embedded `/ide/s/<token>` code cards |
 | `/training/<track>/manage` | 5-tab Unified Trainer Panel (`dashboard`, `lectures`, `resources`, `students`, `archive`): master-detail `LectureWorkspace`, drag-and-drop problem editor, Markdown templates, clone from past semester, homework matrix, and reminder rules |
-| `/coach`, `/coach/<handle>`, `/coach/manage` | Peer coaching tree (see [`SPEC.md`](SPEC.md)): pool, stars, offers, semester KEEP/END renewals, and a consolidated 5-tab pair workspace (`next`, `plan`, `targets`, `progress`, `notes`) with 2–4 week blocks, learning-plan topics, drag-and-drop `CoachProblemsEditor` (unified `"Name \| URL"` parsing, CF Group support, `HideRatingsScope` toggle, shared `problem_ratings`), hints, timed study sessions (with 4 h Discord check), training rules, coach-built dashboard charts, trainee notebook + TXT/PDF cheat sheet export, embedded IDE code in feedback, and `/coach/manage` red-flag dashboard |
+| `/coach`, `/coach/<handle>`, `/coach/manage` | Peer coaching tree: pool, stars, offers, semester KEEP/END renewals, and a consolidated 5-tab pair workspace (`next`, `plan`, `targets`, `progress`, `notes`) with 2–4 week blocks, learning-plan topics, drag-and-drop `CoachProblemsEditor` (unified `"Name \| URL"` parsing, CF Group support, `HideRatingsScope` toggle, shared `problem_ratings`), hints, timed study sessions (with 4 h Discord check), training rules, coach-built dashboard charts, trainee notebook + TXT/PDF cheat sheet export, embedded IDE code in feedback, and `/coach/manage` red-flag dashboard. The original design notes behind the "coaching v2, phase N" comments are in git history: `git show cbce115:apps/arena/SPEC-coaching-v2.md` (also `SPEC.md`, `SPEC-coach-polish.md`, `SPEC-coach-problems.md`) |
 | `/forms`, `/forms/new`, `/forms/<slug>` | **Custom Event & Registration Form Builder** (admins, `isCommittee`, heads of training): 10 question types, multi-section conditional branching & inline visibility rules, 4 built-in starters + saved templates, public vs PSUT-login access, capacity/deadlines, response analytics & formula-safe CSV/TSV export |
 | `/ide`, `/ide/<id>`, `/ide/s/<token>` | **PXL IDE**: C++ 20, Java 21, Python 3 on self-hosted **Piston**, Presentation mode, top-level Share, 30-day soft-delete trash, personal & club templates, upload validation (500 KB), append-to-cheat-sheet, shared Codeforces sample tests |
 | `/notifications` | In-app notification inbox (bell icon + unread badge in top bar) with unread/category filters and mark-read actions |
@@ -82,7 +82,11 @@ solved and makes it your active **gitgud** (one at a time, expires after 7 days;
 rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo
 (×1 → 1.2 → 1.5 → 2 for quests finished in a row; abandoning or expiring resets it). An accepted submission from
 *before* the roll voids the quest (no GP, combo kept). A gitgud rolled from a range (`quests.chosen_rating_to`) or BY LETTER
-hides its rating until it's finished; rerolls stay in the same range. Quest problems can be turned into an unrated duel.
+hides its rating until it's finished; rerolls stay in the same range. BY LETTER "D" matches D or D1 (the easy version of a
+split problem), never D2/D3, which can be far harder. On a split problem the gitgud offers its other versions with their GP:
+switching keeps the timer and isn't a reroll, and GP comes from the version solved. After solving one, **⬆ HARDER VERSION**
+starts the next one up you haven't solved as a new gitgud (`versionsOf`, `switchVersion`, `rollHarderVersion` in `quests.ts`).
+Quest problems can be turned into an unrated duel.
 (Code: `src/lib/quests.ts`, `questGp` in `src/lib/scoring.ts`.)
 
 ### From the PSUT TLE bot
@@ -219,7 +223,7 @@ No auth framework, no UI component library, no state library: everything is plai
   | Page view, data older than 15 min | Background light sync (after the response, via `after()`) |
   | Coolify Scheduled Task on `arena-prod`, `*/30 * * * *` | `GET /api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, study sessions, expired test-account purge) |
   | Coolify Scheduled Task on `arena-prod`, `0 1 * * *` | `GET /api/cron/sync?daily=1` (+ problemset refresh, everyone's badges, old live events cleanup) |
-  | Coolify Scheduled Task on `arena-prod`, `*/5 * * * *` | `GET /api/cron/reminders` (1-hour Discord contest reminders + due tournament slots — replaces Vercel Workflow) |
+  | Coolify Scheduled Task on `arena-prod`, `*/5 * * * *` | `GET /api/cron/reminders` (1-hour Discord contest reminders + due tournament slots) |
   | Opening a profile or coaching tracker (`/coach/<handle>`), older than 5 min | `POST /api/refresh/<handle>` refreshes that one member (`?soon=1` for CHECK NOW, max once/min) |
   | Viewing a duel / Mini Div / `/live` | Polls the players' latest submissions (rate-limited per round) |
 
@@ -252,7 +256,6 @@ No auth framework, no UI component library, no state library: everything is plai
 | `Dockerfile`, `.dockerignore` | Multi-stage Node 24 standalone image for Coolify (`node scripts/migrate.mjs && exec node server.js`) |
 | [`.github/workflows/`](../../.github/workflows/README.md) | CI/CD (`arena.yml` → dev, `arena-prod.yml` → daily prod), legacy sync, monthly backups |
 | [`infra/DEPLOY.md`](../../infra/DEPLOY.md), [`infra/piston/`](../../infra/piston/docker-compose.yml) | Coolify VPS setup guide and self-hosted Piston runner Compose stack |
-| `SPEC.md`, `SPEC-coaching-v2.md`, `SPEC-coach-polish.md`, `SPEC-coach-problems.md` | Coaching design specifications |
 | `next.config.ts` | Standalone output and security headers |
 | `drizzle.config.ts` | Where drizzle-kit finds the schema, migrations and database |
 | `.env.example` | Template for `.env.local` (names only; never commit real values) |
@@ -388,7 +391,7 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 | --- | --- | --- | --- |
 | Codeforces sync | `*/30 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, test-account cleanup) |
 | Daily full sync | `0 1 * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync?daily=1` (problemset refresh, everyone's badges, old live events cleanup) |
-| 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` (replaces Vercel Workflow) |
+| 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` |
 | Arena prod release | `0 1 * * *` | `.github/workflows/arena-prod.yml` | Promotes `main` → `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
 | Legacy fallback sync | `11 6,9,12,15,18,21 * * *` | `.github/workflows/arena-sync.yml` | Disable once Coolify's `*/30` task is active |
 | Database backup | Scheduled in Coolify (or 1st of month `03:17 UTC`) | Coolify `pxl-postgres` / `.github/workflows/arena-backup.yml` | `pg_dump` backups |

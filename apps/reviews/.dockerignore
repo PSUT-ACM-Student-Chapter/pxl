@@ -4,5 +4,4 @@ node_modules
 .pglite
 .env
 .env.*
-.vercel
 *.log

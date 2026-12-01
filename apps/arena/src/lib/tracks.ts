@@ -21,6 +21,7 @@ import {
   users,
 } from "@/db";
 import { currentUser, type User } from "./auth";
+import { cached } from "./cache";
 import { SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { hasCapabilityByUserId } from "./policy";
@@ -59,14 +60,24 @@ const itemVisible = (groupId: string | null) =>
 const memberVisible = (groupId: string | null) =>
   groupId ? or(isNull(users.testExpiresAt), eq(users.testGroupId, groupId)) : isNull(users.testExpiresAt);
 
+const loadAllTracks = cached(
+  async () => {
+    const rows = await db.select().from(tracks).orderBy(asc(tracks.position), asc(tracks.name));
+    return rows.map((t) => ({ ...t, createdAt: t.createdAt.toISOString() }));
+  },
+  ["arena:tracks"],
+  { revalidate: 600, tags: ["tracks"] },
+);
+
 export async function allTracks() {
-  return db.select().from(tracks).orderBy(asc(tracks.position), asc(tracks.name));
+  const rows = await loadAllTracks();
+  return rows.map((t) => ({ ...t, createdAt: new Date(t.createdAt) }));
 }
 
-export async function getTrack(slug: string) {
-  const [t] = await db.select().from(tracks).where(eq(tracks.slug, slug));
-  return t ?? null;
-}
+export const getTrack = cache(async (slug: string) => {
+  const list = await allTracks();
+  return list.find((t) => t.slug === slug) ?? null;
+});
 
 type Editor = Pick<User, "id" | "isAdmin">;
 type Sem = { id: string; isCurrent: boolean };
