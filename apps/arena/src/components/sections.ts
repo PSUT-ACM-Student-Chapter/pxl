@@ -37,11 +37,10 @@ export const LEADERBOARD_VIEWS = {
 } as const;
 export const GP_PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
 
-// /u/<handle>?tab=: who they are, how they're improving, and the full history.
+// /u/<handle>?tab=: who they are, how they're improving, and their full history.
 export const PROFILE_TABS = [
-  { id: "overview", label: "OVERVIEW", icon: "☺", hint: "badges, stats and showcase" },
-  { id: "progress", label: "PROGRESS", icon: "▲", hint: "rating, solves and charts" },
-  { id: "history", label: "HISTORY", icon: "◷", hint: "rating, performance and difficulty charts" },
+  { id: "overview", label: "OVERVIEW", icon: "☺", hint: "activity, badges, recent solves and duels" },
+  { id: "progress", label: "PROGRESS & CHARTS", icon: "▲", hint: "rating, difficulty, weaknesses and insights" },
   { id: "solves", label: "SOLVES", icon: "✓", hint: "filterable solves, WAs, pace and consistency" },
   { id: "contests", label: "CONTESTS", icon: "⚔", hint: "contest speed, divisions, ICPC teams and verdict DNA" },
 ] as const;
@@ -74,7 +73,7 @@ export const PAIR_MENU = [
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
-// /admin?section=, grouped for its SideMenu (developers see only DEVELOPER_SECTIONS).
+// /admin?section=, grouped for its SideMenu (filtered by capabilities in policy-catalog.ts).
 export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
   {
     title: "DASHBOARD",
@@ -95,6 +94,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
     items: [
       { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games", icon: "★", color: "bg-grape text-white" },
       { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
+      { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
       { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
     ],
   },
@@ -123,6 +123,11 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "notifications", label: "NOTIFICATIONS", icon: "🔔", hint: "channels, reminders, broadcasts and log" },
     { id: "discord", label: "DISCORD", icon: "◆", hint: "the PXL bot, channels and commands" },
   ],
+  policy: [
+    { id: "features", label: "FEATURES", icon: "◈", hint: "turn features live, read-only, targeted, or off" },
+    { id: "roles", label: "ROLES", icon: "⚿", hint: "manage roles and their permissions" },
+    { id: "inspector", label: "INSPECTOR", icon: "⌕", hint: "check what a member or role can see" },
+  ],
   system: [
     { id: "data", label: "SYNC & DATA", icon: "↻", hint: "sync, season, backups, CSV export" },
     { id: "ide", label: "PXL IDE", icon: "⌨", hint: "the code runner and usage" },
@@ -144,6 +149,9 @@ export const ADMIN_LEGACY_SECTION: Record<string, { section: string; tab?: strin
   games: { section: "club", tab: "games" },
   notifications: { section: "comms", tab: "notifications" },
   discord: { section: "comms", tab: "discord" },
+  features: { section: "policy", tab: "features" },
+  roles: { section: "policy", tab: "roles" },
+  inspector: { section: "policy", tab: "inspector" },
   data: { section: "system", tab: "data" },
   ide: { section: "system", tab: "ide" },
   "test-accounts": { section: "system", tab: "test-accounts" },

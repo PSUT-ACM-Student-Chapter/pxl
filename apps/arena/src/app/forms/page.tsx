@@ -1,9 +1,11 @@
 import Link from "next/link";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { describeDeadline, FORM_CATEGORIES, formatEventSchedule, type FormCategory } from "@/lib/form-schema";
 import { canManageForms, formAcceptingState, listFormTemplates, listManagedForms, listPublicForms } from "@/lib/forms";
+import { checkFeature } from "@/lib/policy";
 import {
   deleteFormAction,
   deleteFormTemplateAction,
@@ -29,6 +31,8 @@ export default async function FormsPage({
 }: {
   searchParams: Promise<{ category?: string; view?: string }>;
 }) {
+  const gate = await checkFeature("forms");
+  if (!gate.visible) return <FeatureUnavailable title="Forms & Events" decision={gate} />;
   const sp = await searchParams;
   const user = await currentUser();
   const isManager = await canManageForms(user);

@@ -7,6 +7,7 @@ import { evaluateBadges } from "./badges";
 import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
 import { memberAuth, syncProblems } from "./sync";
 import { normalProblem } from "./filters";
+import { hiddenRoundIds } from "./live";
 import { notifyUser } from "./notify";
 
 /** Run non-critical notification delivery after the response so duel actions/countdowns never stall. */
@@ -208,8 +209,9 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
   let tried: Set<string>;
   try {
     // The judge queue is slow during official rounds, which would decide duels unfairly.
-    contests = await cf.contestList();
-    const live = contests.find((c) => c.phase === "CODING");
+    const [list, hidden] = await Promise.all([cf.contestList(), hiddenRoundIds()]);
+    contests = list;
+    const live = contests.find((c) => c.phase === "CODING" && !cf.isUnrated(c.name) && !hidden.has(c.id));
     if (live) return { ok: false, error: `"${live.name}" is running on Codeforces right now. Duel after it ends!` };
     tried = await attempted(handles);
   } catch {

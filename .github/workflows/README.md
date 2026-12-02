@@ -4,7 +4,7 @@ GitHub Actions is the CI and deploy gatekeeper for the VPS (**Coolify**). Auto D
 
 | Workflow | Runs | Does | Secrets / Variables |
 | --- | --- | --- | --- |
-| `arena.yml` | push touching `apps/arena` (or `workflow_dispatch`) | `lint`, `typecheck`, `test`; on `main`: triggers Coolify deploy for **`dev.arena.psutacm.com`** | `COOLIFY_TOKEN`, `COOLIFY_ARENA_DEV_WEBHOOK` |
+| `arena.yml` | push touching `apps/arena` (or `workflow_dispatch`) | `lint`, `typecheck`, `test`; on `main`: triggers Coolify deploy for **`dev-arena.psutacm.com`** | `COOLIFY_TOKEN`, `COOLIFY_ARENA_DEV_WEBHOOK` |
 | `arena-prod.yml` | 4x daily at `01:17, 07:17, 13:17, 19:17 UTC` (`04:17, 10:17, 16:17, 22:17 Amman`), or `workflow_dispatch` (`force`, `skip_dev_health`) | resolves the exact healthy commit live on `dev-arena` (`/api/health`), verifies it is on `main` and has `apps/arena/` changes since `arena-prod`, runs `lint`, `typecheck`, `test`, `build`, pushes that commit to `arena-prod`, triggers Coolify deploy for **`arena.psutacm.com`**, and waits for rollout completion | `COOLIFY_TOKEN` (`deploy` + `read`), `COOLIFY_ARENA_PROD_WEBHOOK`, optional `ARENA_DEV_URL`; repo var `ARENA_PROD_PAUSED=true` freezes scheduled releases |
 | `reviews.yml` | push touching `apps/reviews` (or `workflow_dispatch`) | `lint`, `typecheck`, `test`; on `main`: triggers Coolify deploy for **`reviews.psutacm.com`** | `COOLIFY_TOKEN`, `COOLIFY_REVIEWS_WEBHOOK` |
 | `site.yml` | push touching `apps/site` (or `workflow_dispatch`) | `lint`, `typecheck`; on `main`: triggers Coolify deploy for **`psutacm.com`** | `COOLIFY_TOKEN`, `COOLIFY_SITE_WEBHOOK` |
@@ -17,5 +17,5 @@ GitHub Actions is the CI and deploy gatekeeper for the VPS (**Coolify**). Auto D
 
 - **Database migrations do not run in GitHub Actions anymore:** Postgres (`pxl-postgres`) stays private on the VPS's internal Docker network. Both `apps/arena` and `apps/reviews` run `node scripts/migrate.mjs` (with a Postgres advisory lock) automatically on container startup before `node server.js` starts. If a migration fails, the container exits before `/api/health` passes and Traefik keeps serving the previous healthy container.
 - **Missing secrets skip safely:** any deploy/sync/backup job whose secrets aren't configured prints a `::notice::` and exits cleanly instead of failing the run.
-- **Emergency Arena prod deploy:** Actions → **arena prod release** → **Run workflow** (optionally tick `force` to redeploy without code changes, or `skip_dev_health` to bypass the `dev.arena` health check).
+- **Emergency Arena prod deploy:** Actions → **arena prod release** → **Run workflow** (optionally tick `force` to redeploy without code changes, or `skip_dev_health` to bypass the `dev-arena` health check).
 - See [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for the full Coolify setup and scheduled tasks.

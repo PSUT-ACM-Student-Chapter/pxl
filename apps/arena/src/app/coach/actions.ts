@@ -10,7 +10,7 @@ import { requireMember, requireUser } from "@/lib/auth";
 import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, markLink, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
-import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
+import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
 import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { notifyAdmins, notifyUser } from "@/lib/notify";
@@ -647,22 +647,38 @@ export async function pairDirectlyAction(_prev: CoachState, form: FormData): Pro
   return r;
 }
 
-/** Switch a training rule on or off and set its numbers. */
+/** Switch a training rule on or off and set its rating or per-division letter targets. */
 export async function saveRuleAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
     .object({
       pair: uuid,
       rule: z.enum(RULE_NAMES),
+      mode: z.enum(["rating", "letter"]).default("rating"),
       on: z.boolean(),
       count: z.coerce.number().int().min(1, "At least 1 problem.").max(10, "At most 10 problems."),
       offset: z.coerce.number().int().min(-500, "At most 500 below the peak.").max(500, "At most 500 above the peak."),
       days: z.coerce.number().int().min(1, "At least 1 day.").max(30, "At most 30 days."),
     })
-    .safeParse({ pair: form.get("pair"), rule: form.get("rule"), on: form.get("on") === "on", count: form.get("count"), offset: form.get("offset"), days: form.get("days") });
+    .safeParse({
+      pair: form.get("pair"),
+      rule: form.get("rule"),
+      mode: form.get("mode") || "rating",
+      on: form.get("on") === "on",
+      count: form.get("count") ?? 1,
+      offset: form.get("offset") ?? 0,
+      days: form.get("days"),
+    });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const { pair, rule, ...input } = parsed.data;
-  const r = await saveRule(me, pair, rule, input);
+  const { pair, rule, mode, ...input } = parsed.data;
+  const targets =
+    mode === "letter"
+      ? normalizeLetterTargets(Object.fromEntries(CONTEST_TYPES.map(({ id }) => [id, form.get(`target_${id}`)])))
+      : null;
+  if (mode === "letter" && input.on && Object.keys(targets ?? {}).length === 0) {
+    return { error: "Pick at least one division letter target." };
+  }
+  const r = await saveRule(me, pair, rule, { ...input, targets });
   refresh();
   return r;
 }

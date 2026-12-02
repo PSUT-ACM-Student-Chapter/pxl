@@ -1,6 +1,6 @@
 import "server-only";
 import { after } from "next/server";
-import { type AtCoderContest, parseUpcoming } from "./atcoder-parse";
+import { type AtCoderContest, isMainRound, parseUpcoming } from "./atcoder-parse";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 
@@ -49,7 +49,7 @@ async function fetchAndStoreAtcoder(existing: AtCoderCache | null, now: number):
 export async function atcoderUpcoming(opts?: { backgroundRefresh?: boolean }): Promise<AtCoderContest[]> {
   const existing = await loadAtcoderCache();
   const now = Date.now();
-  if (existing && now - existing.at < FRESH_MS) return existing.list.filter((c) => c.start + c.durationSec * 1000 > now);
+  if (existing && now - existing.at < FRESH_MS) return existing.list.filter((c) => isMainRound(c) && c.start + c.durationSec * 1000 > now);
   if (opts?.backgroundRefresh && existing) {
     try {
       after(async () => {
@@ -63,8 +63,8 @@ export async function atcoderUpcoming(opts?: { backgroundRefresh?: boolean }): P
     } catch {
       // Outside a Next.js request context — serve cached as-is.
     }
-    return existing.list.filter((c) => c.start + c.durationSec * 1000 > now);
+    return existing.list.filter((c) => isMainRound(c) && c.start + c.durationSec * 1000 > now);
   }
   const list = await fetchAndStoreAtcoder(existing, now);
-  return list.filter((c) => c.start + c.durationSec * 1000 > now);
+  return list.filter((c) => isMainRound(c) && c.start + c.durationSec * 1000 > now);
 }

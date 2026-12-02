@@ -11,7 +11,10 @@ import { db, minidivs } from "@/db";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
-import { contestsState, liveTick, liveView } from "@/lib/live";
+import { currentUser } from "@/lib/auth";
+import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
+import { setLiveRoundHidden } from "../admin/actions";
+import { ConfirmButton } from "../admin/forms";
 import { LiveTerminal } from "../live/LiveTerminal";
 import { RoundResultsView } from "./RoundResultsView";
 
@@ -185,12 +188,53 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
       )}
 
       {tab === "live" && liveData && (
-        <div data-tour="live">
+        <div data-tour="live" className="space-y-6">
+          <LiveOverride running={cfRounds.filter((c) => c.start <= now)} />
           <LiveTerminal initial={liveData} />
         </div>
       )}
 
       {tab === "results" && <RoundResultsView roundParam={roundParam} />}
+    </div>
+  );
+}
+
+/** Admins only: hide a round the unrated-name check missed (e.g. a 7-day one), so nothing treats it as live. */
+async function LiveOverride({ running }: { running: { id: number; name: string }[] }) {
+  const user = await currentUser();
+  if (!user?.isAdmin) return null;
+  const hidden = await hiddenRounds();
+  if (!running.length && !hidden.length) return null;
+  return (
+    <div className="border-[3px] border-signal bg-signal/10 p-3">
+      <p className="font-pixel text-[9px] leading-relaxed text-signal">⚠ ADMIN OVERRIDE</p>
+      <p className="mb-2 text-sm">
+        Hiding a round takes it off Live, the banner, Discord and the calendar, and duels stop waiting for it. Only do this
+        for an unrated round that slipped through.
+      </p>
+      <ul className="space-y-2">
+        {running.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1">{c.name}</span>
+            <form action={setLiveRoundHidden}>
+              <input type="hidden" name="hide" value="1" />
+              <input type="hidden" name="id" value={c.id} />
+              <input type="hidden" name="name" value={c.name} />
+              <ConfirmButton message={`Hide "${c.name}" everywhere? Everyone stops seeing it as live.`}>HIDE THIS ROUND</ConfirmButton>
+            </form>
+          </li>
+        ))}
+        {hidden.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1 text-ink/70">Hidden: {c.name}</span>
+            <form action={setLiveRoundHidden}>
+              <input type="hidden" name="id" value={c.id} />
+              <input type="hidden" name="name" value={c.name} />
+              <button className="chip">SHOW AGAIN</button>
+            </form>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

@@ -1,14 +1,16 @@
 import "server-only";
-import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, like, ne, or, type SQL, sql } from "drizzle-orm";
+import { cache } from "react";
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql, like } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, MAX_LINK, MAX_PROBLEM_LIST, parseAssignment, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, classifyContestType, contestsTaken, decidingProblems, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { notifyUser } from "./notify";
+import { hasCapabilityByUserId } from "./policy";
 import { addDaysKey, dayKey } from "./scoring";
-import { currentSemester, isCurrentHead } from "./semesters";
+import { currentSemester } from "./semesters";
 import { cleanText } from "./user-text";
 
 // Coaching (see the coaching tables in schema.ts): members coach
@@ -22,9 +24,9 @@ export type Result = { error: string } | { ok: string };
 export const MAX_CAPACITY = 5;
 export const MAX_MANAGER_CAPACITY = 10;
 
-/** Admins and the current head(s) of training run coaching. */
+/** Anyone whose policy grants `coaching.manage` (admins, custom roles, current semester heads). */
 export async function isManager(user: Who) {
-  return user.isAdmin || (await isCurrentHead(user.id));
+  return hasCapabilityByUserId(user, "coaching.manage");
 }
 
 /** Members without a verified handle, hidden or banned, can't take part. */
@@ -492,10 +494,10 @@ export async function myTrainees(coachId: string) {
 }
 
 /** For the menus and search: whether they have a coach, and their trainees' handles (whether they run coaching comes from trainingMenu). */
-export async function coachingMenu(userId: string) {
+export const coachingMenu = cache(async function coachingMenu(userId: string) {
   const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
   return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])) };
-}
+});
 
 /** A public member by Codeforces handle (any case). */
 async function memberByHandle(tx: Tx, handle: string) {
@@ -669,8 +671,12 @@ export async function ruleDms() {
         const solved = c.problems.filter((x) => x.inTime).length;
         const missing =
           r.rule === "stretch"
-            ? `${r.count} problem${r.count === 1 ? "" : "s"} rated ${c.bar}+ within ${r.days} days (you solved ${solved})`
-            : `not solved within ${r.days} days: ${c.problems.filter((x) => x.rating !== null && !x.inTime).map((x) => `${x.key.replace("-", "")} (${x.rating})`).join(", ")}`;
+            ? c.targetLetter
+              ? `${r.count} problem${r.count === 1 ? "" : "s"} at ${c.targetLetter}+ within ${r.days} days (you solved ${solved})`
+              : `${r.count} problem${r.count === 1 ? "" : "s"} rated ${c.bar}+ within ${r.days} days (you solved ${solved})`
+            : c.targetLetter
+              ? `not solved up to ${c.targetLetter} within ${r.days} days: ${c.problems.filter((x) => !x.inTime).map((x) => x.key.replace("-", "")).join(", ")}`
+              : `not solved within ${r.days} days: ${c.problems.filter((x) => x.rating !== null && !x.inTime).map((x) => `${x.key.replace("-", "")} (${x.rating})`).join(", ")}`;
         await dm(p.traineeId, p.coachId, (who) => `Training rule missed (${name}, set by ${who}) in ${md(c.name)}: ${missing}. Nothing is locked; talk it over with your coach: ${SITE}/coach`);
       }
     }
@@ -1215,33 +1221,45 @@ export async function rules(pairId: string) {
   const rows = await db.select().from(coachRules).where(eq(coachRules.coachingId, pairId));
   return RULE_NAMES.map((rule) => {
     const row = rows.find((r) => r.rule === rule);
-    return { rule, ...(row ? { count: row.count, offset: row.offset, days: row.days } : RULE_DEFAULTS[rule]), onSince: row?.onSince ?? null };
+    const norm = row?.targets ? normalizeLetterTargets(row.targets) : null;
+    const targets = norm && Object.keys(norm).length > 0 ? norm : null;
+    return {
+      rule,
+      ...(row ? { count: row.count, offset: row.offset, days: row.days } : { count: RULE_DEFAULTS[rule].count, offset: RULE_DEFAULTS[rule].offset, days: RULE_DEFAULTS[rule].days }),
+      targets,
+      onSince: row?.onSince ?? null,
+    };
   });
 }
 
 /**
- * The current coach switches a rule on or off and sets its numbers. Switching
- * on, or changing the numbers, starts counting contests from now, so a contest
- * is only ever judged by the numbers it was taken under (never a late FAIL).
- * The ranges (count 1–10, offset ±500, days ≥ 1) are only checked in
- * actions.ts, and the evaluation relies on them: a new caller checks them too.
+ * The current coach switches a rule on or off and sets its numbers or per-division
+ * letter targets. Switching on, or changing any setting (including mode), starts
+ * counting contests from now, so a contest is only ever judged by the settings it
+ * was taken under (never a late FAIL).
  */
 export async function saveRule(coach: Who, pairId: string, rule: RuleName, input: RuleNumbers & { on: boolean }): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set rules." };
-  const { on, ...numbers } = input;
-  const same = sql`${coachRules.count} = ${numbers.count} and ${coachRules.offset} = ${numbers.offset} and ${coachRules.days} = ${numbers.days}`;
+  const { on, targets: rawTargets, ...numbers } = input;
+  const norm = rawTargets ? normalizeLetterTargets(rawTargets) : null;
+  const targets = norm && Object.keys(norm).length > 0 ? norm : null;
+  const targetsJson = targets ? JSON.stringify(targets) : null;
+  const same = sql`${coachRules.count} = ${numbers.count} and ${coachRules.offset} = ${numbers.offset} and ${coachRules.days} = ${numbers.days} and ${coachRules.targets} is not distinct from ${targetsJson}::jsonb`;
   await db
     .insert(coachRules)
-    .values({ coachingId: pairId, rule, ...numbers, onSince: on ? sql`now()` : null })
-    .onConflictDoUpdate({ target: [coachRules.coachingId, coachRules.rule], set: { ...numbers, onSince: on ? sql`coalesce(case when ${same} then ${coachRules.onSince} end, now())` : null } });
+    .values({ coachingId: pairId, rule, ...numbers, targets, onSince: on ? sql`now()` : null })
+    .onConflictDoUpdate({
+      target: [coachRules.coachingId, coachRules.rule],
+      set: { ...numbers, targets, onSince: on ? sql`coalesce(case when ${same} then ${coachRules.onSince} end, now())` : null },
+    });
   return { ok: on ? "Saved: on." : "Saved: off." };
 }
 
 /**
  * Both rules of a pair with each one's results: for a rule that's on, every
- * live contest since it was switched on (newest first), with its result, bar,
- * deadline and deciding problems. Computed here from the stored data; nothing
- * is saved.
+ * live contest since it was switched on (newest first), with its result, bar
+ * or target letter, deadline and deciding problems. Computed here from the
+ * stored data; nothing is saved.
  */
 export async function ruleResults(pairId: string, traineeId: string, now: Date) {
   const list = await rules(pairId);
@@ -1264,20 +1282,31 @@ export async function ruleResults(pairId: string, traineeId: string, now: Date) 
   const names = new Map(contestRows.map((c) => [c.id, c.name]));
   return list.map((r) => {
     if (!r.onSince) return { ...r, contests: [] };
+    const byLetter = isLetterRule(r);
     const taken = contestsTaken({ subs, contests: contestRows, problems: problemRows, solves: solveRows }, r.onSince).reverse();
     return {
       ...r,
-      contests: taken.map((c) => {
+      contests: taken.flatMap((c) => {
+        const name = names.get(c.contestId) ?? `Contest ${c.contestId}`;
+        const contestType = classifyContestType(name);
+        const targetLetter = byLetter ? letterTargetFor(r, name) : null;
+        // In By Letter mode, skip divisions the coach didn't configure.
+        if (byLetter && !targetLetter) return [];
         const peak = peakBefore(history, c.startsAt);
         const deadline = ruleDeadline(r, c);
-        return {
-          contestId: c.contestId,
-          name: names.get(c.contestId) ?? `Contest ${c.contestId}`,
-          deadline,
-          bar: peak + r.offset,
-          result: ruleResult(r, c, peak, now),
-          problems: decidingProblems(r, c, peak).map((p) => ({ ...p, inTime: p.solvedAt !== null && p.solvedAt <= deadline })),
-        };
+        return [
+          {
+            contestId: c.contestId,
+            name,
+            contestType,
+            targetLetter,
+            endsAt: c.endsAt,
+            deadline,
+            bar: peak + r.offset,
+            result: ruleResult(r, { ...c, name }, peak, now),
+            problems: decidingProblems(r, { ...c, name }, peak).map((p) => ({ ...p, inTime: p.solvedAt !== null && p.solvedAt <= deadline })),
+          },
+        ];
       }),
     };
   });

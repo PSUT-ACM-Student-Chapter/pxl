@@ -33,24 +33,24 @@
 
   --font-pixel: var(--font-press-start), ui-monospace, monospace;
   --font-term: var(--font-vt323), ui-monospace, monospace;
-  --font-sans: var(--font-plex-mono), ui-monospace, monospace;
+  --font-sans: var(--font-plex-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
 
-  --shadow-pixel: 4px 4px 0 0 var(--color-shadow);
+  --shadow-pixel: 3px 3px 0 0 var(--color-shadow);
 
-  /* Slightly larger small text: the mono font reads small. */
-  --text-xs: 0.8125rem;
+  --text-xs: 0.75rem;
   --text-xs--line-height: 1.45;
-  --text-sm: 0.9375rem;
+  --text-sm: 0.875rem;
   --text-sm--line-height: 1.5;
   --shadow-pixel-sm: 2px 2px 0 0 var(--color-shadow);
 }
 
 body {
-  line-height: 1.6;
+  line-height: 1.55;
   background-color: var(--color-page);
-  /* Halftone dots like the chapter's "ACM Trainings" posts. */
-  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 12%, transparent) 1.2px, transparent 1.3px);
-  background-size: 14px 14px;
+  /* Subtle halftone dots so tables and dense content stay easy on the eyes. */
+  background-image: radial-gradient(color-mix(in srgb, var(--color-acm) 6%, transparent) 1.2px, transparent 1.3px);
+  background-size: 16px 16px;
   color: var(--color-ink);
 }
 
@@ -58,7 +58,7 @@ body {
 .window {
   background: var(--color-panel);
   border: 2px solid var(--color-line);
-  box-shadow: 3px 3px 0 0 var(--color-shadow);
+  box-shadow: 2px 2px 0 0 var(--color-shadow);
 }
 .window-bar {
   display: flex;
@@ -432,6 +432,16 @@ summary.chip::-webkit-details-marker {
   --heat-2: #66b6e0;
   --heat-3: #0085ca;
   --heat-4: #0b1f4b;
+  --rheat-unrated: #d8dce6;
+  --rheat-newbie: #cccccc;
+  --rheat-pupil: #77ff77;
+  --rheat-specialist: #77ddbb;
+  --rheat-expert: #aaaaff;
+  --rheat-cm: #ff88ff;
+  --rheat-master: #ffcc88;
+  --rheat-gm: #ff7777;
+  --rheat-igm: #ff3333;
+  --rheat-lgm: #aa0000;
 }
 
 :root {
@@ -484,6 +494,16 @@ summary.chip::-webkit-details-marker {
   --heat-2: #1e649a;
   --heat-3: #2f9ae0;
   --heat-4: #a9dcff;
+  --rheat-unrated: #3b425c;
+  --rheat-newbie: #7c8296;
+  --rheat-pupil: #46c45a;
+  --rheat-specialist: #38bfa9;
+  --rheat-expert: #7584f5;
+  --rheat-cm: #d966d9;
+  --rheat-master: #f0a448;
+  --rheat-gm: #f06262;
+  --rheat-igm: #e02828;
+  --rheat-lgm: #8f0e14;
 }
 /* Selected text in the Arena's blue. */
 :root[data-theme="dark"] ::selection {
@@ -562,6 +582,16 @@ summary.chip::-webkit-details-marker {
     --heat-2: #1e649a;
     --heat-3: #2f9ae0;
     --heat-4: #a9dcff;
+    --rheat-unrated: #3b425c;
+    --rheat-newbie: #7c8296;
+    --rheat-pupil: #46c45a;
+    --rheat-specialist: #38bfa9;
+    --rheat-expert: #7584f5;
+    --rheat-cm: #d966d9;
+    --rheat-master: #f0a448;
+    --rheat-gm: #f06262;
+    --rheat-igm: #e02828;
+    --rheat-lgm: #8f0e14;
   }
   /* Selected text in the Arena's blue. */
   :root[data-theme="system"] ::selection {

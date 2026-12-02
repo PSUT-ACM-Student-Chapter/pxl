@@ -4,13 +4,14 @@ import { and, count, eq, gt, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { admins, db, lectures, reviews, trainers } from "@/db";
+import { adminRoles, admins, db, lectures, reviews, trainers } from "@/db";
 import { asActor, audit, auditMany } from "@/lib/audit";
 import { adminCount, checkBootstrapPassword, currentAdmin, endAdminSession, isTestAccount, requireAdmin, startAdminSession } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { bustTag } from "@/lib/cache";
 import { hmac, randomId } from "@/lib/crypto";
 import { hashPassword, NewPassword, verifyLogin } from "@/lib/password";
+import { requireCapability } from "@/lib/policy";
 import { hit, isLimited } from "@/lib/rate-limit";
 import { renameSemester, startSemester } from "@/lib/semesters";
 import { recordTestReaction, type ReviewsReactionKind } from "@/lib/test-accounts";
@@ -81,6 +82,7 @@ export async function setupFirstAdmin(_prev: LoginState, formData: FormData): Pr
     .insert(admins)
     .values({ name, email: email.data, passwordHash: await hashPassword(password.data) })
     .returning();
+  await db.insert(adminRoles).values({ adminId: admin.id, roleSlug: "super_admin" }).onConflictDoNothing();
   await startAdminSession(admin);
   await audit(asActor("admin", admin), "admin.setup");
   redirect("/admin");
@@ -97,7 +99,7 @@ export type InviteState = { link?: string; error?: string };
 
 /** Invite another committee member (or reset an admin's password). */
 export async function inviteAdmin(_prev: InviteState, formData: FormData): Promise<InviteState> {
-  const me = await requireAdmin();
+  const { admin: me } = await requireCapability("admins.manage");
   const name = cleanName(formData.get("name"));
   const email = Email.safeParse(cleanEmail(formData.get("email")));
   if (!email.success) return { error: email.error.issues[0].message };
@@ -113,7 +115,10 @@ export async function inviteAdmin(_prev: InviteState, formData: FormData): Promi
     await db.update(admins).set({ ...invite, active: true }).where(eq(admins.id, existing.id));
   } else {
     if (name.length < 2) return { error: "Enter their name." };
-    await db.insert(admins).values({ name, email: email.data, ...invite });
+    const [created] = await db.insert(admins).values({ name, email: email.data, ...invite }).returning({ id: admins.id });
+    if (created) {
+      await db.insert(adminRoles).values({ adminId: created.id, roleSlug: "super_admin", assignedBy: me.id }).onConflictDoNothing();
+    }
   }
   await audit(asActor("admin", me), existing ? "admin.reset_link" : "admin.invite", {
     type: "admin",

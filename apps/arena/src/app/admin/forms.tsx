@@ -14,6 +14,14 @@ import {
   toggleHomeBlock,
 } from "@/lib/home-blocks";
 import {
+  DEFAULT_SETUP_ORDER,
+  moveSetupBlock,
+  sameSetupOrder,
+  SETUP_BLOCK_META,
+  type SetupBlockId,
+  shiftSetupBlock,
+} from "@/lib/setup-blocks";
+import {
   addHeadOfTraining,
   startNewSemester,
   addToAllowlist,
@@ -31,6 +39,7 @@ import {
   registerDiscordCommands,
   rerollDaily,
   saveHomeLayout,
+  saveSetupOrder,
   saveTrackSettings,
   saveDiscordEvents,
   sendDiscordTest,
@@ -708,6 +717,114 @@ export function HomeLayoutForm({ current }: { current: HomeLayoutConfig }) {
           )}
         </div>
       </div>
+    </form>
+  );
+}
+
+/** Drag or shift the /me setup sections to control their order for all members (admin-only). */
+export function SetupOrderForm({ current }: { current: SetupBlockId[] }) {
+  const [order, setOrder] = useState<SetupBlockId[]>(current);
+  const [dragging, setDragging] = useState<SetupBlockId | null>(null);
+  const [over, setOver] = useState<SetupBlockId | null>(null);
+  const [state, action] = useActionState<AdminState, FormData>(saveSetupOrder, undefined);
+  const isBuiltIn = sameSetupOrder(order, DEFAULT_SETUP_ORDER);
+  const hasChanges = !sameSetupOrder(order, current);
+
+  return (
+    <form action={action} className="space-y-4">
+      <input type="hidden" name="order" value={JSON.stringify(order)} />
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3 font-term text-lg">
+          <span>
+            <strong className="text-title">{order.length}</strong> setup sections
+          </span>
+          {hasChanges && <span className="bg-amber px-1.5 py-0.5 font-pixel text-[7px]">UNSAVED CHANGES</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isBuiltIn && (
+            <button
+              type="button"
+              onClick={() => setOrder([...DEFAULT_SETUP_ORDER])}
+              className="chip"
+            >
+              ↺ RESET DEFAULT
+            </button>
+          )}
+          <SubmitButton>SAVE SETUP ORDER</SubmitButton>
+        </div>
+      </div>
+      <FormResult state={state} />
+
+      <ol className="space-y-2">
+        {order.map((id, idx) => {
+          const meta = SETUP_BLOCK_META[id];
+          const isDropTarget = dragging !== null && over === id && dragging !== id;
+          return (
+            <li
+              key={id}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", id);
+                setDragging(id);
+              }}
+              onDragOver={(e) => {
+                if (!dragging) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (over !== id) setOver(id);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (!dragging || dragging === id) return;
+                setOrder((prev) => moveSetupBlock(prev, dragging, id));
+                setDragging(null);
+                setOver(null);
+              }}
+              onDragEnd={() => {
+                setDragging(null);
+                setOver(null);
+              }}
+              className={`flex cursor-grab items-center gap-2.5 border-2 border-line bg-surface px-3 py-2 select-none active:cursor-grabbing ${
+                dragging === id ? "opacity-40" : ""
+              } ${isDropTarget ? "outline-3 outline-dashed outline-amber outline-offset-2" : ""}`}
+            >
+              <span aria-hidden className="font-mono text-sm text-ink/55">
+                ⋮⋮
+              </span>
+              <span className="w-5 font-pixel text-[8px] text-ink/65">{idx + 1}.</span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">{meta.label}</span>
+                  <span className="border border-line/40 bg-panel px-1 font-pixel text-[7px] text-ink/75">{meta.title}</span>
+                </div>
+                <p className="text-xs text-ink/70">{meta.hint}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => setOrder((prev) => shiftSetupBlock(prev, id, -1))}
+                  aria-label={`Move ${meta.label} up`}
+                  className="chip disabled:opacity-35"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === order.length - 1}
+                  onClick={() => setOrder((prev) => shiftSetupBlock(prev, id, 1))}
+                  aria-label={`Move ${meta.label} down`}
+                  className="chip disabled:opacity-35"
+                >
+                  ▼
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
     </form>
   );
 }

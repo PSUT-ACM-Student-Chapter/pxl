@@ -6,7 +6,7 @@ import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
-import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, COUNT_LABELS, FRAME_LABELS, type LetterTargets, letterTargetsEqual, MAX_HINTS, MAX_PROBLEM_LIST, RULE_LETTERS, type RuleName } from "@/lib/coach-stats";
 import type { AudienceReach } from "@/lib/notify-rules";
 import { useKeptForm } from "../training/forms";
 import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
@@ -198,35 +198,371 @@ export function BlockForm({
   );
 }
 
-/** The coach switches a training rule on or off and sets its numbers (Bare minimum has no count). */
-export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch" | "minimum"; count: number; offset: number; days: number; on: boolean } }) {
+const MINIMUM_PRESETS: { label: string; targets: LetterTargets }[] = [
+  { label: "Beginner", targets: { div4: "D", div3: "C", div2: "B" } },
+  { label: "Intermediate", targets: { div4: "E", div3: "D", div2: "C", edu: "C", global: "B" } },
+  { label: "Advanced", targets: { div3: "E", div2: "D", edu: "D", div12: "C", global: "C", div1: "B" } },
+];
+
+const STRETCH_PRESETS: { label: string; targets: LetterTargets }[] = [
+  { label: "Beginner", targets: { div4: "E", div3: "D", div2: "C" } },
+  { label: "Intermediate", targets: { div4: "F", div3: "E", div2: "D", edu: "D", global: "C" } },
+  { label: "Advanced", targets: { div3: "F", div2: "E", edu: "E", div12: "D", global: "D", div1: "C" } },
+];
+
+const STRETCH_OFFSETS = [0, 100, 200, 300] as const;
+const MINIMUM_OFFSETS = [-200, -100, 0, 100] as const;
+const DAY_PRESETS = [3, 5, 7, 14] as const;
+
+function shiftLetter(letter: (typeof RULE_LETTERS)[number], step: number): (typeof RULE_LETTERS)[number] | null {
+  const i = RULE_LETTERS.indexOf(letter) + step;
+  return i >= 0 && i < RULE_LETTERS.length ? RULE_LETTERS[i] : null;
+}
+
+function shiftedTargets(base: LetterTargets, step: number): LetterTargets {
+  const out: LetterTargets = {};
+  for (const { id } of CONTEST_TYPES) {
+    const l = base[id];
+    if (!l) continue;
+    const next = shiftLetter(l, step);
+    if (next) out[id] = next;
+  }
+  return out;
+}
+
+type RuleInput = { rule: RuleName; count: number; offset: number; days: number; targets?: LetterTargets | null; on: boolean };
+
+/** The coach switches a training rule on or off, picks By Rating or By Letter, and sets its targets. */
+export function RuleForm({ pair, rule, minimumRule }: { pair: string; rule: RuleInput; minimumRule?: RuleInput }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveRuleAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const initialHasTargets = Boolean(rule.targets && Object.keys(rule.targets).length > 0);
+  const minHasTargets = Boolean(minimumRule?.on && minimumRule.targets && Object.keys(minimumRule.targets).length > 0);
+  const [mode, setMode] = useState<"rating" | "letter">(initialHasTargets ? "letter" : rule.rule === "stretch" && !rule.on && minHasTargets ? "letter" : "rating");
+  const [targets, setTargets] = useState<LetterTargets>(() => ({ ...(rule.targets ?? {}) }));
+  const [count, setCount] = useState(rule.count);
+  const [offset, setOffset] = useState(rule.offset);
+  const [days, setDays] = useState(rule.days);
+
+  const isStretch = rule.rule === "stretch";
+  const activeMinTargets = isStretch && minHasTargets ? minimumRule!.targets! : null;
+  const activeMinOffset = isStretch && minimumRule?.on && !minHasTargets ? minimumRule.offset : null;
+  const presets = isStretch ? STRETCH_PRESETS : MINIMUM_PRESETS;
+  const offsetPresets =
+    activeMinOffset !== null
+      ? ([100, 200, 300, 400].map((d) => activeMinOffset + d).filter((v) => v <= 500) as number[])
+      : [...(isStretch ? STRETCH_OFFSETS : MINIMUM_OFFSETS)];
+
+  const toggleLetter = (div: (typeof CONTEST_TYPES)[number]["id"], letter: (typeof RULE_LETTERS)[number]) => {
+    const floor = activeMinTargets?.[div];
+    if (floor && letter <= floor) return;
+    setTargets((prev) => {
+      const next = { ...prev };
+      if (next[div] === letter) delete next[div];
+      else next[div] = letter;
+      return next;
+    });
+  };
+
+  const clearDiv = (div: (typeof CONTEST_TYPES)[number]["id"]) => {
+    setTargets((prev) => {
+      const next = { ...prev };
+      delete next[div];
+      return next;
+    });
+  };
+
+  const offsetLabel = (n: number) => (n === 0 ? "Peak" : n > 0 ? `Peak + ${n}` : `Peak − ${-n}`);
+  const pickedCount = Object.keys(targets).length;
+  const ratingTooLow = activeMinOffset !== null && offset <= activeMinOffset;
+  const preview =
+    mode === "letter"
+      ? pickedCount === 0
+        ? "Pick at least one division below."
+        : isStretch
+          ? `Solve at least ${count} problem${count === 1 ? "" : "s"} in the highlighted stretch range (${pickedCount} division${pickedCount === 1 ? "" : "s"}) within ${days} day${days === 1 ? "" : "s"}.`
+          : `Solve every problem in the highlighted range (${pickedCount} division${pickedCount === 1 ? "" : "s"}) within ${days} day${days === 1 ? "" : "s"}.`
+      : isStretch
+        ? `Solve at least ${count} problem${count === 1 ? "" : "s"} rated ${offsetLabel(offset)} or higher within ${days} day${days === 1 ? "" : "s"}.`
+        : `Solve every tried problem rated up to ${offsetLabel(offset)} within ${days} day${days === 1 ? "" : "s"}.`;
+
   return (
-    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
       <input type="hidden" name="rule" value={rule.rule} />
-      <label className="flex items-center gap-2 text-sm">
-        <input name="on" type="checkbox" defaultChecked={rule.on} />
-        On (counts contests from when it&apos;s switched on or its numbers change)
-      </label>
-      <div className="flex flex-wrap items-end gap-2">
-        {rule.rule === "stretch" ? (
-          <label className="block">
-            <span className="label">Problems</span>
-            <input name="count" type="number" required min={1} max={10} defaultValue={rule.count} className="field mt-1 w-auto" />
-          </label>
-        ) : (
-          <input type="hidden" name="count" value={rule.count} />
+      <input type="hidden" name="mode" value={mode} />
+      <input type="hidden" name="count" value={count} />
+      <input type="hidden" name="offset" value={offset} />
+      <input type="hidden" name="days" value={days} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input name="on" type="checkbox" defaultChecked={rule.on} />
+          On (counts contests from when it&apos;s switched on or changed)
+        </label>
+        <div className="inline-flex border-2 border-line bg-surface" role="group" aria-label="Rule mode">
+          <button
+            type="button"
+            onClick={() => setMode("rating")}
+            className={`px-2.5 py-1 font-pixel text-[8px] ${mode === "rating" ? "bg-phosphor text-[#13162b]" : "text-ink/75 hover:text-ink"}`}
+          >
+            BY RATING
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("letter")}
+            className={`border-l-2 border-line px-2.5 py-1 font-pixel text-[8px] ${mode === "letter" ? "bg-phosphor text-[#13162b]" : "text-ink/75 hover:text-ink"}`}
+          >
+            BY LETTER
+          </button>
+        </div>
+      </div>
+
+      {mode === "letter" ? (
+        <div className="space-y-3">
+          {CONTEST_TYPES.map((t) => (
+            <input key={t.id} type="hidden" name={`target_${t.id}`} value={targets[t.id] ?? ""} />
+          ))}
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="label mr-1">Presets:</span>
+            {activeMinTargets &&
+              ([1, 2] as const).map((step) => {
+                const presetTargets = shiftedTargets(activeMinTargets, step);
+                const isActive = pickedCount > 0 && letterTargetsEqual(targets, presetTargets);
+                return (
+                  <button
+                    key={step}
+                    type="button"
+                    onClick={() => setTargets(presetTargets)}
+                    className={`border-2 border-line px-2.5 py-0.5 font-term text-sm ${
+                      isActive ? "bg-phosphor font-bold text-[#13162b]" : "bg-surface text-ink hover:bg-phosphor/25"
+                    }`}
+                  >
+                    Bare min +{step}
+                  </button>
+                );
+              })}
+            {presets.map((p) => {
+              const presetTargets = (() => {
+                if (!activeMinTargets) return p.targets;
+                const clamped: LetterTargets = {};
+                for (const { id } of CONTEST_TYPES) {
+                  const pl = p.targets[id];
+                  if (!pl) continue;
+                  const floor = activeMinTargets[id];
+                  const next = floor && pl <= floor ? shiftLetter(floor, 1) : pl;
+                  if (next) clamped[id] = next;
+                }
+                return clamped;
+              })();
+              const isActive = pickedCount > 0 && letterTargetsEqual(targets, presetTargets);
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => setTargets({ ...presetTargets })}
+                  className={`border-2 border-line px-2.5 py-0.5 font-term text-sm ${
+                    isActive ? "bg-phosphor font-bold text-[#13162b]" : "bg-surface text-ink hover:bg-phosphor/25"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+            {pickedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setTargets({})}
+                className="px-1.5 py-0.5 text-ink/70 hover:text-ink hover:underline"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+
+          {activeMinTargets && (
+            <div className="flex flex-wrap items-center gap-4 text-xs text-ink/75">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-3 w-3 border border-line bg-ink/15" /> Covered by Bare minimum
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-3 w-3 border border-line bg-phosphor" /> Stretch target
+              </span>
+            </div>
+          )}
+
+          <div className="divide-y divide-ink/15 border-2 border-line bg-surface">
+            {CONTEST_TYPES.map((t) => {
+              const picked = targets[t.id];
+              const floor = activeMinTargets?.[t.id];
+              const stretchStart = floor ? shiftLetter(floor, 1) : null;
+              const rangeLabel = !picked
+                ? floor === "H"
+                  ? "Maxed"
+                  : "Off"
+                : isStretch
+                  ? stretchStart
+                    ? stretchStart === picked
+                      ? picked
+                      : `${stretchStart}–${picked}`
+                    : `${picked}–H`
+                  : `A–${picked}`;
+              return (
+                <div
+                  key={t.id}
+                  className={`grid grid-cols-[6rem_auto_1fr] items-center gap-3 px-3 py-1.5 ${picked || floor ? "" : "opacity-75"}`}
+                >
+                  <span className="truncate text-xs font-medium text-ink">{t.label}</span>
+                  <div className="inline-flex border-2 border-line" role="group" aria-label={`${t.label} target letters`}>
+                    {RULE_LETTERS.map((l, idx) => {
+                      const inBareMin = Boolean(floor && l <= floor);
+                      const inRange = Boolean(
+                        picked &&
+                          !inBareMin &&
+                          (isStretch ? (floor ? l > floor && l <= picked : l >= picked) : l <= picked),
+                      );
+                      return (
+                        <button
+                          key={l}
+                          type="button"
+                          disabled={inBareMin}
+                          onClick={() => toggleLetter(t.id, l)}
+                          aria-pressed={inRange}
+                          title={inBareMin ? `Already required by Bare minimum (A–${floor})` : undefined}
+                          className={`h-7 w-7 font-term text-base leading-none ${idx > 0 ? "border-l border-line/40" : ""} ${
+                            inBareMin
+                              ? "cursor-not-allowed bg-ink/15 text-ink/40"
+                              : inRange
+                                ? "bg-phosphor font-bold text-[#13162b]"
+                                : "bg-surface text-ink/80 hover:bg-phosphor/25 hover:text-ink"
+                          }`}
+                        >
+                          {l}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5 text-xs">
+                    <span className={picked ? "font-medium text-ink" : "text-ink/60"}>{rangeLabel}</span>
+                    {picked && (
+                      <button
+                        type="button"
+                        onClick={() => clearDiv(t.id)}
+                        aria-label={`Turn ${t.label} off`}
+                        title="Turn off"
+                        className="px-1 text-ink/60 hover:text-ink"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-xs text-ink/65">Split problems count the easy version (e.g. C1) and skip hard versions (C2).</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="label">{isStretch ? "Minimum problem rating" : "Maximum problem rating"}</span>
+            {activeMinOffset !== null && (
+              <span className="text-xs text-ink/70">Bare minimum is {offsetLabel(activeMinOffset)} — stretch should be higher</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {offsetPresets.map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setOffset(v)}
+                className={`border-2 border-line px-2.5 py-1 font-term text-sm ${
+                  offset === v ? "bg-phosphor font-bold text-[#13162b]" : "bg-surface text-ink hover:bg-phosphor/25"
+                }`}
+              >
+                {activeMinOffset !== null ? `Bare min +${v - activeMinOffset} (${offsetLabel(v)})` : offsetLabel(v)}
+              </button>
+            ))}
+            <input
+              type="number"
+              aria-label="Custom rating offset"
+              min={activeMinOffset !== null ? Math.min(500, activeMinOffset + 100) : -500}
+              max={500}
+              step={100}
+              value={offset}
+              onChange={(e) => setOffset(Number(e.target.value) || 0)}
+              className="field w-24"
+            />
+          </div>
+          {ratingTooLow && (
+            <p className="text-xs text-signal">
+              Tip: Stretch ({offsetLabel(offset)}) is at or below Bare minimum ({offsetLabel(activeMinOffset!)}). Pick a higher rating.
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-end gap-4 border-t border-ink/15 pt-3">
+        {isStretch && (
+          <div className="space-y-1">
+            <span className="label block">Problems to solve</span>
+            <div className="flex items-center gap-1">
+              {[1, 2, 3].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setCount(n)}
+                  className={`h-8 w-8 border-2 border-line font-term text-base ${
+                    count === n ? "bg-phosphor font-bold text-[#13162b]" : "bg-surface text-ink hover:bg-phosphor/25"
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+              <input
+                type="number"
+                aria-label="Custom problem count"
+                min={1}
+                max={10}
+                value={count}
+                onChange={(e) => setCount(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                className="field w-16"
+              />
+            </div>
+          </div>
         )}
-        <label className="block">
-          <span className="label">{rule.rule === "stretch" ? "Rated at least peak +" : "Rated at most peak +"}</span>
-          <input name="offset" type="number" required min={-500} max={500} step={100} defaultValue={rule.offset} className="field mt-1 w-auto" />
-        </label>
-        <label className="block">
-          <span className="label">Within (days)</span>
-          <input name="days" type="number" required min={1} max={30} defaultValue={rule.days} className="field mt-1 w-auto" />
-        </label>
+
+        <div className="space-y-1">
+          <span className="label block">Deadline</span>
+          <div className="flex items-center gap-1">
+            {DAY_PRESETS.map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDays(d)}
+                className={`h-8 border-2 border-line px-2 font-term text-sm ${
+                  days === d ? "bg-phosphor font-bold text-[#13162b]" : "bg-surface text-ink hover:bg-phosphor/25"
+                }`}
+              >
+                {d}d
+              </button>
+            ))}
+            <input
+              type="number"
+              aria-label="Custom deadline in days"
+              min={1}
+              max={30}
+              value={days}
+              onChange={(e) => setDays(Math.max(1, Math.min(30, Number(e.target.value) || 1)))}
+              className="field w-16"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-surface px-2.5 py-2">
+        <p className="text-xs text-ink/85">{preview}</p>
         <SubmitButton pending={pending}>SAVE</SubmitButton>
       </div>
       <FormResult state={state} />

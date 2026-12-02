@@ -147,7 +147,7 @@ export async function Discord() {
               </tr>
               <tr>
                 <td className="p-2 font-semibold">#arena</td>
-                <td className="p-2">read, react, threads &amp; slash commands</td>
+                <td className="p-2">read, chat, react, threads &amp; slash commands (no @everyone)</td>
                 <td className="p-2">live feed (Daily Gud, first bloods, duels)</td>
               </tr>
             </tbody>

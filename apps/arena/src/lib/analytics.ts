@@ -13,6 +13,8 @@ import {
   memberKinds,
   minidivPlayers,
   notificationBatches,
+  notificationEvents,
+  notifications,
   publicRuns,
   purchases,
   quests,
@@ -231,6 +233,8 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
     [coachingSessions],
     [commsRow],
     [badgesRow],
+    [notifEngageRow],
+    [notifEventsRow],
   ] = await Promise.all([
     db
       .select({ active: sql<number>`count(distinct ${solves.userId})::int`, events: count() })
@@ -343,6 +347,30 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
       .from(userBadges)
       .innerJoin(users, eq(users.id, userBadges.userId))
       .where(rangeSince ? and(realUser, gte(userBadges.earnedAt, rangeSince)) : realUser),
+    db
+      .select({
+        sent: count(),
+        read: sql<number>`count(*) filter (where ${notifications.readAt} is not null)::int`,
+        clicked: sql<number>`count(*) filter (where ${notifications.clickedAt} is not null)::int`,
+        notifiedUsers: sql<number>`count(distinct ${notifications.userId})::int`,
+        clickedUsers: sql<number>`count(distinct ${notifications.userId}) filter (where ${notifications.clickedAt} is not null)::int`,
+      })
+      .from(notifications)
+      .innerJoin(users, eq(users.id, notifications.userId))
+      .where(rangeSince ? and(realUser, gte(notifications.createdAt, rangeSince)) : realUser),
+    db
+      .select({
+        nudgeClicks: sql<number>`count(*) filter (where ${notificationEvents.kind} = 'discord_nudge_click')::int`,
+        nudgeClickUsers: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_nudge_click')::int`,
+        improvedUsers: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} in ('discord_linked', 'prefs_updated') and ${notificationEvents.source} in ('nudge', 'bell', 'inbox', 'email'))::int`,
+        linkedFromNotif: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_linked' and ${notificationEvents.source} in ('nudge', 'bell', 'inbox', 'email'))::int`,
+        prefsFromNotif: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'prefs_updated' and ${notificationEvents.source} in ('nudge', 'bell', 'inbox', 'email'))::int`,
+        linkedFromMe: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_linked' and ${notificationEvents.source} = 'me')::int`,
+        linkedFromBot: sql<number>`count(distinct ${notificationEvents.userId}) filter (where ${notificationEvents.kind} = 'discord_linked' and ${notificationEvents.source} = 'bot')::int`,
+      })
+      .from(notificationEvents)
+      .innerJoin(users, eq(users.id, notificationEvents.userId))
+      .where(rangeSince ? and(realUser, gte(notificationEvents.createdAt, rangeSince)) : realUser),
   ]);
 
   // Pillar 1: Growth & Acquisition (strictly nested monotonic funnel)
@@ -481,6 +509,23 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
         notificationDeliveries: commsRow.deliveries,
         badgesEarned: badgesRow.n,
       },
+    },
+    notifications: {
+      sent: notifEngageRow.sent,
+      read: notifEngageRow.read,
+      clicked: notifEngageRow.clicked,
+      readRatePct: pct(notifEngageRow.read, notifEngageRow.sent),
+      clickRatePct: pct(notifEngageRow.clicked, notifEngageRow.sent),
+      notifiedUsers: notifEngageRow.notifiedUsers,
+      clickedUsers: notifEngageRow.clickedUsers,
+      nudgeClicks: notifEventsRow.nudgeClicks,
+      nudgeClickUsers: notifEventsRow.nudgeClickUsers,
+      improvedUsers: notifEventsRow.improvedUsers,
+      nudgeConversionPct: notifEventsRow.nudgeClickUsers > 0 ? Math.min(100, pct(notifEventsRow.linkedFromNotif, notifEventsRow.nudgeClickUsers)) : null,
+      linkedFromNotif: notifEventsRow.linkedFromNotif,
+      prefsFromNotif: notifEventsRow.prefsFromNotif,
+      linkedFromMe: notifEventsRow.linkedFromMe,
+      linkedFromBot: notifEventsRow.linkedFromBot,
     },
   };
 }

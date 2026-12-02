@@ -5,6 +5,7 @@ import { cached } from "./cache";
 import { lastSyncAt } from "./sync";
 import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
+import { buildRatingPerDay } from "./rating-heatmap";
 import type { Equipped } from "./shop-catalog";
 
 export const BOARDS = [
@@ -474,9 +475,10 @@ export async function profile(handle: string, viewerId?: string) {
       .from(quests)
       .where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))),
   ]);
-  const days = all.map((s) => dayKey(s.solvedAt));
+  const ratingPerDay = buildRatingPerDay(all);
   const perDay = new Map<string, number>();
-  for (const d of days) perDay.set(d, (perDay.get(d) ?? 0) + 1);
+  for (const [d, info] of ratingPerDay) perDay.set(d, info.count);
+  const days = [...ratingPerDay.keys()];
 
   const tagCount = new Map<string, number>();
   for (const s of all) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
@@ -507,6 +509,7 @@ export async function profile(handle: string, viewerId?: string) {
     bestStreak: longestStreak(days),
     hardest: all.reduce<(typeof all)[number] | null>((h, s) => ((s.problemRating ?? 0) > (h?.problemRating ?? 0) ? s : h), null),
     perDay,
+    ratingPerDay,
     tags,
     history,
     recent: all.slice(0, 12),

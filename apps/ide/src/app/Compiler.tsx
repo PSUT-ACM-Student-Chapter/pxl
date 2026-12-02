@@ -1,13 +1,23 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ShareModal, type CreateRoomOptions } from "@/components/CollabModals";
 import { ContestModeBadge } from "@/components/ContestModeBadge";
 import type { Jump } from "@/components/Editor";
 import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
+import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
+import {
+  mergeWorkspaces,
+  workspaceEndpointUrl,
+  workspaceFingerprint,
+  type CloudSyncStatus,
+  type CloudWorkspaceData,
+} from "@/lib/cloud-sync";
 import {
   ARENA_TOKEN_KEY,
   arenaLaunchUrl,
@@ -142,6 +152,10 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
 };
 
 export function Compiler({ logo }: { logo?: React.ReactNode }) {
+  const router = useRouter();
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [createRoomError, setCreateRoomError] = useState<string | null>(null);
   const [files, setFiles] = useState<IdeFile[]>(() => [blank()]);
   const [folders, setFolders] = useState<string[]>([]);
   const [openTabs, setOpenTabs] = useState<string[]>(() => [files[0].id]);
@@ -179,6 +193,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   // Contest Mode & Arena identity state
   const [arenaToken, setArenaToken] = useState<string | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
@@ -197,11 +212,182 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const arenaTokenRef = useRef<string | null>(null);
   const pendingJoinCodeRef = useRef<string | null>(null);
   const pollSeqRef = useRef(0);
+  const cloudHydratedForRef = useRef<string | null>(null);
+  const cloudVersionRef = useRef<number | undefined>(undefined);
+  const lastSyncedFpRef = useRef<string>("");
+  const latestWorkspaceRef = useRef<{ files: IdeFile[]; folders: string[]; templates: IdeTemplate[] }>({
+    files,
+    folders,
+    templates,
+  });
 
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
   }, [activeContest, arenaToken]);
+
+  useEffect(() => {
+    latestWorkspaceRef.current = { files, folders, templates };
+  }, [files, folders, templates]);
+
+  const pushCloudWorkspace = useCallback(
+    async (
+      token: string,
+      snapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[] },
+      keepalive = false,
+    ): Promise<void> => {
+      const fp = workspaceFingerprint(snapshot.files, snapshot.folders, snapshot.templates);
+      if (fp === lastSyncedFpRef.current) return;
+      if (!keepalive) setSyncStatus("saving");
+      try {
+        const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+          method: "PUT",
+          keepalive,
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            files: snapshot.files,
+            folders: snapshot.folders,
+            templates: snapshot.templates,
+            ...(cloudVersionRef.current !== undefined ? { expectedVersion: cloudVersionRef.current } : {}),
+          }),
+        });
+        if (res.status === 409) {
+          const conflictBody = (await res.json().catch(() => null)) as { workspace?: CloudWorkspaceData } | null;
+          if (conflictBody?.workspace) {
+            cloudVersionRef.current = conflictBody.workspace.version;
+            const merged = mergeWorkspaces(snapshot, conflictBody.workspace);
+            setFiles(merged.files);
+            setFolders(merged.folders);
+            setTemplates(merged.templates);
+            lastSyncedFpRef.current = "";
+            if (!keepalive) {
+              await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+                method: "PUT",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  files: merged.files,
+                  folders: merged.folders,
+                  templates: merged.templates,
+                  expectedVersion: cloudVersionRef.current,
+                }),
+              })
+                .then(async (retryRes) => {
+                  if (retryRes.ok) {
+                    const retryData = (await retryRes.json().catch(() => null)) as { version?: number } | null;
+                    if (typeof retryData?.version === "number") cloudVersionRef.current = retryData.version;
+                    lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+                    setSyncStatus("synced");
+                  } else {
+                    setSyncStatus("offline");
+                  }
+                })
+                .catch(() => setSyncStatus("offline"));
+            }
+            return;
+          }
+        }
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { version?: number } | null;
+          if (typeof data?.version === "number") cloudVersionRef.current = data.version;
+          lastSyncedFpRef.current = fp;
+          if (!keepalive) setSyncStatus("synced");
+        } else if (!keepalive) {
+          setSyncStatus("offline");
+        }
+      } catch {
+        if (!keepalive) setSyncStatus("offline");
+      }
+    },
+    [],
+  );
+
+  // Pull & merge cloud workspace once per Arena sign-in. Anonymous visitors skip this completely.
+  useEffect(() => {
+    if (!ready || !arenaUser || !arenaToken) return;
+    if (cloudHydratedForRef.current === arenaUser.id) return;
+    let cancelled = false;
+    const userId = arenaUser.id;
+    const token = arenaToken;
+
+    const timer = setTimeout(() => {
+      setSyncStatus("loading");
+      void (async () => {
+        try {
+          const res = await fetch(workspaceEndpointUrl(ARENA_ORIGIN), {
+            headers: { authorization: `Bearer ${token}` },
+          });
+          if (cancelled) return;
+          if (!res.ok) {
+            setSyncStatus("offline");
+            return;
+          }
+          const data = (await res.json()) as { ok?: boolean; workspace?: CloudWorkspaceData | null };
+          if (cancelled) return;
+          const cloud = data.workspace ?? null;
+          cloudVersionRef.current = cloud?.version;
+          const merged = mergeWorkspaces(latestWorkspaceRef.current, cloud);
+          cloudHydratedForRef.current = userId;
+          setFiles(merged.files);
+          setFolders(merged.folders);
+          setTemplates(merged.templates);
+          setOpenTabs((prev) => {
+            const valid = prev.filter((id) => merged.files.some((f) => f.id === id));
+            return valid.length ? valid : merged.files[0] ? [merged.files[0].id] : [];
+          });
+          setActiveId((prev) => (merged.files.some((f) => f.id === prev) ? prev : merged.files[0]?.id ?? null));
+
+          if (merged.needsUpload) {
+            lastSyncedFpRef.current = "";
+            await pushCloudWorkspace(token, {
+              files: merged.files,
+              folders: merged.folders,
+              templates: merged.templates,
+            });
+          } else {
+            lastSyncedFpRef.current = workspaceFingerprint(merged.files, merged.folders, merged.templates);
+            setSyncStatus("synced");
+          }
+        } catch {
+          if (!cancelled) setSyncStatus("offline");
+        }
+      })();
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [ready, arenaUser, arenaToken, pushCloudWorkspace]);
+
+  // Debounced auto-save to Arena cloud whenever files, folders, or templates change while signed in.
+  useEffect(() => {
+    if (!ready || !arenaUser || !arenaToken) return;
+    if (cloudHydratedForRef.current !== arenaUser.id) return;
+    const fp = workspaceFingerprint(files, folders, templates);
+    if (fp === lastSyncedFpRef.current) return;
+
+    const token = arenaToken;
+    const snapshot = { files, folders, templates };
+    const timer = setTimeout(() => {
+      void pushCloudWorkspace(token, snapshot);
+    }, 1500);
+
+    const flush = () => {
+      clearTimeout(timer);
+      void pushCloudWorkspace(token, latestWorkspaceRef.current, true);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [ready, arenaUser, arenaToken, files, folders, templates, pushCloudWorkspace]);
 
   const file = useMemo(() => (activeId ? files.find((f) => f.id === activeId) ?? null : null), [files, activeId]);
   useEffect(() => {
@@ -967,6 +1153,55 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }
   };
 
+  const openShareModal = () => {
+    if (activeContest) {
+      setNote({ text: "Live rooms are disabled during Contest Mode." });
+      return;
+    }
+    setCreateRoomError(null);
+    setShowShareModal(true);
+  };
+
+  const createLiveRoom = async (opts: CreateRoomOptions) => {
+    setCreatingRoom(true);
+    setCreateRoomError(null);
+    try {
+      saveDisplayName(opts.ownerName);
+      const ownerArena = arenaUser?.handle
+        ? { handle: arenaUser.handle, kind: null, profileUrl: `${ARENA_ORIGIN}/u/${encodeURIComponent(arenaUser.handle)}` }
+        : undefined;
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: opts.title,
+          ownerName: opts.ownerName,
+          ownerArena,
+          joinMode: opts.joinMode,
+          defaultRole: opts.defaultRole,
+          password: opts.password || undefined,
+          files: opts.seedCurrentTabs ? files : undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { id?: string; ownerToken?: string; error?: string };
+      if (!res.ok || !data.id || !data.ownerToken) {
+        setCreateRoomError(data.error || "Could not create live workspace.");
+        setCreatingRoom(false);
+        return;
+      }
+      try {
+        localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
+      } catch {}
+      try {
+        await navigator.clipboard.writeText(`${window.location.origin}/r/${data.id}`);
+      } catch {}
+      router.push(`/r/${data.id}`);
+    } catch {
+      setCreateRoomError("Could not reach the server. Try again.");
+      setCreatingRoom(false);
+    }
+  };
+
   const download = () => {
     if (!file) return;
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
@@ -977,14 +1212,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const shortcuts = useRef({ addFile: () => addFile(), share, download, togglePresent });
+  const shortcuts = useRef({ addFile: () => addFile(), openShareModal, download, togglePresent });
   useEffect(() => {
-    shortcuts.current = { addFile: () => addFile(), share, download, togglePresent };
+    shortcuts.current = { addFile: () => addFile(), openShareModal, download, togglePresent };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setShowTrash(false);
+        setShowShareModal(false);
         setPendingReset(false);
         setPendingDelete(null);
         return;
@@ -1004,7 +1240,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         shortcuts.current.addFile();
       } else if (e.code === "KeyS") {
         e.preventDefault();
-        void shortcuts.current.share();
+        shortcuts.current.openShareModal();
       } else if (e.code === "KeyD") {
         e.preventDefault();
         shortcuts.current.download();
@@ -1181,6 +1417,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 arenaOrigin={ARENA_ORIGIN}
                 returnOrigin={returnOrigin}
                 user={arenaUser}
+                syncStatus={syncStatus}
                 activeSession={activeContest}
                 globalContestOpen={globalContestOpen}
                 onJoinWithCode={(code) => {
@@ -1196,6 +1433,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   activeContestRef.current = null;
                   joinedSessionRef.current = null;
                   pendingJoinCodeRef.current = null;
+                  cloudHydratedForRef.current = null;
+                  cloudVersionRef.current = undefined;
+                  lastSyncedFpRef.current = "";
+                  setSyncStatus("idle");
                   setArenaToken(null);
                   setArenaUser(null);
                   setActiveContest(null);
@@ -1215,10 +1456,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               </button>
               <button
                 type="button"
-                onClick={share}
+                onClick={openShareModal}
                 disabled={!file}
                 className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                title="Copy a share link to this file (Alt+S)"
+                title="Share a live multi-user room or a static snapshot link (Alt+S)"
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                   <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
@@ -1719,6 +1960,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
           <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
         </footer>
+      )}
+      {showShareModal && (
+        <ShareModal
+          fileName={file?.name ?? "untitled"}
+          fileLangLabel={LANGUAGES[currentLang].label}
+          fileCount={files.length}
+          defaultName={getSavedDisplayName()}
+          arenaName={arenaUser?.name ?? null}
+          busy={creatingRoom}
+          error={createRoomError}
+          onClose={() => setShowShareModal(false)}
+          onCopySnapshot={share}
+          onCreateRoom={(opts) => void createLiveRoom(opts)}
+        />
       )}
     </div>
   );

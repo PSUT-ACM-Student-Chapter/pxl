@@ -19,6 +19,7 @@ export type TourContext = {
   trainees: string[];
   hasDiscord: boolean;
   discordInviteUrl: string | null;
+  discordOAuthReady?: boolean;
 };
 
 export type TourAudience = "everyone" | "member" | "trainer" | "manager" | "admin" | "dev";
@@ -64,10 +65,14 @@ export type ResolvedTour = {
 
 export type PageNudge = {
   id: string;
-  tourId: string;
+  tourId?: string;
   headline: string;
   tip: string;
   cta: string;
+  /** Optional direct action URL (used instead of launching a tour, e.g. 1-click Discord connect). */
+  href?: string;
+  external?: boolean;
+  logSource?: string;
 };
 
 export type QuickTip = {
@@ -730,6 +735,36 @@ export function getPageNudge(pathname: string, ctx: TourContext): PageNudge | nu
       headline: "Admin tip",
       tip: "Check Overview for pending /help reports, and always check the reach preview before sending a broadcast in Notifications.",
       cta: "🛡 ADMIN TOUR",
+    };
+  }
+  const isManagePage = /\/manage(?:\/|$)/.test(pathname);
+  const highIntentDiscordPage =
+    !isManagePage &&
+    (pathname === "/notifications" ||
+      pathname.startsWith("/duels") ||
+      pathname.startsWith("/tournaments") ||
+      pathname.startsWith("/training") ||
+      pathname.startsWith("/coach"));
+  if (ctx.member && !ctx.hasDiscord && highIntentDiscordPage) {
+    if (ctx.discordOAuthReady) {
+      return {
+        id: "discord-nudge",
+        headline: "Get instant Discord DMs!",
+        tip: "Link Discord in 1 click so I can DM you for duels, sheets, and tournaments — no more missing alerts.",
+        cta: "💬 CONNECT DISCORD ▶",
+        href: `/auth/discord?src=nudge&next=${encodeURIComponent(pathname)}`,
+      };
+    }
+    return {
+      id: "discord-nudge",
+      headline: "Get instant Discord DMs!",
+      tip: ctx.discordInviteUrl
+        ? "Join the PSUT ACM Discord server and type /link in #arena so I can DM you for duels, sheets, and tournaments."
+        : "Type /link in #arena on the club Discord server so I can DM you for duels, sheets, and tournaments.",
+      cta: ctx.discordInviteUrl ? "💬 JOIN DISCORD ↗" : "💬 LINK DISCORD ▶",
+      href: ctx.discordInviteUrl ?? "/me?src=nudge#discord",
+      external: Boolean(ctx.discordInviteUrl),
+      logSource: "nudge",
     };
   }
   return null;

@@ -9,6 +9,9 @@ import { EditorView, keymap } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { basicSetup } from "codemirror";
 import { useEffect, useRef } from "react";
+import { yCollab } from "y-codemirror.next";
+import type { Awareness } from "y-protocols/awareness";
+import * as Y from "yjs";
 import type { Language } from "@/lib/ide";
 import type { Diagnostic } from "@/lib/ide-diagnostics";
 
@@ -56,6 +59,14 @@ const theme = EditorView.theme({
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--color-acm)", color: "white" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { overflow: "auto" },
+  ".cm-ySelectionInfo": {
+    fontFamily: "var(--font-plex-mono), ui-monospace, monospace",
+    fontSize: "11px",
+    fontWeight: "600",
+    padding: "1px 5px",
+    borderRadius: "2px",
+    opacity: "0.95",
+  },
 });
 
 const highlight = HighlightStyle.define([
@@ -93,6 +104,8 @@ export function Editor({
   jump,
   onSelection,
   fontSize = 15,
+  yText = null,
+  awareness = null,
   onCopyText,
   onPasteText,
   onCodeBurst,
@@ -108,6 +121,10 @@ export function Editor({
   jump?: Jump | null;
   onSelection?: (text: string) => void;
   fontSize?: number;
+  /** Optional Yjs collaborative text buffer; when set, Yjs owns the document content and live cursors. */
+  yText?: Y.Text | null;
+  /** Optional Yjs awareness instance for live collaborator cursors and selections. */
+  awareness?: Awareness | null;
   onCopyText?: (text: string) => void;
   onPasteText?: (text: string) => void;
   onCodeBurst?: (text: string) => void;
@@ -115,20 +132,34 @@ export function Editor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
+  const readOnlyComp = useRef(new Compartment());
   const states = useRef(new Map<string, EditorState>());
   const activeDoc = useRef<string | undefined>(docId);
+  const activeYText = useRef<Y.Text | null>(yText);
+  const undoManagerRef = useRef<Y.UndoManager | null>(null);
   const size = useRef(new Compartment());
   const externalSync = useRef(false);
   const lastDomPasteAt = useRef(0);
 
-  const cb = useRef({ onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst });
+  const cb = useRef({ onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label });
   useEffect(() => {
-    cb.current = { onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst };
-  }, [onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst]);
+    cb.current = { onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label };
+  }, [onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label]);
 
-  const createState = useRef((doc: string) =>
-    EditorState.create({
-      doc,
+  const buildState = useRef((doc: string, yt: Y.Text | null, aw: Awareness | null, ro: boolean) => {
+    undoManagerRef.current?.destroy();
+    undoManagerRef.current = null;
+    const collabExt = yt
+      ? (() => {
+          if (ro) return [yCollab(yt, aw, { undoManager: false })];
+          const um = new Y.UndoManager(yt);
+          undoManagerRef.current = um;
+          return [yCollab(yt, aw, { undoManager: um })];
+        })()
+      : [];
+
+    return EditorState.create({
+      doc: yt ? yt.toString() : doc,
       extensions: [
         keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
         basicSetup,
@@ -137,10 +168,11 @@ export function Editor({
         indentUnit.of("    "),
         lang.current.of([]),
         theme,
-        size.current.of(fontTheme(fontSize)),
+        size.current.of(fontTheme(cb.current.fontSize)),
         syntaxHighlighting(highlight),
-        EditorState.readOnly.of(readOnly),
-        EditorView.contentAttributes.of({ "aria-label": label }),
+        readOnlyComp.current.of([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)]),
+        EditorView.contentAttributes.of({ "aria-label": cb.current.label }),
+        ...collabExt,
         EditorView.domEventHandlers({
           copy(_e, v) {
             const sel = v.state.selection.main;
@@ -173,9 +205,9 @@ export function Editor({
         }),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
-            cb.current.onChange?.(u.state.doc.toString());
+            if (!yt) cb.current.onChange?.(u.state.doc.toString());
 
-            if (!externalSync.current) {
+            if (!externalSync.current && !yt) {
               const isUndoRedo = u.transactions.some((tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo"));
               const isIndent = u.transactions.some((tr) => tr.isUserEvent("input.indent"));
               const isPasteTr = u.transactions.some((tr) => tr.isUserEvent("input.paste"));
@@ -199,32 +231,60 @@ export function Editor({
           }
         }),
       ],
-    }),
-  );
+    });
+  });
 
   useEffect(() => {
     const v = new EditorView({
       parent: host.current!,
-      state: createState.current(value),
+      state: buildState.current(value, yText, awareness, readOnly),
     });
     view.current = v;
-    return () => v.destroy();
+    return () => {
+      undoManagerRef.current?.destroy();
+      undoManagerRef.current = null;
+      v.destroy();
+    };
+    // Created once; language, tab state, Yjs binding, and outside value changes are applied below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Swap EditorState when switching file tabs or binding to a different Y.Text.
   useEffect(() => {
     const v = view.current;
-    if (!v || docId === activeDoc.current) return;
+    if (!v) return;
+    if (yText !== activeYText.current) {
+      activeYText.current = yText;
+      activeDoc.current = docId;
+      v.setState(buildState.current(value, yText, awareness, readOnly));
+      return;
+    }
+    if (yText || docId === activeDoc.current) return;
     if (activeDoc.current) states.current.set(activeDoc.current, v.state);
     activeDoc.current = docId;
     const saved = docId ? states.current.get(docId) : undefined;
-    const next = saved && saved.doc.toString() === value ? saved : createState.current(value);
+    const next = saved && saved.doc.toString() === value ? saved : buildState.current(value, null, null, readOnly);
     v.setState(next);
-  }, [docId, value]);
+  }, [docId, value, yText, awareness, readOnly]);
+
+  const prevReadOnly = useRef(readOnly);
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    if (yText && prevReadOnly.current !== readOnly) {
+      prevReadOnly.current = readOnly;
+      v.setState(buildState.current(value, yText, awareness, readOnly));
+      return;
+    }
+    prevReadOnly.current = readOnly;
+    v.dispatch({
+      effects: readOnlyComp.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+    });
+  }, [readOnly, docId, yText, value, awareness]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: size.current.reconfigure(fontTheme(fontSize)) });
-  }, [fontSize, docId]);
+  }, [fontSize, docId, yText]);
 
   useEffect(() => {
     let current = true;
@@ -234,16 +294,18 @@ export function Editor({
     return () => {
       current = false;
     };
-  }, [language, docId]);
+  }, [language, docId, yText]);
 
+  // Replace the text when it changes from outside (solo mode only; Yjs manages collaborative text).
   useEffect(() => {
+    if (yText) return;
     const v = view.current;
     if (v && v.state.doc.toString() !== value) {
       externalSync.current = true;
       v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
       externalSync.current = false;
     }
-  }, [value]);
+  }, [value, yText]);
 
   useEffect(() => {
     const v = view.current;

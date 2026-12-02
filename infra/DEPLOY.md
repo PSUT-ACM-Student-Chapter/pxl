@@ -19,13 +19,13 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 | --- | --- | --- | --- | --- | --- | --- |
 | `pxl-postgres` | PostgreSQL 16 | — | — | *(internal only)* | — | — |
 | `pxl-piston` | Docker Compose (`infra/piston/docker-compose.yml`) | — | — | *(internal only)* | — | — |
-| `arena-dev` | Dockerfile | `main` | `apps/arena` | `https://dev.arena.psutacm.com` | **OFF** | `/api/health` |
+| `arena-dev` | Dockerfile | `main` | `apps/arena` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
 | `arena-prod` | Dockerfile | **`arena-prod`** | `apps/arena` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
 | `reviews` | Dockerfile | `main` | `apps/reviews` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
 | `site` | Dockerfile | `main` | `apps/site` | `https://psutacm.com` | **OFF** | `/api/health` |
 | `ide` | Dockerfile | `main` | `apps/ide` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
 
-> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, and `reviews` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
 
 ---
 
@@ -36,11 +36,15 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 * `DATABASE_POOL_MAX` — `15`
 * `IDE_RUNNER_URL` — `http://pxl-piston:2000`
 * `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
-* `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev.arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
+* `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com` — **mark as Build Variable in Coolify**
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
 * `ALLOWLIST_ONLY` — set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
 * `DISCORD_BOT_TOKEN` — live PXL bot on `arena-prod`; separate **PXL Dev** test bot on `arena-dev`
+* `DISCORD_PUBLIC_KEY` — Discord app Public Key from **Developer Portal → General Information** (required on `arena-dev` for PXL Dev slash commands)
+* `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` — optional Discord OAuth2 credentials for 1-click **Connect Discord** on the website (add `https://<domain>/auth/discord/callback` under **Developer Portal → OAuth2 → Redirects**)
+* `RESEND_API_KEY` — Resend API key for outbound notification emails (required for email delivery; verify your sending domain in Resend)
+* `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
 
 ### `reviews`
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`
@@ -50,6 +54,7 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 
 ### `ide`
 * `NEXT_PUBLIC_RUN_URL` — `https://arena.psutacm.com/api/ide/public-run` — **mark as Build Variable in Coolify**
+* `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup)*
 
 ---
 

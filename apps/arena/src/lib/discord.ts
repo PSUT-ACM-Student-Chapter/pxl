@@ -252,10 +252,10 @@ export async function postTrackAnnouncement(
  * Create (or repair) the @Arena role and the PXL ARENA category with
  * #arena-announcements, #contest-announcements, #arena and #arena-commands,
  * and set their permissions:
- *  - everyone can read and react in both, but only the bot (and server
- *    admins) can post, so the feeds stay clean;
- *  - in #arena people discuss a post in its thread and (later) use the
- *    bot's slash commands;
+ *  - #arena-announcements, #contest-announcements and #arena-commands are
+ *    read-and-react only for members (only the bot and server admins can post);
+ *  - in #arena everyone can talk, react, open threads and use the bot's slash
+ *    commands (Discord also requires SEND_MESSAGES for slash commands);
  *  - nobody can @everyone through these channels; only the bot can mention
  *    @Arena (the role isn't mentionable, so members can't spam it anywhere).
  * Running it again reuses the existing channels and re-applies the permissions.
@@ -289,8 +289,8 @@ export async function setupChannels(guildId: string) {
     {
       id: everyone,
       type: 0,
-      allow: bits(P.VIEW_CHANNEL, P.READ_MESSAGE_HISTORY, P.ADD_REACTIONS, P.CREATE_PUBLIC_THREADS, P.SEND_MESSAGES_IN_THREADS, P.USE_APPLICATION_COMMANDS),
-      deny: bits(P.SEND_MESSAGES, P.CREATE_PRIVATE_THREADS, P.MENTION_EVERYONE),
+      allow: bits(P.VIEW_CHANNEL, P.SEND_MESSAGES, P.READ_MESSAGE_HISTORY, P.ADD_REACTIONS, P.CREATE_PUBLIC_THREADS, P.SEND_MESSAGES_IN_THREADS, P.USE_APPLICATION_COMMANDS),
+      deny: bits(P.CREATE_PRIVATE_THREADS, P.MENTION_EVERYONE),
     },
     { id: me.id, type: 1, allow: botAllow, deny: "0" },
   ];
@@ -336,7 +336,7 @@ export async function setupChannels(guildId: string) {
   const arenaChannelId = await upsert(
     config.arenaChannelId,
     "arena",
-    `Live from PXL Arena: Daily Gud drops, first bloods, winners and duels. Reply in a post's thread · ${SITE}`,
+    `Live from PXL Arena: Daily Gud drops, first bloods, winners and duels. Chat and run PXL slash commands here · ${SITE}`,
     arenaOverwrites,
     false,
   );

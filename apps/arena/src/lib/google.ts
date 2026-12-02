@@ -22,8 +22,16 @@ function redirectUri(base: string) {
   return `${base}/auth/google/callback`;
 }
 
+const MOBILE_UA = /Android|iPhone|iPad|iPod|Mobile|Mobi/i;
+
+/** True when the request looks like a mobile browser (Client Hints or User-Agent). */
+export function isMobileRequest(headers: Pick<Headers, "get">) {
+  if (headers.get("sec-ch-ua-mobile") === "?1") return true;
+  return MOBILE_UA.test(headers.get("user-agent") ?? "");
+}
+
 /** Store state + PKCE verifier (+ optional safe return path) in a short-lived signed cookie and return Google's sign-in URL. */
-export async function startGoogleLogin(base: string, nextPath?: string | null) {
+export async function startGoogleLogin(base: string, nextPath?: string | null, opts?: { mobile?: boolean }) {
   const state = randomBytes(16).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -42,8 +50,7 @@ export async function startGoogleLogin(base: string, nextPath?: string | null) {
     },
   );
 
-  const url = new URL(AUTH_URL);
-  url.search = new URLSearchParams({
+  const params: Record<string, string> = {
     client_id: process.env.GOOGLE_CLIENT_ID!,
     redirect_uri: redirectUri(base),
     response_type: "code",
@@ -51,10 +58,18 @@ export async function startGoogleLogin(base: string, nextPath?: string | null) {
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
-    // Pre-selects the university account in Google's account picker.
-    hd: STUDENT_DOMAIN,
     prompt: "select_account",
-  }).toString();
+  };
+  // Pre-select the university account on non-mobile browsers. Omit `hd` on
+  // mobile: filtering the picker there hides other signed-in accounts and
+  // pushes users into "Add account to device". Domain & Workspace ownership
+  // are still enforced server-side in finishGoogleLogin() and admit().
+  if (!opts?.mobile) {
+    params.hd = STUDENT_DOMAIN;
+  }
+
+  const url = new URL(AUTH_URL);
+  url.search = new URLSearchParams(params).toString();
   return url;
 }
 

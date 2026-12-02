@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { dayMonthFmt, dateTimeFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Meter } from "@/components/Meter";
@@ -29,6 +30,7 @@ import {
   renewalQuestions,
   sentOffers,
 } from "@/lib/coaching";
+import { checkFeature } from "@/lib/policy";
 import { ConfirmSubmit } from "../training/forms";
 import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, stopCoachingAction } from "./actions";
 import { CoachDashboardClient, type CoachTraineeItem } from "./CoachDashboardClient";
@@ -51,6 +53,8 @@ const TABS = Object.keys(COACHING_TABS) as Tab[];
  */
 export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
   const me = await requireMember();
+  const gate = await checkFeature("coaching");
+  if (!gate.visible) return <FeatureUnavailable title="1:1 Coaching" decision={gate} />;
   const now = new Date(await serverNow());
   const [row, manager, coach, pool, questions] = await Promise.all([
     coachRow(me.id),

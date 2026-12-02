@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { after } from "next/server";
 import { Empty } from "@/components/Empty";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Flash } from "@/components/Flash";
 import { PlayerPxl } from "@/components/PlayerPxl";
 import { Pxl } from "@/components/Pxl";
@@ -11,6 +12,7 @@ import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { getNotifyConfig, previewScopeReach } from "@/lib/notify";
+import { checkFeature } from "@/lib/policy";
 import {
   canCreateTournament,
   getTournamentCreatorRoles,
@@ -111,6 +113,8 @@ export default async function TournamentsPage({
 }: {
   searchParams: Promise<{ tab?: string; ok?: string; err?: string }>;
 }) {
+  const gate = await checkFeature("tournaments");
+  if (!gate.visible) return <FeatureUnavailable title="Tournaments" decision={gate} />;
   const sp = await searchParams;
   const me = await currentUser();
   const isAdmin = Boolean(me?.isAdmin);
@@ -120,7 +124,7 @@ export default async function TournamentsPage({
     listTournaments(),
   ]);
 
-  const tab = canCreate && sp.tab === "create" ? "create" : "brackets";
+  const tab = canCreate && gate.writable && sp.tab === "create" ? "create" : "brackets";
   const [memberReach, notifyGlobal] =
     tab === "create"
       ? await Promise.all([previewScopeReach("all", { category: "events" }), getNotifyConfig()])
@@ -132,6 +136,7 @@ export default async function TournamentsPage({
 
   return (
     <div className="space-y-6">
+      <FeatureReadOnlyBanner title="Tournaments" decision={gate} />
       <div className="flex items-end gap-4">
         <Pxl mood="happy" size={64} />
         <div>

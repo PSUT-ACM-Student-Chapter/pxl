@@ -6,29 +6,31 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
-import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
+import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { parseHomeLayout } from "@/lib/home-blocks";
+import { parseSetupOrder } from "@/lib/setup-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
+import { setRoundHidden } from "@/lib/live";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
 import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { notifyUser, previewScopeReach, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { sendEmail } from "@/lib/email";
+import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
 import {
-  type AudienceReach,
+  ACTIVE_NOTIFY_CATEGORY_KEYS,
   isNotifyCategory,
-  NOTIFY_CATEGORY_KEYS,
   type NotifyCategory,
   type NotifyChannel,
   readNotifyOverrides,
@@ -468,6 +470,18 @@ export async function cancelMinidivAsAdmin(form: FormData) {
   revalidatePath("/", "layout");
 }
 
+/** Hide a Codeforces round everywhere (an unrated round the name check missed), or show it again. From the Live tab. */
+export async function setLiveRoundHidden(form: FormData) {
+  const admin = await requireAdmin();
+  const hide = form.get("hide") === "1";
+  const round = { id: z.coerce.number().int().positive().parse(form.get("id")), name: z.string().trim().min(1).max(200).parse(form.get("name")) };
+  const action = hide ? "round.hide" : "round.show";
+  if (await testIntercept(admin, "admin", action, `${hide ? "Hide" : "Show"} round ${round.name}`, round)) return;
+  await setRoundHidden(round, hide);
+  await logAdmin(admin, action, round.name, String(round.id));
+  revalidatePath("/", "layout");
+}
+
 // ---------------------------------------------------------------------------
 // Club badges (Marathon finalist, PCPC team…)
 // ---------------------------------------------------------------------------
@@ -859,13 +873,14 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
 
 export async function saveNotifySettings(_prev: AdminState, form: FormData): Promise<AdminState> {
   const admin = await requireAdmin();
+  const current = await getNotifyConfig();
   const channels = {
     inApp: form.get("ch:inApp") === "on",
     discord: form.get("ch:discord") === "on",
     email: form.get("ch:email") === "on",
   };
-  const categories = {} as Record<NotifyCategory, boolean>;
-  for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
+  const categories = { ...current.categories };
+  for (const k of ACTIVE_NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
   const rawInvite = String(form.get("discordInviteUrl") ?? "").trim();
   const discordInviteUrl = rawInvite ? sanitizeDiscordInviteUrl(rawInvite) : null;
   if (rawInvite && !discordInviteUrl) {
@@ -880,6 +895,26 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   );
   done();
   return { ok: "Notification settings saved." };
+}
+
+/** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
+export async function sendTestEmailAction(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  if (!admin.email) return { error: "Your account has no email address on file." };
+  const config = await getNotifyConfig();
+  const res = await sendEmail({
+    to: admin.email,
+    userId: admin.id,
+    category: "admin_ops",
+    title: "Test email from PXL Arena",
+    body: "If you can read this, Resend email delivery is configured and working properly.",
+    url: "/admin?section=notifications",
+    discordInviteUrl: config.discordInviteUrl ?? null,
+  });
+  await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
+  done();
+  if (!res.ok) return { error: `Resend failed: ${res.error ?? "unknown error"}` };
+  return { ok: `Test email sent to ${admin.email}.` };
 }
 
 const broadcastSchema = z.object({
@@ -942,28 +977,17 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
   }
   done();
   revalidatePath("/", "layout");
+  const errNote = res.emailError ? ` · Email error: ${res.emailError}` : "";
+  if (testOnly && res.emailError) {
+    return {
+      error: `Test finished with email error (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}): ${res.emailError}`,
+    };
+  }
   return {
     ok: testOnly
-      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
-      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
+      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}).`
+      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}${errNote}.`,
   };
-}
-
-export async function previewBroadcastReachAction(input: {
-  scope: string;
-  category: NotifyCategory;
-  critical: boolean;
-  forceEmail?: boolean;
-  onlyChannels: NotifyChannel[];
-}): Promise<AudienceReach> {
-  await requireAdmin();
-  if (!isNotifyCategory(input.category)) return { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
-  return previewScopeReach(input.scope, {
-    category: input.category,
-    critical: input.critical,
-    forceEmail: input.forceEmail,
-    onlyChannels: input.onlyChannels.length ? input.onlyChannels : undefined,
-  });
 }
 
 /** Save the committee's global default order and visibility for home-page blocks. */
@@ -983,6 +1007,25 @@ export async function saveHomeLayout(_prev: AdminState, form: FormData): Promise
   revalidatePath("/");
   done();
   return { ok: "Global home layout saved. Visitors and members without a personal override will see this layout." };
+}
+
+/** Save the committee's order for setup sections on /me (admin-only). */
+export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(form.get("order") ?? ""));
+  } catch {
+    return { error: "Invalid setup order." };
+  }
+  const parsed = parseSetupOrder(raw);
+  if (!parsed) return { error: "Invalid setup order." };
+  const intercepted = await testIntercept(admin, "admin", "setup.order", "Save /me setup section order", { order: parsed });
+  if (intercepted) return intercepted;
+  await saveSetupOrderAsAdmin(admin, parsed);
+  revalidatePath("/me");
+  done();
+  return { ok: "Setup section order saved. Members now see sections in this order on /me." };
 }
 
 

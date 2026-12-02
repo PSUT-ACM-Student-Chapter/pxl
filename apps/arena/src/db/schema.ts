@@ -16,9 +16,12 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
+import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
+import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -1117,8 +1120,9 @@ export const coachSubmissions = pgTable(
 
 /**
  * A training rule the coach switched on for a pair (`stretch` or `minimum`,
- * see coach-stats.ts). No row means off, with the defaults; results are
- * computed when read. Only contests after `on_since` count (null = off).
+ * see coach-stats.ts). Each rule runs By Rating (`targets` null) or By Letter
+ * (`targets` non-empty). No row means off; results are computed when read.
+ * Only contests after `on_since` count (null = off).
  */
 export const coachRules = pgTable(
   "coach_rules",
@@ -1131,6 +1135,8 @@ export const coachRules = pgTable(
     offset: integer("offset").notNull(),
     days: integer("days").notNull(),
     onSince: timestamp("on_since", { withTimezone: true }),
+    // Per-division target letters for the `letter` rule (e.g. { div2: "C", div3: "E" }); null for other rules.
+    targets: jsonb("targets").$type<LetterTargets>(),
   },
   (t) => [primaryKey({ columns: [t.coachingId, t.rule] })],
 );
@@ -1345,6 +1351,7 @@ export const notifications = pgTable(
     dedupeKey: text("dedupe_key"),
     channels: text("channels").array().notNull().default([]),
     readAt: timestamp("read_at", { withTimezone: true }),
+    clickedAt: timestamp("clicked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1352,6 +1359,30 @@ export const notifications = pgTable(
     index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
     uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
     index("notifications_actor_cat_created_idx").on(t.actorId, t.category, t.createdAt),
+    index("notifications_created_at_idx").on(t.createdAt),
+  ],
+);
+
+/**
+ * Lightweight attribution log for notification & Discord-linking funnels:
+ * tracks nudge clicks, Discord links (by source), and notification preference upgrades.
+ */
+export const notificationEvents = pgTable(
+  "notification_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** 'discord_nudge_click' | 'discord_linked' | 'prefs_updated' */
+    kind: text("kind").notNull(),
+    /** 'nudge' | 'bell' | 'inbox' | 'email' | 'me' | 'bot' */
+    source: text("source").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("notification_events_time_kind_idx").on(t.createdAt, t.kind),
+    index("notification_events_user_kind_idx").on(t.userId, t.kind, t.createdAt),
   ],
 );
 
@@ -1733,6 +1764,91 @@ export const testReactions = pgTable(
   (t) => [index("test_reactions_group_idx").on(t.testGroupId, t.at)],
 );
 
+/**
+ * Browser / mobile Web Push subscriptions (VAPID). One user can have multiple
+ * devices (phone + laptop); expired 404/410 endpoints are pruned on send.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+);
+
+// ---------------------------------------------------------------------------
+// Policy Engine: decoupled roles, capabilities, feature & experience policies.
+// ---------------------------------------------------------------------------
+
+export const roles = pgTable("roles", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  color: text("color").notNull().default("bg-panel text-ink"),
+  isSystem: boolean("is_system").notNull().default(false),
+  isSuper: boolean("is_super").notNull().default(false),
+  capabilities: text("capabilities").array().notNull().default([]),
+  priority: integer("priority").notNull().default(10),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const userRoles = pgTable(
+  "user_roles",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    roleSlug: text("role_slug")
+      .notNull()
+      .references(() => roles.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    assignedBy: uuid("assigned_by").references(() => users.id, { onDelete: "set null" }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.roleSlug] }),
+    index("user_roles_role_idx").on(t.roleSlug),
+  ],
+);
+
+export const featurePolicies = pgTable("feature_policies", {
+  key: text("key").primaryKey(),
+  mode: text("mode").$type<FeatureMode>().notNull().default("enabled"),
+  audience: jsonb("audience").$type<AudienceRule>().notNull().default({}),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  endsAt: timestamp("ends_at", { withTimezone: true }),
+  message: text("message"),
+  navVisible: boolean("nav_visible").notNull().default(true),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const featureUserOverrides = pgTable(
+  "feature_user_overrides",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    featureKey: text("feature_key").notNull(),
+    effect: text("effect").$type<OverrideEffect>().notNull(),
+    note: text("note"),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.featureKey] }),
+    index("feature_user_overrides_feature_idx").on(t.featureKey),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // PXL IDE Contest Mode: monitored sessions, verified participants, granular
 // anti-cheat events, and compact gzip-archived audits.
@@ -1867,3 +1983,14 @@ export const ideContestArchives = pgTable("ide_contest_archives", {
   payloadGzip: text("payload_gzip").notNull(),
 });
 
+/** Cross-device cloud workspace for signed-in PXL Arena members on ide.psutacm.com. */
+export const ideWorkspaces = pgTable("ide_workspaces", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  files: jsonb("files").$type<IdeCloudFile[]>().notNull().default([]),
+  folders: text("folders").array().notNull().default([]),
+  templates: jsonb("templates").$type<IdeCloudTemplate[]>().notNull().default([]),
+  version: integer("version").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

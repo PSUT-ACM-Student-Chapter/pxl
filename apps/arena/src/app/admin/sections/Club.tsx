@@ -3,11 +3,11 @@ import { and, asc, count, desc, eq, inArray, like } from "drizzle-orm";
 import Link from "next/link";
 import { clubBadges, dailySolves, db, duels, minidivs, userBadges, users } from "@/db";
 import { Window } from "@/components/Window";
-import { getAnnouncement, getGlobalHomeLayout } from "@/lib/admin";
+import { getAnnouncement, getGlobalHomeLayout, getSetupOrder } from "@/lib/admin";
 import { ensureDaily } from "@/lib/daily";
 import { dayKey } from "@/lib/scoring";
 import { cancelDuelAsAdmin, cancelMinidivAsAdmin, deleteClubBadge, revokeClubBadge } from "../actions";
-import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, HomeLayoutForm, RerollForm } from "../forms";
+import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, HomeLayoutForm, RerollForm, SetupOrderForm } from "../forms";
 import { dateTimeFmt } from "@/components/format";
 
 /** Club badges for real chapter events: summary stats, award/create forms, and a 2-column badge card grid. */
@@ -135,9 +135,9 @@ export async function Announce() {
   );
 }
 
-/** The committee's global default order and visibility for home-page blocks. */
+/** The committee's global default order and visibility for home-page blocks and /me setup sections. */
 export async function HomeLayout() {
-  const current = await getGlobalHomeLayout();
+  const [current, setupOrder] = await Promise.all([getGlobalHomeLayout(), getSetupOrder()]);
   return (
     <div className="space-y-6">
       <Window title="HOME_LAYOUT.CFG">
@@ -149,6 +149,17 @@ export async function HomeLayout() {
           and click <strong>SET AS GLOBAL DEFAULT</strong>.
         </p>
         <HomeLayoutForm current={current} />
+      </Window>
+
+      <Window title="SETUP_ORDER.CFG">
+        <p className="mb-4 text-sm">
+          Drag sections (or use ▲ ▼) to control the order members see on{" "}
+          <Link href="/me" className="underline">
+            /me
+          </Link>{" "}
+          (account setup &amp; settings). Only admins can change this order.
+        </p>
+        <SetupOrderForm current={setupOrder} />
       </Window>
     </div>
   );

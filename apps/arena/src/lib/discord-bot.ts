@@ -22,7 +22,7 @@ import { wrapup } from "./wrapup";
 
 // The application's public key (Developer Portal → General Information). It is
 // public by design: it only lets us check that a request really came from Discord.
-const PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY ?? "aeac83523a13cfc892755412fd49d7a617f4bb14e7dca93226ea0f5ac4fc720d";
+const PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY?.trim() || "aeac83523a13cfc892755412fd49d7a617f4bb14e7dca93226ea0f5ac4fc720d";
 
 /** Is this request really from Discord? (Ed25519 over timestamp + body; replays older than 5 minutes are refused.) */
 export async function verifyInteraction(body: string, signature: string | null, timestamp: string | null) {
