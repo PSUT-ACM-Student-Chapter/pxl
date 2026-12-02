@@ -1,19 +1,28 @@
-# PXL IDE (ide.psutacm.com): checks every push that touches apps/ide, then deploys main to
+# PXL IDE (ide.psutacm.com): checks every PR/push that touches apps/ide, then deploys main to
 # production via Coolify.
 #
 # Repository secrets: COOLIFY_TOKEN and COOLIFY_IDE_WEBHOOK.
-# Without them the deploy is skipped (pushes still pass the checks).
+# Without them the deploy is skipped (PRs/pushes still pass the checks).
 name: ide
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "apps/ide/**"
+      - ".github/workflows/ide.yml"
+  pull_request:
+    branches: [main]
     paths:
       - "apps/ide/**"
       - ".github/workflows/ide.yml"
   workflow_dispatch: # "Run workflow" button to redeploy main by hand
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -37,7 +46,7 @@ jobs:
 
   deploy:
     needs: check
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -51,4 +60,4 @@ jobs:
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         run: |
           set -euo pipefail
-          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"

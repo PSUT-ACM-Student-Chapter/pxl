@@ -48,7 +48,7 @@ organization so the next handover is just adding people):
 - If a leaver had a token's value, rotate it: `CRON_SECRET`, `COOLIFY_TOKEN`, `DISCORD_BOT_TOKEN`
   (Discord portal → Bot → Reset), `RESEND_API_KEY`, `GITHUB_ISSUES_TOKEN`.
 
-**Before anything risky:** take a Postgres backup in Coolify (`pxl-postgres` → Backups) or run GitHub → Actions → **arena database backup** → Run workflow.
+**Before anything risky:** take a Postgres backup in Coolify (`pxl-postgres` → Backups → **Backup Now**).
 
 ## For whoever changes the code next
 

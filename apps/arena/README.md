@@ -346,19 +346,18 @@ Rules:
   (nullable or with defaults); don't rename or drop something the live code uses in the same change — stop using it
   in one deploy, drop it in a later one.
 - **Never edit or delete a migration that has been merged** — `arena-dev` or `arena-prod` has already run it. Write a new one.
-- **Backups:** Configure scheduled Postgres backups on `pxl-postgres` in Coolify (and/or run `arena-backup.yml` if
-  `ARENA_DATABASE_URL` is configured) before any risky migration.
+- **Backups:** Configure scheduled Postgres backups on `pxl-postgres` in Coolify (to private S3/R2) and take a manual
+  **Backup Now** before any risky migration (see [`infra/DEPLOY.md`](../../infra/DEPLOY.md)).
 
 ## Making a change (CI/CD)
 
-Arena uses a two-stage **`dev` → daily `prod`** pipeline gated by GitHub Actions (Coolify **Auto Deploy is OFF**):
+Arena uses a two-stage **`dev` → `prod`** pipeline gated by GitHub Actions (Coolify **Auto Deploy is OFF**):
 
 ```
-push to any branch (apps/arena/**)    ->  arena.yml: npm ci, lint, typecheck, test
+PR to main (apps/arena/**)            ->  arena.yml: npm ci, lint, typecheck, test
 merge to main (apps/arena/**)         ->  arena.yml: check, then POST COOLIFY_ARENA_DEV_WEBHOOK -> dev-arena.psutacm.com
-daily 01:00 UTC / 04:00 Amman         ->  arena-prod.yml: if apps/arena changed since arena-prod:
-  (or manual workflow_dispatch)           lint, typecheck, test, build, check dev-arena /api/health,
-                                          push arena-prod branch, POST COOLIFY_ARENA_PROD_WEBHOOK -> arena.psutacm.com
+4x daily (01:17,07:17,13:17,19:17 UTC)->  arena-prod.yml: resolves healthy dev-arena commit, runs lint/typecheck/test/build,
+  (or manual workflow_dispatch)           fast-forwards arena-prod branch, POST COOLIFY_ARENA_PROD_WEBHOOK -> arena.psutacm.com
 ```
 
 The workflow for collaborators:
@@ -367,7 +366,7 @@ The workflow for collaborators:
 2. Make the change, run `npm run lint && npm run typecheck && npm test` locally.
 3. Push the branch and open a pull request on GitHub. Wait for the **arena / check** job to pass.
 4. Get review, then **merge** (only when approved). `arena.yml` deploys `dev-arena.psutacm.com` within a few minutes.
-5. `arena-prod.yml` automatically promotes tested changes to `arena.psutacm.com` daily at **01:00 UTC (04:00 Amman)** —
+5. `arena-prod.yml` automatically promotes tested changes to `arena.psutacm.com` 4 times daily (`01:17, 07:17, 13:17, 19:17 UTC`) —
    or trigger an immediate/emergency release via Actions → **arena prod release** → **Run workflow** (with optional
    `force` and `skip_dev_health` inputs). Set repo variable `ARENA_PROD_PAUSED=true` to freeze scheduled prod releases.
 
@@ -375,13 +374,12 @@ Repository secrets & variables (GitHub → repo → Settings → Secrets and var
 
 | Name | Type | Used by | What |
 | --- | --- | --- | --- |
-| `COOLIFY_TOKEN` | Secret | `arena.yml`, `arena-prod.yml` | Coolify API token (`deploy` permission), shared by all apps |
+| `COOLIFY_TOKEN` | Secret | `arena.yml`, `arena-prod.yml` | Coolify API token (`deploy` + `read` permissions), shared by all apps |
 | `COOLIFY_ARENA_DEV_WEBHOOK` | Secret | `arena.yml` | Deploy webhook URL for `arena-dev` |
 | `COOLIFY_ARENA_PROD_WEBHOOK` | Secret | `arena-prod.yml` | Deploy webhook URL for `arena-prod` |
 | `ARENA_DEV_URL` | Secret (optional) | `arena-prod.yml` | `https://dev-arena.psutacm.com` (healthchecked before prod promotion) |
-| `ARENA_PROD_PAUSED` | Variable (optional) | `arena-prod.yml` | Set to `true` to temporarily freeze scheduled daily prod releases |
+| `ARENA_PROD_PAUSED` | Variable (optional) | `arena-prod.yml` | Set to `true` to temporarily freeze scheduled prod releases |
 | `ARENA_URL`, `CRON_SECRET` | Secret (legacy) | `arena-sync.yml` | Legacy fallback sync (disable once Coolify's `*/30` task is active) |
-| `ARENA_DATABASE_URL` | Secret (optional) | `arena-backup.yml` | Only needed if running off-VPS GitHub Actions `pg_dump` backups |
 
 ## Scheduled jobs
 
@@ -393,9 +391,9 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 | Codeforces sync | `*/30 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, test-account cleanup) |
 | Daily full sync | `0 1 * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync?daily=1` (problemset refresh, everyone's badges, old live events cleanup) |
 | 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` |
-| Arena prod release | `0 1 * * *` | `.github/workflows/arena-prod.yml` | Promotes `main` → `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
+| Arena prod release | `17 1,7,13,19 * * *` | `.github/workflows/arena-prod.yml` | Promotes healthy `dev-arena` commit to `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
 | Legacy fallback sync | `11 6,9,12,15,18,21 * * *` | `.github/workflows/arena-sync.yml` | Disable once Coolify's `*/30` task is active |
-| Database backup | Scheduled in Coolify (or 1st of month `03:17 UTC`) | Coolify `pxl-postgres` / `.github/workflows/arena-backup.yml` | `pg_dump` backups |
+| Database backup | Daily (`0 2 * * *`) | Coolify `pxl-postgres` → private S3/R2 | Scheduled `pg_dump` backups |
 
 ## Domain & DNS
 
@@ -448,7 +446,7 @@ Forms use a server action in an `actions.ts` next to the page (start it with the
 
 **Change scoring or rules.** Edit `src/lib/scoring.ts` and update/add tests in `src/lib/scoring.test.ts`.
 
-**Restore a backup.** Download a dump from Coolify `pxl-postgres` backups (or `arena-backup.yml` artifact), then
+**Restore a backup.** Download a dump from Coolify `pxl-postgres` backups (or your private S3/R2 bucket), then
 `pg_restore --clean --no-owner -d "<database url>" pxl-arena-YYYY-MM-DD.dump`. Test restoring into a scratch database first.
 
 **Start a new season.** `/admin?section=training` → **START THE NEXT SEMESTER** (or `/admin?section=data` → Season start).

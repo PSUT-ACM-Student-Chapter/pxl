@@ -36,7 +36,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Additive only while old code is live (new tables, nullable or defaulted columns). Drop things in a later PR,
   after the code that used them is gone.
 - Never edit, rename or delete a migration that's already on `main`; fix forward.
-- Anything that deletes data: run the backup first (`gh workflow run arena-backup.yml`) and say so in the PR.
+- Anything that deletes data: take a manual backup in Coolify (`pxl-postgres` → Backups → **Backup Now**) first and say so in the PR.
 
 ## Commits, secrets, accounts
 - Commit as your GitHub account (`git config user.email <id>+<login>@users.noreply.github.com`).

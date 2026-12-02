@@ -35,7 +35,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 ## Database migrations (`drizzle/`)
 - Edit `src/db/schema.ts`, `npm run db:generate`, rename the file to say what it does, keep the journal in step.
 - Additive only while old code is live; drop things in a later PR. Never edit a migration that's already on `main`.
-- Anything that deletes data: run the backup first (`gh workflow run reviews-backup.yml`) and say so in the PR.
+- Anything that deletes data: take a manual backup in Coolify (`pxl-postgres` → Backups → **Backup Now**) first and say so in the PR.
 - The site is an archive of semesters: never delete a past semester's lectures or reviews to "clean up".
 
 ## Commits, secrets, accounts
