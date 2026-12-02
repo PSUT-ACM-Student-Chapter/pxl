@@ -1,0 +1,2 @@
+# Collapse Drizzle Kit schema snapshots in GitHub PR diffs and exclude from language stats.
+**/drizzle/meta/*_snapshot.json linguist-generated=true
