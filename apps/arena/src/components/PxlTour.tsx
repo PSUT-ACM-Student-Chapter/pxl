@@ -45,8 +45,8 @@ const STEPS: Step[] = [
   },
   {
     section: "EVERYWHERE",
-    title: "Five sections",
-    text: "Everything lives in five sections, named after what you came to do: practice (solve something), learn (training and lectures), coach (get a coach, or coach someone), compete (contests, duels, Mini Divs) and community (scoreboards, results, players). Your profile and settings are under your name. On a phone, it's the bar at the bottom: MORE has every page.",
+    title: "Four sections",
+    text: "Everything lives in four sections, named after what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks and coaching), compete (contests, duels, tournaments, Mini Divs) and community (scoreboards, forms, results, players). Your profile, theme and settings are under your name. On a phone, use the bar at the bottom.",
     essential: true,
     targets: ["nav", "tabs", "menu"],
   },

@@ -931,8 +931,8 @@ export async function templatesForTrainer(userId: string, isAdmin: boolean): Pro
 }
 
 /** The header's training menu for a member: their tracks and panels this semester, and whether they're head of training. */
-export async function trainingMenu(userId: string) {
+export const trainingMenu = cache(async function trainingMenu(userId: string) {
   const semester = await currentSemester().catch(() => null);
   if (!semester) return null;
   return { semester: semester.name, ...(await trainingRoles(userId, semester.id)) };
-}
+});

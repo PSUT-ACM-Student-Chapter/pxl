@@ -22,10 +22,12 @@ function databaseUrl() {
 function getDb(): ArenaDb {
   if (!globalForDb.db) {
     const url = databaseUrl();
-    // `prepare: false` keeps us compatible with transaction poolers (Neon, Supabase).
+    // Direct Postgres (VPS) benefits from prepared statements and a larger pool;
+    // transaction poolers (e.g. Neon `-pooler.`) require `prepare: false`.
     // The local PGlite stand-in mixes up replies across connections, so dev uses 1.
-    const max = Number(process.env.DATABASE_POOL_MAX) || (process.env.NODE_ENV === "production" ? 5 : 1);
-    globalForDb.db = drizzle(postgres(url, { prepare: false, max, idle_timeout: 20, max_lifetime: 60 * 30, connect_timeout: 10 }), { schema });
+    const max = Number(process.env.DATABASE_POOL_MAX) || (process.env.NODE_ENV === "production" ? 15 : 1);
+    const prepare = process.env.DATABASE_PREPARE === "0" ? false : !url.includes("-pooler.");
+    globalForDb.db = drizzle(postgres(url, { prepare, max, idle_timeout: 20, max_lifetime: 60 * 30, connect_timeout: 10 }), { schema });
   }
   return globalForDb.db;
 }

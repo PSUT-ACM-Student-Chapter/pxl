@@ -1,7 +1,9 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { db, hiitChecks, hiitDays, hiitEditions, problemTries, solves, users } from "@/db";
 import type { User } from "./auth";
+import { cached } from "./cache";
 import { visibleMember } from "./filters";
 import { bestDayStreak, isHiitDayUnlocked, isHiitEditorialUnlocked, isHiitOnTime } from "./hiit-rules";
 import { dayKey } from "./scoring";
@@ -62,16 +64,39 @@ export async function hiitEditionBySlug(slug: string) {
   return row ?? null;
 }
 
-/** Compact active HIIT summary for the Home page spotlight and top navigation dot. */
-export async function hiitSpotlight(userId?: string | null) {
-  const edition = await activeHiitEdition();
-  if (!edition) return null;
+const loadActiveHiitWithDays = cached(
+  async () => {
+    const edition = await activeHiitEdition();
+    if (!edition) return null;
+    const days = await db
+      .select({
+        id: hiitDays.id,
+        dayNumber: hiitDays.dayNumber,
+        day: hiitDays.day,
+        title: hiitDays.title,
+        problemKey: hiitDays.problemKey,
+      })
+      .from(hiitDays)
+      .where(eq(hiitDays.editionId, edition.id))
+      .orderBy(asc(hiitDays.dayNumber));
+    return {
+      slug: edition.slug,
+      name: edition.name,
+      subtitle: edition.subtitle,
+      startsOn: edition.startsOn,
+      days,
+    };
+  },
+  ["hiit-spotlight-active"],
+  { revalidate: 60, tags: ["hiit"] },
+);
+
+/** Compact active HIIT summary for the Home page spotlight and top navigation dot. Deduplicated per request. */
+export const hiitSpotlight = cache(async function hiitSpotlight(userId?: string | null) {
+  const active = await loadActiveHiitWithDays();
+  if (!active) return null;
+  const { days, ...edition } = active;
   const today = dayKey(new Date());
-  const days = await db
-    .select()
-    .from(hiitDays)
-    .where(eq(hiitDays.editionId, edition.id))
-    .orderBy(asc(hiitDays.dayNumber));
   const unlocked = days.filter((d) => isHiitDayUnlocked(d.day, today));
   const current = unlocked.at(-1) ?? null;
   if (!current) {
@@ -114,7 +139,7 @@ export async function hiitSpotlight(userId?: string | null) {
     title: current.title,
     solvedToday,
   };
-}
+});
 
 /** Full view of one HIIT edition: days (locked future days redacted unless manager), user progress, and leaderboard. */
 export async function hiitEditionView(

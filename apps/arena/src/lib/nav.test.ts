@@ -54,11 +54,15 @@ test("search only offers what the viewer can open", () => {
   assert.ok(out.includes("#tour"), "anyone can start the tour from search");
 });
 
-test("COACH is a section for everyone signed in, with your plan and trainees", () => {
-  assert.deepEqual(navGroups(member).map((g) => g.label), ["practice", "learn", "coach", "compete", "community"]);
+test("LEARN includes Coaching for signed-in members, keeping the top bar to four groups", () => {
+  assert.deepEqual(navGroups(member).map((g) => g.label), ["practice", "learn", "compete", "community"]);
   assert.deepEqual(navGroups({ ...member, signedIn: false }).map((g) => g.label), ["practice", "learn", "compete", "community"]);
-  assert.deepEqual(navGroups(admin).find((g) => g.label === "coach")!.items.map((i) => i.href), ["/coach", "/coach/tourist", "/coach/petr", "/coach/manage"]);
-  assert.ok(!navGroups(member).find((g) => g.label === "learn")!.items.some((i) => i.href === "/coach"), "Coaching moved out of LEARN");
+  const adminLearn = navGroups(admin).find((g) => g.label === "learn")!.items.map((i) => i.href);
+  assert.ok(adminLearn.includes("/coach"));
+  assert.ok(adminLearn.includes("/coach/tourist"));
+  assert.ok(adminLearn.includes("/coach/petr"));
+  assert.ok(adminLearn.includes("/coach/manage"));
+  assert.ok(!navGroups({ ...member, signedIn: false }).find((g) => g.label === "learn")!.items.some((i) => i.href === "/coach"), "signed out: no Coaching in LEARN");
 });
 
 test("search has no duplicates", () => {

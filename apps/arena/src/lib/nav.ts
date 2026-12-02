@@ -61,13 +61,14 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "learn",
       icon: "📚",
-      match: ["/training"],
+      match: ["/training", "/coach"],
       items: [
         // Your own tracks and panels this semester first, then everything.
         ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
         ...(v.training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
         ...(v.training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
         { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
+        ...(v.signedIn ? coachItems(v) : []),
         { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
       ],
     },
@@ -88,8 +89,8 @@ export function navGroups(v: Viewer): NavGroup[] {
       icon: "▤",
       match: ["/leaderboard", "/wrapup", "/ratings", "/stalk", "/forms"],
       items: [
-        { href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" },
         { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
+        { href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" },
         { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
         { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
         // Also opens anyone's solved list (the old "Stalk" page) from a handle search.
@@ -97,8 +98,6 @@ export function navGroups(v: Viewer): NavGroup[] {
       ],
     },
   ];
-  // COACH: everyone signed in (getting a coach starts here), after LEARN.
-  if (v.signedIn) groups.splice(2, 0, { label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] });
   return groups;
 }
 
@@ -106,8 +105,12 @@ function coachItems(v: Viewer): NavItem[] {
   const c = v.coaching;
   return [
     { href: "/coach", label: "Coaching", hint: c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a coach, or coach someone", match: "exact" },
-    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My plan", hint: "your problems, topics and goals from your coach" }] : []),
-    ...c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" })),
+    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My coaching plan", hint: "problems, topics and goals from your coach" }] : []),
+    ...(c.trainees.length > 0 && c.trainees.length <= 2
+      ? c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" }))
+      : c.trainees.length > 2
+        ? [{ href: "/coach?tab=coach", label: `My trainees (${c.trainees.length})`, hint: "open your coaching dashboard" }]
+        : []),
     ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
   ];
 }

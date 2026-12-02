@@ -16,6 +16,7 @@ import {
   users,
 } from "@/db";
 import { evaluateBadges } from "./badges";
+import { cached } from "./cache";
 import * as cf from "./cf";
 import { notifyMany } from "./notify";
 import {
@@ -122,21 +123,44 @@ export type TournamentBanner = {
  * Site-wide banner for active tournaments (live brackets, open registration,
  * or a freshly crowned champion within the last 24 hours).
  */
+const loadActiveTournamentBanner = cached(
+  async (): Promise<TournamentBanner | null> => {
+    const active = await db
+      .select({
+        id: tournaments.id,
+        title: tournaments.title,
+        status: tournaments.status,
+        format: tournaments.format,
+        maxRating: tournaments.maxRating,
+        currentRound: tournaments.currentRound,
+        totalRounds: tournaments.totalRounds,
+      })
+      .from(tournaments)
+      .where(or(eq(tournaments.status, "running"), eq(tournaments.status, "registration")))
+      .orderBy(desc(tournaments.createdAt))
+      .limit(4);
+
+    return computeTournamentBanner(active);
+  },
+  ["tournament-banner"],
+  { revalidate: 60, tags: ["tournament-banner"] },
+);
+
 export async function activeTournamentBanner(): Promise<TournamentBanner | null> {
-  const active = await db
-    .select({
-      id: tournaments.id,
-      title: tournaments.title,
-      status: tournaments.status,
-      format: tournaments.format,
-      maxRating: tournaments.maxRating,
-      currentRound: tournaments.currentRound,
-      totalRounds: tournaments.totalRounds,
-    })
-    .from(tournaments)
-    .where(or(eq(tournaments.status, "running"), eq(tournaments.status, "registration")))
-    .orderBy(desc(tournaments.createdAt))
-    .limit(4);
+  return loadActiveTournamentBanner();
+}
+
+async function computeTournamentBanner(
+  active: {
+    id: string;
+    title: string;
+    status: string;
+    format: string;
+    maxRating: number | null;
+    currentRound: number;
+    totalRounds: number | null;
+  }[],
+): Promise<TournamentBanner | null> {
 
   const running = active.filter((t) => t.status === "running");
   if (running.length === 1) {

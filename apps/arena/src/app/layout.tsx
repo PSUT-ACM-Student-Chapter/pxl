@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
-import { Gochi_Hand, IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
+import { Gochi_Hand, IBM_Plex_Mono, IBM_Plex_Sans, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { Suspense } from "react";
-import { and, eq, sql } from "drizzle-orm";
-import { db, duels } from "@/db";
+import { sql } from "drizzle-orm";
+import { dailySolves, db, duels, feedback, notifications } from "@/db";
 import { Avatar } from "@/components/Avatar";
 import { FallingGifts } from "@/components/FallingGifts";
 import { HelpLink } from "@/components/HelpLink";
@@ -19,26 +19,25 @@ import { TestModeBanner } from "@/components/TestModeBanner";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser, DEVELOPER_SECTIONS, hasReturnSession } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
-import { dailySolvedToday } from "@/lib/daily";
+import { dailyWindow } from "@/lib/scoring";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
 import { currentLook, currentTheme } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
-import { unseenReplies } from "@/lib/feedback";
 import { cachedLiveContests } from "@/lib/live";
-import { allTimeGp } from "@/lib/quests";
 import { recentTestReactions } from "@/lib/test-accounts";
 import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
-import { unreadNotificationCount } from "@/lib/notify";
+import { activeTournamentBanner } from "@/lib/tournaments";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
 const vt323 = VT323({ weight: "400", subsets: ["latin"], variable: "--font-vt323" });
+const plexSans = IBM_Plex_Sans({ weight: ["400", "500", "600", "700"], subsets: ["latin"], variable: "--font-plex-sans" });
 const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], variable: "--font-plex-mono" });
 // Handwriting for December's gift boxes; not preloaded, so only gift-pile pages download it.
 const hand = Gochi_Hand({ weight: "400", subsets: ["latin"], variable: "--font-hand", preload: false });
@@ -48,25 +47,29 @@ export const metadata: Metadata = {
   description: "Codeforces scoreboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
 };
 
-// The anonymous lecture-review app, same chapter, deliberately separate (see README "Privacy rules").
+// The chapter's sibling sites (separate Next.js apps; Reviews stays strictly anonymous).
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://psutacm.com/";
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
 const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com";
 
-async function incomingChallenges(userId: string) {
-  const [{ n }] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(duels)
-    .where(
-      and(
-        eq(duels.opponentId, userId),
-        eq(duels.status, "pending"),
-        sql`${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})`,
-      ),
-    );
-  return n;
+/** One SQL round-trip for all per-user header badges (duels, help replies, notifications, daily dot). */
+async function viewerHeaderCounts(userId: string, helpSeenAt: Date | null, hasHandle: boolean) {
+  const today = dailyWindow().day;
+  const seenIso = helpSeenAt ? helpSeenAt.toISOString() : null;
+  const [row] = await db.execute<{
+    incoming: number;
+    replies: number;
+    unread: number;
+    daily: number;
+  }>(sql`
+    SELECT
+      (SELECT count(*)::int FROM ${duels} WHERE ${duels.opponentId} = ${userId} AND ${duels.status} = 'pending' AND ${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})) AS incoming,
+      (SELECT count(*)::int FROM ${feedback} WHERE ${feedback.userId} = ${userId} AND ${feedback.reply} IS NOT NULL ${seenIso ? sql`AND ${feedback.updatedAt} > ${seenIso}::timestamptz` : sql``}) AS replies,
+      (SELECT count(*)::int FROM ${notifications} WHERE ${notifications.userId} = ${userId} AND ${notifications.readAt} IS NULL) AS unread,
+      ${hasHandle ? sql`(SELECT count(*)::int FROM ${dailySolves} WHERE ${dailySolves.userId} = ${userId} AND ${dailySolves.day} = ${today})` : sql`1`} AS daily
+  `);
+  return row ?? { incoming: 0, replies: 0, unread: 0, daily: 1 };
 }
-
-import { activeTournamentBanner } from "@/lib/tournaments";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -79,24 +82,21 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, incoming, live, announcement, tournamentBanner, gp, replies, dailyDone, training, coaching, hiit, unreadNotifications, nowMs, returnCookie, reactions] = await Promise.all([
+  const [theme, look, counts, live, announcement, tournamentBanner, training, coaching, hiit, nowMs, returnCookie, reactions] = await Promise.all([
     currentTheme(),
     currentLook(),
-    user ? incomingChallenges(user.id) : 0,
+    user ? viewerHeaderCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, replies: 0, unread: 0, daily: 1 },
     cachedLiveContests(),
     getAnnouncement(),
     activeTournamentBanner().catch(() => null),
-    member ? allTimeGp(member.id) : null,
-    user ? unseenReplies(user.id, user.helpSeenAt) : 0,
-    member ? dailySolvedToday(member.id) : 1,
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
-    user ? unreadNotificationCount(user.id) : 0,
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
   ]);
+  const { incoming, replies, unread: unreadNotifications, daily: dailyDone } = counts;
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
 
@@ -133,12 +133,24 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const account = accountItems(viewer);
   const section = (label: string) => groups.find((g) => g.label === label)?.match ?? [];
 
+  // One contextual banner at a time (highest priority wins) so banners never stack 3–4 deep.
+  const topBanner: { label: string; tone: string; icon: string; text: string; href?: string; cta?: string; external?: boolean } | null =
+    member && member.batch == null
+      ? { label: "Pick your batch", tone: "bg-amber", icon: "📌", text: "Pick your batch to join your batch's scoreboard.", href: "/me#batch", cta: "PICK MY BATCH ▶" }
+      : live.length > 0
+        ? { label: "Live contest", tone: "bg-crt text-phosphor", icon: "●", text: `LIVE NOW: ${live.map((c) => c.name).join(" + ")}`, href: "/live", cta: "WATCH LIVE ▶" }
+        : tournamentBanner
+          ? { label: "Tournament announcement", tone: TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber", icon: tournamentBanner.icon, text: tournamentBanner.text, href: tournamentBanner.href, cta: tournamentBanner.cta }
+          : announcement
+            ? { label: "Announcement", tone: ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky", icon: "📣", text: announcement.text, href: announcement.link ?? undefined, cta: announcement.link ? "OPEN ↗" : undefined, external: Boolean(announcement.link) }
+            : null;
+
   return (
     <html
       lang="en"
       data-theme={theme}
       data-look={look.on ? look.look : undefined}
-      className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} ${hand.variable} h-full`}
+      className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
       <body className="flex min-h-full flex-col pb-14 font-sans antialiased md:pb-0">
         {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
@@ -147,18 +159,17 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
-          {/* A little wider than the page: logo, then the five sections with room between them, you at the right. */}
-          <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 xl:gap-x-8">
-            <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
-              <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
-                <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
+          <div className="mx-auto flex max-w-7xl items-center gap-x-5 px-4 py-2.5 lg:gap-x-7">
+            <Link href="/" className="flex shrink-0 items-center gap-2.5" aria-label="PXL Arena home">
+              <span className="grid h-8 w-8 rotate-45 place-items-center border-2 border-line bg-acm">
+                <span className="font-pixel -rotate-45 text-[7px] text-white">acm</span>
               </span>
-              <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline sm:text-xs">
+              <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline">
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
               </span>
             </Link>
-            {/* Tablets (768–1279px): every page in one menu. Phones have the bottom tabs and MORE instead. */}
-            <nav aria-label="Site" className="hidden font-term text-xl md:block xl:hidden">
+            {/* Medium screens (768–1023px): single compact menu; laptops & desktops (1024px+): 4 clean sections. */}
+            <nav aria-label="Site" className="hidden font-term text-xl md:block lg:hidden">
               <Dropdown
                 label="☰ menu"
                 tour="menu"
@@ -168,27 +179,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 ]}
               />
             </nav>
-            <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-4 font-term text-xl xl:flex 2xl:gap-x-6">
+            <nav aria-label="Site" data-tour="nav" className="hidden items-center gap-x-5 font-term text-xl lg:flex xl:gap-x-7">
               {groups.map((g) => (
                 <Dropdown key={g.label} label={`${g.icon} ${g.label}`} items={g.items} match={g.match} tour={`nav-${g.label}`} />
               ))}
-              {live.length > 0 && (
-                <Link href="/live" className="hidden border-2 border-signal px-2 font-term text-lg text-signal lg:inline">
-                  <span className="blink">●</span> LIVE
-                </Link>
-              )}
             </nav>
-            <div className="ml-auto flex shrink-0 items-center gap-2 font-term text-xl sm:gap-3">
+            <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
               <SearchButton />
-              <ThemeToggle initial={theme} />
-              <HelpLink tour="help" className="nav-link relative hidden border-b-[3px] border-transparent pb-0.5 hover:text-phosphor sm:inline">
-                help ?
-                {replies > 0 && (
-                  <span className="absolute -top-1 -right-2 h-2.5 w-2.5 border border-line bg-signal">
-                    <span className="sr-only"> (a new reply)</span>
-                  </span>
-                )}
-              </HelpLink>
+              {!user && <ThemeToggle initial={theme} />}
               {user && (
                 <Link
                   href="/notifications"
@@ -213,23 +211,19 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   trigger={
                     <span className="flex items-center gap-2 text-glow">
                       {member && <Avatar seed={member.cfHandle} size={26} equipped={member.equipped} />}
-                      <span className="hidden sm:inline">
+                      <span className="hidden max-w-32 truncate sm:inline">
                         {member?.cfHandle ?? "link handle"}
                       </span>
-                      {gp != null && (
-                        <span className="hidden border border-current/50 px-1 font-sans text-xs 2xl:inline">
-                          {gp} GP
-                        </span>
-                      )}
-                      <span className="sr-only">
-                        : your account menu
-                      </span>
+                      <span className="sr-only">: your account menu</span>
                     </span>
                   }
                   footer={
-                    <form key="logout" action="/auth/logout" method="post" className="border-t-2 border-ink/15 px-3 py-2">
-                      <button className="font-sans text-sm font-semibold text-signal hover:underline">Log out</button>
-                    </form>
+                    <div className="border-t-2 border-ink/15">
+                      <ThemeToggle initial={theme} variant="menu" />
+                      <form key="logout" action="/auth/logout" method="post" className="border-t border-ink/10 px-3 py-2">
+                        <button className="font-sans text-sm font-semibold text-signal hover:underline">Log out</button>
+                      </form>
+                    </div>
                   }
                 />
               ) : (
@@ -244,7 +238,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <LoadingBar />
           </Suspense>
         </header>
-        <div className="checker" aria-hidden />
         {isTest && user?.testExpiresAt && (
           <TestModeBanner
             name={user.name}
@@ -265,73 +258,58 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             }))}
           />
         )}
-        {announcement && (
-          // Set by admins in /admin → ANNOUNCEMENT.
-          <aside aria-label="Announcement" className={`announcement border-b-[3px] border-line ${ANNOUNCEMENT_TONE[announcement.tone] ?? "bg-sky"}`}>
-            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
-              <span aria-hidden>📣</span>
-              <span className="min-w-0 flex-1">{announcement.text}</span>
-              {announcement.link && (
-                <a href={announcement.link} rel="noopener noreferrer" className="chip">
-                  OPEN ↗
-                </a>
+        {topBanner && (
+          <aside aria-label={topBanner.label} className={`announcement border-b-2 border-line ${topBanner.tone}`}>
+            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm font-medium">
+              <span aria-hidden className={topBanner.icon === "●" ? "blink text-signal" : ""}>{topBanner.icon}</span>
+              <span className="min-w-0 flex-1">{topBanner.text}</span>
+              {topBanner.href && topBanner.cta && (
+                topBanner.external ? (
+                  <a href={topBanner.href} rel="noopener noreferrer" className="chip">
+                    {topBanner.cta}
+                  </a>
+                ) : (
+                  <Link href={topBanner.href} className="chip">
+                    {topBanner.cta}
+                  </Link>
+                )
               )}
             </p>
           </aside>
         )}
-        {tournamentBanner && (
-          <aside
-            aria-label="Tournament announcement"
-            className={`announcement border-b-[3px] border-line ${TOURNAMENT_TONE[tournamentBanner.tone] ?? "bg-amber"}`}
-          >
-            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
-              <span aria-hidden>{tournamentBanner.icon}</span>
-              <span className="min-w-0 flex-1">{tournamentBanner.text}</span>
-              <Link href={tournamentBanner.href} className="chip">
-                {tournamentBanner.cta}
-              </Link>
-            </p>
-          </aside>
-        )}
-        {member && member.batch == null && (
-          // Batch is required: until it's set, every page asks for it.
-          <aside aria-label="Pick your batch" className="announcement border-b-[3px] border-line bg-amber">
-            <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 font-term text-xl">
-              <span aria-hidden>📌</span>
-              <span className="min-w-0 flex-1">Pick your batch to join your batch&apos;s scoreboard.</span>
-              <Link href="/me#batch" className="chip">
-                PICK MY BATCH ▶
-              </Link>
-            </p>
-          </aside>
-        )}
-        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
+        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-7">
           {children}
         </main>
-        <footer className="site-footer border-t-[3px] border-line bg-console px-4 py-4 text-center font-term text-lg text-phosphor">
-          <p>
-            PSUT ACM apps: <span className="text-paper">ARENA</span> ·{" "}
-            <a href={REVIEWS_URL} rel="noreferrer noopener" className="underline hover:text-paper">
-              REVIEWS ↗
+        <footer className="site-footer border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
+          <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+            <a href={SITE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
+              psutacm.com ↗
             </a>
-          </p>
-          <p>
-            &gt; arena knows your handle. reviews doesn&apos;t know you exist. they don&apos;t talk.
-            <span className="blink">_</span>{" "}
-            <Link href="/privacy" className="underline hover:text-paper">
-              privacy
-            </Link>{" "}
-            ·{" "}
-            <HelpLink className="underline hover:text-paper">suggest an add-on / report a bug</HelpLink>
+            <span aria-hidden>·</span>
+            <span className="font-semibold text-paper">Arena</span>
+            <span aria-hidden>·</span>
+            <a href={IDE_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
+              PXL IDE ↗
+            </a>
+            <span aria-hidden>·</span>
+            <a href={REVIEWS_URL} rel="noreferrer noopener" className="hover:text-paper hover:underline">
+              Reviews ↗
+            </a>
+            <span aria-hidden>·</span>
+            <Link href="/privacy" className="hover:text-paper hover:underline">
+              Privacy
+            </Link>
+            <span aria-hidden>·</span>
+            <HelpLink className="hover:text-paper hover:underline">Feedback &amp; bugs</HelpLink>
           </p>
         </footer>
-        {/* Phones: four sections and MORE (every page, in <MoreSheet>); the tabs light up on the same paths as the top bar's sections. */}
+        {/* Phones: consistent 4 sections + MORE (every page, in <MoreSheet>). */}
         <MobileTabs
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
-            user ? { href: "/coach", label: "Coach", icon: "🧑‍🏫", match: section("coach") } : { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
-            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 },
+            { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
+            { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}
         />
