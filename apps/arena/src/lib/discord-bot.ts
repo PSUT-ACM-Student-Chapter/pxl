@@ -10,9 +10,12 @@ import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord
 import { DIVISIONS, LETTERS } from "./gitgud";
 import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
+import { policyForUser } from "./policy";
 import * as cf from "./cf";
 import { filterSolves, stalk } from "./stalk";
 import { weekStart } from "./scoring";
+import { addTask, getSort, setTaskStatus, todoList } from "./todo";
+import { DISCORD_BUDGET, findBlock, fitLines, LIMITS, oneLine, openInOrder } from "./todo-rules";
 import { wrapup } from "./wrapup";
 
 // The PXL bot, phase 2: slash commands. Discord sends each command to
@@ -40,6 +43,7 @@ export async function verifyInteraction(body: string, signature: string | null, 
 // Command definitions (registered with Discord from /admin)
 // ---------------------------------------------------------------------------
 
+const SUBCOMMAND = 1;
 const STRING = 3;
 const INTEGER = 4;
 const BOOLEAN = 5;
@@ -119,6 +123,23 @@ export const COMMANDS = [
       { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
     ],
   },
+  {
+    name: "todo",
+    description: "Your private to-do list (only you see the replies)",
+    options: [
+      {
+        type: SUBCOMMAND,
+        name: "add",
+        description: "Add a task to a block, or as a loose task",
+        options: [
+          { type: STRING, name: "task", description: "What to study (e.g. flutter 1)", required: true, max_length: LIMITS.title },
+          { type: STRING, name: "block", description: "The block's name (e.g. Mid 1); leave empty for a loose task", required: false, max_length: LIMITS.blockName },
+        ],
+      },
+      { type: SUBCOMMAND, name: "list", description: "Your open tasks, numbered", options: [{ type: STRING, name: "block", description: "Only this block (its name)", required: false, max_length: LIMITS.blockName }] },
+      { type: SUBCOMMAND, name: "done", description: "Mark a task done, by its number in /todo list", options: [{ type: INTEGER, name: "number", description: "The task's number in /todo list", required: true, min_value: 1, max_value: LIMITS.tasks }] },
+    ],
+  },
   { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
@@ -165,7 +186,8 @@ async function memberByDiscord(discordId: string) {
 
 export type Reply = { content?: string; embeds?: Embed[]; components?: unknown[]; flags?: number; allowed_mentions?: unknown };
 const EPHEMERAL = 64;
-type Option = { name: string; value: string | number | boolean };
+// A subcommand (/todo add) arrives as one option with its own options.
+type Option = { name: string; value?: string | number | boolean; options?: Option[] };
 export type Interaction = {
   type: number;
   id: string;
@@ -186,8 +208,14 @@ const num = (i: Interaction, name: string) => {
   return v === undefined ? undefined : Number(v);
 };
 
+/** The subcommand (/todo add) and its options, if the command has one. */
+const subcommand = (i: Interaction) => {
+  const sub = i.data?.options?.[0];
+  return { name: sub?.name, opt: (name: string) => sub?.options?.find((o) => o.name === name)?.value };
+};
+
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "help"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "help", "todo"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 // /board shows the same four scoreboards as the website's HIGH SCORES page.
 
@@ -237,6 +265,8 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"), opt(i, "div"), opt(i, "letter"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"), opt(i, "div"), opt(i, "letter"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
+
+  if (name === "todo") return todoCommand(self.id, subcommand(i));
 
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
@@ -437,6 +467,73 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 }
 
 // ---------------------------------------------------------------------------
+// /todo: the website's To-do list (src/lib/todo.ts), private to the member
+// ---------------------------------------------------------------------------
+
+async function todoCommand(discordId: string, sub: ReturnType<typeof subcommand>): Promise<Reply> {
+  const me = await memberByDiscord(discordId);
+  if (!me) return { content: linkHint };
+  const gate = (await policyForUser(me)).feature("todo");
+  if (!gate.visible) return { content: "The To-do list is turned off right now." };
+  // Read-only (admin › POLICY) allows /todo list but no changes, like the website.
+  if (sub.name !== "list" && !gate.writable) return { content: gate.message || "The To-do list is read-only right now." };
+  const now = new Date();
+  const [{ blocks, tasks }, sort] = await Promise.all([todoList(me), getSort(me)]);
+  const open = openInOrder(blocks, tasks, sort, now);
+  const blockName = (id: string | null) => blocks.find((b) => b.id === id)?.name ?? null;
+  const web = `${SITE}/todo`;
+
+  if (sub.name === "add") {
+    const title = oneLine(String(sub.opt("task") ?? ""));
+    if (!title) return { content: "Type what to study, e.g. `/todo add task:flutter 1`." };
+    const asked = sub.opt("block");
+    const block = asked ? findBlock(blocks, String(asked)) : null;
+    if (asked && !block) return { content: `You have no block called **${md(String(asked))}**. Your blocks: ${blockList(blocks)}.` };
+    const r = await addTask(me, block?.id ?? null, title.slice(0, LIMITS.title));
+    if ("error" in r) return { content: `⚠ ${r.error}` };
+    return { content: `➕ Added **${md(title)}** ${block ? `to **${md(block.name)}**` : "as a loose task"}. [Open your list](${web})` };
+  }
+
+  if (sub.name === "done") {
+    const n = Number(sub.opt("number"));
+    const task = open[n - 1];
+    if (!task) return { content: open.length ? `There's no task ${n}: run **/todo list** to see the numbers (1 to ${open.length}).` : "Nothing left to do. 🎉" };
+    await setTaskStatus(me, task.id, "done");
+    const where = blockName(task.blockId);
+    return { content: `✔ Done: **${md(task.title)}**${where ? ` (${md(where)})` : ""}. ${open.length - 1} left. Wrong one? Undo it on [the website](${web}).` };
+  }
+
+  // list
+  const asked = sub.opt("block");
+  const block = asked ? findBlock(blocks, String(asked)) : null;
+  if (asked && !block) return { content: `You have no block called **${md(String(asked))}**. Your blocks: ${blockList(blocks)}.` };
+  // Numbers stay the ones from the whole list, so /todo done works with a filtered list too.
+  const shown = open.map((t, k) => ({ t, n: k + 1 })).filter(({ t }) => !block || t.blockId === block.id);
+  if (!shown.length) return { content: `${block ? `Nothing open in **${md(block.name)}**.` : "Nothing open on your list."} Add one with **/todo add**.` };
+  const lines: { text: string; task: boolean }[] = [];
+  let last: string | null | undefined;
+  for (const { t, n } of shown) {
+    if (t.blockId !== last) lines.push({ text: `**${md(blockName(t.blockId) ?? "Loose tasks")}**`, task: false });
+    last = t.blockId;
+    lines.push({ text: `\`${n}\` ${t.status === "doing" ? "◐ " : ""}${md(t.title)}`, task: true });
+  }
+  const kept = fitLines(lines);
+  const hidden = shown.length - kept.filter((l) => l.task).length;
+  const text = kept.map((l) => l.text);
+  if (hidden) text.push(`…and ${hidden} more on [the website](${web}).`);
+  text.push("Mark one done with **/todo done number:<n>**.");
+  return { content: text.join("\n") };
+}
+
+/** The member's block names, as many as fit in a message. */
+function blockList(blocks: { name: string; archivedAt: Date | null }[]) {
+  const names = blocks.filter((b) => !b.archivedAt).map((b) => ({ text: `**${md(b.name)}**` }));
+  if (!names.length) return "none yet (make one on the website)";
+  const kept = fitLines(names, DISCORD_BUDGET - 300);
+  return kept.map((b) => b.text).join(", ") + (kept.length < names.length ? ` and ${names.length - kept.length} more` : "");
+}
+
+// ---------------------------------------------------------------------------
 // The pinned guide (#arena-commands) and welcome (#arena-announcements)
 // ---------------------------------------------------------------------------
 
@@ -444,7 +541,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string, contests: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Your **/gimme** picks, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
+Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Your **/gimme** picks, **/todo**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
@@ -467,6 +564,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/stalk\`** \`@member\` or \`handle\` What someone has been solving: latest or hardest, by rating and topic. Works for any Codeforces handle.
 
 ## 🛒 You
+**\`/todo\`** \`add\` \`list\` \`done\` Your private to-do list (the same one as on the website): add a task to a block, see your open tasks numbered, and tick one off by its number.
 **\`/help\`** Suggest an add-on or report a bug to the committee.
 
 ## 📡 What PXL posts by itself
