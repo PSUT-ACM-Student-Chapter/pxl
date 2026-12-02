@@ -87,6 +87,7 @@ export const ARENA_FEATURES = [
 
   { key: "forms", label: "Forms & Events", group: "COMMUNITY", description: "Event registrations, memberships, and custom forms", defaultMode: "enabled", supportsReadOnly: true },
   { key: "leaderboard", label: "Scoreboards & Stats", group: "COMMUNITY", description: "Scoreboards, weekly wrapups, round results, and player search", defaultMode: "enabled", supportsReadOnly: false },
+  { key: "todo", label: "To-do list", group: "COMMUNITY", description: "Each member's private study to-do list, exam reminders and /todo on Discord", defaultMode: "enabled", defaultAudience: { requiresAuth: true }, supportsReadOnly: true },
   { key: "notifications", label: "Notifications", group: "COMMUNITY", description: "In-app inbox and home-page updates feed", defaultMode: "enabled", defaultAudience: { requiresAuth: true }, supportsReadOnly: true },
 ] as const satisfies readonly FeatureDefinition[];
 

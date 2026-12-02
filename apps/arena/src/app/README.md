@@ -39,6 +39,7 @@ next to the page (`LiveDuel.tsx`, `MinidivRoom.tsx`, `LiveTerminal.tsx`, forms) 
 | `/forms/new` | `forms/new/page.tsx` | admins, committee (`isCommittee`), current heads of training | Drag-and-drop form builder (`?template=<id>` or 4 built-in starters): 10 question types, multi-section conditional branching & inline visibility rules |
 | `/forms/<slug>` | `forms/[slug]/page.tsx` | public or PSUT-login (per form) | Event/registration form runner and submission receipt |
 | `/forms/<slug>/edit` | `forms/[slug]/edit/page.tsx` | form managers | Edit form schema, access rules, capacity and deadline |
+| `/todo` | `todo/page.tsx` | signed in (feature `todo`) | Each member's private To-do list: blocks per exam (priority, exam date, countdown, progress), tasks with todo/doing/done, notes, links and estimates, archive, and the member's block sort (`?block=<id>`, `loose`, `new`, `archived`) |
 | `/forms/<slug>/responses` | `forms/[slug]/responses/page.tsx` | form managers | Response table and summary charts |
 | `/forms/<slug>/export` | `forms/[slug]/export/route.ts` | form managers | Formula-safe CSV/TSV response export (`?format=csv\|tsv`) |
 | `/ide`, `/ide/*` | `next.config.ts` | — | Redirects to the standalone PXL IDE (`ide.psutacm.com`) |
