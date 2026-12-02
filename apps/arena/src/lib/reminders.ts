@@ -195,7 +195,7 @@ async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, buck
 
   const blockIds = blocks.map((b) => b.id);
   const assignments = await db
-    .select({ blockId: coachAssignments.blockId, problemKey: coachAssignments.problemKey })
+    .select({ blockId: coachAssignments.blockId, problemKey: coachAssignments.problemKey, doneAt: coachAssignments.doneAt })
     .from(coachAssignments)
     .where(and(eq(coachAssignments.coachingId, pair.id), inArray(coachAssignments.blockId, blockIds)));
   if (!assignments.length) return 0;
@@ -211,7 +211,7 @@ async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, buck
   for (const b of blocks) {
     const inBlock = assignments.filter((a) => a.blockId === b.id);
     if (!inBlock.length) continue;
-    const remaining = inBlock.filter((a) => !solvedSet.has(a.problemKey)).length;
+    const remaining = inBlock.filter((a) => !a.doneAt && !solvedSet.has(a.problemKey)).length;
     if (remaining === 0) continue;
 
     const daysLeft = Math.max(0, daysBetweenKeys(today, b.endsOn));

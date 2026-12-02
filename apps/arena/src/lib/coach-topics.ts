@@ -10,11 +10,11 @@ import { inPair, inPlan, lockCoaching, pairOfCoach, type Result, type Who } from
 export const TOPIC_STATUSES = coachTopics.status.enumValues;
 export type TopicStatus = (typeof TOPIC_STATUSES)[number];
 
-// An item's problems still in the set; `done` adds "and the trainee solved it" (any time, as in problemSet).
+// An item's problems still in the set; `done` adds "and the trainee solved it or marked its link done" (any time, as in problemSet).
 const tied = (done: boolean) =>
   sql<number>`(select count(*)::int from ${coachAssignments} join ${coachings} on ${coachings.id} = ${coachAssignments.coachingId}
     where ${coachAssignments.topicId} = ${coachTopics.id} and ${coachAssignments.removedAt} is null
-    ${done ? sql`and exists (select 1 from ${solves} where ${solves.userId} = ${coachings.traineeId} and ${solves.problemKey} = ${coachAssignments.problemKey})` : sql``})`;
+    ${done ? sql`and (${coachAssignments.doneAt} is not null or exists (select 1 from ${solves} where ${solves.userId} = ${coachings.traineeId} and ${solves.problemKey} = ${coachAssignments.problemKey}))` : sql``})`;
 
 /** A pair's plan in the coach's order, with the handle of whoever set each status last and its problems done/total. */
 export async function topics(pairId: string) {

@@ -281,7 +281,7 @@ export function AssignForm({ pair, choice, topics, defaultTopic }: { pair: strin
       <input type="hidden" name="pair" value={pair} />
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-48 flex-1">
-          <span className="label">Problem (link, ID, or &quot;Name | link&quot;)</span>
+          <span className="label">Problem or link (ID, link, or &quot;Name | link&quot;)</span>
           <input name="problem" required maxLength={300} placeholder="1950A, a link, or Problem name | https://codeforces.com/contest/2287/problem/C" className="field mt-1" />
         </label>
         <label className="block">
@@ -317,7 +317,7 @@ export function EditAssignmentForm({ assignment }: { assignment: { id: string; l
       <input type="hidden" name="assignment" value={assignment.id} />
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-48 flex-1">
-          <span className="label">Problem (link, ID, or &quot;Name | link&quot;)</span>
+          <span className="label">Problem or link (ID, link, or &quot;Name | link&quot;)</span>
           <input name="problem" required maxLength={300} defaultValue={assignment.link} className="field mt-1" />
         </label>
         <label className="block">
@@ -362,7 +362,7 @@ export function AssignListForm({ pair, choice, topics, defaultTopic }: { pair: s
           placeholder={"Problem name | https://codeforces.com/contest/2287/problem/C\nhttps://codeforces.com/problemset/problem/2000/E\n1950A"}
           className="field mt-1 font-mono text-sm"
         />
-        <p className="mt-1 text-xs text-ink/70">&quot;Name | link or ID&quot;, or just the link or ID. Problemset, contest, gym and group links all work.</p>
+        <p className="mt-1 text-xs text-ink/70">&quot;Name | link or ID&quot;, or just the link or ID. Codeforces problems tick off when solved; they mark any other https:// link done themselves.</p>
       </div>
       <div className="flex flex-wrap items-end gap-2">
         <TopicPicker topics={topics} defaultTopic={defaultTopic} onPick={(id) => syncBlockToTopic(ref.current, topics, id)} />

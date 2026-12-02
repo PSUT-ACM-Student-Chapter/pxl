@@ -1,9 +1,9 @@
 import "server-only";
-import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, like, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, parseProblem, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, contestsTaken, decidingProblems, hintState, LIVE, MAX_HINTS, MAX_LINK, MAX_PROBLEM_LIST, parseAssignment, parseProblemList, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { notifyUser } from "./notify";
@@ -802,11 +802,16 @@ export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: s
   return { ok: "Moved." };
 }
 
+/** When an assignment was done: its solve, or when the trainee marked a plain link done (needs `solves` joined). */
+export const doneWhen = sql<Date | null>`coalesce(${solves.solvedAt}, ${coachAssignments.doneAt})`.mapWith(solves.solvedAt);
+
 /**
- * The coach assigns a problem by ID or link. Problemset and contest problems
- * must be ones we know (name, rating and tags come from `problems`); gym and
- * group problems aren't in the problemset, so the coach names them (a group
- * problem also keeps its group code, for its link).
+ * The coach assigns a problem by ID or link, or any other http(s) link. A
+ * problem we know gets its name, rating and tags from `problems`; a bare ID
+ * must be one. Other Codeforces links (gym, group, or not in the problemset
+ * yet) keep their problem key, so a solve still ticks them off (a group
+ * problem also keeps its group code, for its link). The trainee marks the
+ * rest done themselves (`markLink`).
  */
 export async function assign(coach: Who, pairId: string, input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null }): Promise<Result> {
   const pair = await pairOfCoach(coach, pairId);
@@ -826,26 +831,26 @@ export async function assign(coach: Who, pairId: string, input: { problem: strin
   // At most one "new problems" notification per pair per Amman day, however many are assigned (claimed before sending).
   if (await claimOnce(`coaching:assigned-dm:${pairId}:${dayKey(new Date())}`))
     await dm(pair.traineeId, pair.coachId, (who) => `${who} added problems to your coaching set on PXL Arena: ${SITE}/coach`);
-  return { ok: `Assigned ${p.contestId}${p.index}.` };
+  return { ok: `Assigned ${p.label}.` };
 }
 
 /**
- * What a typed problem link or ID stores on an assignment, or why it can't be
- * in the pair's set (unreadable, not in the problemset, or already in the set;
+ * What a typed link or ID stores on an assignment, or why it can't be in the
+ * pair's set (unreadable, an ID not in the problemset, or already in the set;
  * `except` is the assignment being edited, which doesn't count).
  */
 async function problemFor(pairId: string, input: { problem: string; name: string }, except?: string) {
-  const p = parseProblem(input.problem);
-  if (!p) return { error: "Paste a Codeforces problem link or ID, like 1950A." };
+  const p = parseAssignment(input.problem);
+  if (!p) return { error: `Paste a Codeforces ID like 1950A, or a link starting with https:// (up to ${MAX_LINK} characters).` };
   const [known] = p.gym ? [] : await db.select().from(problems).where(eq(problems.key, p.key));
-  if (!p.gym && !known) return { error: `There's no problem ${p.contestId}${p.index} in the problemset.` };
+  if (p.typedId && !p.gym && !known) return { error: `There's no problem ${p.label} in the problemset.` };
   const [dup] = await db
     .select({ id: coachAssignments.id })
     .from(coachAssignments)
     .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt), except ? ne(coachAssignments.id, except) : undefined));
   if (dup) return { error: "That problem is already in their set." };
   const customName = cleanText(input.name || p.name || "").slice(0, 200);
-  const row = { problemKey: p.key, name: customName || known?.name || p.key, rating: known?.rating ?? null, tags: known?.tags ?? [], groupCode: p.group };
+  const row = { problemKey: p.key, name: customName || known?.name || p.fallbackName, rating: known?.rating ?? null, tags: known?.tags ?? [], groupCode: p.group };
   return { ...p, row };
 }
 
@@ -862,8 +867,10 @@ export async function editAssignment(coach: Who, assignmentId: string, input: { 
   // An opened hint marks this problem's solve "needed help" (progress.ts hintsOpened), so the problem stays.
   const [opened] = p.key === a.problemKey ? [] : await db.select({ id: coachHints.id }).from(coachHints).where(and(eq(coachHints.assignmentId, assignmentId), isNotNull(coachHints.openedAt))).limit(1);
   if (opened) return { error: "They've opened a hint on this problem, so its link can't change." };
-  await db.update(coachAssignments).set({ ...p.row, note: input.note || null, dueAt: input.dueAt }).where(eq(coachAssignments.id, assignmentId));
-  return { ok: `Saved ${p.contestId}${p.index}.` };
+  // A changed link is a new item: the old one's done mark doesn't count for it.
+  const doneAt = p.key === a.problemKey ? undefined : null;
+  await db.update(coachAssignments).set({ ...p.row, note: input.note || null, dueAt: input.dueAt, doneAt }).where(eq(coachAssignments.id, assignmentId));
+  return { ok: `Saved ${p.label}.` };
 }
 
 /**
@@ -886,7 +893,7 @@ export async function assignMany(coach: Who, pairId: string, text: string, block
       continue;
     }
     const r = await assign(coach, pairId, { problem: input, name: problem.name ?? "", note: "", dueAt: null, blockId, topicId });
-    const id = `${problem.contestId}${problem.index}`;
+    const id = problem.label;
     if ("ok" in r) added.push(id);
     else skipped.push(`${id} (${r.error[0].toLowerCase()}${r.error.slice(1).replace(/\.$/, "")})`);
   }
@@ -905,7 +912,7 @@ export async function unassign(coach: Who, assignmentId: string): Promise<Result
 // The coach's order (moveAssignment), with problems never moved on top, newest first.
 const setOrder = [sql`${coachAssignments.position} asc nulls first`, desc(coachAssignments.assignedAt)];
 
-/** A pair's problem set in the coach's order, each with when the trainee solved it (any time, even before it was assigned). */
+/** A pair's problem set in the coach's order, each with when the trainee solved it (any time, even before it was assigned) or marked its link done. */
 export async function problemSet(pairId: string, traineeId: string | null) {
   return db
     .select({
@@ -921,7 +928,7 @@ export async function problemSet(pairId: string, traineeId: string | null) {
       topicId: coachAssignments.topicId,
       startedAt: coachAssignments.startedAt,
       groupCode: coachAssignments.groupCode,
-      solvedAt: solves.solvedAt,
+      solvedAt: doneWhen,
       submissionId: solves.submissionId,
     })
     .from(coachAssignments)
@@ -1049,6 +1056,18 @@ export async function startAssignment(trainee: Who, assignmentId: string): Promi
     .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.startedAt), isNull(coachAssignments.removedAt), inArray(coachAssignments.coachingId, mine)))
     .returning({ id: coachAssignments.id });
   return done.length ? { ok: "Started: the clock is running." } : { error: "Only the trainee can start their own problems, once." };
+}
+
+/** The trainee marks one of their current plain links done, or not done. Problems never: only a solve ticks them off. */
+export async function markLink(trainee: Who, assignmentId: string, done: boolean): Promise<Result> {
+  const mine = db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, trainee.id), isNull(coachings.endedAt)));
+  const changed = await db
+    .update(coachAssignments)
+    // A second click keeps the first time.
+    .set({ doneAt: done ? sql`coalesce(${coachAssignments.doneAt}, now())` : null })
+    .where(and(eq(coachAssignments.id, assignmentId), like(coachAssignments.problemKey, "http%"), isNull(coachAssignments.removedAt), inArray(coachAssignments.coachingId, mine)))
+    .returning({ id: coachAssignments.id });
+  return changed.length ? { ok: done ? "Marked done." : "Marked not done." } : { error: "Only the trainee can mark their own links." };
 }
 
 /**
@@ -1287,7 +1306,7 @@ export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType
       .where(inArray(solves.userId, traineeIds))
       .groupBy(solves.userId),
     db
-      .select({ pairId: coachAssignments.coachingId, blockId: coachAssignments.blockId, dueAt: coachAssignments.dueAt, solvedAt: solves.solvedAt })
+      .select({ pairId: coachAssignments.coachingId, blockId: coachAssignments.blockId, dueAt: coachAssignments.dueAt, solvedAt: doneWhen })
       .from(coachAssignments)
       .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
       .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, coachings.traineeId)))
@@ -1365,7 +1384,7 @@ export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<s
         name: coachAssignments.name,
         blockId: coachAssignments.blockId,
         dueAt: coachAssignments.dueAt,
-        solvedAt: solves.solvedAt,
+        solvedAt: doneWhen,
       })
       .from(coachAssignments)
       .innerJoin(coachings, eq(coachings.id, coachAssignments.coachingId))
