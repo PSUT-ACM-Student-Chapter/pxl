@@ -19,7 +19,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, CONTEST_TYPES, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, isLetterRule, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
@@ -36,6 +36,7 @@ import { BlockHeading, BlockPlan, MoveTo, TOPIC_STATUS } from "./blocks";
 import { CoachProblemsEditor, HideRatingsScope } from "./CoachProblemsEditor";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
+import { RuleConformanceCharts, RuleConformanceStrip } from "./rule-charts";
 import { type Running, type Session, SessionClock, SessionControl, StillThere, StopButton } from "./sessions";
 import { SessionLog, TopicCard, TopicPlan } from "./topics";
 import { TraineeSwitcher } from "./trainee-switcher";
@@ -118,9 +119,14 @@ const RESULT_BADGE: Record<RuleResult, { label: string; className: string }> = {
 const RULE_LABELS: Record<RuleName, string> = { stretch: "STRETCH", minimum: "BARE MINIMUM" };
 const plus = (n: number) => (n < 0 ? `peak − ${-n}` : n ? `peak + ${n}` : "their peak");
 
-/** A rule in a sentence, with its numbers. */
+/** A rule in a sentence, with its rating bar or letter target mode. */
 function ruleText(r: RuleNumbers & { rule: RuleName }) {
   const within = `within ${r.days} day${r.days === 1 ? "" : "s"} of the contest`;
+  if (isLetterRule(r)) {
+    return r.rule === "stretch"
+      ? `Solve at least ${r.count} problem${r.count === 1 ? "" : "s"} at or past the target letter, ${within}.`
+      : `Solve every problem from A up to the target letter, ${within}.`;
+  }
   return r.rule === "stretch"
     ? `Solve at least ${r.count} problem${r.count === 1 ? "" : "s"} from each contest rated ${plus(r.offset)} or more, ${within}.`
     : `Solve every problem from each contest they submitted to during it and rated up to ${plus(r.offset)}, ${within}.`;
@@ -382,7 +388,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const [tracker, hints, ruleList, reminderRulesMap, notifyPair, tries, running, sessionList] = await Promise.all([
     (tab === "progress" && access.role !== "past") || needsPlanTracker ? trackerData(trainee.id) : null,
     access.role === "self" ? traineeHints(hintIds) : hintsFor(hintIds),
-    pair && (tab === "targets" || tab === "next") ? ruleResults(pair.id, trainee.id, now) : [],
+    pair && (tab === "targets" || tab === "next" || (tab === "progress" && access.role !== "past")) ? ruleResults(pair.id, trainee.id, now) : [],
     pair && edit && tab === "targets" ? getReminderRulesForScope(pair.id) : null,
     pair && edit && (tab === "targets" || tab === "plan") ? Promise.all([previewAudienceReach([trainee.id], { category: "coaching" }), getNotifyConfig()]) : [null, null] as const,
     pair && edit && tab === "plan" ? unsolvedTries(trainee.id, pair.id) : [],
@@ -603,8 +609,14 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                           <span className="text-ink/70">until {dateTimeFmt.format(w.deadline)}</span>
                         </div>
                         <p className="text-ink/80">
-                          {w.rule === "stretch" ? `Solve ${w.left} more rated ${w.bar} or more: ` : "Upsolve: "}
-                          {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none rated that high yet."}
+                          {w.rule === "stretch"
+                            ? w.targetLetter
+                              ? `Solve ${w.left} more at ${w.targetLetter}+: `
+                              : `Solve ${w.left} more rated ${w.bar} or more: `
+                            : w.targetLetter
+                              ? `Upsolve up to ${w.targetLetter}: `
+                              : "Upsolve: "}
+                          {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none matching yet."}
                         </p>
                       </li>
                     ))}
@@ -790,49 +802,87 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             {pair ? (
               <div className="space-y-4">
                 <p className="text-xs text-ink/75">
-                  Checked after every contest they take part in (rated or not), against their peak rating before it (at least 800). Problems without a rating yet don&apos;t count. Switching a rule on or changing its numbers counts contests from then on.
+                  Checked after every live contest they take part in (rated or not). Each rule can run by rating (against peak before the round, at least 800) or by Codeforces division letter (judged right away). Changing settings counts contests from then on.
                 </p>
-                {ruleList.map((r) => (
-                  <div key={r.rule} className="space-y-2 border-t-2 border-ink/10 pt-3">
-                    <h2 className="label">
-                      {RULE_LABELS[r.rule]} · {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
-                    </h2>
-                    <p className="text-sm">{ruleText(r)}</p>
-                    {r.onSince &&
-                      (r.contests.length === 0 ? (
-                        empty("no contests since it was switched on.")
-                      ) : (
-                        <ul className="divide-y-2 divide-ink/10">
-                          {r.contests.map((c) => (
-                            <li key={c.contestId} className="space-y-1 py-1.5 text-sm">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className={`${badge} ${RESULT_BADGE[c.result].className}`}>{RESULT_BADGE[c.result].label}</span>
-                                <span className="min-w-0 flex-1">{c.name}</span>
-                                <span className="text-ink/70">
-                                  bar {c.bar} · {c.result === "none" ? "nothing in it is that hard" : `${c.deadline > now ? "until" : "closed"} ${dateTimeFmt.format(c.deadline)}`}
-                                </span>
-                              </div>
-                              <p className="text-ink/80">
-                                {c.problems.length === 0
-                                  ? r.rule === "stretch"
-                                    ? "No problem in it is rated that high."
-                                    : "Nothing they tried during it is at or below the bar."
-                                  : <ProblemLinks list={c.problems} marks />}
-                              </p>
-                            </li>
+                {ruleList.map((r) => {
+                  const byLetter = isLetterRule(r);
+                  const letterPills = byLetter
+                    ? CONTEST_TYPES.flatMap((t) => (r.targets?.[t.id] ? [{ label: t.label, letter: r.targets[t.id]! }] : []))
+                    : [];
+                  return (
+                    <div key={r.rule} className="space-y-2.5 border-t-2 border-ink/10 pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="label">{RULE_LABELS[r.rule]}</h2>
+                        <span className={`${badge} ${r.onSince ? "bg-phosphor" : "bg-surface text-ink/70"}`}>
+                          {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
+                        </span>
+                        <span className={`${badge} bg-surface text-ink/80`}>{byLetter ? "BY LETTER" : "BY RATING"}</span>
+                      </div>
+                      <p className="text-sm">{ruleText(r)}</p>
+                      {letterPills.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {letterPills.map((p) => (
+                            <span key={p.label} className="border-2 border-line bg-surface px-2 py-0.5 font-term text-sm">
+                              {p.label} · {r.rule === "stretch" ? `${p.letter}+` : `A–${p.letter}`}
+                            </span>
                           ))}
-                        </ul>
-                      ))}
-                    {edit && (
-                      <details>
-                        <summary className="cursor-pointer text-xs text-ink/70 hover:text-ink">Configure {RULE_LABELS[r.rule].toLowerCase()}</summary>
-                        <div className="mt-2 border-2 border-line bg-surface p-3">
-                          <RuleForm pair={pair.id} rule={{ ...r, on: Boolean(r.onSince) }} />
                         </div>
-                      </details>
-                    )}
-                  </div>
-                ))}
+                      )}
+                      {edit && (
+                        <details>
+                          <summary className="chip cursor-pointer list-none">CONFIGURE {RULE_LABELS[r.rule]}</summary>
+                          <div className="mt-2 border-2 border-line bg-surface p-3">
+                            <RuleForm
+                              pair={pair.id}
+                              rule={{ ...r, on: Boolean(r.onSince) }}
+                              minimumRule={
+                                r.rule === "stretch"
+                                  ? (() => {
+                                      const m = ruleList.find((x) => x.rule === "minimum");
+                                      return m ? { ...m, on: Boolean(m.onSince) } : undefined;
+                                    })()
+                                  : undefined
+                              }
+                            />
+                          </div>
+                        </details>
+                      )}
+                      {r.onSince && <RuleConformanceStrip contests={r.contests} />}
+                      {r.onSince &&
+                        (r.contests.length === 0 ? (
+                          empty(byLetter ? "no matching contests since it was switched on." : "no contests since it was switched on.")
+                        ) : (
+                          <ul className="divide-y-2 divide-ink/10">
+                            {r.contests.map((c) => (
+                              <li key={c.contestId} className="space-y-1 py-1.5 text-sm">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className={`${badge} ${RESULT_BADGE[c.result].className}`}>{RESULT_BADGE[c.result].label}</span>
+                                  <span className="min-w-0 flex-1">{c.name}</span>
+                                  <span className="text-ink/70">
+                                    {byLetter && c.targetLetter
+                                      ? r.rule === "stretch"
+                                        ? `${c.targetLetter}+`
+                                        : `up to ${c.targetLetter}`
+                                      : `bar ${c.bar}`}{" "}
+                                    · {c.result === "none" ? "not enough matching problems" : `${c.deadline > now ? "until" : "closed"} ${dateTimeFmt.format(c.deadline)}`}
+                                  </span>
+                                </div>
+                                <p className="text-ink/80">
+                                  {c.problems.length === 0
+                                    ? byLetter
+                                      ? "Problems not synced yet."
+                                      : r.rule === "stretch"
+                                        ? "No problem in it is rated that high."
+                                        : "Nothing they tried during it is at or below the bar."
+                                    : <ProblemLinks list={c.problems} marks />}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ))}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               noCoach
@@ -895,6 +945,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               ))}
             </dl>
           </Window>
+          {pair && ruleList.some((r) => r.onSince && r.contests.some((c) => c.result !== "none")) && (
+            <Window title="UPSOLVE_CONFORMANCE.EXE">
+              <RuleConformanceCharts rules={ruleList} />
+            </Window>
+          )}
           <Window title="RATING.LOG">
             {tracker.history.length ? (
               <RatingChart history={tracker.history.map((h) => ({ at: h.at.toISOString(), newRating: h.newRating, oldRating: h.oldRating, contestName: h.contestName, contestId: h.contestId, rank: h.rank }))} />
