@@ -229,7 +229,7 @@ function CapabilityMatrix({ selected, prefix }: { selected: Set<string>; prefix:
   return (
     <div className="grid gap-3 md:grid-cols-3">
       {CAP_GROUPS.map((group) => (
-        <fieldset key={group} className="border-2 border-ink bg-paper p-3">
+        <fieldset key={group} className="border-2 border-ink bg-surface p-3">
           <legend className="px-1.5 font-pixel text-[8px] text-navy">{group}</legend>
           <div className="mt-1 space-y-2">
             {REVIEWS_CAPABILITIES.filter((c) => c.group === group).map((cap) => (

@@ -129,6 +129,36 @@ export async function saveFeaturePolicyAction(form: FormData) {
   revalidatePath("/", "layout");
 }
 
+/** One-click mode toggle (LIVE / READ-ONLY / OFF) preserving existing audience, schedule, and message. */
+export async function quickSetFeatureModeAction(form: FormData) {
+  const { user: admin } = await requireCapability("policy.manage");
+  const key = str(form, "key");
+  const modeRaw = str(form, "mode");
+  if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
+
+  const { getPolicySnapshot } = await import("@/lib/policy");
+  const { ARENA_FEATURES } = await import("@/lib/policy-catalog");
+  const snapshot = await getPolicySnapshot();
+  const saved = snapshot.features[key];
+  const def = ARENA_FEATURES.find((f) => f.key === key);
+  const defaultAudience = def && "defaultAudience" in def ? def.defaultAudience : {};
+
+  await saveFeaturePolicy({
+    key,
+    mode: modeRaw,
+    audience: saved?.audience ?? defaultAudience ?? {},
+    startsAt: saved?.startsAt ? new Date(saved.startsAt) : null,
+    endsAt: saved?.endsAt ? new Date(saved.endsAt) : null,
+    message: saved?.message ?? null,
+    navVisible: saved?.navVisible ?? true,
+    updatedBy: admin.id,
+  });
+
+  await logAdmin(admin, "policy.feature.mode", key, `mode=${modeRaw}`);
+  revalidatePath("/admin");
+  revalidatePath("/", "layout");
+}
+
 /** Reset a feature policy back to its code-defined default. */
 export async function resetFeaturePolicyAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");

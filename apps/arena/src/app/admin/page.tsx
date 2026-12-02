@@ -99,12 +99,14 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             )}
           </div>
 
-          {section === "roles" ? (
-            <RolesSection />
-          ) : section === "features" ? (
-            <FeaturesSection />
-          ) : section === "inspector" ? (
-            <InspectorSection who={str(sp.who)} simRole={str(sp.simRole)} simKind={str(sp.simKind)} simAuth={str(sp.simAuth)} />
+          {section === "policy" ? (
+            tab === "roles" ? (
+              <RolesSection />
+            ) : tab === "inspector" ? (
+              <InspectorSection who={str(sp.who)} simRole={str(sp.simRole)} simKind={str(sp.simKind)} simAuth={str(sp.simAuth)} />
+            ) : (
+              <FeaturesSection />
+            )
           ) : section === "people" ? (
             tab === "access" ? (
               <Access kind={str(sp.kind)} />
