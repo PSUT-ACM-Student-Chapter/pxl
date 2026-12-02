@@ -17,6 +17,7 @@ database or network access and are safe to import from client components and uni
 | `reminders.ts`, `reminder-messages.ts` | Cooldown-protected smart reminder automations (`tournament_unregistered`, `hiit_streak_risk`, etc.) evaluated during cron sync |
 | `tag-colors.ts`, `graph-kinds.ts` | Fixed colors per Codeforces topic and the charts `/api/graph` can draw |
 | `chart-data.ts` | **Pure.** Numbers behind the TLE `;plot` charts (performance, extremes, solve speed, curve, gitgud deltas, rating bands). Tested in `chart-data.test.ts` |
+| `rating-heatmap.ts` | **Pure.** Rating-based calendar heatmap aggregation, Codeforces rating tiers, and week-grid builder. Tested in `rating-heatmap.test.ts` |
 | `theme.ts`, `looks.ts`, `look-fx.ts` | Light/dark/device theme (`pxl-theme` cookie), seasonal looks, and holiday FX (kept in sync with Reviews and Site) |
 | `level.ts` | Arena level from all-time GP and next Codeforces rank |
 | `stalk.ts` | Solved list for members (DB) or any handle (live CF) |

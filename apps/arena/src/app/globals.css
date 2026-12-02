@@ -432,6 +432,16 @@ summary.chip::-webkit-details-marker {
   --heat-2: #66b6e0;
   --heat-3: #0085ca;
   --heat-4: #0b1f4b;
+  --rheat-unrated: #d8dce6;
+  --rheat-newbie: #cccccc;
+  --rheat-pupil: #77ff77;
+  --rheat-specialist: #77ddbb;
+  --rheat-expert: #aaaaff;
+  --rheat-cm: #ff88ff;
+  --rheat-master: #ffcc88;
+  --rheat-gm: #ff7777;
+  --rheat-igm: #ff3333;
+  --rheat-lgm: #aa0000;
 }
 
 :root {
@@ -484,6 +494,16 @@ summary.chip::-webkit-details-marker {
   --heat-2: #1e649a;
   --heat-3: #2f9ae0;
   --heat-4: #a9dcff;
+  --rheat-unrated: #3b425c;
+  --rheat-newbie: #7c8296;
+  --rheat-pupil: #46c45a;
+  --rheat-specialist: #38bfa9;
+  --rheat-expert: #7584f5;
+  --rheat-cm: #d966d9;
+  --rheat-master: #f0a448;
+  --rheat-gm: #f06262;
+  --rheat-igm: #e02828;
+  --rheat-lgm: #8f0e14;
 }
 /* Selected text in the Arena's blue. */
 :root[data-theme="dark"] ::selection {
@@ -562,6 +582,16 @@ summary.chip::-webkit-details-marker {
     --heat-2: #1e649a;
     --heat-3: #2f9ae0;
     --heat-4: #a9dcff;
+    --rheat-unrated: #3b425c;
+    --rheat-newbie: #7c8296;
+    --rheat-pupil: #46c45a;
+    --rheat-specialist: #38bfa9;
+    --rheat-expert: #7584f5;
+    --rheat-cm: #d966d9;
+    --rheat-master: #f0a448;
+    --rheat-gm: #f06262;
+    --rheat-igm: #e02828;
+    --rheat-lgm: #8f0e14;
   }
   /* Selected text in the Arena's blue. */
   :root[data-theme="system"] ::selection {
