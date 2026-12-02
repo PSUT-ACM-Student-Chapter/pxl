@@ -6,7 +6,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import type { pairSessions, runningSession } from "@/lib/coach-sessions";
 import { startSessionAction, stillHereAction, stopSessionAction } from "../actions";
 
-// Study sessions (SPEC-coach-polish.md, phase 5): the trainee's START SESSION /
+// Study sessions (coaching polish, phase 5): the trainee's START SESSION /
 // STOP buttons and the running session's clock.
 
 export type Running = Awaited<ReturnType<typeof runningSession>>;

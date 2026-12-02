@@ -24,12 +24,16 @@ export function pickRandom<T>(rows: T[]): T | null {
   return rows.length ? rows[Math.floor(Math.random() * rows.length)] : null;
 }
 
-/** Problems fit for quests, duels, dailies and practice: not interactive, not "*special" (joke/unusual rules). */
-export const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags}))`;
+/**
+ * Problems fit for quests, duels, dailies and practice: not interactive, not "*special" (joke/unusual rules),
+ * and from a contest we keep (unrated rounds aren't in `contests`, see syncProblems).
+ */
+export const normalProblem = sql`not ('*special' = any(${problems.tags})) and not ('interactive' = any(${problems.tags})) and ${problems.contestId} in (select ${contests.id} from ${contests})`;
 
 /**
  * BY LETTER: problems at one division + letter (e.g. Div. 2 D; "D" also covers
- * D1/D2). Needs `contests` joined. A combined "Div. 1 + Div. 2" round's D is far
+ * D1, the easy version, but not D2/D3: those can be far harder, so a gitgud
+ * offers them as a switch instead, see versionsOf in quests.ts). Needs `contests` joined. A combined "Div. 1 + Div. 2" round's D is far
  * harder than a Div. 2 D: those rounds don't count as either.
  */
 export function atPosition(p: Position) {
@@ -37,7 +41,7 @@ export function atPosition(p: Position) {
   return and(
     sql`${contests.name} ~ ${div.re}`,
     p.div === "div1" || p.div === "div2" ? sql`${contests.name} !~ ${"Div\\. ?1 ?\\+ ?Div\\. ?2"}` : undefined,
-    sql`${problems.index} ~ ${`^${p.letter}[0-9]?$`}`,
+    sql`${problems.index} ~ ${`^${p.letter}1?$`}`,
   )!;
 }
 

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireMember } from "@/lib/auth";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
+import { createContestSession } from "@/lib/ide-contest";
 import { cancelMinidiv, COUNTS, createMinidiv, DURATIONS, forceStartMinidiv, joinMinidiv, LETTERS_MODE, leaveMinidiv } from "@/lib/minidiv";
 
 export type MinidivState = { error?: string } | undefined;
@@ -33,6 +34,17 @@ export async function create(_prev: MinidivState, form: FormData): Promise<Minid
   const letters = letterDiv === "any" ? LETTERS_MODE : `${LETTERS_MODE}:${letterDiv}`;
   const res = await createMinidiv(me.id, { ...rest, tag: mode === "letters" ? letters : tag || null });
   if (!res.ok) return { error: res.error };
+  if (form.get("enableIdeContestMode") === "1") {
+    await createContestSession({
+      title: `Mini Div: ${rest.title}`,
+      createdById: me.id,
+      scope: "minidiv",
+      targetMinidivId: res.id,
+      strictMode: form.get("enableIdeStrictMode") === "1",
+      startsAt: rest.startsAt,
+      durationMinutes: rest.durationMin,
+    }).catch((e) => console.error("[minidiv] contest mode creation failed", e));
+  }
   revalidatePath("/minidiv");
   redirect(`/minidiv/${res.id}`);
 }

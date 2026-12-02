@@ -1,17 +1,21 @@
 # PXL Arena production release (arena.psutacm.com):
-# - Runs daily at 01:00 UTC (04:00 Amman), promoting main → arena-prod branch only if apps/arena changed
-#   since the last release (and only if repo variable ARENA_PROD_PAUSED != 'true').
+# - Runs 4 times daily at :17 past 01:00, 07:00, 13:00, 19:00 UTC (04:17, 10:17, 16:17, 22:17 Amman;
+#   off :00 to avoid GitHub Actions' top-of-the-hour cron queue delays), promoting the exact healthy
+#   commit live on dev-arena (verified to be on main and not behind arena-prod) only if apps/arena
+#   changed since the last release (and ARENA_PROD_PAUSED != 'true').
 # - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
 #   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
+# - Waits for Coolify's deployment to finish (polling /api/v1/deployments/<uuid>, falling back to
+#   /api/health commit verification if COOLIFY_TOKEN lacks `read` permission) so green = live.
 # - Also supports emergency pushes via the "Run workflow" button (workflow_dispatch).
 #
-# Repository secrets: COOLIFY_TOKEN, COOLIFY_ARENA_PROD_WEBHOOK, optional ARENA_DEV_URL.
+# Repository secrets: COOLIFY_TOKEN (`deploy` + `read` permissions), COOLIFY_ARENA_PROD_WEBHOOK, optional ARENA_DEV_URL.
 # Repository variable (optional freeze switch): ARENA_PROD_PAUSED = 'true'.
 name: arena prod release
 
 on:
   schedule:
-    - cron: "0 1 * * *"
+    - cron: "17 1,7,13,19 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -19,7 +23,7 @@ on:
         type: boolean
         default: false
       skip_dev_health:
-        description: "Emergency: skip checking dev.arena /api/health before deploying prod"
+        description: "Emergency: skip dev-arena health/commit check and promote main HEAD directly"
         type: boolean
         default: false
 
@@ -28,15 +32,17 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  promote:
+  check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      target_sha: ${{ steps.diff.outputs.target_sha }}
     env:
-      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
-      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_PROD_WEBHOOK }}
       ARENA_DEV_URL: ${{ secrets.ARENA_DEV_URL }}
       PAUSED: ${{ vars.ARENA_PROD_PAUSED }}
     steps:
@@ -44,38 +50,73 @@ jobs:
         if: github.event_name == 'schedule' && env.PAUSED == 'true'
         run: echo "::notice::ARENA_PROD_PAUSED is true — skipping scheduled prod release."
 
-      - name: Check secrets
-        id: secrets
-        if: github.event_name != 'schedule' || env.PAUSED != 'true'
-        run: |
-          if [ -z "$COOLIFY_TOKEN" ] || [ -z "$COOLIFY_WEBHOOK" ]; then
-            echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_PROD_WEBHOOK aren't set — skipping prod release."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v4
-        if: steps.secrets.outputs.ready == 'true'
+        if: github.event_name != 'schedule' || env.PAUSED != 'true'
         with:
           ref: main
           fetch-depth: 0
 
-      - name: Check if apps/arena changed since arena-prod
+      - name: Resolve target commit and check for apps/arena changes
         id: diff
-        if: steps.secrets.outputs.ready == 'true'
+        if: github.event_name != 'schedule' || env.PAUSED != 'true'
         run: |
-          if [ "${{ inputs.force }}" = "true" ]; then
+          set -euo pipefail
+          FORCE="${{ inputs.force }}"
+          SKIP_DEV="${{ inputs.skip_dev_health }}"
+          HAS_PROD=false
+          if git rev-parse -q --verify refs/remotes/origin/arena-prod >/dev/null; then
+            HAS_PROD=true
+          fi
+
+          # Fast exit if main itself has no apps/arena changes since arena-prod (unless forced).
+          if [ "$FORCE" != "true" ] && [ "$HAS_PROD" = "true" ] && git diff --quiet origin/arena-prod..HEAD -- apps/arena/; then
+            echo "No changes in apps/arena on main since arena-prod — nothing to release."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Unless bypassed for an emergency, verify dev-arena is healthy and promote its exact live commit.
+          if [ -n "$ARENA_DEV_URL" ] && [ "$SKIP_DEV" != "true" ]; then
+            DEV_HEALTH="$(curl --fail --max-time 15 -sS "${ARENA_DEV_URL%/}/api/health")"
+            DEV_OK="$(printf '%s' "$DEV_HEALTH" | jq -r '.ok // false' 2>/dev/null || echo false)"
+            DEV_COMMIT="$(printf '%s' "$DEV_HEALTH" | jq -r '.commit // empty' 2>/dev/null || true)"
+            if [ "$DEV_OK" != "true" ]; then
+              echo "::error::dev-arena /api/health did not report ok=true."
+              exit 1
+            fi
+
+            if [ -n "$DEV_COMMIT" ]; then
+              if ! [[ "$DEV_COMMIT" =~ ^[0-9a-f]{7,40}$ ]]; then
+                echo "::error::dev-arena reported invalid commit SHA '$DEV_COMMIT'."
+                exit 1
+              fi
+              RESOLVED_SHA="$(git rev-parse --verify "${DEV_COMMIT}^{commit}")"
+              if ! git merge-base --is-ancestor "$RESOLVED_SHA" HEAD; then
+                echo "::error::dev-arena commit ${RESOLVED_SHA:0:7} is not an ancestor of main — refusing to promote."
+                exit 1
+              fi
+              if [ "$FORCE" != "true" ] && [ "$HAS_PROD" = "true" ] && ! git merge-base --is-ancestor origin/arena-prod "$RESOLVED_SHA"; then
+                echo "::warning::dev-arena (${RESOLVED_SHA:0:7}) is behind arena-prod — skipping to avoid rolling prod backward."
+                echo "changed=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Promoting healthy dev-arena commit ${RESOLVED_SHA:0:7}."
+              git checkout --detach "$RESOLVED_SHA"
+            else
+              echo "::warning::dev-arena /api/health did not report a commit SHA yet — falling back to main HEAD until dev deploys SOURCE_COMMIT."
+            fi
+          fi
+
+          TARGET_SHA="$(git rev-parse HEAD)"
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+
+          if [ "$FORCE" = "true" ] || [ "$HAS_PROD" = "false" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! git rev-parse -q --verify refs/remotes/origin/arena-prod >/dev/null; then
-            echo "No arena-prod branch yet — treating as initial release."
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+
           if git diff --quiet origin/arena-prod..HEAD -- apps/arena/; then
-            echo "No changes in apps/arena since arena-prod — nothing to release."
+            echo "Healthy dev-arena commit (${TARGET_SHA:0:7}) has no new apps/arena changes since arena-prod — waiting for dev to deploy latest main."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -98,20 +139,150 @@ jobs:
           npm test
           npm run build
 
-      - name: Verify dev.arena health
-        if: steps.diff.outputs.changed == 'true' && env.ARENA_DEV_URL != '' && inputs.skip_dev_health != true
+  promote:
+    needs: check
+    if: needs.check.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_PROD_WEBHOOK }}
+      TARGET_SHA: ${{ needs.check.outputs.target_sha }}
+    steps:
+      - name: Check secrets
+        id: secrets
         run: |
-          set -euo pipefail
-          curl --fail --max-time 15 -sS "$ARENA_DEV_URL/api/health"
+          if [ -z "$COOLIFY_TOKEN" ] || [ -z "$COOLIFY_WEBHOOK" ]; then
+            echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_PROD_WEBHOOK aren't set — skipping prod release."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          ref: ${{ needs.check.outputs.target_sha }}
+          fetch-depth: 0
 
       - name: Advance arena-prod branch to tested commit
-        if: steps.diff.outputs.changed == 'true'
+        if: steps.secrets.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          git push -f origin HEAD:refs/heads/arena-prod
+          git push origin HEAD:refs/heads/arena-prod
 
-      - name: Trigger Coolify deploy (arena prod)
-        if: steps.diff.outputs.changed == 'true'
+      - name: Trigger Coolify deploy and wait for live rollout (arena prod)
+        if: steps.secrets.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          echo "Triggering Coolify deploy for commit ${TARGET_SHA:0:7}..."
+
+          if ! RESPONSE="$(curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST \
+            -H "Accept: application/json" \
+            -H "Authorization: Bearer $COOLIFY_TOKEN" \
+            "$COOLIFY_WEBHOOK")"; then
+            echo "::error::Coolify webhook failed after advancing arena-prod to ${TARGET_SHA:0:7}. Recover by running this workflow manually with force=true (do not use Re-run failed jobs)."
+            exit 1
+          fi
+          echo "$RESPONSE"
+
+          DEPLOYMENT_UUID="$(printf '%s' "$RESPONSE" | jq -r '.deployments[0].deployment_uuid // .deployment_uuid // empty' 2>/dev/null || true)"
+          COOLIFY_BASE="$(printf '%s' "$COOLIFY_WEBHOOK" | sed -nE 's#^[[:space:]]*(https?://[^/[:space:]]+).*#\1#p')"
+
+          POLL_FALLBACK=false
+          DEPLOY_FINISHED=false
+          if [[ "$DEPLOYMENT_UUID" =~ ^[A-Za-z0-9_-]+$ ]] && [ -n "$COOLIFY_BASE" ]; then
+            echo "Waiting for Coolify deployment $DEPLOYMENT_UUID..."
+            DEADLINE=$((SECONDS + 600))
+            CONSECUTIVE_ERRORS=0
+            while [ "$SECONDS" -lt "$DEADLINE" ]; do
+              HTTP_AND_BODY="$(curl --max-time 15 -sS -w '\n%{http_code}' \
+                -H "Accept: application/json" \
+                -H "Authorization: Bearer $COOLIFY_TOKEN" \
+                "$COOLIFY_BASE/api/v1/deployments/$DEPLOYMENT_UUID" || true)"
+              HTTP_CODE="$(printf '%s' "$HTTP_AND_BODY" | tail -n1)"
+              BODY="$(printf '%s' "$HTTP_AND_BODY" | sed '$d')"
+
+              if [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ] || [ "$HTTP_CODE" = "301" ] || [ "$HTTP_CODE" = "302" ]; then
+                echo "::warning::COOLIFY_TOKEN lacks 'read' permission (or Coolify redirected) on /api/v1/deployments/$DEPLOYMENT_UUID (HTTP $HTTP_CODE). Falling back to /api/health polling."
+                POLL_FALLBACK=true
+                break
+              fi
+
+              if [ "$HTTP_CODE" != "200" ]; then
+                CONSECUTIVE_ERRORS=$((CONSECUTIVE_ERRORS + 1))
+                echo "Coolify status check returned HTTP ${HTTP_CODE:-error} (${CONSECUTIVE_ERRORS}/3); retrying in 10s..."
+                if [ "$CONSECUTIVE_ERRORS" -ge 3 ]; then
+                  echo "::warning::Coolify status endpoint failed 3 times in a row (last HTTP ${HTTP_CODE:-error}). Falling back to /api/health polling."
+                  POLL_FALLBACK=true
+                  break
+                fi
+                sleep 10
+                continue
+              fi
+
+              CONSECUTIVE_ERRORS=0
+              STATUS="$(printf '%s' "$BODY" | jq -r '.status // empty' 2>/dev/null || true)"
+              echo "Coolify deployment status: ${STATUS:-unknown}"
+              case "$STATUS" in
+                finished|success)
+                  echo "Coolify deployment finished."
+                  DEPLOY_FINISHED=true
+                  break
+                  ;;
+                failed|cancelled|cancelled-by-user|error)
+                  echo "::error::Coolify deployment $DEPLOYMENT_UUID ended with status '$STATUS'. Re-run this workflow with force=true after fixing the issue."
+                  exit 1
+                  ;;
+                *)
+                  sleep 10
+                  ;;
+              esac
+            done
+
+            if [ "$POLL_FALLBACK" = "false" ] && [ "$DEPLOY_FINISHED" != "true" ]; then
+              echo "::error::Timed out waiting for Coolify deployment $DEPLOYMENT_UUID after 10 minutes. Re-run with force=true if needed."
+              exit 1
+            fi
+          else
+            echo "::warning::Coolify webhook response did not include a valid deployment_uuid; falling back to /api/health polling."
+            POLL_FALLBACK=true
+          fi
+
+          HEALTH_URL="https://arena.psutacm.com/api/health"
+          HEALTH_TIMEOUT=30
+          HEALTH_INTERVAL=5
+          if [ "$POLL_FALLBACK" = "true" ]; then
+            HEALTH_TIMEOUT=600
+            HEALTH_INTERVAL=15
+          fi
+
+          echo "Confirming live prod at $HEALTH_URL (expecting ${TARGET_SHA:0:7})..."
+          HEALTH_DEADLINE=$((SECONDS + HEALTH_TIMEOUT))
+          LAST_OK=false
+          LAST_COMMIT=""
+          HEALTH_BODY=""
+          while [ "$SECONDS" -lt "$HEALTH_DEADLINE" ]; do
+            HEALTH_BODY="$(curl --fail --max-time 15 -sS "$HEALTH_URL" 2>/dev/null || true)"
+            LAST_OK="$(printf '%s' "$HEALTH_BODY" | jq -r '.ok // false' 2>/dev/null || echo false)"
+            LAST_COMMIT="$(printf '%s' "$HEALTH_BODY" | jq -r '.commit // empty' 2>/dev/null || true)"
+
+            if [ "$LAST_OK" = "true" ] && [[ "$LAST_COMMIT" =~ ^[0-9a-f]{7,40}$ ]] && [[ "$TARGET_SHA" == "$LAST_COMMIT"* ]]; then
+              echo "Live prod confirmed healthy at commit ${LAST_COMMIT:0:7}."
+              exit 0
+            fi
+
+            echo "Health check: ok=${LAST_OK} commit=${LAST_COMMIT:-unknown} (waiting for ${TARGET_SHA:0:7})..."
+            sleep "$HEALTH_INTERVAL"
+          done
+
+          LAST_SNIPPET="$(printf '%s' "${HEALTH_BODY:-empty}" | tr '\r\n' ' ' | cut -c1-200)"
+          if [ "$POLL_FALLBACK" = "false" ] && [ "$LAST_OK" = "true" ] && [ -z "$LAST_COMMIT" ]; then
+            echo "::warning::Coolify finished and $HEALTH_URL is healthy, but SOURCE_COMMIT was not exposed in /api/health (last: $LAST_SNIPPET)."
+            exit 0
+          fi
+
+          echo "::error::Prod health check did not confirm healthy commit ${TARGET_SHA:0:7} within ${HEALTH_TIMEOUT}s (last: $LAST_SNIPPET). Re-run with force=true after checking Coolify logs."
+          exit 1

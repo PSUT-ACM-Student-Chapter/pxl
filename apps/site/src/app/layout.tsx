@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { ARENA_URL, REVIEWS_URL, SOCIAL } from "@/data/site";
+import { ArenaAccountPill } from "@/components/ArenaAccountPill";
 import { LookFx } from "@/components/LookFx";
 import "./globals.css";
 
@@ -62,9 +63,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 </a>
               ))}
             </nav>
-            <a href={ARENA_URL} className="btn ml-auto !px-3 !py-2 !text-[9px] lg:ml-0">
-              ▶ ARENA
-            </a>
+            <ArenaAccountPill arenaUrl={ARENA_URL} />
           </div>
           {/* Phones: the section links scroll sideways under the bar. */}
           <nav aria-label="Sections" className="flex gap-5 overflow-x-auto border-t-2 border-ink/40 px-4 py-1.5 font-term text-lg lg:hidden">

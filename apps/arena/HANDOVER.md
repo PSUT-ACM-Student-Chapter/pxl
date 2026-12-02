@@ -36,10 +36,10 @@ organization so the next handover is just adding people):
 | --- | --- | --- |
 | GitHub `PSUT-ACM-Student-Chapter` | The `pxl` monorepo, CI/CD (`arena.yml` → dev, `arena-prod.yml` → prod), secrets | Add the new admins as org owners; remove leavers |
 | VPS & Coolify (project `pxl`) | `arena-prod`, `arena-dev`, `pxl-postgres` (PostgreSQL 16), `pxl-piston` (IDE runner), env vars, scheduled tasks, backups, logs | Give the new admins Coolify admin access and VPS SSH access |
-| Google Cloud (OAuth client) | "Sign in with Google" (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, redirect URIs for `arena` and `dev.arena`) | Add them as project owners |
+| Google Cloud (OAuth client) | "Sign in with Google" (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, redirect URIs for `arena` and `dev-arena`) | Add them as project owners |
 | Discord developer portal | The PXL bot (`DISCORD_BOT_TOKEN`, plus separate PXL Dev bot for `arena-dev`) | Transfer the application to a team that includes them |
 | Resend | Outbound notification emails (`RESEND_API_KEY`) | Transfer or add the new admins to the chapter account |
-| Domain `psutacm.com` (Porkbun) | `arena.psutacm.com`, `dev.arena.psutacm.com`, and sister sites | Keep it on a chapter account with auto-renew on |
+| Domain `psutacm.com` (Porkbun) | `arena.psutacm.com`, `dev-arena.psutacm.com`, and sister sites | Keep it on a chapter account with auto-renew on |
 
 **Environment variables** (Coolify → project `pxl` → `arena-prod` / `arena-dev` → Environment Variables; see `infra/DEPLOY.md` and `README.md`): `DATABASE_URL`, `DATABASE_POOL_MAX`, `IDE_RUNNER_URL`, `APP_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAILS`, `CRON_SECRET`, `DISCORD_BOT_TOKEN`, `RESEND_API_KEY`, `EMAIL_FROM`, `GITHUB_ISSUES_TOKEN`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REVIEWS_URL`.
 - Update `ADMIN_EMAILS` to the new admins (anyone listed becomes admin when they sign in).
@@ -48,7 +48,7 @@ organization so the next handover is just adding people):
 - If a leaver had a token's value, rotate it: `CRON_SECRET`, `COOLIFY_TOKEN`, `DISCORD_BOT_TOKEN`
   (Discord portal → Bot → Reset), `RESEND_API_KEY`, `GITHUB_ISSUES_TOKEN`.
 
-**Before anything risky:** take a Postgres backup in Coolify (`pxl-postgres` → Backups) or run GitHub → Actions → **arena database backup** → Run workflow.
+**Before anything risky:** take a Postgres backup in Coolify (`pxl-postgres` → Backups → **Backup Now**).
 
 ## For whoever changes the code next
 
@@ -56,5 +56,5 @@ organization so the next handover is just adding people):
 - Database changes go through `drizzle/` migrations: never edit one that's already on `main`; add columns with
   defaults; drop things in a later deploy than the one that stops using them (`drizzle/README.md`). Migrations run
   automatically on container startup (`scripts/migrate.mjs`) before traffic shifts.
-- Every PR runs the tests, typecheck and lint. Merging to `main` deploys to **`dev.arena.psutacm.com`** immediately;
+- Every PR runs the tests, typecheck and lint. Merging to `main` deploys to **`dev-arena.psutacm.com`** immediately;
   `arena-prod.yml` promotes to **`arena.psutacm.com`** daily at 01:00 UTC (04:00 Amman) or on demand via `workflow_dispatch`.

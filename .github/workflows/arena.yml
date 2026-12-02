@@ -1,20 +1,29 @@
-# PXL Arena (dev.arena.psutacm.com): checks every push that touches apps/arena, then deploys main
-# to the dev environment via Coolify. Production promotion happens every 4 hours (or on emergency
-# dispatch) in arena-prod.yml.
+# PXL Arena (dev-arena.psutacm.com): checks every PR/push that touches apps/arena, then deploys main
+# to the dev environment via Coolify. Production promotion happens 4 times daily (every 6 hours)
+# or on emergency dispatch in arena-prod.yml.
 #
 # Repository secrets: COOLIFY_TOKEN and COOLIFY_ARENA_DEV_WEBHOOK.
-# Without them the deploy is skipped (pushes still pass the checks).
+# Without them the deploy is skipped (PRs/pushes still pass the checks).
 name: arena
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "apps/arena/**"
+      - ".github/workflows/arena.yml"
+  pull_request:
+    branches: [main]
     paths:
       - "apps/arena/**"
       - ".github/workflows/arena.yml"
   workflow_dispatch: # "Run workflow" button to redeploy dev by hand
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -38,7 +47,7 @@ jobs:
 
   deploy-dev:
     needs: check
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -47,9 +56,9 @@ jobs:
     steps:
       - name: Not set up yet
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
-        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_DEV_WEBHOOK aren't set, so dev.arena wasn't deployed."
-      - name: Trigger Coolify deploy (dev.arena)
+        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_DEV_WEBHOOK aren't set, so dev-arena wasn't deployed."
+      - name: Trigger Coolify deploy (dev-arena)
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         run: |
           set -euo pipefail
-          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
