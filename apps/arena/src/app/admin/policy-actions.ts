@@ -6,6 +6,7 @@ import { db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import {
   deleteCustomRole,
+  getPolicySnapshot,
   removeFeatureUserOverride,
   requireCapability,
   resetFeaturePolicy,
@@ -14,7 +15,7 @@ import {
   setUserRoles,
   upsertRole,
 } from "@/lib/policy";
-import { isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
+import { ARENA_FEATURES, isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
 import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -125,6 +126,34 @@ export async function saveFeaturePolicyAction(form: FormData) {
   });
 
   await logAdmin(admin, "policy.feature.save", key, `mode=${modeRaw}${navVisible ? "" : " · nav=hidden"}`);
+  revalidatePath("/admin");
+  revalidatePath("/", "layout");
+}
+
+/** One-click mode toggle (LIVE / READ-ONLY / OFF) preserving existing audience, schedule, and message. */
+export async function quickSetFeatureModeAction(form: FormData) {
+  const { user: admin } = await requireCapability("policy.manage");
+  const key = str(form, "key");
+  const modeRaw = str(form, "mode");
+  if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
+
+  const snapshot = await getPolicySnapshot();
+  const saved = snapshot.features[key];
+  const def = ARENA_FEATURES.find((f) => f.key === key);
+  const defaultAudience = def && "defaultAudience" in def ? def.defaultAudience : {};
+
+  await saveFeaturePolicy({
+    key,
+    mode: modeRaw,
+    audience: saved?.audience ?? defaultAudience ?? {},
+    startsAt: saved?.startsAt ? new Date(saved.startsAt) : null,
+    endsAt: saved?.endsAt ? new Date(saved.endsAt) : null,
+    message: saved?.message ?? null,
+    navVisible: saved?.navVisible ?? true,
+    updatedBy: admin.id,
+  });
+
+  await logAdmin(admin, "policy.feature.mode", key, `mode=${modeRaw}`);
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }

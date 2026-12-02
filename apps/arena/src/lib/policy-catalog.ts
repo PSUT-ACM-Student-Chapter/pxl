@@ -45,6 +45,7 @@ export const ARENA_CAPABILITY_KEYS: readonly ArenaCapability[] = ARENA_CAPABILIT
 /** Required capability for each /admin?section=<id>. */
 export const ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
   overview: "admin.overview",
+  policy: "policy.manage",
   roles: "policy.manage",
   features: "policy.manage",
   inspector: "policy.manage",
@@ -98,9 +99,9 @@ export const ROLE_COLOR_CHOICES = [
   { value: "bg-crt text-phosphor", label: "CRT Terminal" },
   { value: "bg-acm text-white", label: "ACM Blue" },
   { value: "bg-signal text-white", label: "Signal Red" },
-  { value: "bg-amber text-ink", label: "Amber" },
-  { value: "bg-phosphor text-ink", label: "Phosphor" },
-  { value: "bg-sky text-ink", label: "Sky" },
+  { value: "bg-amber text-console", label: "Amber" },
+  { value: "bg-phosphor text-console", label: "Phosphor" },
+  { value: "bg-sky text-console", label: "Sky" },
   { value: "bg-panel text-ink", label: "Panel" },
 ] as const;
 

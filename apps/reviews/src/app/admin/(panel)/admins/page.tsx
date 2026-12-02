@@ -48,7 +48,7 @@ export default async function AdminsPage() {
                           return (
                             <label
                               key={r.slug}
-                              className={`inline-flex cursor-pointer items-center gap-1 border border-ink px-1.5 py-0.5 text-[11px] ${checked ? r.color : "bg-paper text-ink"}`}
+                              className={`inline-flex cursor-pointer items-center gap-1 border border-ink px-1.5 py-0.5 text-[11px] ${checked ? r.color : "bg-surface text-ink"}`}
                             >
                               <input
                                 type="checkbox"

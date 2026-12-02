@@ -227,7 +227,7 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
                                 return (
                                   <label
                                     key={r.slug}
-                                    className={`inline-flex cursor-pointer items-center gap-1.5 border-2 border-line px-2 py-0.5 text-xs ${checked ? r.color : "bg-paper text-ink"}`}
+                                    className={`inline-flex cursor-pointer items-center gap-1.5 border-2 border-line px-2 py-0.5 text-xs ${checked ? r.color : "bg-surface text-ink"}`}
                                   >
                                     <input
                                       type="checkbox"
@@ -235,7 +235,7 @@ export async function Members({ me, canEditRoles = true, q, kind, status, page }
                                       value={r.slug}
                                       defaultChecked={checked}
                                       disabled={lockedSelfAdmin}
-                                      className="accent-navy"
+                                      className="accent-acm"
                                     />
                                     {lockedSelfAdmin && <input type="hidden" name="roles" value={r.slug} />}
                                     {r.name}
