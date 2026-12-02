@@ -6,6 +6,7 @@ import { db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import {
   deleteCustomRole,
+  getPolicySnapshot,
   removeFeatureUserOverride,
   requireCapability,
   resetFeaturePolicy,
@@ -14,7 +15,7 @@ import {
   setUserRoles,
   upsertRole,
 } from "@/lib/policy";
-import { isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
+import { ARENA_FEATURES, isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
 import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -136,8 +137,6 @@ export async function quickSetFeatureModeAction(form: FormData) {
   const modeRaw = str(form, "mode");
   if (!isArenaFeatureKey(key) || !isFeatureMode(modeRaw)) return;
 
-  const { getPolicySnapshot } = await import("@/lib/policy");
-  const { ARENA_FEATURES } = await import("@/lib/policy-catalog");
   const snapshot = await getPolicySnapshot();
   const saved = snapshot.features[key];
   const def = ARENA_FEATURES.find((f) => f.key === key);

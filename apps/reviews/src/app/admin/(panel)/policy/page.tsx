@@ -325,7 +325,7 @@ async function FeaturesTab() {
                       </div>
 
                       {!isPublicOnly && (
-                        <fieldset className="border-2 border-ink bg-paper p-2.5">
+                        <fieldset className="border-2 border-ink bg-surface p-2.5">
                           <legend className="px-1 font-pixel text-[8px]">TARGET ADMIN ROLES (OPTIONAL)</legend>
                           <div className="mt-1 flex flex-wrap gap-2 text-xs">
                             {snapshot.roles.map((r) => (
