@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest, isLink, parseAssignment } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -89,6 +89,35 @@ test("assignmentUrl: group problems open under their group, others like cf.probl
   assert.equal(assignmentUrl({ problemKey: "512345-A", groupCode: "MWSDmqGsZm" }), "https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A");
   assert.equal(assignmentUrl({ problemKey: "104114-K", groupCode: null }), "https://codeforces.com/gym/104114/problem/K");
   assert.equal(assignmentUrl({ problemKey: "1950-C2", groupCode: null }), "https://codeforces.com/problemset/problem/1950/C2");
+});
+
+test("parseAssignment: problems as parseProblem reads them, any other http(s) link as itself, never plain text", () => {
+  const p = parseAssignment("https://codeforces.com/contest/2292/problem/D");
+  assert.deepEqual([p?.key, p?.typedId, p?.label], ["2292-D", false, "2292D"], "a Codeforces link keeps its problem key");
+  assert.equal(parseAssignment("codeforces.com/contest/2292/problem/D")?.typedId, false);
+  for (const id of ["2292D", " 2292 d ", "2292/D", "Name | 2292-D"]) assert.deepEqual([parseAssignment(id)?.key, parseAssignment(id)?.typedId], ["2292-D", true], id);
+  const named = parseAssignment("Frogs | https://atcoder.jp/contests/dp/tasks/dp_a");
+  assert.deepEqual([named?.key, named?.name, named?.label], ["https://atcoder.jp/contests/dp/tasks/dp_a", "Frogs", "Frogs"]);
+  assert.deepEqual([parseAssignment("https://cses.fi/problemset/task/1640")?.name, parseAssignment("https://cses.fi/problemset/task/1640")?.fallbackName], [null, "cses.fi · 1640"]);
+  assert.equal(parseAssignment("https://codeforces.com/contest/1950")?.key, "https://codeforces.com/contest/1950", "a contest page is only a link");
+  for (const bad of ["hello", "A1950", "", "Name |", "javascript:alert(1)", "ftp://example.com/a", "https://", "https://example.com/a b", `https://example.com/${"a".repeat(300)}`]) assert.equal(parseAssignment(bad), null, bad.slice(0, 40));
+});
+
+test("a plain link opens as itself; problem keys aren't links", () => {
+  const url = "https://atcoder.jp/contests/abc-300/tasks/a";
+  assert.equal(isLink(url), true);
+  assert.equal(isLink("1950-A"), false);
+  assert.equal(assignmentUrl({ problemKey: url, groupCode: null }), url);
+});
+
+test("parseProblemList: plain links keep their commas, and still separate from what's around them", () => {
+  const keys = (text: string) => parseProblemList(text).map((x) => x.problem?.key ?? null);
+  assert.deepEqual(keys("https://example.com/a,b;c"), ["https://example.com/a,b;c"]);
+  assert.deepEqual(keys("1950A https://example.com/a,b, 1950B"), ["1950-A", "https://example.com/a,b", "1950-B"]);
+  assert.deepEqual(keys("https://example.com/a,https://example.com/b https://example.com/a"), ["https://example.com/a", "https://example.com/b"], "no repeats");
+  assert.deepEqual(keys("https://codeforces.com/contest/1950/problem/A,1950B"), ["1950-A", "1950-B"], "as before");
+  assert.deepEqual(keys("1950A,1950 B;nope"), ["1950-A", "1950-B", null]);
+  assert.deepEqual(keys("Read this, then solve | https://example.com/a,b"), ["https://example.com/a,b"]);
 });
 
 test("parseProblemList: a group link mixed with an ID and a gym link", () => {

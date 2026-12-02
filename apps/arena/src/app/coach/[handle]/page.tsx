@@ -19,7 +19,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, CONTEST_TYPES, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, isLetterRule, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, CONTEST_TYPES, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, isLetterRule, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult, isLink } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
@@ -30,7 +30,7 @@ import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
 import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
+import { deleteGoalAction, deleteNoteAction, markLinkAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, NoteForm, RuleForm, TopicForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo, TOPIC_STATUS } from "./blocks";
 import { CoachProblemsEditor, HideRatingsScope } from "./CoachProblemsEditor";
@@ -192,6 +192,7 @@ function SetList({
   return (
     <ul className="divide-y-2 divide-ink/10">
       {set.map((a) => {
+        const link = isLink(a.problemKey);
         const state = STATE_BADGE[assignmentState(a, now)];
         const mine = hints.filter((h) => h.assignmentId === a.id);
         const said = feedback.filter((f) => f.assignmentId === a.id);
@@ -202,7 +203,8 @@ function SetList({
             <span className={`${badge} ${state.className}`}>{state.label}</span>
             <div className="min-w-0 flex-1">
               <a href={assignmentUrl(a)} target="_blank" rel="noreferrer" className="hover:underline">
-                {a.problemKey.replace("-", "")} · <UserText as="span" text={a.name} />
+                {!link && `${a.problemKey.replace("-", "")} · `}
+                <UserText as="span" text={a.name} />
               </a>
               {a.groupCode && (
                 <>
@@ -251,6 +253,13 @@ function SetList({
               )}
               <FeedbackList list={said} edit={false} bare />
             </div>
+            {self && link && (
+              <form action={markLinkAction}>
+                <input type="hidden" name="assignment" value={a.id} />
+                <input type="hidden" name="done" value={a.solvedAt ? "0" : "1"} />
+                <button className="chip">{a.solvedAt ? "↺ NOT DONE" : "✓ MARK DONE"}</button>
+              </form>
+            )}
             {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={self} serverNow={now.getTime()} />}
           </li>
         );

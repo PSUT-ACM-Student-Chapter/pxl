@@ -59,8 +59,30 @@ export function parseProblem(input: string) {
   return id ? problem(Number(id[1]), id[2].toUpperCase(), null) : null;
 }
 
-/** An assigned problem's page: group problems only open under their group, others as cf.problemUrl builds them. */
+/** Whether an assignment is a plain link: its `problemKey` is the URL, so no solve can match it and the trainee marks it done. */
+export const isLink = (problemKey: string) => /^https?:\/\//i.test(problemKey);
+
+/** The longest link a coach can assign (as stored, so it still fits the edit form). */
+export const MAX_LINK = 300;
+
+/**
+ * What a coach assigns: a problem (as `parseProblem` reads it) or any other
+ * http(s) link, whose URL is its key. `typedId` is a bare ID like "1950A": it
+ * must be a problem we know, or it's likely a typo. `label` names it in answers.
+ */
+export function parseAssignment(input: string) {
+  const { label: name, value } = splitLabelled(input);
+  const p = parseProblem(input);
+  // A problem that doesn't start with its contest ID was a link.
+  if (p) return { key: p.key, gym: p.gym, group: p.group, name: p.name, typedId: /^\d/.test(value), label: `${p.contestId}${p.index}`, fallbackName: p.key };
+  const link = isLink(value) && !/\s/.test(value) ? parseProblemUrl(value) : null;
+  if (!link || link.url.length > MAX_LINK) return null;
+  return { key: link.url, gym: false, group: null, name: name || null, typedId: false, label: name || link.fallbackTitle, fallbackName: link.fallbackTitle };
+}
+
+/** An assignment's page: a plain link's own URL, group problems under their group, others as cf.problemUrl builds them. */
 export function assignmentUrl(a: { problemKey: string; groupCode: string | null }) {
+  if (isLink(a.problemKey)) return a.problemKey;
   const [contestId, index] = a.problemKey.split("-");
   if (a.groupCode) return `https://codeforces.com/group/${a.groupCode}/contest/${contestId}/problem/${index}`;
   return Number(contestId) >= 100000 ? `https://codeforces.com/gym/${contestId}/problem/${index}` : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
@@ -75,29 +97,34 @@ export function submissionUrl(problemKey: string, submissionId: number | null, g
 }
 
 /**
- * Problems from a pasted list (up to the caller to cap it): one per line as
- * `"Name | link or ID"` or just a link or ID (the same format as lecture
- * links). Lines without `|` may also separate bare IDs or links by commas or
- * spaces ("1950 B" stays one). Unreadable pieces come back with a null
- * problem; repeats are dropped.
+ * Problems and links from a pasted list (up to the caller to cap it): one per
+ * line as `"Name | link or ID"` or just a link or ID (the same format as
+ * lecture links). Lines without `|` may also separate bare IDs or links by
+ * commas or spaces ("1950 B" stays one; a comma inside a plain link stays in
+ * it). Unreadable pieces come back with a null problem; repeats are dropped.
  */
 export function parseProblemList(text: string) {
-  const out: { input: string; problem: ReturnType<typeof parseProblem> }[] = [];
+  const out: { input: string; problem: ReturnType<typeof parseAssignment> }[] = [];
   const seen = new Set<string>();
-  const add = (input: string, problem: ReturnType<typeof parseProblem>) => {
+  const add = (input: string, problem: ReturnType<typeof parseAssignment>) => {
     if (problem && seen.has(problem.key)) return;
     if (problem) seen.add(problem.key);
     out.push({ input, problem });
   };
   for (const line of text.split("\n").map((x) => x.trim()).filter(Boolean)) {
     if (line.includes("|")) {
-      add(line, parseProblem(line));
+      add(line, parseAssignment(line));
       continue;
     }
-    for (const part of line.split(/[,;]+/).map((x) => x.trim()).filter(Boolean)) {
-      const whole = parseProblem(part);
+    // Cut where a comma can't be part of a link first, then at every comma outside plain links.
+    const parts = line
+      .split(/[,;]+(?=\s|https?:\/\/|$)|\s+(?=https?:\/\/)/i)
+      .map((x) => x.trim())
+      .flatMap((x) => (isLink(x) && !parseProblem(x.split(/[,;]/)[0]) ? x.split(/\s+/) : x.split(/[,;]+/)));
+    for (const part of parts.map((x) => x.trim()).filter(Boolean)) {
+      const whole = parseAssignment(part);
       if (whole) add(part, whole);
-      else for (const input of part.split(/\s+/)) add(input, parseProblem(input));
+      else for (const input of part.split(/\s+/)) add(input, parseAssignment(input));
     }
   }
   return out;
@@ -174,7 +201,7 @@ export function blockReport(
 
 export type AssignmentState = "done" | "open" | "overdue";
 
-/** Done once the trainee solved it (whenever that was), overdue once its due time passed. */
+/** Done once the trainee solved it (whenever that was) or marked its link done, overdue once its due time passed. */
 export function assignmentState(a: { dueAt: Date | null; solvedAt: Date | null }, now: Date): AssignmentState {
   if (a.solvedAt) return "done";
   return a.dueAt && a.dueAt <= now ? "overdue" : "open";

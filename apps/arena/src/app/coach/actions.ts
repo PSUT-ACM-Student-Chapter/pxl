@@ -7,7 +7,7 @@ import { z } from "zod";
 import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, markLink, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
 import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
@@ -287,6 +287,15 @@ export async function startAssignmentAction(form: FormData) {
   const id = uuid.safeParse(form.get("assignment"));
   if (!id.success) return;
   await startAssignment(me, id.data);
+  refresh();
+}
+
+/** The trainee marks a plain link done or not done. */
+export async function markLinkAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ assignment: uuid, done: z.enum(["1", "0"]) }).safeParse({ assignment: form.get("assignment"), done: form.get("done") });
+  if (!parsed.success) return;
+  await markLink(me, parsed.data.assignment, parsed.data.done === "1");
   refresh();
 }
 

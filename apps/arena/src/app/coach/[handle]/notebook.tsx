@@ -3,6 +3,7 @@ import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
 import type { feedbackFor, notebook } from "@/lib/coach-notebook";
+import { isLink } from "@/lib/coach-stats";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteFeedbackAction, deleteTraineeNoteAction } from "../actions";
 import { CheatSheetForm, NotebookForm } from "../forms";
@@ -84,8 +85,8 @@ export function FeedbackList({ list, edit, bare = false }: { list: Feedback[]; e
               <p className="text-ink/70">
                 {!bare && f.problemKey && (
                   <>
-                    <a href={problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
-                      {f.problemKey.replace("-", "")} ↗
+                    <a href={isLink(f.problemKey) ? f.problemKey : problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
+                      {isLink(f.problemKey) ? "Link" : f.problemKey.replace("-", "")} ↗
                     </a>{" "}
                     ·{" "}
                   </>

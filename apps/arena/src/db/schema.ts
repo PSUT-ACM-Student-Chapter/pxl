@@ -1141,7 +1141,10 @@ export const coachRules = pgTable(
   (t) => [primaryKey({ columns: [t.coachingId, t.rule] })],
 );
 
-/** A problem the coach assigned. Done once the trainee has a solve for it; removing it is a soft delete. */
+/**
+ * A problem or plain link (its URL is the key) the coach assigned. A problem is done once the trainee has a solve
+ * for it, a link once they mark it done; removing it is a soft delete.
+ */
 export const coachAssignments = pgTable(
   "coach_assignments",
   {
@@ -1167,6 +1170,8 @@ export const coachAssignments = pgTable(
     groupCode: text("group_code"),
     // Where the coach moved it in its list (null until they first reorder; nulls sort first, newest on top).
     position: integer("position"),
+    // When the trainee marked a plain link done (always null for problems: their solves decide).
+    doneAt: timestamp("done_at", { withTimezone: true }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
