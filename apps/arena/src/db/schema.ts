@@ -16,6 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
@@ -1119,8 +1120,9 @@ export const coachSubmissions = pgTable(
 
 /**
  * A training rule the coach switched on for a pair (`stretch` or `minimum`,
- * see coach-stats.ts). No row means off, with the defaults; results are
- * computed when read. Only contests after `on_since` count (null = off).
+ * see coach-stats.ts). Each rule runs By Rating (`targets` null) or By Letter
+ * (`targets` non-empty). No row means off; results are computed when read.
+ * Only contests after `on_since` count (null = off).
  */
 export const coachRules = pgTable(
   "coach_rules",
@@ -1133,6 +1135,8 @@ export const coachRules = pgTable(
     offset: integer("offset").notNull(),
     days: integer("days").notNull(),
     onSince: timestamp("on_since", { withTimezone: true }),
+    // Per-division target letters for the `letter` rule (e.g. { div2: "C", div3: "E" }); null for other rules.
+    targets: jsonb("targets").$type<LetterTargets>(),
   },
   (t) => [primaryKey({ columns: [t.coachingId, t.rule] })],
 );
