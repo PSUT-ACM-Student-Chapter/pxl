@@ -264,22 +264,23 @@ No auth framework, no UI component library, no state library: everything is plai
 
 ## Local development
 
-Requirements: Node.js 20.9 or newer (CI and Docker use 24) and npm.
+See [`LOCAL_DEV.md`](../../LOCAL_DEV.md) for the full monorepo local setup & seeding guide. Requirements: Node.js 22+ (CI and Docker use 24) and npm.
 
 ```bash
 cd apps/arena
 npm install
-cp .env.example .env.local        # set APP_SECRET (openssl rand -base64 32); DEV_LOGIN=1 enables a fake login
+cp .env.example .env.local        # set APP_SECRET (32+ chars: openssl rand -base64 32), DEV_LOGIN=1, ADMIN_EMAILS=admin@seed.local
 npm run db:local                  # local Postgres (PGlite) on :5434 — leave running in another terminal
 DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-kit migrate
+npm run db:seed                   # optional: populate local demo members, solves, quests, daily, duels, HIIT, training & tournament
 npm run dev                       # http://localhost:3000
 ```
 
-In `.env.local` point `DATABASE_URL` at the local database (`postgres://postgres:postgres@localhost:5434/postgres`).
+In `.env.local` point `DATABASE_URL` at the local database (`postgres://postgres:postgres@localhost:5434/postgres`) and **make sure `APP_SECRET` is set to 32+ characters** (otherwise auth/crypto throws `APP_SECRET must be set (32+ chars)`).
 **Never point a local `.env.local` at a production or staging database** — a dev server would sync into and write to
-live data. With `DEV_LOGIN=1` the login page offers "sign in as any email" (ignored in production). Set
-`IDE_LOCAL_RUNNER=1` to run PXL IDE code on your own machine during local dev. Then open `/admin` → **Sync now** once
-to load the Codeforces problemset.
+live data. With `DEV_LOGIN=1` the login page offers "sign in as any email" (ignored in production; after `npm run db:seed`, sign in as `admin@seed.local` for full admin/dev access, or use `npm run db:seed -- --reset` to regenerate demo data). You can also spin up sandboxed roles in `/admin?section=test-accounts`. Set
+`IDE_LOCAL_RUNNER=1` to run PXL IDE code on your own machine during local dev. Optionally open `/admin` → **Sync now** once
+to load the live Codeforces problemset.
 
 Checks (the same ones CI runs on every push):
 
