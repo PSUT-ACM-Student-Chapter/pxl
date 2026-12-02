@@ -4,11 +4,13 @@ import { Empty } from "@/components/Empty";
 import { Flash } from "@/components/Flash";
 import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
+import { PushToggle } from "@/components/PushToggle";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { getNotifyConfig, getUserNotifyContext, listNotifications, unreadNotificationCount } from "@/lib/notify";
 import { isNotifyCategory, visibleCategoriesForRoles, type NotifyCategory } from "@/lib/notify-rules";
+import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import { markAllRead } from "./actions";
 
 export const metadata: Metadata = { title: "Notifications · PXL Arena" };
@@ -65,8 +67,10 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
 
       {sp.discord === "linked" && <Flash kind="ok">✓ Discord connected! PXL will now DM you directly.</Flash>}
 
+      <PushToggle publicKey={pushConfigured() ? vapidPublicKey() : null} />
+
       {!user.discordId && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-sky/40 px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line/30 bg-sky/40 px-4 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="font-pixel text-[9px] uppercase text-title">💬 GET INSTANT DISCORD DMs</p>
             <p className="text-xs text-ink/85">

@@ -264,7 +264,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
         </div>
 
         {/* Your standing, pinned to the bottom while you scroll the board. */}
-        <div data-tour="lb-you" className="sticky bottom-14 border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
+        <div data-tour="lb-you" className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] border-t-2 border-line bg-navy px-4 py-3 text-base text-paper md:bottom-0">
           {!user ? (
             <>
               <Link href="/login" className="chip chip-dark align-middle">
@@ -305,24 +305,27 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
       </section>
 
       {notYet.length > 0 && (
-        <section aria-labelledby="not-yet" className="window" data-tour="lb-notyet">
-          <header className="window-bar">
-            <h2 id="not-yet">NOT ON THIS BOARD YET · {notYet.length}</h2>
-          </header>
-          <div className="space-y-3 p-4 sm:p-6">
-            <p className="text-sm text-ink/80">Everyone in the arena counts. {howToEnter}</p>
+        <details className="window" data-tour="lb-notyet">
+          <summary className="window-bar cursor-pointer list-none justify-between">
+            <span id="not-yet">NOT ON THIS BOARD YET · {notYet.length}</span>
+            <span aria-hidden className="font-sans text-xs font-normal text-ink/60">
+              Show / hide ▾
+            </span>
+          </summary>
+          <div className="space-y-3 p-4 sm:p-5">
+            <p className="text-sm text-ink/75">Everyone in the arena counts. {howToEnter}</p>
             <ul className="flex flex-wrap gap-2">
               {notYet.map((m) => (
                 <li key={m.id}>
-                  <Link href={`/u/${m.handle}`} className="flex items-center gap-2 border-2 border-ink/20 bg-surface px-2 py-1 text-sm font-semibold hover:border-line">
-                    <Avatar seed={m.handle} size={22} />
+                  <Link href={`/u/${m.handle}`} className="flex items-center gap-2 border border-line/25 bg-surface px-2.5 py-1 text-sm font-semibold hover:border-line">
+                    <Avatar seed={m.handle} size={20} />
                     <span style={{ color: rankInk(m.rating) }}>{m.handle}</span>
                   </Link>
                 </li>
               ))}
             </ul>
           </div>
-        </section>
+        </details>
       )}
 
       <details className="text-sm text-ink/80">

@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
@@ -493,10 +494,10 @@ export async function myTrainees(coachId: string) {
 }
 
 /** For the menus and search: whether they have a coach, and their trainees' handles (whether they run coaching comes from trainingMenu). */
-export async function coachingMenu(userId: string) {
+export const coachingMenu = cache(async function coachingMenu(userId: string) {
   const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
   return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])) };
-}
+});
 
 /** A public member by Codeforces handle (any case). */
 async function memberByHandle(tx: Tx, handle: string) {

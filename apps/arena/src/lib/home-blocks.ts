@@ -30,7 +30,8 @@ export const HOME_BLOCK_META = Object.fromEntries(HOME_BLOCKS.map((b) => [b.id, 
 
 export const DEFAULT_HOME_LAYOUT: HomeLayoutConfig = {
   order: [...HOME_BLOCK_IDS],
-  hidden: [],
+  // Hide secondary feeds by default (Updates is in the header bell; Live Feed is opt-in via Customize).
+  hidden: ["updates", "live-feed"],
 };
 
 const VALID_IDS = new Set<string>(HOME_BLOCK_IDS);

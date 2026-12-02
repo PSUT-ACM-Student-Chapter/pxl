@@ -79,6 +79,7 @@ export function navGroups(v: Viewer): NavGroup[] {
           { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
         ]
       : []),
+    ...(v.signedIn && featOn(v, "coaching") ? coachItems(v) : []),
     { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
   ];
 
@@ -106,21 +107,20 @@ export function navGroups(v: Viewer): NavGroup[] {
   ];
 
   const communityItems: NavItem[] = [
-    ...(featOn(v, "forms")
-      ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
-      : []),
     ...(featOn(v, "leaderboard")
       ? [
           { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels and weekly wrap-ups" },
           { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" as const },
         ]
       : []),
+    ...(featOn(v, "forms")
+      ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
+      : []),
   ];
 
   const groups: NavGroup[] = [
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
-    ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training"], items: learnItems }] : []),
-    ...(v.signedIn && featOn(v, "coaching") ? [{ label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] }] : []),
+    ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
     ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"], items: competeItems }] : []),
     ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms"], items: communityItems }] : []),
   ];
@@ -131,8 +131,12 @@ function coachItems(v: Viewer): NavItem[] {
   const c = v.coaching;
   return [
     { href: "/coach", label: "Coaching", hint: c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a coach, or coach someone", match: "exact" },
-    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My plan", hint: "your problems, topics and goals from your coach" }] : []),
-    ...c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" })),
+    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My coaching plan", hint: "problems, topics and goals from your coach" }] : []),
+    ...(c.trainees.length > 0 && c.trainees.length <= 2
+      ? c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" }))
+      : c.trainees.length > 2
+        ? [{ href: "/coach?tab=coach", label: `My trainees (${c.trainees.length})`, hint: "open your coaching dashboard" }]
+        : []),
     ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
   ];
 }

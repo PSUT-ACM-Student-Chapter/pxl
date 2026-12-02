@@ -1755,6 +1755,26 @@ export const testReactions = pgTable(
   (t) => [index("test_reactions_group_idx").on(t.testGroupId, t.at)],
 );
 
+/**
+ * Browser / mobile Web Push subscriptions (VAPID). One user can have multiple
+ * devices (phone + laptop); expired 404/410 endpoints are pruned on send.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+);
+
 // ---------------------------------------------------------------------------
 // Policy Engine: decoupled roles, capabilities, feature & experience policies.
 // ---------------------------------------------------------------------------
