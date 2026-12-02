@@ -115,7 +115,7 @@ export const TOURS: TourDef[] = [
       {
         section: "EVERYWHERE",
         title: "Five sections",
-        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks), coach (get coached or coach others), compete (rounds, duels, tournaments, Mini Divs), and community (forms, scoreboards, players). On phones, use the bottom bar and MORE.",
+        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks), coach (get coached or coach others), compete (rounds, duels, tournaments, Mini Divs), and community (forms, scoreboards, players, your to-do list). On phones, use the bottom bar and MORE.",
         targets: ["nav", "tabs", "menu"],
       },
       {
@@ -313,6 +313,38 @@ export const TOURS: TourDef[] = [
         path: "@coachPlan",
         targets: ["coach-plan"],
         when: (ctx) => Boolean((ctx.hasCoach && ctx.profile) || ctx.trainees.length > 0),
+      },
+    ],
+  },
+  {
+    id: "todo",
+    title: "To-do list",
+    summary: "Plan what to study for each exam: blocks, tasks, notes, links and time estimates.",
+    icon: "✓",
+    audience: "member",
+    matchPaths: ["/todo"],
+    available: (ctx) => ctx.signedIn,
+    steps: [
+      {
+        section: "COMMUNITY · TO-DO LIST",
+        title: "A block per exam",
+        text: "Make a block for each exam (Mid 1, Mid 2…) with a priority and an exam date. The soonest exam comes first, with a TODAY or TOMORROW badge, a countdown and how much study is left. Only you can see your list.",
+        path: "/todo",
+        targets: ["todo-blocks"],
+      },
+      {
+        section: "COMMUNITY · TO-DO LIST",
+        title: "Quick add",
+        text: "Type what to study (a lecture, slides, a sheet) and press Enter. Open a task's details for notes, links and an estimate, and mark it TODO, DOING or DONE.",
+        path: "/todo",
+        targets: ["todo-add", "todo-block"],
+      },
+      {
+        section: "COMMUNITY · TO-DO LIST",
+        title: "Sort it your way",
+        text: "Sort blocks by exam date or priority first, each either way. The day before an exam, at 09:00, you get a reminder if tasks are still open.",
+        path: "/todo",
+        targets: ["todo-sort", "todo-blocks"],
       },
     ],
   },

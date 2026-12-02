@@ -116,13 +116,14 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "forms")
       ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
       : []),
+    ...(v.signedIn && featOn(v, "todo") ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }] : []),
   ];
 
   const groups: NavGroup[] = [
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
     ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"], items: competeItems }] : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms"], items: communityItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo"], items: communityItems }] : []),
   ];
   return groups;
 }

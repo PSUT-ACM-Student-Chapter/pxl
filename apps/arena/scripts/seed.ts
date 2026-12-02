@@ -636,6 +636,27 @@ async function main() {
         .onConflictDoNothing();
     }
 
+    // 12. To-do list for the admin: Mid 1 tomorrow (low), Mid 2 next week (high), and a loose task.
+    const hasTodo = await db.select({ id: schema.todoBlocks.id }).from(schema.todoBlocks).where(eq(schema.todoBlocks.userId, adminId)).limit(1);
+    if (!hasTodo.length) {
+      const at10 = (days: number) => new Date(Math.floor(now.getTime() / 86_400_000) * 86_400_000 + days * 86_400_000 + 7 * 3600_000); // 10:00 Amman
+      const [mid1, mid2] = await db
+        .insert(schema.todoBlocks)
+        .values([
+          { userId: adminId, name: "Mid 1 · Mobile Apps", priority: "low", examAt: at10(1) },
+          { userId: adminId, name: "Mid 2 · Algorithms", priority: "high", examAt: at10(7) },
+        ])
+        .returning({ id: schema.todoBlocks.id });
+      await db.insert(schema.todoTasks).values([
+        { userId: adminId, blockId: mid1.id, title: "flutter 1", status: "done", estimateMin: 60, position: 1 },
+        { userId: adminId, blockId: mid1.id, title: "flutter 2", status: "doing", estimateMin: 90, position: 2, links: ["Lecture 2 recording | https://example.com/flutter-2"] },
+        { userId: adminId, blockId: mid1.id, title: "state management slides", position: 3, notes: "Skip the **Bloc** part, focus on `setState` and Provider." },
+        { userId: adminId, blockId: mid2.id, title: "dp lecture recording", estimateMin: 120, position: 1 },
+        { userId: adminId, blockId: mid2.id, title: "graphs sheet", estimateMin: 180, position: 2 },
+        { userId: adminId, blockId: null, title: "email the TA about the bonus", position: 1 },
+      ]);
+    }
+
     console.log("");
     console.log("[seed] Arena local database seeded!");
     console.log("  Sign in at /login with DEV_LOGIN=1 using any of:");

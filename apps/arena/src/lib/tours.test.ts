@@ -73,7 +73,7 @@ describe("toursForContext", () => {
 
   it("gives students member tours without manager/admin/dev tours", () => {
     const ids = toursForContext(student).map((t) => t.id);
-    assert.deepEqual(ids, ["essentials", "practice", "compete", "coaching", "profile"]);
+    assert.deepEqual(ids, ["essentials", "practice", "compete", "coaching", "todo", "profile"]);
     const profileTour = toursForContext(student).find((t) => t.id === "profile")!;
     assert.equal(profileTour.steps[0].path, "/u/alice");
     const coachTour = toursForContext(student).find((t) => t.id === "coaching")!;

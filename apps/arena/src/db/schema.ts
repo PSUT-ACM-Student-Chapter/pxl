@@ -1994,3 +1994,44 @@ export const ideWorkspaces = pgTable("ide_workspaces", {
   version: integer("version").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** A member's private To-do list (/todo): blocks such as "Mid 1", each with a priority and an optional exam date. */
+export const todoBlocks = pgTable(
+  "todo_blocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    priority: text("priority", { enum: ["high", "medium", "low"] }).notNull().default("medium"),
+    // The tasks in this block are due then; the day-before reminder keys on it.
+    examAt: timestamp("exam_at", { withTimezone: true }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("todo_blocks_user_idx").on(t.userId), index("todo_blocks_exam_idx").on(t.examAt).where(sql`${t.archivedAt} is null`)],
+);
+
+/** A To-do task, in a block or loose (no block). `userId` is repeated so every query filters by owner without a join. */
+export const todoTasks = pgTable(
+  "todo_tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // Deleting a block deletes its tasks.
+    blockId: uuid("block_id").references(() => todoBlocks.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    status: text("status", { enum: ["todo", "doing", "done"] }).notNull().default("todo"),
+    notes: text("notes"),
+    // "Name | https://…" or "https://…", one per entry (todo-rules.ts parseLinks).
+    links: text("links").array().notNull().default([]),
+    estimateMin: integer("estimate_min"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("todo_tasks_user_block_idx").on(t.userId, t.blockId, t.position)],
+);

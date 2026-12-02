@@ -66,6 +66,12 @@ export const NOTIFICATION_CATEGORIES = {
     defaults: { inApp: true, discord: true, email: false },
     active: false,
   },
+  todo: {
+    label: "To-do list",
+    hint: "The day before an exam on your to-do list, if tasks are still open",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: false },
+  },
   requests: {
     label: "Help & requests",
     hint: "When the committee replies to your /help idea or bug report",
