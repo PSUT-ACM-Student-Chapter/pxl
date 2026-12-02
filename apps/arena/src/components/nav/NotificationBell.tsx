@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
-import { markAllRead, markReadById } from "@/app/notifications/actions";
+import { logDiscordNudgeClick, markAllRead, markClickedById, markReadById } from "@/app/notifications/actions";
 import { dateTimeFmt } from "@/components/format";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES, sanitizeNotificationUrl } from "@/lib/notify-rules";
 
@@ -19,9 +19,21 @@ export type BellNotificationItem = {
 
 /**
  * Navbar notification bell with a quick-peek popover showing the latest 5 updates,
- * 1-click "Mark all read", and auto-read when opening an item.
+ * 1-click "Mark all read", auto-read/click tracking, and a Discord DM nudge for unlinked users.
  */
-export function NotificationBell({ unread, items }: { unread: number; items: BellNotificationItem[] }) {
+export function NotificationBell({
+  unread,
+  items,
+  hasDiscord = true,
+  discordConnectHref = null,
+  discordExternal = false,
+}: {
+  unread: number;
+  items: BellNotificationItem[];
+  hasDiscord?: boolean;
+  discordConnectHref?: string | null;
+  discordExternal?: boolean;
+}) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openedAt, setOpenedAt] = useState(pathname);
@@ -95,6 +107,37 @@ export function NotificationBell({ unread, items }: { unread: number; items: Bel
           )}
         </div>
 
+        {!hasDiscord && discordConnectHref && (
+          <div className="flex items-center justify-between gap-2 border-b-2 border-ink/15 bg-sky/40 px-3 py-2 font-sans text-xs">
+            <span className="text-ink/85">💬 Get instant Discord DMs</span>
+            {discordExternal ? (
+              <a
+                href={discordConnectHref}
+                target="_blank"
+                rel="noreferrer noopener"
+                onClick={() => {
+                  void logDiscordNudgeClick("bell");
+                  setOpen(false);
+                }}
+                className="shrink-0 font-semibold text-acm-dark underline"
+              >
+                Join ↗
+              </a>
+            ) : (
+              <a
+                href={discordConnectHref}
+                onClick={() => {
+                  if (!discordConnectHref.startsWith("/auth/discord")) void logDiscordNudgeClick("bell");
+                  setOpen(false);
+                }}
+                className="shrink-0 font-semibold text-acm-dark underline"
+              >
+                Connect ▶
+              </a>
+            )}
+          </div>
+        )}
+
         {items.length === 0 ? (
           <p className="px-3 py-5 text-center font-sans text-xs text-ink/70">No notifications yet.</p>
         ) : (
@@ -105,7 +148,8 @@ export function NotificationBell({ unread, items }: { unread: number; items: Bel
               const href = safeUrl ?? "/notifications";
               const isExternal = Boolean(safeUrl && /^https:\/\//i.test(safeUrl));
               const onPick = () => {
-                if (!n.read) void markReadById(n.id);
+                if (safeUrl) void markClickedById(n.id);
+                else if (!n.read) void markReadById(n.id);
                 setOpen(false);
               };
               const content = (
@@ -145,7 +189,7 @@ export function NotificationBell({ unread, items }: { unread: number; items: Bel
           <Link href="/notifications" onClick={() => setOpen(false)} className="font-sans text-xs font-semibold text-acm-dark hover:underline">
             View all ▶
           </Link>
-          <Link href="/me#notifications" onClick={() => setOpen(false)} className="font-sans text-xs text-ink/75 hover:underline">
+          <Link href="/me?src=bell#notifications" onClick={() => setOpen(false)} className="font-sans text-xs text-ink/75 hover:underline">
             ⚙ Settings
           </Link>
         </div>

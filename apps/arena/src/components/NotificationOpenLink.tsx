@@ -1,17 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { markReadById } from "@/app/notifications/actions";
+import { markClickedById } from "@/app/notifications/actions";
 
 /**
- * Link to a notification's target that automatically marks an unread
- * notification as read when clicked, so users don't have to press ✓ separately.
+ * Link to a notification's target that automatically marks the notification
+ * as read and clicked when opened, so users don't have to press ✓ separately.
  */
 export function NotificationOpenLink({
   id,
   href,
   external = false,
-  unread,
   className,
   onClick,
   children,
@@ -19,13 +18,12 @@ export function NotificationOpenLink({
   id: string;
   href: string;
   external?: boolean;
-  unread: boolean;
   className?: string;
   onClick?: () => void;
   children: React.ReactNode;
 }) {
   const handleClick = () => {
-    if (unread) void markReadById(id);
+    void markClickedById(id);
     onClick?.();
   };
 

@@ -1342,6 +1342,7 @@ export const notifications = pgTable(
     dedupeKey: text("dedupe_key"),
     channels: text("channels").array().notNull().default([]),
     readAt: timestamp("read_at", { withTimezone: true }),
+    clickedAt: timestamp("clicked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1349,6 +1350,30 @@ export const notifications = pgTable(
     index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
     uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
     index("notifications_actor_cat_created_idx").on(t.actorId, t.category, t.createdAt),
+    index("notifications_created_at_idx").on(t.createdAt),
+  ],
+);
+
+/**
+ * Lightweight attribution log for notification & Discord-linking funnels:
+ * tracks nudge clicks, Discord links (by source), and notification preference upgrades.
+ */
+export const notificationEvents = pgTable(
+  "notification_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** 'discord_nudge_click' | 'discord_linked' | 'prefs_updated' */
+    kind: text("kind").notNull(),
+    /** 'nudge' | 'bell' | 'inbox' | 'email' | 'me' | 'bot' */
+    source: text("source").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("notification_events_time_kind_idx").on(t.createdAt, t.kind),
+    index("notification_events_user_kind_idx").on(t.userId, t.kind, t.createdAt),
   ],
 );
 

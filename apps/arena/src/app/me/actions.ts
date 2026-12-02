@@ -11,7 +11,7 @@ import { bustTag } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { encrypt } from "@/lib/crypto";
 import { evaluateBadges } from "@/lib/badges";
-import { getUserNotifyContext, updateUserNotifyPrefs } from "@/lib/notify";
+import { getUserNotifyContext, recordNotificationEvent, sanitizeNotifySource, updateUserNotifyPrefs } from "@/lib/notify";
 import { type NotifyCategory, visibleCategoriesForRoles } from "@/lib/notify-rules";
 import { importMember } from "@/lib/sync";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
@@ -156,6 +156,7 @@ export async function saveNotificationPrefs(_prev: FormState, form: FormData): P
     mutedTracks,
     discordFallbackToEmail: form.get("discordFallbackToEmail") === "on",
   });
+  await recordNotificationEvent(user.id, "prefs_updated", sanitizeNotifySource(String(form.get("source") ?? ""), "me"));
   revalidatePath("/me");
   return { ok: "Notification preferences saved." };
 }

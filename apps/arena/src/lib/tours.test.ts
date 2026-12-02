@@ -166,4 +166,18 @@ describe("getPageNudge & getRoleTips", () => {
     assert.ok(tips.some((t) => t.id === "admin-reach"));
     assert.ok(tips.some((t) => t.id === "dev-sandbox"));
   });
+
+  it("shows Discord popup nudge on high-intent student pages when unlinked", () => {
+    const fallback = getPageNudge("/notifications", student);
+    assert.equal(fallback?.id, "discord-nudge");
+    assert.equal(fallback?.href, "https://discord.gg/psut-acm");
+    assert.equal(fallback?.external, true);
+
+    const oauth = getPageNudge("/duels", { ...student, discordOAuthReady: true });
+    assert.equal(oauth?.id, "discord-nudge");
+    assert.equal(oauth?.href, "/auth/discord?src=nudge&next=%2Fduels");
+    assert.equal(oauth?.external, undefined);
+
+    assert.equal(getPageNudge("/notifications", admin), null);
+  });
 });

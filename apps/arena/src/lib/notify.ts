@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { cache } from "react";
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import {
   coaches,
   dailyProblems,
@@ -10,6 +10,7 @@ import {
   hiitEditions,
   kv,
   notificationBatches,
+  notificationEvents,
   notifications,
   semesterHeads,
   semesters,
@@ -421,11 +422,43 @@ export async function markNotificationRead(userId: string, id: string) {
     .where(and(eq(notifications.id, id), eq(notifications.userId, userId), isNull(notifications.readAt)));
 }
 
+/** Mark a notification as both read and clicked (preserves first timestamps). Returns true if updated. */
+export async function markNotificationClicked(userId: string, id: string): Promise<boolean> {
+  const now = new Date().toISOString();
+  const rows = await db
+    .update(notifications)
+    .set({
+      readAt: sql`coalesce(${notifications.readAt}, ${now}::timestamptz)`,
+      clickedAt: sql`coalesce(${notifications.clickedAt}, ${now}::timestamptz)`,
+    })
+    .where(and(eq(notifications.id, id), eq(notifications.userId, userId), or(isNull(notifications.readAt), isNull(notifications.clickedAt))))
+    .returning({ id: notifications.id });
+  return rows.length > 0;
+}
+
 export async function markAllNotificationsRead(userId: string) {
   await db
     .update(notifications)
     .set({ readAt: new Date() })
     .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)));
+}
+
+export type NotifyEventKind = "discord_nudge_click" | "discord_linked" | "prefs_updated";
+const VALID_SOURCES = new Set(["nudge", "bell", "inbox", "email", "me", "bot"] as const);
+export type NotifyEventSource = "nudge" | "bell" | "inbox" | "email" | "me" | "bot";
+
+export function sanitizeNotifySource(raw: string | null | undefined, fallback: NotifyEventSource = "me"): NotifyEventSource {
+  const s = (raw ?? "").trim().toLowerCase();
+  return VALID_SOURCES.has(s as NotifyEventSource) ? (s as NotifyEventSource) : fallback;
+}
+
+/** Record a notification/Discord funnel event for the Growth dashboard. Never throws. */
+export async function recordNotificationEvent(userId: string, kind: NotifyEventKind, source: NotifyEventSource) {
+  try {
+    await db.insert(notificationEvents).values({ userId, kind, source });
+  } catch (e) {
+    console.error("[notify] event log failed", (e as Error).message);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +587,13 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
       .select({ id: users.id })
       .from(users)
       .where(and(eq(users.banned, false), isNull(users.cfHandle)));
+    return rows.map((r) => r.id);
+  }
+  if (scope === "unlinked_discord") {
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.banned, false), isNull(users.testExpiresAt), isNull(users.discordId)));
     return rows.map((r) => r.id);
   }
   if (scope === "coaches") {

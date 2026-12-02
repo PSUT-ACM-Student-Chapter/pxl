@@ -7,16 +7,17 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
+import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { emailConfigured } from "@/lib/email";
-import { getNotifyConfig, getUserNotifyContext } from "@/lib/notify";
+import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource } from "@/lib/notify";
 import { visibleCategoriesForRoles } from "@/lib/notify-rules";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
 import { ApiKeyForm, ConfirmCheckForm, NotificationPrefsForm, SettingsForm, StartCheckForm } from "./forms";
 import { unlinkDiscord } from "../link/discord/actions";
 
-export default async function MePage() {
-  const user = await requireUser();
+export default async function MePage({ searchParams }: PageProps<"/me">) {
+  const [user, sp] = await Promise.all([requireUser(), searchParams]);
   const [[check], notifyCtx, notifyGlobal] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
     getUserNotifyContext(user),
@@ -25,6 +26,9 @@ export default async function MePage() {
   const checkLive = check && check.expiresAt > new Date();
   const visibleCategories = visibleCategoriesForRoles(notifyCtx.roles);
   const emailReady = emailConfigured() && notifyGlobal.channels.email;
+  const discordOAuthReady = discordOAuthConfigured();
+  const notifySource = sanitizeNotifySource(typeof sp.src === "string" ? sp.src : null, "me");
+  const discordBanner = typeof sp.discord === "string" ? sp.discord : null;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -157,40 +161,63 @@ export default async function MePage() {
             hasDiscord={Boolean(user.discordId)}
             emailReady={emailReady}
             discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+            source={notifySource}
           />
         </Window>
       </div>
 
-      <Window title="DISCORD.LNK" tour="me-discord">
-        {user.discordId ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="flex-1">
-              ✓ Your Discord account is connected
-              {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
-              bot knows you for /rank and /profile.
-            </p>
-            <form action={unlinkDiscord}>
-              <button className="chip chip-danger">DISCONNECT</button>
-            </form>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <p>
-              Not connected. Join the PSUT ACM Discord server, type <code className="bg-surface px-1">/link</code>, and open the private link PXL sends you.
-            </p>
-            {notifyGlobal.discordInviteUrl && (
-              <a
-                href={notifyGlobal.discordInviteUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="btn btn-ghost inline-flex"
-              >
-                💬 JOIN PSUT ACM DISCORD ↗
-              </a>
-            )}
-          </div>
-        )}
-      </Window>
+      <div id="discord" className="scroll-mt-20">
+        <Window title="DISCORD.LNK" tour="me-discord">
+          {discordBanner === "linked" && <Flash kind="ok">✓ Discord connected! PXL can now DM you directly.</Flash>}
+          {discordBanner === "setup" && <Flash>1-click Discord connect isn&apos;t configured yet. Use /link in #arena on the club Discord server.</Flash>}
+          {discordBanner === "error" && <Flash>Couldn&apos;t connect Discord. Try again or run /link in the server.</Flash>}
+          {user.discordId ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="flex-1">
+                ✓ Your Discord account is connected
+                {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
+                bot knows you for /rank, /profile, and DM alerts.
+              </p>
+              <form action={unlinkDiscord}>
+                <button className="chip chip-danger">DISCONNECT</button>
+              </form>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p>
+                {discordOAuthReady
+                  ? "Connect your Discord account in 1 click to get instant DM alerts for duels, sheets, and tournaments."
+                  : "Not connected. Join the PSUT ACM Discord server, type /link in #arena, and open the private link PXL sends you."}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {discordOAuthReady && (
+                  <a
+                    href={`/auth/discord?src=${notifySource}&next=${encodeURIComponent("/me#discord")}${notifySource !== "me" ? "&logged=1" : ""}`}
+                    className="btn inline-flex"
+                  >
+                    💬 CONNECT DISCORD ▶
+                  </a>
+                )}
+                {notifyGlobal.discordInviteUrl && (
+                  <a
+                    href={notifyGlobal.discordInviteUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="btn btn-ghost inline-flex"
+                  >
+                    💬 JOIN PSUT ACM DISCORD ↗
+                  </a>
+                )}
+              </div>
+              {discordOAuthReady && (
+                <p className="text-xs text-ink/70">
+                  Or type <code className="bg-surface px-1">/link</code> in <code className="bg-surface px-1">#arena</code> on the club Discord server.
+                </p>
+              )}
+            </div>
+          )}
+        </Window>
+      </div>
 
       <div className="flex flex-wrap gap-3">
         <form action="/auth/logout" method="post">

@@ -125,6 +125,7 @@ export function NotificationPrefsForm({
   hasDiscord,
   emailReady,
   discordInviteUrl,
+  source = "me",
 }: {
   prefs: NotifyPrefs;
   categories: NotifyCategory[];
@@ -132,6 +133,7 @@ export function NotificationPrefsForm({
   hasDiscord: boolean;
   emailReady: boolean;
   discordInviteUrl?: string | null;
+  source?: string;
 }) {
   const [mode, setMode] = useState<"simple" | "advanced">("simple");
   const [matrix, setMatrix] = useState<Record<NotifyCategory, ChannelPrefs>>(() => buildInitialMatrix(prefs, categories));
@@ -231,6 +233,7 @@ export function NotificationPrefsForm({
     if (fallbackOn) form.set("discordFallbackToEmail", "on");
     for (const slug of mutedTracks) form.append("mutedTrack", slug);
     form.set("_snap", currentSnap);
+    form.set("source", source);
     startTransition(() => action(form));
   };
 

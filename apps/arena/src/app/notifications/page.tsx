@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Empty } from "@/components/Empty";
+import { Flash } from "@/components/Flash";
 import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { getUserNotifyContext, listNotifications, unreadNotificationCount } from "@/lib/notify";
+import { discordOAuthConfigured } from "@/lib/discord-oauth";
+import { getNotifyConfig, getUserNotifyContext, listNotifications, unreadNotificationCount } from "@/lib/notify";
 import { isNotifyCategory, visibleCategoriesForRoles, type NotifyCategory } from "@/lib/notify-rules";
 import { markAllRead } from "./actions";
 
@@ -19,14 +21,16 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
   const rawLimit = Number(sp.limit);
   const limit = Number.isInteger(rawLimit) && rawLimit >= 40 ? Math.min(rawLimit, 200) : 40;
 
-  const [fetched, unread, notifyCtx] = await Promise.all([
+  const [fetched, unread, notifyCtx, notifyGlobal] = await Promise.all([
     listNotifications(user.id, { unreadOnly, category, limit: limit + 1 }),
     unreadNotificationCount(user.id),
     getUserNotifyContext(user),
+    !user.discordId ? getNotifyConfig() : Promise.resolve(null),
   ]);
 
   const hasMore = fetched.length > limit;
   const items = hasMore ? fetched.slice(0, limit) : fetched;
+  const discordOAuthReady = discordOAuthConfigured();
 
   const filterCats = visibleCategoriesForRoles(notifyCtx.roles);
   const buildHref = (opts: { unread?: boolean; nextLimit?: number }) => {
@@ -53,11 +57,44 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
               <button className="btn btn-ghost">✓ MARK ALL READ ({unread})</button>
             </form>
           )}
-          <Link href="/me#notifications" className="chip">
+          <Link href="/me?src=inbox#notifications" className="chip">
             ⚙ SETTINGS
           </Link>
         </div>
       </div>
+
+      {sp.discord === "linked" && <Flash kind="ok">✓ Discord connected! PXL will now DM you directly.</Flash>}
+
+      {!user.discordId && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-sky/40 px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-pixel text-[9px] uppercase text-title">💬 GET INSTANT DISCORD DMs</p>
+            <p className="text-xs text-ink/85">
+              Connect your Discord account so PXL can DM you for duels, sheets, and tournaments — no need to keep checking this inbox.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {discordOAuthReady ? (
+              <a href="/auth/discord?src=inbox&next=/notifications" className="btn !py-1.5 !text-[9px]">
+                💬 CONNECT DISCORD ▶
+              </a>
+            ) : notifyGlobal?.discordInviteUrl ? (
+              <a
+                href={notifyGlobal.discordInviteUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="btn !py-1.5 !text-[9px]"
+              >
+                💬 JOIN DISCORD ↗
+              </a>
+            ) : (
+              <Link href="/me?src=inbox#discord" className="btn !py-1.5 !text-[9px]">
+                💬 LINK DISCORD ▶
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">

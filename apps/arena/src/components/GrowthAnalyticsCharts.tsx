@@ -29,7 +29,7 @@ export function GrowthAnalyticsCharts({ data }: { data: PlatformAnalytics }) {
   const [growthMode, setGrowthMode] = useState<"signups" | "cumulative">("signups");
   const [pulseMode, setPulseMode] = useState<"active" | "solves" | "contests" | "difficulty">("active");
 
-  const { growth, retention, skill, adoption } = data;
+  const { growth, retention, skill, adoption, notifications: notif } = data;
   const rangeTitle = RANGE_LABEL[data.range];
   const seriesTitle = data.range === "all" ? "LAST 12 MONTHS" : rangeTitle;
   const labelEvery = growth.series.length > 18 ? 4 : growth.series.length > 10 ? 2 : 1;
@@ -429,6 +429,86 @@ export function GrowthAnalyticsCharts({ data }: { data: PlatformAnalytics }) {
           </div>
         </Window>
       </div>
+
+      {/* Pillar 5: Notification Click Rates & Discord Adoption Impact */}
+      <Window title={`NOTIFICATIONS_&_DISCORD_IMPACT (${rangeTitle})`}>
+        <p className="mb-3 font-term text-lg text-ink/80">
+          &gt; how well alerts get read, clicked, and convert members into Discord DMs or better notification settings
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="border-2 border-line bg-surface p-3">
+            <span className="block font-pixel text-[7px] text-ink/70">NOTIFICATION READ RATE</span>
+            <span className="mt-1 block font-pixel text-lg text-title">{notif.readRatePct}%</span>
+            <span className="font-term text-base text-ink/75">
+              {notif.read} / {notif.sent} read · {notif.notifiedUsers} members
+            </span>
+          </div>
+
+          <div className="border-2 border-line bg-surface p-3">
+            <span className="block font-pixel text-[7px] text-ink/70">LINK CLICK RATE (CTR)</span>
+            <span className="mt-1 block font-pixel text-lg text-acm-dark">{notif.clickRatePct}%</span>
+            <span className="font-term text-base text-ink/75">
+              {notif.clicked} clicks · {notif.clickedUsers} distinct members
+            </span>
+          </div>
+
+          <div className="border-2 border-line bg-surface p-3">
+            <span className="block font-pixel text-[7px] text-ink/70">PROMPT → DISCORD LINK</span>
+            <span className="mt-1 block font-pixel text-lg text-acm-dark">
+              {notif.nudgeConversionPct !== null ? `${notif.nudgeConversionPct}%` : "—"}
+            </span>
+            <span className="font-term text-base text-ink/75">
+              {notif.linkedFromNotif} linked from {notif.nudgeClickUsers} clicker{notif.nudgeClickUsers === 1 ? "" : "s"} · {notif.prefsFromNotif} adjusted prefs
+            </span>
+          </div>
+
+          <div className="border-2 border-line bg-surface p-3">
+            <span className="block font-pixel text-[7px] text-ink/70">DISCORD ADOPTION</span>
+            <span className="mt-1 block font-pixel text-lg text-title">{adoption.programs.discordLinkPct}%</span>
+            <span className="font-term text-base text-ink/75">
+              {adoption.programs.discordLinked} / {growth.totalMembers} linked
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3 grid gap-3 lg:grid-cols-2">
+          <div className="border-2 border-line bg-surface p-3">
+            <div className="flex items-baseline justify-between gap-2 text-sm">
+              <span className="font-semibold">In-app funnel (read vs clicked)</span>
+              <span className="font-term text-base text-title">
+                <strong>{notif.readRatePct}%</strong> read · <strong>{notif.clickRatePct}%</strong> clicked
+              </span>
+            </div>
+            <div className="mt-1.5 h-3.5 w-full overflow-hidden border border-line/50 bg-panel">
+              <div className="relative h-full w-full">
+                <div
+                  className="absolute inset-y-0 left-0 bg-sky transition-all"
+                  style={{ width: `${notif.read ? Math.max(2, notif.readRatePct) : 0}%` }}
+                />
+                <div
+                  className="absolute inset-y-0 left-0 bg-acm transition-all"
+                  style={{ width: `${notif.clicked ? Math.max(2, notif.clickRatePct) : 0}%` }}
+                />
+              </div>
+            </div>
+            <p className="mt-1.5 text-xs text-ink/70">
+              Dark blue = clicked a notification link · Light blue = marked read.
+            </p>
+          </div>
+
+          <div className="border-2 border-line bg-surface p-3">
+            <div className="font-pixel text-[8px] text-title">WHERE MEMBERS LINKED DISCORD ({rangeTitle})</div>
+            <p className="mt-1.5 font-term text-lg">
+              <strong>{notif.linkedFromNotif}</strong> via nudges / bell / inbox / email ·{" "}
+              <strong>{notif.linkedFromMe}</strong> via /me ·{" "}
+              <strong>{notif.linkedFromBot}</strong> via Discord /link
+            </p>
+            <p className="mt-0.5 text-xs text-ink/70">
+              {notif.nudgeClicks} total nudge clicks by {notif.nudgeClickUsers} member{notif.nudgeClickUsers === 1 ? "" : "s"} in this period.
+            </p>
+          </div>
+        </div>
+      </Window>
 
       {/* Cohort Breakdown: Batch & Member Type */}
       <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
