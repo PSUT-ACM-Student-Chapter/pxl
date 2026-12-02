@@ -1,13 +1,16 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ShareModal, type CreateRoomOptions } from "@/components/CollabModals";
 import { ContestModeBadge } from "@/components/ContestModeBadge";
 import type { Jump } from "@/components/Editor";
 import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
+import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   mergeWorkspaces,
   workspaceEndpointUrl,
@@ -149,6 +152,10 @@ const VERDICT: Record<string, { label: string; tone: string }> = {
 };
 
 export function Compiler({ logo }: { logo?: React.ReactNode }) {
+  const router = useRouter();
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [createRoomError, setCreateRoomError] = useState<string | null>(null);
   const [files, setFiles] = useState<IdeFile[]>(() => [blank()]);
   const [folders, setFolders] = useState<string[]>([]);
   const [openTabs, setOpenTabs] = useState<string[]>(() => [files[0].id]);
@@ -1146,6 +1153,55 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }
   };
 
+  const openShareModal = () => {
+    if (activeContest) {
+      setNote({ text: "Live rooms are disabled during Contest Mode." });
+      return;
+    }
+    setCreateRoomError(null);
+    setShowShareModal(true);
+  };
+
+  const createLiveRoom = async (opts: CreateRoomOptions) => {
+    setCreatingRoom(true);
+    setCreateRoomError(null);
+    try {
+      saveDisplayName(opts.ownerName);
+      const ownerArena = arenaUser?.handle
+        ? { handle: arenaUser.handle, kind: null, profileUrl: `${ARENA_ORIGIN}/u/${encodeURIComponent(arenaUser.handle)}` }
+        : undefined;
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: opts.title,
+          ownerName: opts.ownerName,
+          ownerArena,
+          joinMode: opts.joinMode,
+          defaultRole: opts.defaultRole,
+          password: opts.password || undefined,
+          files: opts.seedCurrentTabs ? files : undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { id?: string; ownerToken?: string; error?: string };
+      if (!res.ok || !data.id || !data.ownerToken) {
+        setCreateRoomError(data.error || "Could not create live workspace.");
+        setCreatingRoom(false);
+        return;
+      }
+      try {
+        localStorage.setItem(roomTokenKey(data.id), data.ownerToken);
+      } catch {}
+      try {
+        await navigator.clipboard.writeText(`${window.location.origin}/r/${data.id}`);
+      } catch {}
+      router.push(`/r/${data.id}`);
+    } catch {
+      setCreateRoomError("Could not reach the server. Try again.");
+      setCreatingRoom(false);
+    }
+  };
+
   const download = () => {
     if (!file) return;
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
@@ -1156,14 +1212,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const shortcuts = useRef({ addFile: () => addFile(), share, download, togglePresent });
+  const shortcuts = useRef({ addFile: () => addFile(), openShareModal, download, togglePresent });
   useEffect(() => {
-    shortcuts.current = { addFile: () => addFile(), share, download, togglePresent };
+    shortcuts.current = { addFile: () => addFile(), openShareModal, download, togglePresent };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setShowTrash(false);
+        setShowShareModal(false);
         setPendingReset(false);
         setPendingDelete(null);
         return;
@@ -1183,7 +1240,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         shortcuts.current.addFile();
       } else if (e.code === "KeyS") {
         e.preventDefault();
-        void shortcuts.current.share();
+        shortcuts.current.openShareModal();
       } else if (e.code === "KeyD") {
         e.preventDefault();
         shortcuts.current.download();
@@ -1399,10 +1456,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               </button>
               <button
                 type="button"
-                onClick={share}
+                onClick={openShareModal}
                 disabled={!file}
                 className="hidden h-8 shrink-0 items-center gap-1.5 border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor disabled:opacity-40 sm:inline-flex"
-                title="Copy a share link to this file (Alt+S)"
+                title="Share a live multi-user room or a static snapshot link (Alt+S)"
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                   <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
@@ -1903,6 +1960,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           <span className="hidden lg:inline">· sandbox: 5 s · no internet</span>
           <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
         </footer>
+      )}
+      {showShareModal && (
+        <ShareModal
+          fileName={file?.name ?? "untitled"}
+          fileLangLabel={LANGUAGES[currentLang].label}
+          fileCount={files.length}
+          defaultName={getSavedDisplayName()}
+          arenaName={arenaUser?.name ?? null}
+          busy={creatingRoom}
+          error={createRoomError}
+          onClose={() => setShowShareModal(false)}
+          onCopySnapshot={share}
+          onCreateRoom={(opts) => void createLiveRoom(opts)}
+        />
       )}
     </div>
   );
