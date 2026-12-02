@@ -67,6 +67,31 @@ export function dayKey(d: Date) {
   return dayFmt.format(d);
 }
 
+/** Per-day solve summary for the unified activity heatmap. */
+export type DayActivity = {
+  count: number;
+  maxRating: number | null;
+};
+
+/** Record one solve into a per-day activity map (keyed by Amman "YYYY-MM-DD"). */
+export function recordDayActivity(out: Record<string, DayActivity>, day: string, rating: number | null | undefined) {
+  const r = rating ?? null;
+  const cur = out[day];
+  if (!cur) {
+    out[day] = { count: 1, maxRating: r };
+  } else {
+    cur.count++;
+    if (r != null && (cur.maxRating == null || r > cur.maxRating)) cur.maxRating = r;
+  }
+}
+
+/** Per-day solve count and hardest solved rating, keyed by Amman "YYYY-MM-DD". */
+export function dayActivity(list: readonly { solvedAt: Date; rating: number | null }[]): Record<string, DayActivity> {
+  const out: Record<string, DayActivity> = {};
+  for (const s of list) recordDayActivity(out, dayKey(s.solvedAt), s.rating);
+  return out;
+}
+
 /** Offset of Amman from UTC at instant `d`, in minutes. */
 function ammanOffsetMin(d: Date) {
   const parts = new Intl.DateTimeFormat("en-US", {

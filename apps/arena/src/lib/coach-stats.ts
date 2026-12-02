@@ -1,7 +1,7 @@
 // Pure coaching rules (no database or network), tested in coach-stats.test.ts.
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
-import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
+import { addDaysKey, ammanMidnight, type DayActivity, dayKey, isFreeVerdict, median, recordDayActivity, weekStart } from "./scoring";
 import { parseProblemUrl, splitLabelled } from "./track-input";
 
 /**
@@ -223,12 +223,14 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     return { month: d.toISOString().slice(0, 7), count: 0, sum: 0, rated: 0 };
   });
   const perDay = new Map<string, number>();
+  const activityDays: Record<string, DayActivity> = {};
   const buckets = new Map<number, number>();
   let unrated = 0;
   let last: Date | null = null;
   for (const s of list) {
     const day = dayKey(s.solvedAt);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    recordDayActivity(activityDays, day, s.rating);
     if (s.rating) buckets.set(s.rating, (buckets.get(s.rating) ?? 0) + 1);
     else unrated++;
     if (!last || s.solvedAt > last) last = s.solvedAt;
@@ -248,6 +250,7 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
     daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
     perDay,
+    activityDays,
     buckets,
     unrated,
   };

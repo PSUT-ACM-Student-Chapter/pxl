@@ -30,7 +30,7 @@ import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { HANDLE_RE, problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
-import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
+import { comboMultiplier, dayKey, rankColor, rankInk } from "@/lib/scoring";
 import { memberSolvesWithTries, stalk } from "@/lib/stalk";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { TitleChip } from "@/components/Handle";
@@ -170,7 +170,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const { member } = p;
   const isMe = viewer?.id === member.id;
   // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
-  const [discord, [semester, roles, trainees], shop, owned, prog, toMark, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
+  const [nowMs, discord, [semester, roles, trainees], shop, owned, prog, toMark, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
+    serverNow(),
     // Their Discord username, so members can message them (signed-in viewers only).
     viewer && member.discordId ? discordName(member.discordId) : null,
     // Head of training / trainer / student this semester, so members know who to ask.
@@ -198,7 +199,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "solves"
       ? Promise.all([
           memberSolvesWithTries(member.id),
-          serverNow(),
           viewer && !isMe
             ? db
                 .select({ key: solves.problemKey })
@@ -401,7 +401,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
       {tab === "overview" && (
         <>
           <Window title="ACTIVITY.MAP" tour="profile-activity">
-            <Heatmap perDay={p.perDay} />
+            <Heatmap days={p.activityDays} todayKey={dayKey(new Date(nowMs))} />
           </Window>
 
           {collection.length > 0 && (
@@ -536,7 +536,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               tags={p.tags}
               perDay={[...p.perDay.entries()]}
               doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
-              nowMs={await serverNow()}
+              nowMs={nowMs}
             />
           </Window>
         </>
@@ -546,8 +546,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         <SolvesExplorer
           handle={member.cfHandle!}
           solves={solvesTabData[0]}
-          viewerSolved={solvesTabData[2]}
-          now={solvesTabData[1]}
+          viewerSolved={solvesTabData[1]}
+          now={nowMs}
           basePath={`/u/${encodeURIComponent(member.cfHandle!)}`}
           tabParam="solves"
           query={parseSolvesQuery(sp)}

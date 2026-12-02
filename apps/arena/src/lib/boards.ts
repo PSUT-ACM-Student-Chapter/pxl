@@ -3,7 +3,7 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } 
 import { db, duels, kv, problems, quests, ratingChanges, semesters, solves, users } from "@/db";
 import { cached } from "./cache";
 import { lastSyncAt } from "./sync";
-import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
+import { addDaysKey, ammanMidnight, currentStreak, type DayActivity, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, recordDayActivity, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
 import type { Equipped } from "./shop-catalog";
 
@@ -450,9 +450,15 @@ export async function profile(handle: string, viewerId?: string) {
       .from(quests)
       .where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))),
   ]);
-  const days = all.map((s) => dayKey(s.solvedAt));
+  const days: string[] = [];
   const perDay = new Map<string, number>();
-  for (const d of days) perDay.set(d, (perDay.get(d) ?? 0) + 1);
+  const activityDays: Record<string, DayActivity> = {};
+  for (const s of all) {
+    const d = dayKey(s.solvedAt);
+    days.push(d);
+    perDay.set(d, (perDay.get(d) ?? 0) + 1);
+    recordDayActivity(activityDays, d, s.problemRating);
+  }
 
   const tagCount = new Map<string, number>();
   for (const s of all) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
@@ -483,6 +489,7 @@ export async function profile(handle: string, viewerId?: string) {
     bestStreak: longestStreak(days),
     hardest: all.reduce<(typeof all)[number] | null>((h, s) => ((s.problemRating ?? 0) > (h?.problemRating ?? 0) ? s : h), null),
     perDay,
+    activityDays,
     tags,
     history,
     recent: all.slice(0, 12),

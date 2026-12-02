@@ -1,8 +1,9 @@
 import Link from "next/link";
+import { Heatmap } from "@/components/Heatmap";
 import { SolvesListClient } from "@/components/SolvesListClient";
 import { Window } from "@/components/Window";
 import * as cf from "@/lib/cf";
-import { addDaysKey, currentStreak, dayKey, longestStreak, median, rankColor } from "@/lib/scoring";
+import { addDaysKey, currentStreak, type DayActivity, dayKey, longestStreak, median, rankColor, recordDayActivity } from "@/lib/scoring";
 import type { Solve, StalkSort } from "@/lib/stalk";
 import { tagColor } from "@/lib/tag-colors";
 
@@ -51,14 +52,6 @@ function timeBand(hour: number) {
   return "Late night";
 }
 
-function heatBg(n: number) {
-  if (n === 0) return "var(--heat-0)";
-  if (n === 1) return "var(--heat-1)";
-  if (n === 2) return "var(--heat-2)";
-  if (n <= 4) return "var(--heat-3)";
-  return "var(--heat-4)";
-}
-
 /**
  * Unified solves explorer used inside `/u/[handle]?tab=solves` (PSUT members)
  * and `/u/[handle]` (external Codeforces handles): consistency, WAs, session
@@ -87,7 +80,7 @@ export function SolvesExplorer({
 
   // Pace & 30-day consistency
   const todayKey = dayKey(new Date(now));
-  const perDay = new Map<string, number>();
+  const activityDays: Record<string, DayActivity> = {};
   const cutoff7 = now - 7 * 86400_000;
   const cutoff30 = now - 30 * 86400_000;
   let solves7d = 0;
@@ -100,19 +93,18 @@ export function SolvesExplorer({
     if (t >= cutoff7) solves7d++;
     if (t >= cutoff30) solves30d++;
     const dk = dayKey(s.at);
-    perDay.set(dk, (perDay.get(dk) ?? 0) + 1);
+    recordDayActivity(activityDays, dk, s.rating);
     const amman = new Date(t + 3 * 3600_000);
     weekdayCounts[amman.getUTCDay()]++;
     const band = timeBand(amman.getUTCHours());
     hourCounts.set(band, (hourCounts.get(band) ?? 0) + 1);
   }
 
-  const last30Grid = Array.from({ length: 30 }, (_, i) => {
-    const d = addDaysKey(todayKey, -(29 - i));
-    return { day: d, count: perDay.get(d) ?? 0 };
-  });
-  const activeDays30 = last30Grid.filter((d) => d.count > 0).length;
-  const activeDayKeys = new Set(perDay.keys());
+  let activeDays30 = 0;
+  for (let i = 0; i < 30; i++) {
+    if (activityDays[addDaysKey(todayKey, -i)]) activeDays30++;
+  }
+  const activeDayKeys = new Set(Object.keys(activityDays));
   const curStreak = currentStreak(activeDayKeys, new Date(now));
   const bestStreak = longestStreak(activeDayKeys);
 
@@ -252,35 +244,18 @@ export function SolvesExplorer({
         </div>
       </div>
 
-      {/* 30-day activity rhythm + VS YOU callout */}
-      <Window title="30_DAY_RHYTHM.DAT">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="flex items-center justify-between text-xs text-ink/70">
-              <span>30 days ago</span>
-              <span className="font-term text-base text-ink/85">
-                <strong>{solves30d}</strong> solves across <strong>{activeDays30}</strong> active days
-              </span>
-              <span>today</span>
-            </div>
-            <div className="grid grid-cols-15 gap-1 sm:grid-cols-30" role="list" aria-label="Solves per day over the last 30 days">
-              {last30Grid.map((d) => (
-                <span
-                  key={d.day}
-                  role="listitem"
-                  title={`${d.day}: ${d.count} solve${d.count === 1 ? "" : "s"}`}
-                  className="block aspect-square rounded-[2px] border border-line/35"
-                  style={{ backgroundColor: heatBg(d.count) }}
-                />
-              ))}
-            </div>
-          </div>
+      {/* Activity map + VS YOU callout */}
+      <Window title="ACTIVITY.MAP">
+        <div className="space-y-4">
+          <Heatmap days={activityDays} todayKey={todayKey} />
 
           {canCompare && (
-            <div className="border-2 border-acm/60 bg-surface px-3 py-2 text-right">
-              <div className="font-pixel text-[8px] text-ink/70">PRACTICE IDEAS VS YOU</div>
-              <div className="font-term text-xl">
-                <strong className="text-acm-dark">{unsolvedByMe}</strong> problems they solved that you haven&apos;t
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/10 pt-3">
+              <div>
+                <div className="font-pixel text-[8px] text-ink/70">PRACTICE IDEAS VS YOU</div>
+                <div className="font-term text-xl">
+                  <strong className="text-acm-dark">{unsolvedByMe}</strong> problems they solved that you haven&apos;t
+                </div>
               </div>
               <Link href={link({ unsolved: !onlyUnsolved })} className="font-pixel text-[8px] text-acm-dark underline">
                 {onlyUnsolved ? "SHOW ALL SOLVES" : "FILTER UNSOLVED BY ME ▶"}

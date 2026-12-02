@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   ammanMidnight,
   currentStreak,
+  dayActivity,
   dayKey,
   decideDuel,
   elo,
@@ -38,6 +39,19 @@ test("Amman calendar: weeks start on Sunday midnight local time", () => {
   assert.equal(weekStart(new Date("2026-10-14T12:00:00Z")).toISOString(), "2026-10-10T21:00:00.000Z");
   assert.equal(monthStart(new Date("2026-10-14T12:00:00Z")).toISOString(), "2026-09-30T21:00:00.000Z");
   assert.equal(ammanMidnight("2026-01-01").toISOString(), "2025-12-31T21:00:00.000Z");
+});
+
+test("dayActivity: groups by Amman day and tracks solve count and max rating", () => {
+  const days = dayActivity([
+    { solvedAt: new Date("2026-10-10T22:30:00Z"), rating: 1200 }, // 2026-10-11 01:30 Amman
+    { solvedAt: new Date("2026-10-11T10:00:00Z"), rating: 1600 }, // 2026-10-11 13:00 Amman
+    { solvedAt: new Date("2026-10-11T12:00:00Z"), rating: null }, // unrated on same day shouldn't clear maxRating
+    { solvedAt: new Date("2026-10-12T10:00:00Z"), rating: null }, // unrated-only day
+  ]);
+  assert.deepEqual(days, {
+    "2026-10-11": { count: 3, maxRating: 1600 },
+    "2026-10-12": { count: 1, maxRating: null },
+  });
 });
 
 test("streaks", () => {

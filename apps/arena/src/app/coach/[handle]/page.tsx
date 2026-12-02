@@ -916,7 +916,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             </ul>
           </Window>
           <Window title="ACTIVITY.MAP">
-            <Heatmap perDay={act.perDay} />
+            <Heatmap days={act.activityDays} todayKey={today} />
           </Window>
           <Window title="DIFFICULTY.DAT">
             <DifficultyChart buckets={act.buckets} unrated={act.unrated} />
