@@ -2,6 +2,7 @@
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
+import type { DayRatingSummary } from "./rating-heatmap";
 import { parseProblemUrl, splitLabelled } from "./track-input";
 
 /**
@@ -250,12 +251,23 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     return { month: d.toISOString().slice(0, 7), count: 0, sum: 0, rated: 0 };
   });
   const perDay = new Map<string, number>();
+  const ratingPerDay = new Map<string, DayRatingSummary>();
   const buckets = new Map<number, number>();
   let unrated = 0;
   let last: Date | null = null;
   for (const s of list) {
     const day = dayKey(s.solvedAt);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    const rating = s.rating && s.rating > 0 ? s.rating : null;
+    const prev = ratingPerDay.get(day);
+    if (!prev) {
+      ratingPerDay.set(day, { count: 1, maxRating: rating });
+    } else {
+      prev.count += 1;
+      if (rating != null && (prev.maxRating == null || rating > prev.maxRating)) {
+        prev.maxRating = rating;
+      }
+    }
     if (s.rating) buckets.set(s.rating, (buckets.get(s.rating) ?? 0) + 1);
     else unrated++;
     if (!last || s.solvedAt > last) last = s.solvedAt;
@@ -275,6 +287,7 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
     daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
     perDay,
+    ratingPerDay,
     buckets,
     unrated,
   };

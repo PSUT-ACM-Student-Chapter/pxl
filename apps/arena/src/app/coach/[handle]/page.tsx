@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { agoShort, dateTimeFmt, dateTimeSecFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
-import { Heatmap } from "@/components/Heatmap";
+import { RatingHeatmap } from "@/components/RatingHeatmap";
 import { Meter } from "@/components/Meter";
 import { monthLabel } from "@/components/MonthNav";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
@@ -1047,8 +1047,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               ))}
             </ul>
           </Window>
-          <Window title="ACTIVITY.MAP">
-            <Heatmap perDay={act.perDay} />
+          <Window title="RATING_HEATMAP.MAP">
+            <RatingHeatmap days={[...act.ratingPerDay.entries()]} todayKey={today} />
           </Window>
           <Window title="DIFFICULTY.DAT">
             <DifficultyChart buckets={act.buckets} unrated={act.unrated} />

@@ -203,7 +203,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "solves"
       ? Promise.all([
           memberSolvesWithTries(member.id),
-          serverNow(),
           viewer && !isMe
             ? db
                 .select({ key: solves.problemKey })
@@ -547,7 +546,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               tags={p.tags}
               perDay={[...p.perDay.entries()]}
               doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
-              nowMs={await serverNow()}
+              nowMs={now}
             />
           </Window>
         </>
@@ -557,8 +556,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         <SolvesExplorer
           handle={member.cfHandle!}
           solves={solvesTabData[0]}
-          viewerSolved={solvesTabData[2]}
-          now={solvesTabData[1]}
+          viewerSolved={solvesTabData[1]}
+          now={now}
           basePath={`/u/${encodeURIComponent(member.cfHandle!)}`}
           tabParam="solves"
           query={parseSolvesQuery(sp)}

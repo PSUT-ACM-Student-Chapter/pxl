@@ -189,11 +189,14 @@ test("activity: Amman weeks and months, days since the last solve", () => {
   assert.deepEqual(a.months.at(-2), { month: "2026-10", count: 1, avg: null }, "unrated solves count but have no rating");
   assert.equal(a.daysSinceLast, 4);
   assert.equal(a.perDay.get("2026-11-08"), 1);
+  assert.deepEqual(a.ratingPerDay.get("2026-11-08"), { count: 1, maxRating: 1200 });
+  assert.deepEqual(a.ratingPerDay.get("2026-10-15"), { count: 1, maxRating: null });
   assert.equal(a.buckets.get(1400), 1);
   assert.equal(a.unrated, 1);
 
   const none = activity([], now);
   assert.equal(none.daysSinceLast, null);
+  assert.equal(none.ratingPerDay.size, 0);
 });
 
 test("blockState: upcoming before its first day, active through its last day, past after", () => {
