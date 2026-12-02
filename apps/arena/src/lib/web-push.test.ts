@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
+import { test } from "node:test";
+import { encryptWebPushPayload, signVapidJwt } from "./web-push";
+
+test("signVapidJwt produces a valid ES256 JWT verifiable with the VAPID public key", () => {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  const pubB64 = ecdh.getPublicKey().toString("base64url");
+  const privB64 = ecdh.getPrivateKey().toString("base64url");
+
+  const jwt = signVapidJwt("https://fcm.googleapis.com/fcm/send/abc123", pubB64, privB64, "mailto:acm@psut.edu.jo", 1_700_000_000);
+  const [h, p, s] = jwt.split(".");
+  assert.ok(h && p && s);
+
+  const header = JSON.parse(Buffer.from(h, "base64url").toString("utf8"));
+  const payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+  assert.equal(header.alg, "ES256");
+  assert.equal(payload.aud, "https://fcm.googleapis.com");
+  assert.equal(payload.exp, 1_700_000_000 + 12 * 3600);
+  assert.equal(payload.sub, "mailto:acm@psut.edu.jo");
+
+  const pub = Buffer.from(pubB64, "base64url");
+  const verifyKey = createPublicKey({
+    key: {
+      kty: "EC",
+      crv: "P-256",
+      x: pub.subarray(1, 33).toString("base64url"),
+      y: pub.subarray(33, 65).toString("base64url"),
+    },
+    format: "jwk",
+  });
+  const ok = verify("sha256", Buffer.from(`${h}.${p}`), { key: verifyKey, dsaEncoding: "ieee-p1363" }, Buffer.from(s, "base64url"));
+  assert.equal(ok, true);
+});
+
+test("encryptWebPushPayload round-trips cleanly under RFC 8291 aes128gcm", () => {
+  const ua = createECDH("prime256v1");
+  ua.generateKeys();
+  const uaPublic = ua.getPublicKey();
+  const authSecret = randomBytes(16);
+
+  const original = JSON.stringify({ title: "Duel challenge!", body: "tourist challenged you on 1800D", url: "/duels" });
+  const encrypted = encryptWebPushPayload(Buffer.from(original), uaPublic.toString("base64url"), authSecret.toString("base64url"));
+
+  // Parse RFC 8291 header: salt (16) || rs (4) || idlen (1) || asPublic (65) || ciphertext+tag
+  const salt = encrypted.subarray(0, 16);
+  const rs = encrypted.readUInt32BE(16);
+  const idlen = encrypted.readUInt8(20);
+  assert.equal(rs, 4096);
+  assert.equal(idlen, 65);
+  const asPublic = encrypted.subarray(21, 21 + idlen);
+  const body = encrypted.subarray(21 + idlen);
+  const ciphertext = body.subarray(0, body.length - 16);
+  const authTag = body.subarray(body.length - 16);
+
+  const ecdhSecret = ua.computeSecret(asPublic);
+  const ikm = Buffer.from(hkdfSync("sha256", ecdhSecret, authSecret, Buffer.concat([Buffer.from("WebPush: info\0"), uaPublic, asPublic]), 32));
+  const cek = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16));
+  const nonce = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12));
+
+  const decipher = createDecipheriv("aes-128-gcm", cek, nonce);
+  decipher.setAuthTag(authTag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  assert.equal(decrypted[decrypted.length - 1], 0x02);
+  assert.equal(decrypted.subarray(0, decrypted.length - 1).toString("utf8"), original);
+});

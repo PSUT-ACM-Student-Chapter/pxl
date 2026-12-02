@@ -3,10 +3,12 @@ import Link from "next/link";
 import { Empty } from "@/components/Empty";
 import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
+import { PushToggle } from "@/components/PushToggle";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { getUserNotifyContext, listNotifications, unreadNotificationCount } from "@/lib/notify";
 import { isNotifyCategory, visibleCategoriesForRoles, type NotifyCategory } from "@/lib/notify-rules";
+import { vapidPublicKey } from "@/lib/web-push";
 import { markAllRead } from "./actions";
 
 export const metadata: Metadata = { title: "Notifications · PXL Arena" };
@@ -45,6 +47,8 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
           </Link>
         </div>
       </div>
+
+      <PushToggle publicKey={vapidPublicKey()} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">

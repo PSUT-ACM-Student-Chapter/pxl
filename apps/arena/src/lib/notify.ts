@@ -35,6 +35,7 @@ import {
   sanitizeNotificationUrl,
 } from "./notify-rules";
 import { SENDER_RATE_LIMIT } from "./reminder-messages";
+import { sendWebPushToUsers } from "./web-push";
 
 const CONFIG_KEY = "notify:config";
 const DISCORD_CONCURRENCY = 5;
@@ -251,6 +252,16 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
     let discordCount = 0;
     let emailCount = 0;
     let failedCount = 0;
+
+    // 1b. Mirror in-app notifications to subscribed Web Push devices (phones/browsers).
+    if (insertedByUser.size > 0) {
+      await sendWebPushToUsers([...insertedByUser.keys()], {
+        title: input.title,
+        body: input.body,
+        url: safeUrl ?? "/notifications",
+        tag: input.category,
+      });
+    }
 
     // 2. Send Discord DMs with bounded concurrency; fall back to Email whenever Discord fails.
     const discordText = input.discordText ?? defaultDiscordMessage(input.title, input.body, safeUrl);
