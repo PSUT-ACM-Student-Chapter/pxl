@@ -737,12 +737,14 @@ export function getPageNudge(pathname: string, ctx: TourContext): PageNudge | nu
       cta: "🛡 ADMIN TOUR",
     };
   }
+  const isManagePage = /\/manage(?:\/|$)/.test(pathname);
   const highIntentDiscordPage =
-    pathname === "/notifications" ||
-    pathname.startsWith("/duels") ||
-    pathname.startsWith("/tournaments") ||
-    pathname.startsWith("/training") ||
-    pathname.startsWith("/coach");
+    !isManagePage &&
+    (pathname === "/notifications" ||
+      pathname.startsWith("/duels") ||
+      pathname.startsWith("/tournaments") ||
+      pathname.startsWith("/training") ||
+      pathname.startsWith("/coach"));
   if (ctx.member && !ctx.hasDiscord && highIntentDiscordPage) {
     if (ctx.discordOAuthReady) {
       return {
