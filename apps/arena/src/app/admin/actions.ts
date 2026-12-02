@@ -6,13 +6,14 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
-import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
+import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin } from "@/lib/admin";
 import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { parseHomeLayout } from "@/lib/home-blocks";
+import { parseSetupOrder } from "@/lib/setup-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
@@ -1024,6 +1025,25 @@ export async function saveHomeLayout(_prev: AdminState, form: FormData): Promise
   revalidatePath("/");
   done();
   return { ok: "Global home layout saved. Visitors and members without a personal override will see this layout." };
+}
+
+/** Save the committee's order for setup sections on /me (admin-only). */
+export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(form.get("order") ?? ""));
+  } catch {
+    return { error: "Invalid setup order." };
+  }
+  const parsed = parseSetupOrder(raw);
+  if (!parsed) return { error: "Invalid setup order." };
+  const intercepted = await testIntercept(admin, "admin", "setup.order", "Save /me setup section order", { order: parsed });
+  if (intercepted) return intercepted;
+  await saveSetupOrderAsAdmin(admin, parsed);
+  revalidatePath("/me");
+  done();
+  return { ok: "Setup section order saved. Members now see sections in this order on /me." };
 }
 
 
