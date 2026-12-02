@@ -21,7 +21,8 @@ Use the semantic colors so light/dark mode and the designs keep working: `bg-pan
 | `Handle.tsx` | A handle in its Codeforces rank color, linking to the profile | no |
 | `BoardTable.tsx`, `Podium.tsx` | Scoreboard rows (big type, rank movement, your row highlighted) and the top-3 podium | no |
 | `Ticker.tsx` | The CRT ticker of recent solves on the home page | no |
-| `Heatmap.tsx`, `DifficultyChart.tsx`, `Columns.tsx` | Profile charts (keyboard-focusable, with text/table alternatives) | no |
+| `Heatmap.tsx`, `DifficultyChart.tsx`, `Columns.tsx` | Profile & coaching charts (keyboard-focusable, with text/table alternatives) | no |
+| `RatingHeatmap.tsx` | Profile rating-based calendar heatmap (colored by max problem rating solved per day, with year picker and table view) | yes |
 | `ProfileCharts.tsx` | Client chart tabs on profiles (`performances`, `solveCurve`, `gitgudDeltas`) | yes |
 | `Progress.tsx` | Profile PROGRESS solo-rate and topic-weakness window | no |
 | `RatingChart.tsx` | Codeforces rating history with crosshair, ranges and table view | yes |
