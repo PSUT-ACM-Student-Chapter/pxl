@@ -19,11 +19,13 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
   fix" findings (or say in the PR why not), rerun the checks, and put the verdict and what you fixed in the PR.
 
 ## Local development
+- Full guide: [`../../LOCAL_DEV.md`](../../LOCAL_DEV.md).
+- `.env.local` needs `DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres`, `DATABASE_POOL_MAX=1`, **`APP_SECRET`** (32+ random chars: `openssl rand -base64 32` — throws if missing/short), and `ADMIN_PASSWORD` (for first-time setup if not seeding).
 - `npm run db:local` (PGlite on :5433), then with `L=postgres://postgres:postgres@localhost:5433/postgres`:
-  `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run db:migrate` and `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L DATABASE_POOL_MAX=1 npm run dev`.
+  `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run db:migrate`, `DATABASE_URL=$L npm run db:seed` (`-- --reset` to wipe & re-seed; refuses non-local DBs), and `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L DATABASE_POOL_MAX=1 npm run dev`.
 - **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live database URLs:
   override both, as above.
-- Test accounts and data you create locally stay local; remove them when you're done.
+- Test accounts (`/admin/test-accounts`) and seeded data stay local; remove them when you're done.
 
 ## Anonymity comes first
 - Reviews must never be traceable to a student: no names, emails, IPs or exact times stored with a review (dates only),

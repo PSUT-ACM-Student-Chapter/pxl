@@ -32,13 +32,15 @@ calendar (`/api/contests.ics`).
 - **IDE**: static. Files live in the visitor's browser (localStorage); share links carry the code in the URL hash.
 
 ## Build, run, test
+- Full local setup & seeding guide: [`LOCAL_DEV.md`](LOCAL_DEV.md).
 - In each app: `npm ci`, then `npm run dev` / `npm run build` / `npm run lint` / `npm run typecheck` / `npm test`.
   - The site has no `npm test`.
   - Unit tests are `src/lib/*.test.ts` (node:test via tsx).
 - Arena and Reviews run locally on PGlite, never production.
-  - Arena: `npm run db:local`, on port 5434. Reviews: port 5433.
-  - Then migrate with a local `DATABASE_URL` (exact commands in each app's `CLAUDE.md`).
-  - The Arena's `DEV_LOGIN=1` gives a dev sign-in; `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+  - **Don't forget `APP_SECRET`** (32+ random chars, e.g. `openssl rand -base64 32`) in `.env.local` for both Arena and Reviews — otherwise auth/cookies/crypto throw `APP_SECRET must be set (32+ chars)`.
+  - Arena: `npm run db:local` (port 5434), `npm run db:migrate`, then `npm run db:seed` (`-- --reset` to wipe & re-seed). Set `DEV_LOGIN=1` and `ADMIN_EMAILS=admin@seed.local`; `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+  - Reviews: `npm run db:local` (port 5433), `npm run db:migrate`, then `npm run db:seed` (`-- --reset` to wipe & re-seed). Set `DATABASE_POOL_MAX=1` and `ADMIN_PASSWORD` if bootstrapping manually.
+  - Both apps also have in-app ephemeral test accounts (`/admin?section=test-accounts` in Arena, `/admin/test-accounts` in Reviews) for role/sandbox testing.
 - To try the IDE end to end, run the Arena too and start the IDE with
   `NEXT_PUBLIC_RUN_URL=http://localhost:<arena port>/api/ide/public-run`.
 - Arena characterization tests: `src/lib/characterization/` pins down behavior of kv/locks, `visibleMember` and the

@@ -25,8 +25,9 @@ See [`infra/DEPLOY.md`](infra/DEPLOY.md) for the complete Coolify setup, environ
 
 ## Which folder do I need?
 
+- **Full local setup & seeding guide:** see [`LOCAL_DEV.md`](LOCAL_DEV.md) (includes `APP_SECRET`, PGlite, `npm run db:seed`, and in-app test accounts).
 - Work inside the app's folder: `cd apps/arena && npm install && npm run dev` (each README has the full setup).
-- Arena and Reviews run locally against **PGlite** (no Docker needed: port 5434 for Arena, 5433 for Reviews) and never connect to production.
+- Arena and Reviews run locally against **PGlite** (no Docker needed: port 5434 for Arena, 5433 for Reviews), require a 32+ char `APP_SECRET` in `.env.local`, and include `npm run db:seed` for local demo data. They never connect to production.
 - The standalone IDE runs Python in-browser via Pyodide and sends C++/Java to the Arena's `/api/ide/public-run`: to try C++/Java locally, run `apps/arena` too (see `apps/ide/README.md`).
 - Small text or data edits (a committee photo, a typo): press `.` on github.com to edit in the browser and open a PR.
 

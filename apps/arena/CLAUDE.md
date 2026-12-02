@@ -25,11 +25,13 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
   the checks, and put the verdict and what you fixed in the PR.
 
 ## Local development
+- Full guide: [`../../LOCAL_DEV.md`](../../LOCAL_DEV.md).
+- `.env.local` needs `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres`, **`APP_SECRET`** (32+ random chars: `openssl rand -base64 32` — throws if missing/short), `DEV_LOGIN=1`, and `ADMIN_EMAILS=admin@seed.local`.
 - `npm run db:local` (PGlite on :5434), then
-  `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-kit migrate` and `npm run dev`.
+  `DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-kit migrate`, `npm run db:seed` (`-- --reset` to wipe & re-seed demo data; refuses non-local DBs), and `npm run dev`.
 - **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live `DATABASE_URL`:
   override it as above. Previews use `PREVIEW_DATABASE_URL`, never production's.
-- `DEV_LOGIN=1` gives "sign in as any email" on /login (dev only). `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+- `DEV_LOGIN=1` gives "sign in as any email" on `/login` (e.g. `admin@seed.local`, dev only). `/admin?section=test-accounts` creates ephemeral sandboxed accounts. `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
 - Discord: test against a fake server (`DISCORD_API_BASE=http://localhost:5999`, `DISCORD_BOT_TOKEN=fake`), never the club's.
 - Throwaway scripts go in `.tmp-test/` inside the repo (so `@/` resolves) and are deleted afterwards.
 
