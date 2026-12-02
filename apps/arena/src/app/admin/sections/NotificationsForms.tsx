@@ -5,15 +5,27 @@ import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
+  ACTIVE_NOTIFY_CATEGORY_KEYS,
   type AudienceReach,
   NOTIFICATION_CATEGORIES,
-  NOTIFY_CATEGORY_KEYS,
   type NotifyCategory,
   type NotifyChannel,
   type NotifyGlobalConfig,
 } from "@/lib/notify-rules";
-import { type AdminState, previewBroadcastReachAction, saveNotifySettings, sendAdminBroadcast } from "../actions";
+import { type AdminState, previewBroadcastReachAction, saveNotifySettings, sendAdminBroadcast, sendTestEmailAction } from "../actions";
 import { type ReminderFormState, runRemindersNowAction } from "@/app/notifications/actions";
+
+export function TestEmailButton() {
+  const [state, action, pending] = useActionState<AdminState, FormData>(sendTestEmailAction, undefined);
+  return (
+    <form action={action} className="mt-2 space-y-2">
+      <SubmitButton pending={pending} pendingText="SENDING TEST EMAIL…" className="btn btn-ghost">
+        ✉ SEND TEST EMAIL TO ME
+      </SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
 
 export function RunRemindersButton() {
   const [state, action, pending] = useActionState<ReminderFormState, FormData>(runRemindersNowAction, undefined);
@@ -75,7 +87,7 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
       <fieldset className="space-y-2 border-2 border-ink/15 bg-surface p-3">
         <legend className="px-1 font-pixel text-[8px] uppercase text-ink/75">ENABLED CATEGORIES</legend>
         <div className="grid gap-2 sm:grid-cols-2">
-          {NOTIFY_CATEGORY_KEYS.map((k) => {
+          {ACTIVE_NOTIFY_CATEGORY_KEYS.map((k) => {
             const meta = NOTIFICATION_CATEGORIES[k];
             return (
               <label key={k} className="flex items-start gap-2 text-sm">
@@ -168,6 +180,7 @@ export function BroadcastForm({
             <option value="all">All members</option>
             <option value="verified">Verified CF handle only</option>
             <option value="unverified">Unverified handle (setup nudge)</option>
+            <option value="unlinked_discord">No Discord linked (invite nudge)</option>
             <option value="coaches">Approved coaches</option>
             <option value="trainers">Current semester trainers &amp; heads</option>
             <option value="admins">Admins &amp; developers</option>
@@ -197,7 +210,7 @@ export function BroadcastForm({
             onChange={(e) => setCategory(e.target.value as NotifyCategory)}
             className="field mt-1"
           >
-            {NOTIFY_CATEGORY_KEYS.map((k) => (
+            {ACTIVE_NOTIFY_CATEGORY_KEYS.map((k) => (
               <option key={k} value={k}>{NOTIFICATION_CATEGORIES[k].label}</option>
             ))}
           </select>

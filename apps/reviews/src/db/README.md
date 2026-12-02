@@ -23,7 +23,7 @@ the app only allows the first when the trainer has no lectures.
 
 ## Connection details (`index.ts`)
 
-- Uses `DATABASE_URL` (pointing at `pxl-postgres` on the internal Docker network in production). When `APP_ENV=preview` (or `VERCEL_ENV=preview`), it uses `PREVIEW_DATABASE_URL` instead and refuses to start without it, so previews can never write to live data.
+- Uses `DATABASE_URL` (pointing at `pxl-postgres` on the internal Docker network in production). When `APP_ENV=preview`, it uses `PREVIEW_DATABASE_URL` instead and refuses to start without it, so previews can never write to live data.
 - `prepare: false` keeps it compatible with pooled Postgres connections.
 - Pool size: 5 per server instance in production (recommended `DATABASE_POOL_MAX=10` on VPS), 1 locally (the PGlite stand-in can't handle more).
 - In development the client is cached on `globalThis` so hot reloads don't open new connections each time.

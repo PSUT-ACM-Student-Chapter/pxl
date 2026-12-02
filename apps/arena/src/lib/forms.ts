@@ -1,26 +1,43 @@
 import "server-only";
-import { and, count, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
-import { db, formResponses, forms, formTemplates, users } from "@/db";
+import { db, formBlockTemplates, formEngagements, formResponses, forms, formTemplates, users } from "@/db";
 import { requireUser, type User } from "./auth";
-import { isValidSlug, slugifyFormTitle } from "./form-schema";
-import { isCurrentHead } from "./semesters";
+import {
+  allQuestions,
+  deriveTeamFinderStatusFromMode,
+  extractStudentIdFromEmail,
+  formatEventSchedule,
+  isValidSlug,
+  slugifyFormTitle,
+  TEAM_FINDER_NOTE_KEY,
+  TEAM_FINDER_STATUS_KEY,
+  type FormAnswers,
+  type FormBlockTemplate,
+  type FormCategory,
+  type FormEventDetails,
+  type FormSchema,
+  type TeamSeeker,
+  type TeamSeekerTeammate,
+} from "./form-schema";
+import { policyForUser } from "./policy";
 
 // Server-side queries and permissions for custom event / registration forms.
-// Admins, current-semester heads of training, and committee members can create,
-// edit and review forms.
+// Evaluated through the unified policy engine (`forms.manage` capability).
 
 export type FormRow = typeof forms.$inferSelect;
 export type FormResponseRow = typeof formResponses.$inferSelect;
 export type FormTemplateRow = typeof formTemplates.$inferSelect;
+export type FormBlockTemplateRow = typeof formBlockTemplates.$inferSelect;
+export type FormEngagementRow = typeof formEngagements.$inferSelect;
 
-type FormActor = Pick<User, "id" | "isAdmin" | "isCommittee">;
+type FormActor = Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee">;
 
-/** Admins, committee members, and this semester's head(s) of training may manage forms. */
+/** Anyone whose resolved policy grants `forms.manage` (roles or current semester head). */
 export async function canManageForms(user: FormActor | null | undefined): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin || user.isCommittee) return true;
-  return isCurrentHead(user.id);
+  const policy = await policyForUser(user);
+  return policy.can("forms.manage");
 }
 
 /** Require a signed-in form manager; anyone else is sent to /forms. */
@@ -61,6 +78,7 @@ export async function listPublicForms(userId?: string | null) {
       allowMultiple: forms.allowMultiple,
       maxResponses: forms.maxResponses,
       closesAt: forms.closesAt,
+      schema: forms.schema,
       createdAt: forms.createdAt,
       updatedAt: forms.updatedAt,
       responseCount: sql<number>`(select count(*)::int from ${formResponses} where ${formResponses.formId} = ${forms.id})`,
@@ -188,5 +206,398 @@ export async function listFormTemplates() {
 export async function getFormTemplateById(id: string) {
   const [row] = await db.select().from(formTemplates).where(eq(formTemplates.id, id));
   return row ?? null;
+}
+
+/** Saved reusable multi-field block templates created by form managers. */
+export async function listFormBlockTemplates(): Promise<FormBlockTemplate[]> {
+  const rows = await db
+    .select({
+      id: formBlockTemplates.id,
+      name: formBlockTemplates.name,
+      blurb: formBlockTemplates.blurb,
+      title: formBlockTemplates.title,
+      description: formBlockTemplates.description,
+      questions: formBlockTemplates.questions,
+    })
+    .from(formBlockTemplates)
+    .orderBy(desc(formBlockTemplates.updatedAt));
+
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    blurb: r.blurb ?? `${r.questions.length} field${r.questions.length === 1 ? "" : "s"}`,
+    title: r.title,
+    description: r.description ?? undefined,
+    questions: r.questions,
+    isCustom: true,
+  }));
+}
+
+/**
+ * Record that a signed-in student opened an open form (without downgrading
+ * "started" or "submitted") and return any saved partial draft answers.
+ */
+export async function recordFormOpen(
+  formId: string,
+  userId: string,
+  totalQuestions: number,
+): Promise<{ draftAnswers: FormAnswers | null; stage: "opened" | "started" | "submitted" }> {
+  const now = new Date();
+  const [row] = await db
+    .insert(formEngagements)
+    .values({
+      formId,
+      userId,
+      stage: "opened",
+      totalQuestions,
+      openedAt: now,
+      lastActiveAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [formEngagements.formId, formEngagements.userId],
+      set: {
+        totalQuestions,
+        lastActiveAt: now,
+      },
+    })
+    .returning({
+      draftAnswers: formEngagements.draftAnswers,
+      stage: formEngagements.stage,
+    });
+  return {
+    draftAnswers: row?.draftAnswers ?? null,
+    stage: row?.stage ?? "opened",
+  };
+}
+
+/** List all student engagement records for a form, newest activity first. */
+export async function listFormEngagements(formId: string) {
+  return db
+    .select({
+      id: formEngagements.id,
+      userId: formEngagements.userId,
+      stage: formEngagements.stage,
+      answeredCount: formEngagements.answeredCount,
+      totalQuestions: formEngagements.totalQuestions,
+      lastSectionTitle: formEngagements.lastSectionTitle,
+      openedAt: formEngagements.openedAt,
+      lastActiveAt: formEngagements.lastActiveAt,
+      userHandle: users.cfHandle,
+      userName: users.name,
+      userEmail: users.email,
+      userRating: users.cfRating,
+    })
+    .from(formEngagements)
+    .innerJoin(users, eq(users.id, formEngagements.userId))
+    .where(eq(formEngagements.formId, formId))
+    .orderBy(desc(formEngagements.lastActiveAt));
+}
+
+/** List respondents who are looking for a team ("solo" or "need_1") on a Team Finder form. */
+export async function listTeamSeekers(
+  formId: string,
+  options?: { includeTeammateContacts?: boolean },
+): Promise<TeamSeeker[]> {
+  const includeTeammateContacts = Boolean(options?.includeTeammateContacts);
+  const rows = await db
+    .select({
+      id: formResponses.id,
+      userId: formResponses.userId,
+      respondentName: formResponses.respondentName,
+      respondentEmail: formResponses.respondentEmail,
+      answers: formResponses.answers,
+      userName: users.name,
+      userEmail: users.email,
+      userHandle: users.cfHandle,
+      userRating: users.cfRating,
+      userDiscordId: users.discordId,
+    })
+    .from(formResponses)
+    .leftJoin(users, eq(users.id, formResponses.userId))
+    .where(eq(formResponses.formId, formId))
+    .orderBy(desc(formResponses.submittedAt));
+
+  // Collect Member 2 student IDs / handles for pairs so we can enrich their profiles in one filtered query.
+  const rawEntries: {
+    r: (typeof rows)[number];
+    status: "solo" | "need_1";
+    m2Name: string | null;
+    m2Sid: string | null;
+    m2Handle: string | null;
+  }[] = [];
+
+  for (const r of rows) {
+    const rawStatus = r.answers[TEAM_FINDER_STATUS_KEY];
+    let status: "solo" | "need_1" | null =
+      rawStatus === "solo" || rawStatus === "need_1" ? rawStatus : null;
+
+    if (!status && rawStatus !== "full") {
+      const derived = deriveTeamFinderStatusFromMode(r.answers.q_mode);
+      if (derived === "solo" || derived === "need_1") status = derived;
+    }
+    if (!status) continue;
+
+    const m2Name = typeof r.answers.q_m2_name === "string" && r.answers.q_m2_name.trim() ? r.answers.q_m2_name.trim() : null;
+    const m2Sid = typeof r.answers.q_m2_sid === "string" && r.answers.q_m2_sid.trim() ? r.answers.q_m2_sid.trim() : null;
+    const m2Handle =
+      typeof r.answers.q_m2_cf === "string" && r.answers.q_m2_cf.trim()
+        ? r.answers.q_m2_cf.trim().replace(/^@/, "")
+        : null;
+    rawEntries.push({ r, status, m2Name, m2Sid, m2Handle });
+  }
+
+  // Resolve teammates from users table using a targeted SQL filter (never a full table scan).
+  const userBySid = new Map<
+    string,
+    { name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
+  >();
+  const userByHandle = new Map<
+    string,
+    { name: string; email: string; cfHandle: string | null; cfRating: number | null; discordId: string | null }
+  >();
+
+  const wantedSids = [
+    ...new Set(
+      rawEntries
+        .filter((e) => e.status === "need_1" && e.m2Sid && /^\d{7,10}$/.test(e.m2Sid))
+        .map((e) => e.m2Sid!),
+    ),
+  ];
+  const wantedHandles = [
+    ...new Set(
+      rawEntries
+        .filter((e) => e.status === "need_1" && e.m2Handle)
+        .map((e) => e.m2Handle!.toLowerCase()),
+    ),
+  ];
+
+  const userPredicates = [
+    ...(wantedHandles.length > 0 ? [inArray(users.cfHandleLower, wantedHandles)] : []),
+    ...wantedSids.map((sid) => ilike(users.email, `%${sid}%`)),
+  ];
+
+  if (userPredicates.length > 0) {
+    const wantedSidSet = new Set(wantedSids);
+    const wantedHandleSet = new Set(wantedHandles);
+    const matchedUsers = await db
+      .select({
+        name: users.name,
+        email: users.email,
+        cfHandle: users.cfHandle,
+        cfHandleLower: users.cfHandleLower,
+        cfRating: users.cfRating,
+        discordId: users.discordId,
+      })
+      .from(users)
+      .where(and(eq(users.banned, false), or(...userPredicates)));
+
+    for (const u of matchedUsers) {
+      const sid = extractStudentIdFromEmail(u.email);
+      if (sid && wantedSidSet.has(sid)) userBySid.set(sid, u);
+      if (u.cfHandleLower && wantedHandleSet.has(u.cfHandleLower)) userByHandle.set(u.cfHandleLower, u);
+    }
+  }
+
+  const seekers: TeamSeeker[] = [];
+  for (const { r, status, m2Name, m2Sid, m2Handle } of rawEntries) {
+    const note = typeof r.answers[TEAM_FINDER_NOTE_KEY] === "string" ? r.answers[TEAM_FINDER_NOTE_KEY] : null;
+    const teamName = typeof r.answers.q_tname === "string" && r.answers.q_tname.trim() ? r.answers.q_tname.trim() : null;
+    const name =
+      r.userName ||
+      r.respondentName ||
+      (typeof r.answers.q_name === "string" ? r.answers.q_name : null) ||
+      "PSUT Student";
+
+    let teammate: TeamSeekerTeammate | null = null;
+    if (status === "need_1" && (m2Name || m2Sid || m2Handle)) {
+      const matched =
+        (m2Sid ? userBySid.get(m2Sid) : undefined) ??
+        (m2Handle ? userByHandle.get(m2Handle.toLowerCase()) : undefined);
+      teammate = {
+        name: matched?.name ?? m2Name ?? "Teammate",
+        studentId: includeTeammateContacts ? m2Sid : null,
+        handle: matched?.cfHandle ?? m2Handle,
+        rating: matched?.cfRating ?? null,
+        // Only expose a non-submitting teammate's private email/Discord to managers; students contact the submitter.
+        email: includeTeammateContacts ? (matched?.email ?? null) : null,
+        discordId: includeTeammateContacts ? (matched?.discordId ?? null) : null,
+      };
+    }
+
+    seekers.push({
+      responseId: r.id,
+      userId: r.userId,
+      name,
+      handle: r.userHandle ?? null,
+      rating: r.userRating ?? null,
+      email: r.userEmail ?? r.respondentEmail ?? null,
+      discordId: r.userDiscordId ?? null,
+      status,
+      teamName,
+      note,
+      teammate,
+    });
+  }
+  return seekers;
+}
+
+/**
+ * Check if a student's ID already appears in any unique Student ID field of another response
+ * on THIS specific form (strictly per-form SQL lookup — never searches across other forms).
+ */
+export async function findResponseMentioningStudentId(
+  formId: string,
+  schema: FormSchema,
+  studentId: string,
+  excludeUserId?: string | null,
+): Promise<{ submittedBy: string; teamName: string | null; responseId: string } | null> {
+  const sidFieldIds = allQuestions(schema)
+    .filter((q) => (q.digitsOnly && q.uniqueAcrossResponses) || q.prefill === "student_id")
+    .map((q) => q.id);
+  if (sidFieldIds.length === 0) return null;
+
+  const target = studentId.trim().toLowerCase();
+  const fieldMatches = sidFieldIds.map(
+    (qid) => sql`lower(trim(coalesce(${formResponses.answers}->>${qid}, ''))) = ${target}`,
+  );
+  const whereCond = excludeUserId
+    ? and(
+        eq(formResponses.formId, formId),
+        or(isNull(formResponses.userId), ne(formResponses.userId, excludeUserId)),
+        or(...fieldMatches),
+      )
+    : and(eq(formResponses.formId, formId), or(...fieldMatches));
+
+  const [row] = await db
+    .select({
+      id: formResponses.id,
+      respondentName: formResponses.respondentName,
+      qName: sql<string | null>`${formResponses.answers}->>'q_name'`,
+      qTname: sql<string | null>`${formResponses.answers}->>'q_tname'`,
+      userName: users.name,
+    })
+    .from(formResponses)
+    .leftJoin(users, eq(users.id, formResponses.userId))
+    .where(whereCond)
+    .limit(1);
+
+  if (!row) return null;
+  const submittedBy = row.userName || row.respondentName || row.qName?.trim() || "a teammate";
+  const teamName = row.qTname?.trim() || null;
+  return { submittedBy, teamName, responseId: row.id };
+}
+
+export type ActiveFormBanner = {
+  id: string;
+  slug: string;
+  title: string;
+  category: FormCategory;
+  closesAt: string | null;
+  eventSummary: string | null;
+  blurb: string | null;
+};
+
+/**
+ * Return the most urgent open, listed form with `showBanner !== false` that the viewer hasn't submitted yet
+ * (neither directly nor listed as a teammate via their PSUT Student ID).
+ */
+export async function activeFormBanner(
+  viewer?: { id: string; email?: string | null } | null,
+): Promise<ActiveFormBanner | null> {
+  const now = new Date();
+  const openForms = await db
+    .select({
+      id: forms.id,
+      slug: forms.slug,
+      title: forms.title,
+      description: forms.description,
+      category: forms.category,
+      closesAt: forms.closesAt,
+      maxResponses: forms.maxResponses,
+      showBanner: sql<boolean | null>`(${forms.schema}->>'showBanner')::boolean`,
+      bannerNote: sql<string | null>`${forms.schema}->>'bannerNote'`,
+      eventDetails: sql<FormEventDetails | null>`${forms.schema}->'eventDetails'`,
+      updatedAt: forms.updatedAt,
+    })
+    .from(forms)
+    .where(
+      and(
+        eq(forms.status, "open"),
+        eq(forms.listed, true),
+        or(isNull(forms.closesAt), gt(forms.closesAt, now)),
+      ),
+    )
+    .orderBy(desc(forms.updatedAt));
+
+  const eligible = openForms.filter((f) => f.showBanner !== false);
+  if (eligible.length === 0) return null;
+
+  const eligibleIds = eligible.map((f) => f.id);
+  const viewerSid = viewer?.email ? extractStudentIdFromEmail(viewer.email)?.toLowerCase() ?? null : null;
+  const userMatchCondition = viewer
+    ? viewerSid
+      ? or(
+          eq(formResponses.userId, viewer.id),
+          sql`lower(trim(coalesce(${formResponses.answers}->>'q_sid', ''))) = ${viewerSid}`,
+          sql`lower(trim(coalesce(${formResponses.answers}->>'q_m2_sid', ''))) = ${viewerSid}`,
+          sql`lower(trim(coalesce(${formResponses.answers}->>'q_m3_sid', ''))) = ${viewerSid}`,
+        )
+      : eq(formResponses.userId, viewer.id)
+    : null;
+
+  const [counts, userSubs] = await Promise.all([
+    db
+      .select({ formId: formResponses.formId, n: count() })
+      .from(formResponses)
+      .where(inArray(formResponses.formId, eligibleIds))
+      .groupBy(formResponses.formId),
+    userMatchCondition
+      ? db
+          .select({ formId: formResponses.formId })
+          .from(formResponses)
+          .where(and(inArray(formResponses.formId, eligibleIds), userMatchCondition))
+      : Promise.resolve([]),
+  ]);
+
+  const countMap = new Map(counts.map((c) => [c.formId, c.n]));
+  const submittedSet = new Set(userSubs.map((s) => s.formId));
+
+  const candidates = eligible.filter((f) => {
+    if (submittedSet.has(f.id)) return false;
+    if (f.maxResponses != null && (countMap.get(f.id) ?? 0) >= f.maxResponses) return false;
+    return true;
+  });
+  if (candidates.length === 0) return null;
+
+  // Prefer forms with the soonest upcoming deadline, then most recently updated.
+  candidates.sort((a, b) => {
+    if (a.closesAt && b.closesAt) return a.closesAt.getTime() - b.closesAt.getTime();
+    if (a.closesAt) return -1;
+    if (b.closesAt) return 1;
+    return b.updatedAt.getTime() - a.updatedAt.getTime();
+  });
+
+  const best = candidates[0];
+  const sched = formatEventSchedule(best.eventDetails ?? undefined);
+  const schedParts = [sched?.when, sched?.location ?? sched?.modeLabel].filter(Boolean);
+  const eventSummary = schedParts.length > 0 ? schedParts.join(" · ") : null;
+
+  const customNote = best.bannerNote?.trim();
+  const fallbackDesc = best.description
+    ?.trim()
+    .split(/\r?\n/)[0]
+    ?.trim();
+  const rawBlurb = customNote || fallbackDesc || null;
+  const blurb = rawBlurb ? (rawBlurb.length > 105 ? `${rawBlurb.slice(0, 102).trimEnd()}…` : rawBlurb) : null;
+
+  return {
+    id: best.id,
+    slug: best.slug,
+    title: best.title,
+    category: best.category,
+    closesAt: best.closesAt ? best.closesAt.toISOString() : null,
+    eventSummary,
+    blurb,
+  };
 }
 

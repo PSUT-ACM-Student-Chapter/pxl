@@ -1,7 +1,7 @@
 import "server-only";
 import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { dailySolves, db, duels, quests, solves, users } from "@/db";
-import { gitGudBoard } from "./boards";
+import { board } from "./boards";
 import { dailyView } from "./daily";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
@@ -10,7 +10,7 @@ import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentSemester } from "./semesters";
 import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
 import { hiitSpotlight } from "./hiit";
-import { currentStreak, weekStart } from "./scoring";
+import { currentStreak } from "./scoring";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
@@ -52,27 +52,32 @@ async function firstSteps(userId: string) {
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
 export async function todayFor(userId: string) {
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList] = await Promise.all([
+  const trainingPromise = currentSemester().then(async (semester) => {
+    const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+    const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
+    const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
+    return { semester, roles, next, recommendations };
+  });
+
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, trainingData] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
     allTimeGp(userId),
     solveDays(userId),
     openDuels(userId),
-    contestsState().catch(() => null),
-    gitGudBoard(weekStart()),
+    contestsState({ backgroundRefresh: true }).catch(() => null),
+    board("gg-week"),
     firstSteps(userId),
     hiitSpotlight(userId),
     allTracks(),
+    trainingPromise,
   ]);
-  // Training this semester: the member's tracks (as student or trainer), next lecture, and personalized recommendations.
-  const semester = await currentSemester();
-  const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+  const { semester, roles, next, recommendations } = trainingData;
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
-  const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
-  const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
   const rank = weekBoard.findIndex((r) => r.id === userId);
-  const nextRound = contests?.upcoming[0] ?? null;
+  const now = Date.now();
+  const nextRound = contests?.upcoming.find((c) => c.start > now) ?? null;
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: hidesRating(quest) ? null : quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,

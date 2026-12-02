@@ -9,11 +9,14 @@ import { acceptingReviews, COMMENT_MAX, COMMENT_MIN } from "@/lib/criteria";
 import { isUniqueViolation } from "@/lib/db-errors";
 import { grantPass, hasPass, lectureForLiveCode, normalizeCode } from "@/lib/live-code";
 import { isOffensive } from "@/lib/moderation";
+import { checkPublicFeature } from "@/lib/policy";
 import { hit, isLimited } from "@/lib/rate-limit";
 
 export type JoinState = { error?: string };
 
 export async function joinLecture(_prev: JoinState, formData: FormData): Promise<JoinState> {
+  const gate = await checkPublicFeature("reviews.submissions");
+  if (!gate.writable) return { error: gate.message || "Lecture reviews are temporarily paused by the committee." };
   if (await isLimited("join")) return { error: "Too many wrong codes from this network. Wait a few minutes." };
   const lecture = await lectureForLiveCode(normalizeCode(formData.get("code")));
   if (!lecture) {
@@ -51,6 +54,8 @@ const DUPLICATE: ReviewState = { duplicate: true };
 class LectureFullError extends Error {}
 
 export async function submitReview(_prev: ReviewState, formData: FormData): Promise<ReviewState> {
+  const gate = await checkPublicFeature("reviews.submissions");
+  if (!gate.writable) return { error: gate.message || "Lecture reviews are temporarily paused by the committee." };
   const parsed = ReviewInput.safeParse(Object.fromEntries(formData));
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];

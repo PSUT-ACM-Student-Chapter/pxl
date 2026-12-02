@@ -8,7 +8,7 @@ import { deleteFeedbackAction, deleteTraineeNoteAction } from "../actions";
 import { CheatSheetForm, NotebookForm } from "../forms";
 import { SheetExport } from "./sheet-export";
 
-// NOTEBOOK (SPEC-coaching-v2.md, phase 7): the member's notebook, and the coach's feedback.
+// NOTEBOOK (coaching v2, phase 7): the member's notebook, and the coach's feedback.
 
 type Note = NonNullable<Awaited<ReturnType<typeof notebook>>>[number];
 type Feedback = NonNullable<Awaited<ReturnType<typeof feedbackFor>>>[number];

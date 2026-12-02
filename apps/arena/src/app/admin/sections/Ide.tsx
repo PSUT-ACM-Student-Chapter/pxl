@@ -1,14 +1,33 @@
+import Link from "next/link";
 import { Window } from "@/components/Window";
 import { LIMITS } from "@/lib/ide";
+import { activeContestCount } from "@/lib/ide-contest";
 import { ideUsage, runnerStatus } from "@/lib/ide-runner";
 import { PrepareRunnerForm } from "../forms";
 
 /** The PXL IDE (ide.psutacm.com): the self-hosted code runner (Piston) and how much it's used. */
 export async function Ide() {
-  const [status, usage] = await Promise.all([runnerStatus(), ideUsage()]);
+  const [status, usage, activeContests] = await Promise.all([runnerStatus(), ideUsage(), activeContestCount().catch(() => 0)]);
   const { today, last30, langs } = usage;
   return (
     <div className="space-y-6">
+      <Window title="CONTEST MODE & AUDITS">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm">
+              Start targeted IDE Contest Mode sessions, disable uploads, and inspect color-coded Red / Yellow / Green anti-cheat audits (live and gzip-archived).
+            </p>
+            {activeContests > 0 && (
+              <p className="mt-1 font-mono text-xs font-bold text-signal">
+                ● {activeContests} active Contest Mode session{activeContests === 1 ? "" : "s"} running now
+              </p>
+            )}
+          </div>
+          <Link href="/contest-mode" className="btn">
+            OPEN CONTEST MODE ▶
+          </Link>
+        </div>
+      </Window>
       <Window title="RUNNER">
         <p className="mb-3 text-sm">
           Code from{" "}

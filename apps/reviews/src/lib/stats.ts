@@ -62,16 +62,20 @@ export async function flaggedLectures(semesterId: string) {
       id: lectures.id,
       title: lectures.title,
       trainer: trainers.name,
-      reviews: count(reviews.id),
+      reviews: lectures.reviewCount,
       attendance: lectures.attendance,
       blocked: lectures.blockedReviews,
     })
     .from(lectures)
     .innerJoin(trainers, eq(trainers.id, lectures.trainerId))
-    .leftJoin(reviews, eq(reviews.lectureId, lectures.id))
-    .where(and(eq(lectures.semesterId, semesterId), sql`${lectures.attendance} is not null`, isNull(trainers.testExpiresAt)))
-    .groupBy(lectures.id, trainers.name)
-    .having(sql`count(${reviews.id}) > ${lectures.attendance} or ${lectures.blockedReviews} > 0`);
+    .where(
+      and(
+        eq(lectures.semesterId, semesterId),
+        sql`${lectures.attendance} is not null`,
+        isNull(trainers.testExpiresAt),
+        sql`(${lectures.reviewCount} > ${lectures.attendance} or ${lectures.blockedReviews} > 0)`,
+      ),
+    );
 }
 
 async function queryLectureStats(trainerId: string, semesterId: string) {

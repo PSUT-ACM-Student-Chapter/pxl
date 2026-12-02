@@ -25,8 +25,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Photos: resize before committing (committee photos 320 × 320 JPG). Only use photos people agreed to share.
 
 ## Commits, secrets, accounts
-- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
 
 ## Code conventions
 - Match the surrounding code: comment density, naming, plain-English text.

@@ -2,7 +2,7 @@
 // icons stay consistent, and so the search (`lib/nav.ts`) lists every tab.
 // `icon` is a glyph on a small colored square, like the scoreboard cards.
 
-export type BadgeKey = "quest";
+export type BadgeKey = "quest" | "feedback";
 
 export type SubItem = { id: string; label: string; hint: string; icon: string; color: string; badge?: BadgeKey };
 
@@ -15,9 +15,9 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
 
 // /contests?tab=
 export const CONTEST_TABS = {
-  codeforces: { label: "CODEFORCES", icon: "▲", hint: "upcoming Codeforces rounds" },
-  atcoder: { label: "ATCODER", icon: "◆", hint: "upcoming AtCoder rounds" },
-  minidivs: { label: "MINI DIVS", icon: "◷", hint: "upcoming Mini Divs between members" },
+  upcoming: { label: "UPCOMING", icon: "📅", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
+  live: { label: "LIVE", icon: "●", hint: "follow PSUT live during a Codeforces round, or replay the last one" },
+  results: { label: "ROUND RESULTS", icon: "▲", hint: "rating changes: who gained, lost and ranked up in each rated round" },
 } as const;
 
 // /minidiv?tab=: JOIN (open lobbies and running rounds, then past ones) and
@@ -33,6 +33,7 @@ export const LEADERBOARD_VIEWS = {
   rating: { label: "CODEFORCES RATING", icon: "▲", unit: "", blurb: "Codeforces rating, with what each member gained this season." },
   streak: { label: "STREAKS", icon: "▶", unit: "days", blurb: "Days in a row with at least one new solve." },
   duel: { label: "DUELS", icon: "⚔", unit: "", blurb: "Duel rating from 1v1 races (everyone starts at 1200)." },
+  weekly: { label: "WEEKLY WRAP-UP", icon: "📰", unit: "", blurb: "The story of every PSUT week: podiums, hardest solve, first bloods and duels." },
 } as const;
 export const GP_PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
 
@@ -47,12 +48,16 @@ export const PROFILE_TABS = [
 
 // /coach?tab= and /coach/manage?tab=.
 export const COACHING_TABS = {
-  trainee: { label: "GET COACHED", icon: "🎯", hint: "join the pool, star coaches, your coach" },
-  coach: { label: "COACH", icon: "🧑‍🏫", hint: "volunteer, your trainees, the pool" },
+  trainee: { label: "GET COACHED", icon: "🎯", hint: "your coach, offers, pool and available coaches" },
+  coach: { label: "COACH DASHBOARD", icon: "🧑‍🏫", hint: "all your trainees at a glance, triage and quick links" },
+  pool: { label: "THE POOL", icon: "🏊", hint: "students looking for a coach and your sent offers" },
+  settings: { label: "COACH SETTINGS", icon: "⚙", hint: "volunteer, capacity, bio and coaching status" },
 } as const;
 export const MANAGE_TABS = {
-  tree: { label: "TREE", icon: "🌳", hint: "approve coaches, pair members, who coaches whom" },
-  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers and red flags" },
+  overview: { label: "OVERVIEW", icon: "◉", hint: "club coaching health, approvals, red flags and pool" },
+  trainees: { label: "TRAINEES", icon: "🚩", hint: "every pair's numbers, filters and red flags" },
+  coaches: { label: "COACHES & POOL", icon: "🧑‍🏫", hint: "approve coaches, manage caps, pair members and pool" },
+  tree: { label: "TREE", icon: "🌳", hint: "who coaches whom across the club" },
 } as const;
 
 // /coach/<handle>?tab=, for its SideMenu; the first opens by default. The only list of its tabs, so none can miss the menu.
@@ -69,37 +74,88 @@ export const PAIR_MENU = [
   },
 ] as const satisfies readonly { title: string; items: readonly SubItem[] }[];
 
-// /admin?section=, grouped for its SideMenu (developers see only DEVELOPER_SECTIONS).
+// /admin?section=, grouped for its SideMenu (filtered by capabilities in policy-catalog.ts).
 export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
   {
-    title: "PEOPLE",
+    title: "DASHBOARD",
     items: [
-      { id: "members", label: "MEMBERS", hint: "search, edit, ban, delete", icon: "☺", color: "bg-sky" },
-      { id: "access", label: "ALLOWLIST", hint: "let non-PSUT people sign in", icon: "✓", color: "bg-phosphor" },
-      { id: "kinds", label: "MEMBER TYPES", hint: "alumni, trainers, your own", icon: "#", color: "bg-amber" },
-      { id: "feedback", label: "FEEDBACK", hint: "add-on ideas and bug reports", icon: "?", color: "bg-phosphor" },
+      { id: "overview", label: "OVERVIEW", hint: "summary, growth and to-dos", icon: "◉", color: "bg-navy text-paper" },
     ],
   },
   {
-    title: "CLUB",
+    title: "COMMUNITY",
     items: [
-      { id: "training", label: "TRAINING", hint: "tracks, trainers, channels", icon: "✎", color: "bg-phosphor" },
-      { id: "badges", label: "CLUB BADGES", hint: "award event badges", icon: "★", color: "bg-grape text-white" },
-      { id: "announce", label: "ANNOUNCEMENT", hint: "a banner on every page", icon: "!", color: "bg-signal text-white" },
-      { id: "home", label: "HOME LAYOUT", hint: "global order and visibility of home blocks", icon: "▤", color: "bg-sky" },
-      { id: "notifications", label: "NOTIFICATIONS", hint: "channels, broadcasts and delivery log", icon: "🔔", color: "bg-amber" },
-      { id: "games", label: "GAMES", hint: "daily gud, duels, mini divs", icon: "⚔", color: "bg-beige" },
-      { id: "discord", label: "DISCORD", hint: "the PXL bot and channels", icon: "◆", color: "bg-acm text-white" },
+      { id: "people", label: "PEOPLE", hint: "members, allowlist, types", icon: "☺", color: "bg-sky" },
+      { id: "training", label: "TRAINING", hint: "semesters, tracks, trainers", icon: "✎", color: "bg-phosphor" },
+      { id: "feedback", label: "FEEDBACK", hint: "add-on ideas and bug reports", icon: "?", color: "bg-amber", badge: "feedback" },
     ],
   },
   {
-    title: "SYSTEM",
+    title: "OPERATIONS",
     items: [
-      { id: "overview", label: "OVERVIEW", hint: "numbers and to-dos", icon: "◉", color: "bg-navy text-paper" },
-      { id: "test-accounts", label: "TEST ACCOUNTS", hint: "ephemeral sandbox accounts & data", icon: "🧪", color: "bg-grape text-white" },
-      { id: "data", label: "SYNC & DATA", hint: "sync, season, backups, export", icon: "↻", color: "bg-acm text-white" },
-      { id: "ide", label: "PXL IDE", hint: "the code runner and usage", icon: "⌨", color: "bg-crt text-phosphor" },
-      { id: "log", label: "ACTIVITY LOG", hint: "who did what, when", icon: "≡", color: "bg-panel" },
+      { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games", icon: "★", color: "bg-grape text-white" },
+      { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
+      { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
+      { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
     ],
   },
 ];
+
+export type AdminTabDef = { id: string; label: string; icon: string; hint: string };
+
+/** Sub-tabs inside consolidated /admin sections. First tab is the default. */
+export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
+  overview: [
+    { id: "summary", label: "SUMMARY", icon: "◉", hint: "key numbers, to-dos and recent actions" },
+    { id: "growth", label: "GROWTH & ANALYTICS", icon: "↗", hint: "signups, funnel, retention, skill and platform adoption" },
+  ],
+  people: [
+    { id: "members", label: "MEMBERS", icon: "☺", hint: "search, edit, roles, ban, delete" },
+    { id: "access", label: "ALLOWLIST", icon: "✓", hint: "let non-PSUT people sign in" },
+    { id: "kinds", label: "MEMBER TYPES", icon: "#", hint: "alumni, trainers, custom types" },
+  ],
+  club: [
+    { id: "announce", label: "ANNOUNCEMENT", icon: "!", hint: "a banner on every page" },
+    { id: "home", label: "HOME LAYOUT", icon: "▤", hint: "global order and visibility of home blocks" },
+    { id: "badges", label: "CLUB BADGES", icon: "★", hint: "create and award event badges" },
+    { id: "games", label: "GAMES", icon: "⚔", hint: "daily gud, duels, mini divs" },
+  ],
+  comms: [
+    { id: "notifications", label: "NOTIFICATIONS", icon: "🔔", hint: "channels, reminders, broadcasts and log" },
+    { id: "discord", label: "DISCORD", icon: "◆", hint: "the PXL bot, channels and commands" },
+  ],
+  policy: [
+    { id: "features", label: "FEATURES", icon: "◈", hint: "turn features live, read-only, targeted, or off" },
+    { id: "roles", label: "ROLES", icon: "⚿", hint: "manage roles and their permissions" },
+    { id: "inspector", label: "INSPECTOR", icon: "⌕", hint: "check what a member or role can see" },
+  ],
+  system: [
+    { id: "data", label: "SYNC & DATA", icon: "↻", hint: "sync, season, backups, CSV export" },
+    { id: "ide", label: "PXL IDE", icon: "⌨", hint: "the code runner and usage" },
+    { id: "test-accounts", label: "TEST ACCOUNTS", icon: "🧪", hint: "ephemeral sandbox accounts & data" },
+    { id: "log", label: "ACTIVITY LOG", icon: "≡", hint: "who did what, when" },
+  ],
+};
+
+/** Backwards-compatible mapping for old /admin?section=<legacy> bookmarks and links. */
+export const ADMIN_LEGACY_SECTION: Record<string, { section: string; tab?: string }> = {
+  growth: { section: "overview", tab: "growth" },
+  analytics: { section: "overview", tab: "growth" },
+  members: { section: "people", tab: "members" },
+  access: { section: "people", tab: "access" },
+  kinds: { section: "people", tab: "kinds" },
+  announce: { section: "club", tab: "announce" },
+  home: { section: "club", tab: "home" },
+  badges: { section: "club", tab: "badges" },
+  games: { section: "club", tab: "games" },
+  notifications: { section: "comms", tab: "notifications" },
+  discord: { section: "comms", tab: "discord" },
+  features: { section: "policy", tab: "features" },
+  roles: { section: "policy", tab: "roles" },
+  inspector: { section: "policy", tab: "inspector" },
+  data: { section: "system", tab: "data" },
+  ide: { section: "system", tab: "ide" },
+  "test-accounts": { section: "system", tab: "test-accounts" },
+  log: { section: "system", tab: "log" },
+};
+

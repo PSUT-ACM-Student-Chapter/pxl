@@ -48,7 +48,10 @@ export default async function HiitManagePage() {
             &gt; schedule &ldquo;a question a day keeps the moon away&rdquo; campaigns, reorder days, and write hints &amp; editorials.
           </p>
         </div>
-        <Link href="/hiit" className="btn btn-ghost">VIEW PUBLIC PAGE ▶</Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/contest-mode?scope=global&title=HIIT+Session" className="btn btn-ghost">● IDE CONTEST MODE</Link>
+          <Link href="/hiit" className="btn btn-ghost">VIEW PUBLIC PAGE ▶</Link>
+        </div>
       </div>
 
       <HiitWorkspace

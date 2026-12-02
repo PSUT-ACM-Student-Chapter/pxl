@@ -1,6 +1,6 @@
 # PXL Arena — PSUT ACM Codeforces Leaderboard, Training & Duels
 
-**Live:** https://arena.psutacm.com · **Staging:** https://dev.arena.psutacm.com · **Monorepo:** `PSUT-ACM-Student-Chapter/pxl` (`apps/arena`)
+**Live:** https://arena.psutacm.com · **Staging:** https://dev-arena.psutacm.com · **Monorepo:** `PSUT-ACM-Student-Chapter/pxl` (`apps/arena`)
 
 Leaderboards, 1v1 duels, tournaments, practice quests, HIIT campaigns, coaching, semester training management,
 event registration forms, an online IDE, and live contest standings for **PSUT** students, built on the public
@@ -10,7 +10,7 @@ landing page [psutacm.com](https://psutacm.com). Same retro look and PXL mascot,
 and logins (see [Privacy rules](#privacy-rules-do-not-break-these)).
 
 This README is the handbook for whoever runs the Arena next: what it does, how it is built, how changes reach
-`dev.arena` and `arena.psutacm.com` on our VPS (**Coolify**), and which accounts to hand over. For the full VPS
+`dev-arena` and `arena.psutacm.com` on our VPS (**Coolify**), and which accounts to hand over. For the full VPS
 infrastructure guide, see [`infra/DEPLOY.md`](../../infra/DEPLOY.md). Each folder with something non-obvious in it
 has its own README (linked in the [repo map](#repo-map)).
 
@@ -40,13 +40,13 @@ has its own README (linked in the [repo map](#repo-map)).
 | `/hiit`, `/hiit/manage` | **HIIT** ("A question a day keeps the moon away"): seasonal daily problem campaigns with midnight Amman unlocks, progressive hints, next-day editorials, on-time vs upsolve streaks, leaderboard, and trainer/admin management workspace |
 | `/gifts` | December's gift pile: every problem solved that month piled up as gifts |
 | `/minidiv`, `/minidiv/<id>` | Mini Divs: member-hosted timed mashup contests with live ICPC standings |
-| `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings |
+| `/live` | During an official Codeforces round: PSUT-only submission feed and unofficial standings. Admins see a red **HIDE THIS ROUND** override there for an unrated round the name check missed (stored in `kv` `live:hidden`; also lifts the duel block) |
 | `/contests` | Upcoming Codeforces rounds, AtCoder contests and Mini Divs, plus a subscribable `.ics` calendar feed |
 | `/wrapup`, `/ratings` | Weekly wrap-up calendar (`/wrapup`) and official rated round rating changes & rank-ups (`/ratings`) |
 | `/stalk` | Solved list for a member (database) or any Codeforces handle (live) |
 | `/training`, `/training/<track>` | Semester-archived training overview & tracks (`Beginner`, `Intermediate`, `Skillful`), lectures (`draft`/`scheduled`/`live`/`published`), attached problem sets with progressive hints & manual checks, resources, PXL Reviews links/summaries, and embedded `/ide/s/<token>` code cards |
 | `/training/<track>/manage` | 5-tab Unified Trainer Panel (`dashboard`, `lectures`, `resources`, `students`, `archive`): master-detail `LectureWorkspace`, drag-and-drop problem editor, Markdown templates, clone from past semester, homework matrix, and reminder rules |
-| `/coach`, `/coach/<handle>`, `/coach/manage` | Peer coaching tree (see [`SPEC.md`](SPEC.md)): pool, stars, offers, semester KEEP/END renewals, and a consolidated 5-tab pair workspace (`next`, `plan`, `targets`, `progress`, `notes`) with 2–4 week blocks, learning-plan topics, drag-and-drop `CoachProblemsEditor` (unified `"Name \| URL"` parsing, CF Group support, `HideRatingsScope` toggle, shared `problem_ratings`), hints, timed study sessions (with 4 h Discord check), training rules, coach-built dashboard charts, trainee notebook + TXT/PDF cheat sheet export, embedded IDE code in feedback, and `/coach/manage` red-flag dashboard |
+| `/coach`, `/coach/<handle>`, `/coach/manage` | Peer coaching tree: pool, stars, offers, semester KEEP/END renewals, and a consolidated 5-tab pair workspace (`next`, `plan`, `targets`, `progress`, `notes`) with 2–4 week blocks, learning-plan topics, drag-and-drop `CoachProblemsEditor` (unified `"Name \| URL"` parsing, CF Group support, `HideRatingsScope` toggle, shared `problem_ratings`), hints, timed study sessions (with 4 h Discord check), training rules, coach-built dashboard charts, trainee notebook + TXT/PDF cheat sheet export, embedded IDE code in feedback, and `/coach/manage` red-flag dashboard. The original design notes behind the "coaching v2, phase N" comments are in git history: `git show cbce115:apps/arena/SPEC-coaching-v2.md` (also `SPEC.md`, `SPEC-coach-polish.md`, `SPEC-coach-problems.md`) |
 | `/forms`, `/forms/new`, `/forms/<slug>` | **Custom Event & Registration Form Builder** (admins, `isCommittee`, heads of training): 10 question types, multi-section conditional branching & inline visibility rules, 4 built-in starters + saved templates, public vs PSUT-login access, capacity/deadlines, response analytics & formula-safe CSV/TSV export |
 | `/ide`, `/ide/<id>`, `/ide/s/<token>` | **PXL IDE**: C++ 20, Java 21, Python 3 on self-hosted **Piston**, Presentation mode, top-level Share, 30-day soft-delete trash, personal & club templates, upload validation (500 KB), append-to-cheat-sheet, shared Codeforces sample tests |
 | `/notifications` | In-app notification inbox (bell icon + unread badge in top bar) with unread/category filters and mark-read actions |
@@ -82,7 +82,11 @@ solved and makes it your active **gitgud** (one at a time, expires after 7 days;
 rolling (× 1.25 within a day), × 1.25 if never rerolled, × (1 − 0.1 per reroll after the first free one), × combo
 (×1 → 1.2 → 1.5 → 2 for quests finished in a row; abandoning or expiring resets it). An accepted submission from
 *before* the roll voids the quest (no GP, combo kept). A gitgud rolled from a range (`quests.chosen_rating_to`) or BY LETTER
-hides its rating until it's finished; rerolls stay in the same range. Quest problems can be turned into an unrated duel.
+hides its rating until it's finished; rerolls stay in the same range. BY LETTER "D" matches D or D1 (the easy version of a
+split problem), never D2/D3, which can be far harder. On a split problem the gitgud offers its other versions with their GP:
+switching keeps the timer and isn't a reroll, and GP comes from the version solved. After solving one, **⬆ HARDER VERSION**
+starts the next one up you haven't solved as a new gitgud (`versionsOf`, `switchVersion`, `rollHarderVersion` in `quests.ts`).
+Quest problems can be turned into an unrated duel.
 (Code: `src/lib/quests.ts`, `questGp` in `src/lib/scoring.ts`.)
 
 ### From the PSUT TLE bot
@@ -219,7 +223,7 @@ No auth framework, no UI component library, no state library: everything is plai
   | Page view, data older than 15 min | Background light sync (after the response, via `after()`) |
   | Coolify Scheduled Task on `arena-prod`, `*/30 * * * *` | `GET /api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, study sessions, expired test-account purge) |
   | Coolify Scheduled Task on `arena-prod`, `0 1 * * *` | `GET /api/cron/sync?daily=1` (+ problemset refresh, everyone's badges, old live events cleanup) |
-  | Coolify Scheduled Task on `arena-prod`, `*/5 * * * *` | `GET /api/cron/reminders` (1-hour Discord contest reminders + due tournament slots — replaces Vercel Workflow) |
+  | Coolify Scheduled Task on `arena-prod`, `*/5 * * * *` | `GET /api/cron/reminders` (1-hour Discord contest reminders + due tournament slots) |
   | Opening a profile or coaching tracker (`/coach/<handle>`), older than 5 min | `POST /api/refresh/<handle>` refreshes that one member (`?soon=1` for CHECK NOW, max once/min) |
   | Viewing a duel / Mini Div / `/live` | Polls the players' latest submissions (rate-limited per round) |
 
@@ -252,7 +256,6 @@ No auth framework, no UI component library, no state library: everything is plai
 | `Dockerfile`, `.dockerignore` | Multi-stage Node 24 standalone image for Coolify (`node scripts/migrate.mjs && exec node server.js`) |
 | [`.github/workflows/`](../../.github/workflows/README.md) | CI/CD (`arena.yml` → dev, `arena-prod.yml` → daily prod), legacy sync, monthly backups |
 | [`infra/DEPLOY.md`](../../infra/DEPLOY.md), [`infra/piston/`](../../infra/piston/docker-compose.yml) | Coolify VPS setup guide and self-hosted Piston runner Compose stack |
-| `SPEC.md`, `SPEC-coaching-v2.md`, `SPEC-coach-polish.md`, `SPEC-coach-problems.md` | Coaching design specifications |
 | `next.config.ts` | Standalone output and security headers |
 | `drizzle.config.ts` | Where drizzle-kit finds the schema, migrations and database |
 | `.env.example` | Template for `.env.local` (names only; never commit real values) |
@@ -318,7 +321,7 @@ See [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for the exact `arena-prod` vs `ar
 | `CF_CLUB_API_KEY`, `CF_CLUB_API_SECRET` | no | Optional club Codeforces API credentials |
 | `GITHUB_ISSUES_TOKEN`, `GITHUB_ISSUES_REPO` | no | Fine-grained GitHub token (Issues: write) for **OPEN AS GITHUB ISSUE** in `/admin?section=feedback` (default repo `PSUT-ACM-Student-Chapter/pxl`) |
 | `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` and `/api/cron/reminders` |
-| `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` (`https://dev.arena.psutacm.com` on `arena-dev`) — **Build Variable in Coolify** |
+| `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` (`https://dev-arena.psutacm.com` on `arena-dev`) — **Build Variable in Coolify** |
 | `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com`) — **Build Variable in Coolify** |
 | `DEV_LOGIN` | dev only | `1` enables the fake login locally; ignored in production |
 
@@ -352,9 +355,9 @@ Arena uses a two-stage **`dev` → daily `prod`** pipeline gated by GitHub Actio
 
 ```
 push to any branch (apps/arena/**)    ->  arena.yml: npm ci, lint, typecheck, test
-merge to main (apps/arena/**)         ->  arena.yml: check, then POST COOLIFY_ARENA_DEV_WEBHOOK -> dev.arena.psutacm.com
+merge to main (apps/arena/**)         ->  arena.yml: check, then POST COOLIFY_ARENA_DEV_WEBHOOK -> dev-arena.psutacm.com
 daily 01:00 UTC / 04:00 Amman         ->  arena-prod.yml: if apps/arena changed since arena-prod:
-  (or manual workflow_dispatch)           lint, typecheck, test, build, check dev.arena /api/health,
+  (or manual workflow_dispatch)           lint, typecheck, test, build, check dev-arena /api/health,
                                           push arena-prod branch, POST COOLIFY_ARENA_PROD_WEBHOOK -> arena.psutacm.com
 ```
 
@@ -363,7 +366,7 @@ The workflow for collaborators:
 1. `git checkout -b my-change` (never commit straight to `main`).
 2. Make the change, run `npm run lint && npm run typecheck && npm test` locally.
 3. Push the branch and open a pull request on GitHub. Wait for the **arena / check** job to pass.
-4. Get review, then **merge** (only when approved). `arena.yml` deploys `dev.arena.psutacm.com` within a few minutes.
+4. Get review, then **merge** (only when approved). `arena.yml` deploys `dev-arena.psutacm.com` within a few minutes.
 5. `arena-prod.yml` automatically promotes tested changes to `arena.psutacm.com` daily at **01:00 UTC (04:00 Amman)** —
    or trigger an immediate/emergency release via Actions → **arena prod release** → **Run workflow** (with optional
    `force` and `skip_dev_health` inputs). Set repo variable `ARENA_PROD_PAUSED=true` to freeze scheduled prod releases.
@@ -375,7 +378,7 @@ Repository secrets & variables (GitHub → repo → Settings → Secrets and var
 | `COOLIFY_TOKEN` | Secret | `arena.yml`, `arena-prod.yml` | Coolify API token (`deploy` permission), shared by all apps |
 | `COOLIFY_ARENA_DEV_WEBHOOK` | Secret | `arena.yml` | Deploy webhook URL for `arena-dev` |
 | `COOLIFY_ARENA_PROD_WEBHOOK` | Secret | `arena-prod.yml` | Deploy webhook URL for `arena-prod` |
-| `ARENA_DEV_URL` | Secret (optional) | `arena-prod.yml` | `https://dev.arena.psutacm.com` (healthchecked before prod promotion) |
+| `ARENA_DEV_URL` | Secret (optional) | `arena-prod.yml` | `https://dev-arena.psutacm.com` (healthchecked before prod promotion) |
 | `ARENA_PROD_PAUSED` | Variable (optional) | `arena-prod.yml` | Set to `true` to temporarily freeze scheduled daily prod releases |
 | `ARENA_URL`, `CRON_SECRET` | Secret (legacy) | `arena-sync.yml` | Legacy fallback sync (disable once Coolify's `*/30` task is active) |
 | `ARENA_DATABASE_URL` | Secret (optional) | `arena-backup.yml` | Only needed if running off-VPS GitHub Actions `pg_dump` backups |
@@ -389,7 +392,7 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 | --- | --- | --- | --- |
 | Codeforces sync | `*/30 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, test-account cleanup) |
 | Daily full sync | `0 1 * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync?daily=1` (problemset refresh, everyone's badges, old live events cleanup) |
-| 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` (replaces Vercel Workflow) |
+| 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` |
 | Arena prod release | `0 1 * * *` | `.github/workflows/arena-prod.yml` | Promotes `main` → `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
 | Legacy fallback sync | `11 6,9,12,15,18,21 * * *` | `.github/workflows/arena-sync.yml` | Disable once Coolify's `*/30` task is active |
 | Database backup | Scheduled in Coolify (or 1st of month `03:17 UTC`) | Coolify `pxl-postgres` / `.github/workflows/arena-backup.yml` | `pg_dump` backups |
@@ -397,7 +400,7 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 ## Domain & DNS
 
 - `psutacm.com` is registered at **Porkbun** (chapter account). DNS is managed there.
-- `arena.psutacm.com` and `dev.arena.psutacm.com` point to the VPS IP. Coolify's Traefik proxy issues and renews
+- `arena.psutacm.com` and `dev-arena.psutacm.com` point to the VPS IP. Coolify's Traefik proxy issues and renews
   Let's Encrypt HTTPS certificates automatically.
 - Sister sites: `reviews.psutacm.com` (PXL Reviews), `psutacm.com` (landing page), `ide.psutacm.com` (PXL IDE) — separate Coolify apps on the same VPS.
 - If the domain ever changes: update it in Coolify, update `NEXT_PUBLIC_APP_URL` (Build Variable), and update the Google OAuth redirect URI.
@@ -410,7 +413,7 @@ Everything the Arena depends on, and what the next president / technical lead mu
 | --- | --- | --- |
 | **GitHub** org `PSUT-ACM-Student-Chapter` | The `pxl` monorepo, secrets and Actions | Make the successor an org owner; give the tech team write access to `pxl` |
 | **VPS & Coolify** (project `pxl`) | `arena-prod`, `arena-dev`, `pxl-postgres`, `pxl-piston`, env vars, scheduled tasks, logs, backups | Give the successor Coolify admin access and VPS SSH access |
-| **Google Cloud** project | OAuth client "PXL Arena" (redirect URIs for `arena` and `dev.arena`) | Add the successor as project Owner |
+| **Google Cloud** project | OAuth client "PXL Arena" (redirect URIs for `arena` and `dev-arena`) | Add the successor as project Owner |
 | **Discord** developer portal | PXL bot (`DISCORD_BOT_TOKEN`) + PXL Dev bot | Transfer the app to a chapter developer team |
 | **Resend** | Outbound notification emails (`RESEND_API_KEY`) | Transfer or add the successor |
 | **Porkbun** | `psutacm.com` domain + DNS | Transfer the account or add the successor; keep auto-renew on |
@@ -456,11 +459,11 @@ Forms use a server action in an `actions.ts` next to the page (start it with the
 | --- | --- |
 | CI deploy step fails calling Coolify webhook | `COOLIFY_TOKEN` or `COOLIFY_ARENA_*_WEBHOOK` is missing/revoked → check GitHub Actions secrets |
 | Container fails on startup / `/api/health` never passes | Check Coolify logs — `scripts/migrate.mjs` failed on a migration or `pxl-postgres` is unreachable on the Docker network. Previous healthy container stays live |
-| `arena-prod` didn't update after merging to `main` | Merging to `main` deploys `dev.arena.psutacm.com` immediately; `arena-prod.yml` promotes daily at 01:00 UTC (or run it manually in Actions). Check `ARENA_PROD_PAUSED` isn't `true` |
+| `arena-prod` didn't update after merging to `main` | Merging to `main` deploys `dev-arena.psutacm.com` immediately; `arena-prod.yml` promotes daily at 01:00 UTC (or run it manually in Actions). Check `ARENA_PROD_PAUSED` isn't `true` |
 | PXL IDE says runner unavailable / language missing | Ensure `pxl-piston` is running on the same Coolify Docker network (`IDE_RUNNER_URL=http://pxl-piston:2000`) and press **Prepare Runner** in `/admin?section=ide` |
 | Site live but data stale | Check Coolify Scheduled Tasks on `arena-prod` (`*/30` sync, `0 1 * * *` daily, `*/5` reminders) and verify `CRON_SECRET` |
 | "Codeforces didn't answer" | Codeforces is down or rate-limiting; the app retries on the next sync. Nothing to fix |
-| Google sign-in error `redirect_uri_mismatch` | Add `https://<domain>/auth/google/callback` in Google Cloud Console (both `arena` and `dev.arena`) |
+| Google sign-in error `redirect_uri_mismatch` | Add `https://<domain>/auth/google/callback` in Google Cloud Console (both `arena` and `dev-arena`) |
 | Sign-in says "Only @std.psut.edu.jo accounts" | Non-student email → add it to `/admin?section=access` |
 | Everyone got logged out | `APP_SECRET` changed (also breaks stored API keys; members reconnect them on `/me`) |
 
