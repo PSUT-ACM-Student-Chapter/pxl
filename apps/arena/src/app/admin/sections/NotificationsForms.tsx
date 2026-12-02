@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useRef, useState } from "react";
+import { startTransition, useActionState, useEffect, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -130,36 +130,30 @@ export function BroadcastForm({
   const [chEmail, setChEmail] = useState(true);
   const [critical, setCritical] = useState(false);
   const [forceEmail, setForceEmail] = useState(false);
-  const [reach, setReach] = useState<AudienceReach>(initialReach);
-  const [loadingReach, setLoadingReach] = useState(false);
-  const [reachError, setReachError] = useState(false);
-  const lastFetchedKeyRef = useRef("all|events|0|0|in_app,discord,email");
+  const [reachState, setReachState] = useState<{ key: string; reach: AudienceReach; error: boolean }>({
+    key: "all|events|0|0|in_app,discord,email",
+    reach: initialReach,
+    error: false,
+  });
 
-  const hasAnyChannel = chInApp || chDiscord || chEmail;
-  const effectiveReach: AudienceReach = hasAnyChannel ? reach : { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
+  const onlyChannels: NotifyChannel[] = [];
+  if (chInApp) onlyChannels.push("in_app");
+  if (chDiscord) onlyChannels.push("discord");
+  if (chEmail) onlyChannels.push("email");
+  const channelsParam = onlyChannels.join(",");
+  const hasAnyChannel = onlyChannels.length > 0;
+  const queryKey = `${scope}|${category}|${critical ? 1 : 0}|${forceEmail ? 1 : 0}|${channelsParam}`;
+
+  const loadingReach = hasAnyChannel && reachState.key !== queryKey;
+  const reachError = hasAnyChannel && reachState.key === queryKey && reachState.error;
+  const effectiveReach: AudienceReach = hasAnyChannel
+    ? reachState.reach
+    : { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
 
   useEffect(() => {
-    if (!hasAnyChannel) {
-      setLoadingReach(false);
-      setReachError(false);
-      return;
-    }
-    const onlyChannels: NotifyChannel[] = [];
-    if (chInApp) onlyChannels.push("in_app");
-    if (chDiscord) onlyChannels.push("discord");
-    if (chEmail) onlyChannels.push("email");
-
-    const queryKey = `${scope}|${category}|${critical ? 1 : 0}|${forceEmail ? 1 : 0}|${onlyChannels.join(",")}`;
-    if (queryKey === lastFetchedKeyRef.current) {
-      setLoadingReach(false);
-      setReachError(false);
-      return;
-    }
+    if (!loadingReach) return;
 
     const controller = new AbortController();
-    setLoadingReach(true);
-    setReachError(false);
-
     const timer = window.setTimeout(async () => {
       try {
         const params = new URLSearchParams({
@@ -167,7 +161,7 @@ export function BroadcastForm({
           category,
           critical: critical ? "1" : "0",
           forceEmail: forceEmail ? "1" : "0",
-          channels: onlyChannels.join(","),
+          channels: channelsParam,
         });
         const res = await fetch(`/api/admin/broadcast-reach?${params.toString()}`, {
           signal: controller.signal,
@@ -181,24 +175,22 @@ export function BroadcastForm({
           typeof data?.discord === "number" &&
           typeof data?.emailBackup === "number"
         ) {
-          lastFetchedKeyRef.current = queryKey;
-          setReach({
-            total: data.total,
-            inApp: data.inApp,
-            discord: data.discord,
-            emailBackup: data.emailBackup,
+          setReachState({
+            key: queryKey,
+            reach: {
+              total: data.total,
+              inApp: data.inApp,
+              discord: data.discord,
+              emailBackup: data.emailBackup,
+            },
+            error: false,
           });
-          setReachError(false);
         } else {
-          setReachError(true);
+          setReachState((prev) => ({ key: queryKey, reach: prev.reach, error: true }));
         }
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
-        setReachError(true);
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingReach(false);
-        }
+        setReachState((prev) => ({ key: queryKey, reach: prev.reach, error: true }));
       }
     }, 150);
 
@@ -206,7 +198,7 @@ export function BroadcastForm({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [scope, category, critical, forceEmail, chInApp, chDiscord, chEmail, hasAnyChannel]);
+  }, [loadingReach, queryKey, scope, category, critical, forceEmail, channelsParam]);
 
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
