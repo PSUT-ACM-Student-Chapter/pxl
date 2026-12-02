@@ -42,35 +42,38 @@ async function openDuels(userId: string) {
 
 /** Whether a member has done the first things a newcomer should try (for the "getting started" card). */
 async function firstSteps(userId: string) {
-  const [[daily], [quest]] = await Promise.all([
-    db.select({ n: sql<number>`count(*)::int` }).from(dailySolves).where(eq(dailySolves.userId, userId)),
-    db.select({ n: sql<number>`count(*)::int` }).from(quests).where(eq(quests.userId, userId)),
-  ]);
-  return { daily: daily.n > 0, gitgud: quest.n > 0 };
+  const [row] = await db.execute<{ has_daily: boolean; has_quest: boolean }>(sql`
+    SELECT
+      EXISTS(SELECT 1 FROM ${dailySolves} WHERE ${dailySolves.userId} = ${userId}) AS has_daily,
+      EXISTS(SELECT 1 FROM ${quests} WHERE ${quests.userId} = ${userId}) AS has_quest
+  `);
+  return { daily: Boolean(row?.has_daily), gitgud: Boolean(row?.has_quest) };
 }
 
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
-export async function todayFor(userId: string) {
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList] = await Promise.all([
+export async function todayFor(userId: string, opts: { skipDuels?: boolean; skipTraining?: boolean } = {}) {
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, semester] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
     allTimeGp(userId),
     solveDays(userId),
-    openDuels(userId),
+    opts.skipDuels ? Promise.resolve([]) : openDuels(userId),
     contestsState().catch(() => null),
     gitGudBoard(weekStart()),
     firstSteps(userId),
     hiitSpotlight(userId),
-    allTracks(),
+    opts.skipTraining ? Promise.resolve([]) : allTracks(),
+    currentSemester(),
   ]);
   // Training this semester: the member's tracks (as student or trainer), next lecture, and personalized recommendations.
-  const semester = await currentSemester();
-  const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+  const [roles, next] = opts.skipTraining
+    ? [{ head: false, studies: [], trains: [] }, new Map()]
+    : await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
   const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
-  const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
+  const recommendations = !opts.skipTraining && primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
   const rank = weekBoard.findIndex((r) => r.id === userId);
   const nextRound = contests?.upcoming[0] ?? null;
   return {
