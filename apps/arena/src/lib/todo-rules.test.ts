@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SORT, examBadge, examCountdown, formatSort, linkLabel, parseEstimate, parseLinks, parseSort, type Priority, reminderAt, reminderDue, sortBlocks, timeLeft } from "./todo-rules";
+import { DEFAULT_SORT, DISCORD_BUDGET, examBadge, examCountdown, findBlock, fitLines, formatSort, linkLabel, parseEstimate, parseLinks, parseSort, openInOrder, type Priority, reminderAt, reminderDue, sortBlocks, timeLeft } from "./todo-rules";
 
 // Amman is UTC+3 all year.
 const at = (iso: string) => new Date(`${iso}+03:00`);
@@ -100,4 +100,37 @@ test("estimate: minutes or hours, within 1 to 6000 minutes", () => {
   assert.equal(parseEstimate("1h 30m"), 90);
   assert.equal(parseEstimate("1.5h"), 90);
   for (const bad of ["0", "abc", "h", "-5", "6001", "1h 30x"]) assert.equal(parseEstimate(bad), undefined, bad);
+});
+
+test("discord: open tasks follow the website's order, loose ones last", () => {
+  const mk = (id: string, name: string, priority: Priority, examAt: string | null, archived = false) => ({ ...block(name, priority, examAt), id, archivedAt: archived ? NOW : null });
+  const blocks = [mk("b2", "Mid 2", "high", "2026-12-09T10:00"), mk("b1", "Mid 1", "low", "2026-12-03T10:00"), mk("b0", "Old", "high", null, true)];
+  const t = (id: string, blockId: string | null, status: "todo" | "doing" | "done" = "todo", archived = false) => ({ id, blockId, status, archivedAt: archived ? NOW : null });
+  const tasks = [t("loose", null), t("m2a", "b2"), t("m1a", "b1"), t("m1done", "b1", "done"), t("m1b", "b1", "doing"), t("old", "b0"), t("gone", "b1", "todo", true)];
+  assert.deepEqual(
+    openInOrder(blocks, tasks, DEFAULT_SORT, NOW).map((x) => x.id),
+    ["m1a", "m1b", "m2a", "loose"],
+  );
+  assert.deepEqual(
+    openInOrder(blocks, tasks, parseSort("priority-desc,date-asc"), NOW).map((x) => x.id),
+    ["m2a", "m1a", "m1b", "loose"],
+  );
+});
+
+test("discord: blocks are found by name in any case, never archived ones", () => {
+  const blocks = [
+    { name: "Mid 1", archivedAt: null },
+    { name: "Old  quiz", archivedAt: NOW },
+  ];
+  assert.equal(findBlock(blocks, "  mid 1 ")?.name, "Mid 1");
+  assert.equal(findBlock(blocks, "old quiz"), null);
+  assert.equal(findBlock(blocks, "mid"), null);
+});
+
+test("discord: a long list is cut to fit one message", () => {
+  const lines = Array.from({ length: 40 }, (_, i) => ({ text: `\`${i + 1}\` ${"x".repeat(200)}`, task: true }));
+  const kept = fitLines(lines);
+  assert.ok(kept.length > 0 && kept.length < 40);
+  assert.ok(kept.map((l) => l.text).join("\n").length <= DISCORD_BUDGET);
+  assert.deepEqual(fitLines([{ text: "short" }]), [{ text: "short" }]);
 });

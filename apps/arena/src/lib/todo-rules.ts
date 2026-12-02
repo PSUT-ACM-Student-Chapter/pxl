@@ -187,3 +187,38 @@ export function parseEstimate(text: string): number | null | undefined {
   else return undefined;
   return min >= 1 && min <= LIMITS.estimateMin ? min : undefined;
 }
+
+// ---------------------------------------------------------------------------
+// /todo on Discord: numbers come from one order, so `/todo done 2` ticks
+// the second task `/todo list` showed.
+// ---------------------------------------------------------------------------
+
+type Listable = { id: string; blockId: string | null; status: TaskStatus; archivedAt: Date | null };
+
+/** Open tasks in the order the website shows them: blocks in the member's sort, each in its ↑/↓ order, then loose tasks. */
+export function openInOrder<B extends Sortable & { id: string; archivedAt: Date | null }, T extends Listable>(blocks: B[], tasks: T[], sort: Sort, now: Date) {
+  const open = tasks.filter((t) => t.status !== "done" && !t.archivedAt);
+  const order = [...sortBlocks(blocks.filter((b) => !b.archivedAt), sort, now).map((b) => b.id), null];
+  return order.flatMap((id) => open.filter((t) => t.blockId === id));
+}
+
+/** The member's unarchived block with this name (any case and spacing), or null. */
+export function findBlock<B extends { name: string; archivedAt: Date | null }>(blocks: B[], name: string) {
+  const want = oneLine(name).toLowerCase();
+  return blocks.find((b) => !b.archivedAt && oneLine(b.name).toLowerCase() === want) ?? null;
+}
+
+/** Discord refuses messages over 2000 characters; replies keep lines up to this, leaving room for a footer. */
+export const DISCORD_BUDGET = 1800;
+
+/** The leading lines whose text (one per line) fits in `budget` characters. */
+export function fitLines<L extends { text: string }>(lines: L[], budget = DISCORD_BUDGET) {
+  const kept: L[] = [];
+  let used = 0;
+  for (const l of lines) {
+    used += l.text.length + 1;
+    if (used > budget) break;
+    kept.push(l);
+  }
+  return kept;
+}
