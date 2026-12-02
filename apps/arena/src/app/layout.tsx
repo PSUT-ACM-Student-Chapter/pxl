@@ -30,6 +30,7 @@ import { trainingMenu } from "@/lib/tracks";
 import { hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
+import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { getNotifyConfig, listNotifications } from "@/lib/notify";
 import { NotificationBell } from "@/components/nav/NotificationBell";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
@@ -172,6 +173,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     reviewsUrl: REVIEWS_URL,
     ideUrl: IDE_URL,
   };
+  const discordOAuthReady = discordOAuthConfigured();
+  const discordInviteUrl = member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null;
+  const bellDiscordHref = discordOAuthReady ? "/auth/discord?src=bell" : (discordInviteUrl ?? "/me?src=bell#discord");
+  const bellDiscordExternal = !discordOAuthReady && Boolean(discordInviteUrl);
   const tourContext: TourContext = {
     signedIn: Boolean(user),
     member: Boolean(member),
@@ -188,7 +193,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     hasCoach: viewer.coaching.hasCoach,
     trainees: viewer.coaching.trainees,
     hasDiscord: Boolean(user?.discordId),
-    discordInviteUrl: member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null,
+    discordInviteUrl,
+    discordOAuthReady,
   };
   const groups = navGroups(viewer);
   const account = accountItems(viewer);
@@ -253,6 +259,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               {user && (
                 <NotificationBell
                   unread={unreadNotifications}
+                  hasDiscord={Boolean(user.discordId)}
+                  discordConnectHref={bellDiscordHref}
+                  discordExternal={bellDiscordExternal}
                   items={recentNotifications.map((n) => ({
                     id: n.id,
                     category: n.category,

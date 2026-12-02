@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { db, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { readLinkToken } from "@/lib/discord-bot";
+import { recordNotificationEvent } from "@/lib/notify";
 
 /** Connect the Discord account in the token to the signed-in Arena member. */
 export async function linkDiscord(form: FormData) {
@@ -16,6 +17,7 @@ export async function linkDiscord(form: FormData) {
     await tx.update(users).set({ discordId: null, discordLinkedAt: null }).where(eq(users.discordId, link.discordId));
     await tx.update(users).set({ discordId: link.discordId, discordLinkedAt: new Date() }).where(eq(users.id, me.id));
   });
+  await recordNotificationEvent(me.id, "discord_linked", "bot");
   redirect("/me?discord=linked");
 }
 

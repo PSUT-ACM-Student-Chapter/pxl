@@ -14,6 +14,7 @@ import {
   type ResolvedTourStep,
   type TourContext,
 } from "@/lib/tours";
+import { logDiscordNudgeClick } from "@/app/notifications/actions";
 import { Pxl } from "./Pxl";
 
 // PXL's modular product tours & contextual nudges.
@@ -571,16 +572,32 @@ function PxlTourInner({ context }: { context: TourContext }) {
             <strong>{nudge.headline}</strong> {nudge.tip}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              className="chip"
-              onClick={() => {
-                markNudgeDismissed(nudge.id);
-                beginTour(nudge.tourId);
-              }}
-            >
-              {nudge.cta}
-            </button>
+            {nudge.href ? (
+              <a
+                href={nudge.href}
+                target={nudge.external ? "_blank" : undefined}
+                rel={nudge.external ? "noreferrer noopener" : undefined}
+                className="chip"
+                onClick={() => {
+                  markNudgeDismissed(nudge.id);
+                  if (nudge.logSource) void logDiscordNudgeClick(nudge.logSource);
+                  setNudge(null);
+                }}
+              >
+                {nudge.cta}
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => {
+                  markNudgeDismissed(nudge.id);
+                  if (nudge.tourId) beginTour(nudge.tourId);
+                }}
+              >
+                {nudge.cta}
+              </button>
+            )}
             <button
               type="button"
               className="chip"

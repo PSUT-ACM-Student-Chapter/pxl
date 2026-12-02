@@ -180,6 +180,7 @@ export function BroadcastForm({
             <option value="all">All members</option>
             <option value="verified">Verified CF handle only</option>
             <option value="unverified">Unverified handle (setup nudge)</option>
+            <option value="unlinked_discord">No Discord linked (invite nudge)</option>
             <option value="coaches">Approved coaches</option>
             <option value="trainers">Current semester trainers &amp; heads</option>
             <option value="admins">Admins &amp; developers</option>

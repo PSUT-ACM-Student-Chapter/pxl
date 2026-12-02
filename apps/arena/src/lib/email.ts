@@ -83,7 +83,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const meta = NOTIFICATION_CATEGORIES[input.category];
   const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
-  const settingsUrl = `${SITE()}/me#notifications`;
+  const settingsUrl = `${SITE()}/me?src=email#notifications`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
