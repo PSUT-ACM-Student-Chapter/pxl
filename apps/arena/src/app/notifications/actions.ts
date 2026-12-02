@@ -6,7 +6,7 @@ import { z } from "zod";
 import { coachings, db } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireAdmin, requireUser } from "@/lib/auth";
-import { markAllNotificationsRead, markNotificationRead } from "@/lib/notify";
+import { markAllNotificationsRead, markNotificationClicked, markNotificationRead, recordNotificationEvent, sanitizeNotifySource } from "@/lib/notify";
 import { isReminderKind, type ReminderKind } from "@/lib/reminder-messages";
 import { runReminderAutomations, upsertReminderRule } from "@/lib/reminders";
 import { currentSemester } from "@/lib/semesters";
@@ -21,6 +21,31 @@ export async function markRead(form: FormData) {
   await markNotificationRead(user.id, parsed.data);
   revalidatePath("/notifications");
   revalidatePath("/", "layout");
+}
+
+export async function markReadById(id: string) {
+  const user = await requireUser();
+  const parsed = uuid.safeParse(id);
+  if (!parsed.success) return;
+  await markNotificationRead(user.id, parsed.data);
+  revalidatePath("/notifications");
+  revalidatePath("/", "layout");
+}
+
+export async function markClickedById(id: string) {
+  const user = await requireUser();
+  const parsed = uuid.safeParse(id);
+  if (!parsed.success) return;
+  const changed = await markNotificationClicked(user.id, parsed.data);
+  if (!changed) return;
+  revalidatePath("/notifications");
+  revalidatePath("/", "layout");
+}
+
+export async function logDiscordNudgeClick(source: string) {
+  const user = await requireUser();
+  if (user.discordId || user.testExpiresAt) return;
+  await recordNotificationEvent(user.id, "discord_nudge_click", sanitizeNotifySource(source, "nudge"));
 }
 
 export async function markAllRead() {

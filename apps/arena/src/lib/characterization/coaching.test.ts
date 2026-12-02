@@ -1,4 +1,4 @@
-// Coaching's rules that live in the database (see SPEC.md): the roster now,
+// Coaching's rules that live in the database: the roster now,
 // matching and the pair as they're built. Like refactor.test.ts, these need a
 // migrated local PGlite and the react-server condition, so `npm test` leaves
 // them out (one file at a time: the local PGlite server mixes up queries from
@@ -511,7 +511,11 @@ describe("the pair's workspace", () => {
     // A start no save would set, so a reset always shows.
     const marked = new Date("2030-01-01T00:00:00Z");
     const mark = () => db.update(coachRules).set({ onSince: marked }).where(eq(coachRules.coachingId, pair));
-    assert.deepEqual((await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]), [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]], "off, with the defaults");
+    assert.deepEqual(
+      (await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]),
+      [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]],
+      "off, with the defaults",
+    );
     assert.ok("error" in (await save(kid, true)), "the trainee can't");
     assert.ok("error" in (await save(boss, true)), "a manager can't");
     assert.ok("error" in (await save(old, true, oldPair)), "not on an ended pair");
@@ -519,7 +523,7 @@ describe("the pair's workspace", () => {
     assert.ok((await stretch()).onSince, "on from now");
     await mark();
     assert.ok("ok" in (await save(coach, true)));
-    assert.deepEqual(await stretch(), { rule: "stretch", count: 1, offset: 100, days: 7, onSince: marked }, "saved unchanged: keeps its start");
+    assert.deepEqual(await stretch(), { rule: "stretch", count: 1, offset: 100, days: 7, targets: null, onSince: marked }, "saved unchanged: keeps its start");
     assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
     const changed = await stretch();
     assert.deepEqual([changed.count, changed.offset, changed.days], [2, 200, 10]);
@@ -529,6 +533,8 @@ describe("the pair's workspace", () => {
     assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
     assert.ok((await stretch()).onSince, "switched on again: counts only from now");
     assert.equal((await coaching.rules(pair)).find((r) => r.rule === "minimum")!.onSince, null, "the other rule is untouched");
+    assert.ok("ok" in (await coaching.saveRule(coach, pair, "minimum", { on: true, count: 1, offset: 0, days: 7, targets: { div2: "C", global: "B" } })));
+    assert.deepEqual((await coaching.rules(pair)).find((r) => r.rule === "minimum")!.targets, { div2: "C", global: "B" });
     await db.delete(coachRules).where(eq(coachRules.coachingId, pair));
   });
 

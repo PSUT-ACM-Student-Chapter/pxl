@@ -11,16 +11,18 @@ database or network access and are safe to import from client components and uni
 | `discord.ts` | The PXL Discord bot: REST calls with `DISCORD_BOT_TOKEN`, creating `#arena` / `#arena-announcements` / `#contest-announcements`, `discordTick()` (Daily Gud, first bloods, winners, duels, rounds, Mini Divs, tournaments, HIIT, coaching DMs), `postRatedRound()`, and `discordName()` |
 | `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, replies, and the pinned guide |
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons |
-| `contest-reminders.ts` | 1-hour contest reminder logic called every 5 minutes by `/api/cron/reminders` (replaces the removed Vercel Workflow) |
+| `contest-reminders.ts` | 1-hour contest reminder logic called every 5 minutes by `/api/cron/reminders` |
 | `notify.ts`, `notify-rules.ts` | Multi-channel notification dispatcher (In-App, Discord DM, Email via Resend), dedupe, rate limiting, batches, and pure category/role/precedence rules |
 | `email.ts` | Resend email delivery and RFC 8058 HMAC-signed per-category unsubscribe tokens |
 | `reminders.ts`, `reminder-messages.ts` | Cooldown-protected smart reminder automations (`tournament_unregistered`, `hiit_streak_risk`, etc.) evaluated during cron sync |
 | `tag-colors.ts`, `graph-kinds.ts` | Fixed colors per Codeforces topic and the charts `/api/graph` can draw |
 | `chart-data.ts` | **Pure.** Numbers behind the TLE `;plot` charts (performance, extremes, solve speed, curve, gitgud deltas, rating bands). Tested in `chart-data.test.ts` |
+| `rating-heatmap.ts` | **Pure.** Rating-based calendar heatmap aggregation, Codeforces rating tiers, and week-grid builder. Tested in `rating-heatmap.test.ts` |
 | `theme.ts`, `looks.ts`, `look-fx.ts` | Light/dark/device theme (`pxl-theme` cookie), seasonal looks, and holiday FX (kept in sync with Reviews and Site) |
 | `level.ts` | Arena level from all-time GP and next Codeforces rank |
 | `stalk.ts` | Solved list for members (DB) or any handle (live CF) |
 | `nav.ts` | Top bar sections, account menu, notification unread count, and command palette pages built per viewer (`nav.test.ts`) |
+| `tours.ts` | **Pure.** Modular role-aware PXL tours, contextual page nudges, and quick tips (`tours.test.ts`) |
 | `search.ts` | Command palette search: members and problems |
 | `today.ts`, `home-blocks.ts` | Home page's "Today" data and **pure** draggable/customizable home-block registry, normalization and ordering |
 | `feedback.ts`, `github-issues.ts` | `/help` reports (5/day), admin inbox/replies, and `OPEN AS GITHUB ISSUE` integration |

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { hmac, safeEqual } from "./crypto";
 import { STUDENT_DOMAIN } from "./auth";
+import { sanitizeNextPath } from "./safe-next";
 
 // "Sign in with Google" (OAuth 2.0 authorization code + PKCE), hand-rolled to
 // avoid an auth framework. PSUT student email runs on Google Workspace.
@@ -29,19 +30,25 @@ export function isMobileRequest(headers: Pick<Headers, "get">) {
   return MOBILE_UA.test(headers.get("user-agent") ?? "");
 }
 
-/** Store state + PKCE verifier in a short-lived signed cookie and return Google's sign-in URL. */
-export async function startGoogleLogin(base: string, opts?: { mobile?: boolean }) {
+/** Store state + PKCE verifier (+ optional safe return path) in a short-lived signed cookie and return Google's sign-in URL. */
+export async function startGoogleLogin(base: string, nextPath?: string | null, opts?: { mobile?: boolean }) {
   const state = randomBytes(16).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const expires = Date.now() + TTL_SEC * 1000;
-  (await cookies()).set(COOKIE, `${state}.${verifier}.${expires}.${hmac(`oauth:${state}:${verifier}:${expires}`)}`, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    maxAge: TTL_SEC,
-    path: "/auth",
-  });
+  const safeNext = sanitizeNextPath(nextPath);
+  const nextEnc = safeNext ? Buffer.from(safeNext, "utf8").toString("base64url") : "";
+  (await cookies()).set(
+    COOKIE,
+    `${state}.${verifier}.${expires}.${nextEnc}.${hmac(`oauth:${state}:${verifier}:${expires}:${nextEnc}`)}`,
+    {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: TTL_SEC,
+      path: "/auth",
+    },
+  );
 
   const params: Record<string, string> = {
     client_id: process.env.GOOGLE_CLIENT_ID!,
@@ -66,18 +73,27 @@ export async function startGoogleLogin(base: string, opts?: { mobile?: boolean }
   return url;
 }
 
-/** Exchange the callback's code for the signed-in Google identity, or null. */
-export async function finishGoogleLogin(base: string, params: URLSearchParams) {
+export type GoogleLoginResult =
+  | { ok: true; email: string; name: string; next: string | null }
+  | { ok: false; next: string | null };
+
+/** Exchange the callback's code for the signed-in Google identity and return path. */
+export async function finishGoogleLogin(base: string, params: URLSearchParams): Promise<GoogleLoginResult> {
   const jar = await cookies();
   const raw = jar.get(COOKIE)?.value;
   jar.delete({ name: COOKIE, path: "/auth" });
-  if (!raw) return null;
-  const [state, verifier, exp] = raw.split(".");
+  if (!raw) return { ok: false, next: null };
+  const parts = raw.split(".");
+  if (parts.length !== 5) return { ok: false, next: null };
+  const [state, verifier, exp, nextEnc] = parts;
   const expires = Number(exp);
-  if (!state || !verifier || !(expires > Date.now())) return null;
-  if (!safeEqual(raw, `${state}.${verifier}.${expires}.${hmac(`oauth:${state}:${verifier}:${expires}`)}`)) return null;
+  if (!state || !verifier || !(expires > Date.now())) return { ok: false, next: null };
+  if (!safeEqual(raw, `${state}.${verifier}.${expires}.${nextEnc}.${hmac(`oauth:${state}:${verifier}:${expires}:${nextEnc}`)}`)) {
+    return { ok: false, next: null };
+  }
+  const next = nextEnc ? sanitizeNextPath(Buffer.from(nextEnc, "base64url").toString("utf8")) : null;
   const code = params.get("code");
-  if (!code || !safeEqual(params.get("state") ?? "", state)) return null;
+  if (!code || !safeEqual(params.get("state") ?? "", state)) return { ok: false, next };
 
   const res = await fetch(TOKEN_URL, {
     method: "POST",
@@ -92,9 +108,9 @@ export async function finishGoogleLogin(base: string, params: URLSearchParams) {
     }),
     cache: "no-store",
   });
-  if (!res.ok) return null;
+  if (!res.ok) return { ok: false, next };
   const { id_token } = (await res.json()) as { id_token?: string };
-  if (!id_token) return null;
+  if (!id_token) return { ok: false, next };
 
   // The ID token came straight from Google's token endpoint over TLS, so its
   // claims can be read without re-checking the signature (per Google's docs).
@@ -105,9 +121,13 @@ export async function finishGoogleLogin(base: string, params: URLSearchParams) {
     hd?: string;
     name?: string;
   };
-  if (claims.aud !== process.env.GOOGLE_CLIENT_ID || !claims.email || claims.email_verified !== true) return null;
+  if (claims.aud !== process.env.GOOGLE_CLIENT_ID || !claims.email || claims.email_verified !== true) {
+    return { ok: false, next };
+  }
   // A student address only counts when Google says the account belongs to PSUT's
   // Workspace (`hd`), not a personal Google account that merely uses that address.
-  if (claims.email.toLowerCase().endsWith(`@${STUDENT_DOMAIN}`) && claims.hd !== STUDENT_DOMAIN) return null;
-  return { email: claims.email, name: claims.name ?? "" };
+  if (claims.email.toLowerCase().endsWith(`@${STUDENT_DOMAIN}`) && claims.hd !== STUDENT_DOMAIN) {
+    return { ok: false, next };
+  }
+  return { ok: true, email: claims.email, name: claims.name ?? "", next };
 }

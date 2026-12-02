@@ -20,7 +20,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx drizzle-ki
 # 3. commit schema + drizzle/ together, open a PR, merge
 ```
 
-On merge to `main` (for `dev.arena.psutacm.com`) or daily promotion to `arena-prod` (for `arena.psutacm.com`),
+On merge to `main` (for `dev-arena.psutacm.com`) or daily promotion to `arena-prod` (for `arena.psutacm.com`),
 Coolify builds the container and runs `node scripts/migrate.mjs` (guarded by a Postgres advisory lock) on startup
 before `node server.js` begins listening. Postgres (`pxl-postgres`) stays private on the internal Docker network.
 If a migration fails, the container exits before `/api/health` passes and Traefik keeps serving the previous healthy

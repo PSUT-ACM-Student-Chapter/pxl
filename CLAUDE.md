@@ -9,7 +9,7 @@ Rules every committee member (and every Claude session) follows, for every app. 
 - CI and deploys: `.github/workflows/<app>.yml` (plus `arena-sync`, `arena-backup`, `reviews-backup`).
 
 ## Architecture
-Four separate Next.js 16 / React 19 apps on Vercel. They share no database, logins or packages; the only link between
+Four separate Next.js 16 / React 19 apps self-hosted on Coolify. They share no database, logins or packages; the only link between
 them is HTTP: the IDE runs code on the Arena's `/api/ide/public-run`, and the site reads the Arena's contest
 calendar (`/api/contests.ics`).
 
@@ -24,21 +24,23 @@ calendar (`/api/contests.ics`).
     - `boards.ts`, `badges.ts`, `duels.ts`, `minidiv.ts`, `training.ts`, `shop.ts`: the rest.
   - Pages live in `src/app/`; shared UI in `src/components/`. That includes `Tabs`, `Window` and `Flash`/`FormResult`,
     plus `format.ts` for the Amman date formatters.
-  - Background work: `/api/cron/sync` (GitHub Actions every ~30 min, Vercel Cron daily) and Vercel Workflow for the
-    1-hour round reminders (`src/workflows/`).
+  - Background work: Coolify Scheduled Tasks on `arena-prod` call `/api/cron/sync` (every 30 min, plus daily at 01:00 UTC
+    with `?daily=1`) and `/api/cron/reminders` (every 5 min for 1-hour round reminders and tournament slots).
 - **Reviews**: Postgres via Drizzle. Anonymous lecture reviews, a trainer portal, an admin dashboard, and comment
   moderation (`src/lib/moderation*.ts`).
 - **Site**: static. Content is data in `src/data/`.
 - **IDE**: static. Files live in the visitor's browser (localStorage); share links carry the code in the URL hash.
 
 ## Build, run, test
+- Full local setup & seeding guide: [`LOCAL_DEV.md`](LOCAL_DEV.md).
 - In each app: `npm ci`, then `npm run dev` / `npm run build` / `npm run lint` / `npm run typecheck` / `npm test`.
   - The site has no `npm test`.
   - Unit tests are `src/lib/*.test.ts` (node:test via tsx).
 - Arena and Reviews run locally on PGlite, never production.
-  - Arena: `npm run db:local`, on port 5434. Reviews: port 5433.
-  - Then migrate with a local `DATABASE_URL` (exact commands in each app's `CLAUDE.md`).
-  - The Arena's `DEV_LOGIN=1` gives a dev sign-in; `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+  - **Don't forget `APP_SECRET`** (32+ random chars, e.g. `openssl rand -base64 32`) in `.env.local` for both Arena and Reviews — otherwise auth/cookies/crypto throw `APP_SECRET must be set (32+ chars)`.
+  - Arena: `npm run db:local` (port 5434), `npm run db:migrate`, then `npm run db:seed` (`-- --reset` to wipe & re-seed). Set `DEV_LOGIN=1` and `ADMIN_EMAILS=admin@seed.local`; `IDE_LOCAL_RUNNER=1` runs IDE code on your machine.
+  - Reviews: `npm run db:local` (port 5433), `npm run db:migrate`, then `npm run db:seed` (`-- --reset` to wipe & re-seed). Set `DATABASE_POOL_MAX=1` and `ADMIN_PASSWORD` if bootstrapping manually.
+  - Both apps also have in-app ephemeral test accounts (`/admin?section=test-accounts` in Arena, `/admin/test-accounts` in Reviews) for role/sandbox testing.
 - To try the IDE end to end, run the Arena too and start the IDE with
   `NEXT_PUBLIC_RUN_URL=http://localhost:<arena port>/api/ide/public-run`.
 - Arena characterization tests: `src/lib/characterization/` pins down behavior of kv/locks, `visibleMember` and the
@@ -64,8 +66,8 @@ calendar (`/api/contests.ics`).
 - Never point a local copy at a production database (see each app's README for the local PGlite setup).
 - Anything that deletes data: run that app's backup workflow first (`gh workflow run arena-backup.yml` /
   `reviews-backup.yml`) and say so in the PR. Migrations are additive while old code is live; never edit merged ones.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
-- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
 - Every site is an archive (semesters, committees, results): never delete past data to "clean up".
 
 ## Conventions
@@ -74,6 +76,14 @@ calendar (`/api/contests.ics`).
   effects in `look-fx`, and `ide.ts` (Arena and IDE).
   Change every copy, or move it into a shared package first.
 - Pick work from the issues / PXL Roadmap board and write `Closes #N` in the PR.
+
+## Working notes (specs, plans, scratch): never committed
+- Specs, plans, notes, checklists and anything else written *for* a feature go in `.scratch/` at the repo root
+  (e.g. `.scratch/gitgud-versions.md`). Git ignores it, so it stays on your machine. Never put them in an app folder.
+- `.gitignore` also blocks `SPEC.md`, `SPEC-*.md`, `PLAN.md` and `PLAN-*.md` anywhere, as a backstop. Throwaway *scripts* still go in
+  `.tmp-test/` inside the app (so `@/` resolves), and are deleted afterwards.
+- What lasts goes where people already look: the PR description (what, why, thought process, how to check), the
+  READMEs, the `CLAUDE.md` files, or `infra/DEPLOY.md`. Don't add new top-level .md files for one feature.
 
 ## Don't "simplify" these: they handle real bugs or edge cases
 Arena, Discord (`src/lib/discord.ts`):

@@ -6,11 +6,14 @@ import { isCurrent } from "./Dropdown";
 
 export type Tab = { href: string; label: string; icon: string; match: string[]; dot?: boolean };
 
-const cell = (here: boolean) => `relative flex min-h-14 w-full flex-col items-center justify-center gap-0.5 font-sans text-xs ${here ? "bg-acm text-white" : "hover:text-phosphor"}`;
+const cell = (here: boolean) =>
+  `relative flex min-h-14 w-full flex-col items-center justify-center gap-0.5 border-t-[3px] font-sans text-[11px] font-medium transition-colors ${
+    here ? "border-phosphor bg-paper/10 font-semibold text-phosphor" : "border-transparent text-paper/80 hover:text-phosphor"
+  }`;
 
 function Dot() {
   return (
-    <span className="absolute top-2 right-[calc(50%-1.1rem)] h-2.5 w-2.5 border border-line bg-signal">
+    <span className="absolute top-1.5 right-[calc(50%-1rem)] h-2 w-2 rounded-full bg-signal ring-2 ring-navy">
       <span className="sr-only"> (something new)</span>
     </span>
   );
@@ -24,7 +27,11 @@ export function MobileTabs({ tabs, moreDot = false }: { tabs: Tab[]; moreDot?: b
   const pathname = usePathname();
   const lit = tabs.map((t) => t.match.some((m) => isCurrent(pathname, m)));
   return (
-    <nav aria-label="Sections" data-tour="tabs" className="mobile-tabs fixed inset-x-0 bottom-0 z-40 border-t-[3px] border-line bg-navy text-paper md:hidden">
+    <nav
+      aria-label="Sections"
+      data-tour="tabs"
+      className="mobile-tabs fixed inset-x-0 bottom-0 z-40 border-t-2 border-line bg-navy pb-[env(safe-area-inset-bottom)] text-paper md:hidden"
+    >
       <ul className="grid" style={{ gridTemplateColumns: `repeat(${tabs.length + 1}, minmax(0, 1fr))` }}>
         {tabs.map((t, i) => (
           <li key={t.href}>
@@ -32,7 +39,7 @@ export function MobileTabs({ tabs, moreDot = false }: { tabs: Tab[]; moreDot?: b
               <span aria-hidden className="text-lg leading-none">
                 {t.icon}
               </span>
-              {t.label}
+              <span>{t.label}</span>
               {t.dot && <Dot />}
             </Link>
           </li>
@@ -42,7 +49,7 @@ export function MobileTabs({ tabs, moreDot = false }: { tabs: Tab[]; moreDot?: b
             <span aria-hidden className="text-lg leading-none">
               ☰
             </span>
-            More
+            <span>More</span>
             {moreDot && <Dot />}
           </button>
         </li>
