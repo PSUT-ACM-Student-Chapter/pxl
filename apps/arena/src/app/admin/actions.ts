@@ -23,9 +23,8 @@ import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/tes
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { notifyUser, previewScopeReach, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { notifyUser, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
 import {
-  type AudienceReach,
   isNotifyCategory,
   NOTIFY_CATEGORY_KEYS,
   type NotifyCategory,
@@ -939,23 +938,6 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
       ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
       : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
   };
-}
-
-export async function previewBroadcastReachAction(input: {
-  scope: string;
-  category: NotifyCategory;
-  critical: boolean;
-  forceEmail?: boolean;
-  onlyChannels: NotifyChannel[];
-}): Promise<AudienceReach> {
-  await requireAdmin();
-  if (!isNotifyCategory(input.category)) return { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
-  return previewScopeReach(input.scope, {
-    category: input.category,
-    critical: input.critical,
-    forceEmail: input.forceEmail,
-    onlyChannels: input.onlyChannels.length ? input.onlyChannels : undefined,
-  });
 }
 
 /** Save the committee's global default order and visibility for home-page blocks. */
