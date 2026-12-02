@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { Heatmap } from "@/components/Heatmap";
+import { RatingHeatmap } from "@/components/RatingHeatmap";
 import { SolvesListClient } from "@/components/SolvesListClient";
 import { Window } from "@/components/Window";
 import * as cf from "@/lib/cf";
-import { addDaysKey, currentStreak, type DayActivity, dayKey, longestStreak, median, rankColor, recordDayActivity } from "@/lib/scoring";
+import type { DayRatingSummary } from "@/lib/rating-heatmap";
+import { addDaysKey, currentStreak, dayKey, longestStreak, median, rankColor } from "@/lib/scoring";
 import type { Solve, StalkSort } from "@/lib/stalk";
 import { tagColor } from "@/lib/tag-colors";
 
@@ -80,7 +81,7 @@ export function SolvesExplorer({
 
   // Pace & 30-day consistency
   const todayKey = dayKey(new Date(now));
-  const activityDays: Record<string, DayActivity> = {};
+  const ratingPerDay = new Map<string, DayRatingSummary>();
   const cutoff7 = now - 7 * 86400_000;
   const cutoff30 = now - 30 * 86400_000;
   let solves7d = 0;
@@ -93,7 +94,16 @@ export function SolvesExplorer({
     if (t >= cutoff7) solves7d++;
     if (t >= cutoff30) solves30d++;
     const dk = dayKey(s.at);
-    recordDayActivity(activityDays, dk, s.rating);
+    const rating = s.rating && s.rating > 0 ? s.rating : null;
+    const prev = ratingPerDay.get(dk);
+    if (!prev) {
+      ratingPerDay.set(dk, { count: 1, maxRating: rating });
+    } else {
+      prev.count += 1;
+      if (rating != null && (prev.maxRating == null || rating > prev.maxRating)) {
+        prev.maxRating = rating;
+      }
+    }
     const amman = new Date(t + 3 * 3600_000);
     weekdayCounts[amman.getUTCDay()]++;
     const band = timeBand(amman.getUTCHours());
@@ -102,9 +112,9 @@ export function SolvesExplorer({
 
   let activeDays30 = 0;
   for (let i = 0; i < 30; i++) {
-    if (activityDays[addDaysKey(todayKey, -i)]) activeDays30++;
+    if (ratingPerDay.has(addDaysKey(todayKey, -i))) activeDays30++;
   }
-  const activeDayKeys = new Set(Object.keys(activityDays));
+  const activeDayKeys = new Set(ratingPerDay.keys());
   const curStreak = currentStreak(activeDayKeys, new Date(now));
   const bestStreak = longestStreak(activeDayKeys);
 
@@ -245,9 +255,9 @@ export function SolvesExplorer({
       </div>
 
       {/* Activity map + VS YOU callout */}
-      <Window title="ACTIVITY.MAP">
+      <Window title="RATING_HEATMAP.MAP">
         <div className="space-y-4">
-          <Heatmap days={activityDays} todayKey={todayKey} />
+          <RatingHeatmap days={[...ratingPerDay.entries()]} todayKey={todayKey} />
 
           {canCompare && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/10 pt-3">

@@ -1,5 +1,6 @@
 import type { NavItem } from "@/components/nav/Dropdown";
-import { ADMIN_GROUPS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import { ADMIN_GROUPS, ADMIN_TABS, COACHING_TABS, CONTEST_TABS, GIT_GUD_SECTIONS, GP_PERIODS, LEADERBOARD_VIEWS, MANAGE_TABS, MINIDIV_TABS, PAIR_MENU, PROFILE_TABS } from "@/components/sections";
+import type { ArenaFeatureKey } from "./policy-catalog";
 
 // The site's menus and the command palette's list, built per viewer from one
 // place so the two can't drift: search finds every page and every tab the
@@ -13,9 +14,13 @@ export type Viewer = {
   /** The /admin sections they may open (none for most members). */
   adminSections: readonly string[];
   adminLabel: string | null;
+  /** Feature nav visibility resolved by the policy engine (omitted keys default to visible). */
+  features?: Partial<Record<ArenaFeatureKey, boolean>>;
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
   formsManager?: boolean;
+  contestModeManager?: boolean;
+  activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
   incoming: number;
@@ -32,73 +37,94 @@ export type NavGroup = { label: string; icon: string; items: NavItem[]; match: s
 export type SearchEntry = { href: string; label: string; hint: string };
 
 const enc = encodeURIComponent;
+const featOn = (v: Viewer, key: ArenaFeatureKey) => v.features?.[key] !== false;
 
 /** The top bar's sections: what you came to do, each item saying in plain words what it is. */
 export function navGroups(v: Viewer): NavGroup[] {
-  const groups: NavGroup[] = [
-    {
-      label: "practice",
-      icon: "▶",
-      match: ["/daily", "/hiit", "/gitgud", "/gifts"],
-      items: [
-        { href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot },
-        {
-          href: "/hiit",
-          label: "🌙 HIIT",
-          hint: v.hiit
-            ? v.hiit.dayNumber > 0
-              ? `Day ${v.hiit.dayNumber}${v.hiit.title ? `: ${v.hiit.title}` : ""} · ${v.hiit.name}`
-              : `${v.hiit.name} starts ${v.hiit.startsOn}`
-            : "a question a day keeps the moon away",
-          dot: Boolean(v.hiit?.dot),
-        },
-        { href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" },
-        { href: v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true },
-        // December's gift pile: in the menu for all of December and its last few days before (a countdown).
-        ...(v.handle && v.gifts.show ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }] : []),
-      ],
-    },
-    {
-      label: "learn",
-      icon: "📚",
-      match: ["/training"],
-      items: [
-        // Your own tracks and panels this semester first, then everything.
-        ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
-        ...(v.training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
-        ...(v.training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
-        { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
-        { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
-      ],
-    },
-    {
-      label: "compete",
-      icon: "⚔",
-      match: ["/contests", "/live", "/duels", "/minidiv", "/tournaments"],
-      items: [
-        { href: "/contests", label: "Contests", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
-        { href: "/live", label: v.live.length ? "● Live now" : "Live", hint: v.live.length ? v.live.join(" + ") : "follow PSUT during a Codeforces round", dot: v.live.length > 0 },
-        { href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming },
-        { href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" },
-        { href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" },
-      ],
-    },
-    {
-      label: "community",
-      icon: "▤",
-      match: ["/leaderboard", "/wrapup", "/ratings", "/stalk", "/forms"],
-      items: [
-        { href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" },
-        { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels" },
-        { href: "/wrapup", label: "Weekly results", hint: "each week's top players and headlines" },
-        { href: "/ratings", label: "Round results", hint: "who gained and ranked up in each round" },
-        // Also opens anyone's solved list (the old "Stalk" page) from a handle search.
-        { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" },
-      ],
-    },
+  const practiceItems: NavItem[] = [
+    ...(featOn(v, "daily")
+      ? [{ href: "/daily", label: "Daily Gud", hint: v.dailyDot ? "today's 4 problems are waiting" : "4 problems a day, the same for everyone", dot: v.dailyDot }]
+      : []),
+    ...(featOn(v, "hiit")
+      ? [
+          {
+            href: "/hiit",
+            label: "🌙 HIIT",
+            hint: v.hiit
+              ? v.hiit.dayNumber > 0
+                ? `Day ${v.hiit.dayNumber}${v.hiit.title ? `: ${v.hiit.title}` : ""} · ${v.hiit.name}`
+                : `${v.hiit.name} starts ${v.hiit.startsOn}`
+              : "a question a day keeps the moon away",
+            dot: Boolean(v.hiit?.dot),
+          },
+        ]
+      : []),
+    ...(featOn(v, "gitgud")
+      ? [{ href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" }]
+      : []),
+    ...(featOn(v, "ide_link")
+      ? [{ href: v.signedIn ? "/api/ide/launch" : v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true }]
+      : []),
+    ...(v.handle && v.gifts.show && featOn(v, "gifts")
+      ? [{ href: "/gifts", label: "🎁 Gift pile", hint: v.gifts.open ? "every problem you solve this month is a gift" : `opens December 1st (${v.gifts.daysLeft} day${v.gifts.daysLeft === 1 ? "" : "s"} to go)` }]
+      : []),
   ];
-  // COACH: everyone signed in (getting a coach starts here), after LEARN.
-  if (v.signedIn) groups.splice(2, 0, { label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] });
+
+  const learnItems: NavItem[] = [
+    ...(featOn(v, "training")
+      ? [
+          ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
+          ...(v.training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
+          ...(v.training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
+          { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
+        ]
+      : []),
+    ...(v.signedIn && featOn(v, "coaching") ? coachItems(v) : []),
+    { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
+  ];
+
+  const competeItems: NavItem[] = [
+    {
+      href: "/contests",
+      label: v.live.length ? "● Rounds (Live)" : "Rounds",
+      hint: v.live.length ? `LIVE: ${v.live.join(" + ")}` : "upcoming contests, live tracker and round results",
+      dot: v.live.length > 0,
+    },
+    ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
+    ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" }] : []),
+    ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }] : []),
+    ...(v.contestModeManager
+      ? [
+          {
+            href: "/contest-mode",
+            label: (v.activeContestModes ?? 0) > 0 ? "● IDE Contest Mode" : "IDE Contest Mode",
+            hint: "proctor PXL IDE sessions, lock uploads & review audits",
+            dot: (v.activeContestModes ?? 0) > 0,
+            badge: v.activeContestModes || undefined,
+          },
+        ]
+      : []),
+  ];
+
+  const communityItems: NavItem[] = [
+    ...(featOn(v, "leaderboard")
+      ? [
+          { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels and weekly wrap-ups" },
+          { href: "/u", label: "Find a player", hint: "members by handle, name or Discord; anyone's solved problems", match: "exact" as const },
+        ]
+      : []),
+    ...(featOn(v, "forms")
+      ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
+      : []),
+    ...(v.signedIn && featOn(v, "todo") ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }] : []),
+  ];
+
+  const groups: NavGroup[] = [
+    ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
+    ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
+    ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"], items: competeItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo"], items: communityItems }] : []),
+  ];
   return groups;
 }
 
@@ -106,8 +132,12 @@ function coachItems(v: Viewer): NavItem[] {
   const c = v.coaching;
   return [
     { href: "/coach", label: "Coaching", hint: c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a coach, or coach someone", match: "exact" },
-    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My plan", hint: "your problems, topics and goals from your coach" }] : []),
-    ...c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" })),
+    ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My coaching plan", hint: "problems, topics and goals from your coach" }] : []),
+    ...(c.trainees.length > 0 && c.trainees.length <= 2
+      ? c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" }))
+      : c.trainees.length > 2
+        ? [{ href: "/coach?tab=coach", label: `My trainees (${c.trainees.length})`, hint: "open your coaching dashboard" }]
+        : []),
     ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
   ];
 }
@@ -118,11 +148,14 @@ export function accountItems(v: Viewer): NavItem[] {
   const unread = v.unreadNotifications ?? 0;
   return [
     ...(v.handle ? [{ href: `/u/${v.handle}`, label: "Your profile", hint: v.handle }] : [{ href: "/me", label: "Link your handle", hint: "to get on the scoreboards" }]),
-    { href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread` : "your inbox and updates", badge: unread },
+    ...(featOn(v, "notifications")
+      ? [{ href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread` : "your inbox and updates", badge: unread }]
+      : []),
     { href: "/me", label: "Settings", hint: "batch, notifications, privacy, API key" },
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
-    ...(v.formsManager ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
+    ...(v.formsManager && featOn(v, "forms") ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
+    ...(v.contestModeManager ? [{ href: "/contest-mode", label: "IDE Contest Mode", hint: "start proctoring & view audits", badge: v.activeContestModes || undefined }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
 }
@@ -139,25 +172,38 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     { href: "/", label: "Home", hint: "today in the arena" },
     ...menu,
     ...(v.signedIn ? [] : [{ href: "/login", label: "Log in", hint: "sign in with your university Google account" }]),
-    ...(v.handle ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
-    { href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" },
+    ...(v.handle && featOn(v, "shop") ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
+    ...(featOn(v, "leaderboard") ? [{ href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" }] : []),
     { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
     // Tabs.
-    ...GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })),
-    ...tab("/contests", "Contests", CONTEST_TABS),
-    ...tab("/minidiv", "Mini Div", MINIDIV_TABS),
-    ...Object.entries(LEADERBOARD_VIEWS).map(([id, b]) => ({ href: `/leaderboard?view=${id}`, label: `Scoreboards · ${b.label}`, hint: b.blurb })),
-    ...Object.entries(GP_PERIODS).map(([id, p]) => ({ href: `/leaderboard?view=gp&period=${id}`, label: `Scoreboards · GIT GUD POINTS · ${p.label}`, hint: "GIT GUD points over this time" })),
+    ...(featOn(v, "gitgud") ? GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })) : []),
+    ...tab("/contests", "Rounds", CONTEST_TABS),
+    ...(featOn(v, "minidiv") ? tab("/minidiv", "Mini Div", MINIDIV_TABS) : []),
+    ...(featOn(v, "leaderboard")
+      ? [
+          ...Object.entries(LEADERBOARD_VIEWS).map(([id, b]) => ({ href: `/leaderboard?view=${id}`, label: `Scoreboards · ${b.label}`, hint: b.blurb })),
+          ...Object.entries(GP_PERIODS).map(([id, p]) => ({ href: `/leaderboard?view=gp&period=${id}`, label: `Scoreboards · GIT GUD POINTS · ${p.label}`, hint: "GIT GUD points over this time" })),
+        ]
+      : []),
     ...(v.handle ? PROFILE_TABS.map((t) => ({ href: `/u/${enc(v.handle!)}?tab=${t.id}`, label: `Your profile · ${t.label}`, hint: t.hint })) : []),
-    ...[...(v.training?.studies ?? []), ...(v.training?.trains ?? [])].map((t) => ({ href: `/training/${t.slug}?tab=resources`, label: `${t.name} · RESOURCES`, hint: "links and files for the track" })),
-    ...(v.signedIn ? tab("/coach", "Coaching", COACHING_TABS) : []),
-    ...(v.coaching.manager ? tab("/coach/manage", "Coaching manager", MANAGE_TABS) : []),
-    ...(v.coaching.hasCoach && v.handle ? pairTabs(v.handle, "My plan", true) : []),
-    ...v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)),
+    ...(featOn(v, "training")
+      ? [...(v.training?.studies ?? []), ...(v.training?.trains ?? [])].map((t) => ({ href: `/training/${t.slug}?tab=resources`, label: `${t.name} · RESOURCES`, hint: "links and files for the track" }))
+      : []),
+    ...(v.signedIn && featOn(v, "coaching") ? tab("/coach", "Coaching", COACHING_TABS) : []),
+    ...(v.coaching.manager && featOn(v, "coaching") ? tab("/coach/manage", "Coaching manager", MANAGE_TABS) : []),
+    ...(v.coaching.hasCoach && v.handle && featOn(v, "coaching") ? pairTabs(v.handle, "My plan", true) : []),
+    ...(featOn(v, "coaching") ? v.coaching.trainees.flatMap((h) => pairTabs(h, `Trainee: ${h}`, false)) : []),
     ...ADMIN_GROUPS.flatMap((g) => g.items)
       .filter((s) => v.adminSections.includes(s.id))
-      .map((s) => ({ href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint })),
+      .flatMap((s) => [
+        { href: `/admin?section=${s.id}`, label: `Admin · ${s.label}`, hint: s.hint },
+        ...(ADMIN_TABS[s.id] ?? []).map((t) => ({
+          href: `/admin?section=${s.id}&tab=${t.id}`,
+          label: `Admin · ${s.label} · ${t.label}`,
+          hint: t.hint,
+        })),
+      ]),
   ];
   // The same page can be in two places (e.g. a menu item and a tab); keep the first.
   const seen = new Set<string>();

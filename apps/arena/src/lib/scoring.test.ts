@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isUnrated,
   ammanMidnight,
   currentStreak,
-  dayActivity,
   dayKey,
   decideDuel,
   elo,
@@ -39,19 +39,6 @@ test("Amman calendar: weeks start on Sunday midnight local time", () => {
   assert.equal(weekStart(new Date("2026-10-14T12:00:00Z")).toISOString(), "2026-10-10T21:00:00.000Z");
   assert.equal(monthStart(new Date("2026-10-14T12:00:00Z")).toISOString(), "2026-09-30T21:00:00.000Z");
   assert.equal(ammanMidnight("2026-01-01").toISOString(), "2025-12-31T21:00:00.000Z");
-});
-
-test("dayActivity: groups by Amman day and tracks solve count and max rating", () => {
-  const days = dayActivity([
-    { solvedAt: new Date("2026-10-10T22:30:00Z"), rating: 1200 }, // 2026-10-11 01:30 Amman
-    { solvedAt: new Date("2026-10-11T10:00:00Z"), rating: 1600 }, // 2026-10-11 13:00 Amman
-    { solvedAt: new Date("2026-10-11T12:00:00Z"), rating: null }, // unrated on same day shouldn't clear maxRating
-    { solvedAt: new Date("2026-10-12T10:00:00Z"), rating: null }, // unrated-only day
-  ]);
-  assert.deepEqual(days, {
-    "2026-10-11": { count: 3, maxRating: 1600 },
-    "2026-10-12": { count: 1, maxRating: null },
-  });
 });
 
 test("streaks", () => {
@@ -213,4 +200,25 @@ test("weekend warrior: consecutive Friday/Saturday weekends with a solve", () =>
   assert.equal(longestWeekendRun(["2026-10-17", "2026-10-23", "2026-10-31"]), 3);
   // Skipping a weekend restarts the run.
   assert.equal(longestWeekendRun(["2026-10-16", "2026-10-30", "2026-11-06"]), 2);
+});
+
+test("unrated rounds are told apart by name", () => {
+  for (const name of [
+    "Kotlin Heroes: Episode 12",
+    "Codeforces Round 1014 (Div. 2, unrated)",
+    "2025 ICPC Asia Pacific Championship - Online Mirror (Unrated, Online Mirror, ICPC Rules, Teams Preferred)",
+    "April Fools Day Contest 2025",
+    "Testing Round 20 (Unrated)",
+    "Kotlin Heroes: Practice 12",
+  ])
+    assert.equal(isUnrated(name), true, name);
+  for (const name of [
+    "Codeforces Round 1000 (Div. 2)",
+    "Codeforces Round 999 (Div. 1 + Div. 2)",
+    "Educational Codeforces Round 175 (Rated for Div. 2)",
+    "Codeforces Round 1010 (Div. 3)",
+    "Codeforces Round 1011 (Div. 4)",
+    "Codeforces Global Round 28",
+  ])
+    assert.equal(isUnrated(name), false, name);
 });

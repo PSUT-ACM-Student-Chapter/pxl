@@ -1,18 +1,18 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { coachAssignments, coachings, coachSessions, coachTopics, db, solves, users } from "@/db";
-import { claimOnce, type Result, type Who } from "./coaching";
-import { sessionCheck, SESSION_CHECK_MS } from "./coach-stats";
+import { claimOnce, doneWhen, type Result, type Who } from "./coaching";
+import { isLink, sessionCheck, SESSION_CHECK_MS } from "./coach-stats";
 import { discordConfigured, md, sendDm } from "./discord";
 
-// Study sessions (SPEC-coach-polish.md, phase 5): the trainee starts one on an
+// Study sessions (coaching polish, phase 5): the trainee starts one on an
 // assigned problem or a TOPICS item and stops it; one runs at a time per pair
 // (a unique index). The math (when to ask "still there?", when to stop, totals)
 // is pure, in coach-stats.ts.
 
-/** What a session is on, for the Arena and the DM: "1234A · Name" or the topic item's title. */
+/** What a session is on, for the Arena and the DM: "1234A · Name", a plain link's name or the topic item's title. */
 const sessionName = (s: { problemKey: string | null; problemName: string | null; topic: string | null }) =>
-  s.problemKey ? `${s.problemKey.replace("-", "")} · ${s.problemName}` : (s.topic ?? "a deleted item");
+  s.problemKey ? (isLink(s.problemKey) ? s.problemName! : `${s.problemKey.replace("-", "")} · ${s.problemName}`) : (s.topic ?? "a deleted item");
 
 /** The trainee starts a session on one of their problems or topic items; a running one stops first. */
 export async function startSession(trainee: Who, what: "assignment" | "topic", id: string): Promise<Result> {
@@ -89,8 +89,8 @@ export async function answerStillHere(trainee: Who, sessionId: string): Promise<
 
 /**
  * From the cron: every running session gets sessionCheck's verdict. A solve
- * stops it at the solve; 4 hours in, the trainee gets one "still there?" DM
- * per 4-hour round (claimed in kv, an approved DM: SPEC-coach-polish.md),
+ * (or marking its link done) stops it then; 4 hours in, the trainee gets one "still there?" DM
+ * per 4-hour round (claimed in kv, an approved DM),
  * and no answer in an hour stops it when the DM went out. No Discord, or a
  * DM that fails, stops it at the 4-hour mark. A pair that ended (or lost its
  * trainee) stops its session when it ended.
@@ -103,7 +103,7 @@ export async function sessionChecks() {
       checkSentAt: coachSessions.checkSentAt,
       pairEndedAt: coachings.endedAt,
       discordId: users.discordId,
-      solvedAt: solves.solvedAt,
+      solvedAt: doneWhen,
       problemKey: coachAssignments.problemKey,
       problemName: coachAssignments.name,
       topic: coachTopics.title,

@@ -2,6 +2,10 @@
 
 export const TIME_ZONE = "Asia/Amman";
 
+// Unrated Codeforces rounds by name. They aren't our focus: left out of every round list and the contests table.
+export const UNRATED_ROUND = /kotlin|unrated|mirror|testing|april fools|practice/i;
+export const isUnrated = (name: string) => UNRATED_ROUND.test(name);
+
 // ---------------------------------------------------------------------------
 // Problem points: harder *for you* is worth more. A problem at your own rating
 // is worth 10; every 300 rating above doubles it, every 300 below halves it.
@@ -65,31 +69,6 @@ const dayFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE, year: "nu
 /** "YYYY-MM-DD" in Amman time. */
 export function dayKey(d: Date) {
   return dayFmt.format(d);
-}
-
-/** Per-day solve summary for the unified activity heatmap. */
-export type DayActivity = {
-  count: number;
-  maxRating: number | null;
-};
-
-/** Record one solve into a per-day activity map (keyed by Amman "YYYY-MM-DD"). */
-export function recordDayActivity(out: Record<string, DayActivity>, day: string, rating: number | null | undefined) {
-  const r = rating ?? null;
-  const cur = out[day];
-  if (!cur) {
-    out[day] = { count: 1, maxRating: r };
-  } else {
-    cur.count++;
-    if (r != null && (cur.maxRating == null || r > cur.maxRating)) cur.maxRating = r;
-  }
-}
-
-/** Per-day solve count and hardest solved rating, keyed by Amman "YYYY-MM-DD". */
-export function dayActivity(list: readonly { solvedAt: Date; rating: number | null }[]): Record<string, DayActivity> {
-  const out: Record<string, DayActivity> = {};
-  for (const s of list) recordDayActivity(out, dayKey(s.solvedAt), s.rating);
-  return out;
 }
 
 /** Offset of Amman from UTC at instant `d`, in minutes. */

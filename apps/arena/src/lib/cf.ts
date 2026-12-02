@@ -183,6 +183,8 @@ export async function problemset() {
   return call<{ problems: CfProblem[] }>("problemset.problems");
 }
 
+export { isUnrated, UNRATED_ROUND } from "./scoring";
+
 /** All Codeforces contests (not gyms), any phase. */
 export async function contestList() {
   return call<CfContest[]>("contest.list", { gym: false });
