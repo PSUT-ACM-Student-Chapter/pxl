@@ -36,11 +36,10 @@ export const LEADERBOARD_VIEWS = {
 } as const;
 export const GP_PERIODS = { day: { label: "Today", board: "gg-day" }, week: { label: "This week", board: "gg-week" }, month: { label: "This month", board: "gg-month" }, all: { label: "All time", board: "gg-all" } } as const;
 
-// /u/<handle>?tab=: who they are, how they're improving, and the full history.
+// /u/<handle>?tab=: who they are, how they're improving, and their full history.
 export const PROFILE_TABS = [
-  { id: "overview", label: "OVERVIEW", icon: "☺", hint: "badges, stats and showcase" },
-  { id: "progress", label: "PROGRESS", icon: "▲", hint: "rating, solves and charts" },
-  { id: "history", label: "HISTORY", icon: "◷", hint: "rating, performance and difficulty charts" },
+  { id: "overview", label: "OVERVIEW", icon: "☺", hint: "activity, badges, recent solves and duels" },
+  { id: "progress", label: "PROGRESS & CHARTS", icon: "▲", hint: "rating, difficulty, weaknesses and insights" },
   { id: "solves", label: "SOLVES", icon: "✓", hint: "filterable solves, WAs, pace and consistency" },
   { id: "contests", label: "CONTESTS", icon: "⚔", hint: "contest speed, divisions, ICPC teams and verdict DNA" },
 ] as const;
