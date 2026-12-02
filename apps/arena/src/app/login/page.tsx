@@ -30,13 +30,13 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           <p>
             {isFormRedirect ? (
               <>
-                Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>) and we&apos;ll send
-                you right back to your form.
+                Sign in with your PSUT student Google account. Only <strong>@{STUDENT_DOMAIN}</strong> accounts are
+                allowed — we&apos;ll send you right back to your form.
               </>
             ) : (
               <>
-                Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>). Then link your
-                Codeforces handle and you&apos;re in.
+                Sign in with your PSUT student Google account. Only <strong>@{STUDENT_DOMAIN}</strong> accounts are
+                allowed. Then link your Codeforces handle and you&apos;re in.
               </>
             )}
           </p>
