@@ -23,5 +23,5 @@ export async function GET(request: Request) {
   if (!discordOAuthConfigured()) {
     return Response.redirect(new URL("/me?discord=setup#discord", base), 303);
   }
-  return Response.redirect(await startDiscordConnect(base, src, next), 303);
+  return Response.redirect(await startDiscordConnect(base, user.id, src, next), 303);
 }

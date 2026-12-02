@@ -17,7 +17,9 @@ import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { getAnnouncement } from "@/lib/admin";
-import { currentUser, DEVELOPER_SECTIONS, hasReturnSession } from "@/lib/auth";
+import { currentUser, hasReturnSession } from "@/lib/auth";
+import { adminPanelLabel, allowedAdminSections, ARENA_FEATURE_KEYS, currentPolicy } from "@/lib/policy";
+import type { ArenaFeatureKey } from "@/lib/policy-catalog";
 import { serverNow } from "@/lib/clock";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
@@ -34,10 +36,10 @@ import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { getNotifyConfig, listNotifications } from "@/lib/notify";
 import { NotificationBell } from "@/components/nav/NotificationBell";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
+import { isDevSite } from "@/lib/env";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
-import { ADMIN_GROUPS } from "@/components/sections";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -46,10 +48,18 @@ const plexMono = IBM_Plex_Mono({ weight: ["400", "600"], subsets: ["latin"], var
 // Handwriting for December's gift boxes; not preloaded, so only gift-pile pages download it.
 const hand = Gochi_Hand({ weight: "400", subsets: ["latin"], variable: "--font-hand", preload: false });
 
-export const metadata: Metadata = {
-  title: "PXL Arena · ACM PSUT",
-  description: "Codeforces scoreboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
-};
+export function generateMetadata(): Metadata {
+  const dev = isDevSite();
+  return {
+    title: dev
+      ? { default: "[DEV] PXL Arena · ACM PSUT", template: "[DEV] %s" }
+      : { default: "PXL Arena · ACM PSUT", template: "%s" },
+    description: "Codeforces scoreboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
+    icons: {
+      icon: [{ url: dev ? "/icon.svg?env=dev" : "/icon.svg", type: "image/svg+xml" }],
+    },
+  };
+}
 
 // The anonymous lecture-review app, same chapter, deliberately separate (see README "Privacy rules").
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
@@ -111,7 +121,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
-  const [theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+    currentPolicy(),
     currentTheme(),
     currentLook(),
     user ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : { incoming: 0, gp: null, replies: 0, dailyDone: 1, unreadNotifications: 0 },
@@ -135,24 +146,26 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const dailyDot = dailyDone === 0;
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
   const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
-  const contestModeManager = Boolean(user?.isAdmin || user?.isCommittee || isTrainerOrHead);
+  const contestModeManager = Boolean(policy.isSuper || policy.can("forms.manage") || isTrainerOrHead);
   const tournamentCreator = Boolean(
-    user?.isAdmin ||
+    policy.can("tournaments.manage") ||
       (member && tournamentRoles.includes("members")) ||
       (isTrainerOrHead && tournamentRoles.includes("training_managers")),
   );
+
+  const featureNav = Object.fromEntries(ARENA_FEATURE_KEYS.map((k) => [k, policy.canNavFeature(k)])) as Record<ArenaFeatureKey, boolean>;
 
   // The top bar's sections, the account menu and the search list, all from lib/nav.ts.
   const gifts = giftSeason();
   const viewer: Viewer = {
     signedIn: Boolean(user),
     handle: member?.cfHandle ?? null,
-    adminSections: user?.isAdmin ? ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id)) : user?.isDeveloper ? DEVELOPER_SECTIONS : [],
-    adminLabel: user?.isAdmin ? "committee tools" : user?.isDeveloper ? "developer tools" : null,
+    adminSections: allowedAdminSections(policy),
+    adminLabel: adminPanelLabel(policy),
+    features: featureNav,
     training,
-    // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
-    coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
-    formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
+    coaching: { hasCoach: false, trainees: [], ...coaching, manager: policy.can("coaching.manage") },
+    formsManager: policy.can("forms.manage"),
     contestModeManager,
     activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,
@@ -199,6 +212,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const groups = navGroups(viewer);
   const account = accountItems(viewer);
   const section = (label: string) => groups.find((g) => g.label === label)?.match ?? [];
+  const dev = isDevSite();
 
   return (
     <html
@@ -213,16 +227,23 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
-        <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
+        <header
+          className={`site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
+        >
           {/* A little wider than the page: logo, then the five sections with room between them, you at the right. */}
           <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 xl:gap-x-8">
-            <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
+            <Link href="/" className="flex shrink-0 items-center gap-3" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
                 <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
               </span>
               <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline sm:text-xs">
-                PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
+                PSUT ACM <span className={dev ? "text-amber" : "text-phosphor"}>{"// ARENA"}</span>
               </span>
+              {dev && (
+                <span className="border-2 border-console bg-amber px-1.5 py-0.5 font-pixel text-[9px] leading-none tracking-wider text-console">
+                  DEV
+                </span>
+              )}
             </Link>
             {/* Tablets (768–1279px): every page in one menu. Phones have the bottom tabs and MORE instead. */}
             <nav aria-label="Site" className="hidden font-term text-xl md:block xl:hidden">

@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import { DailyCalendar } from "@/components/DailyCalendar";
 import { DailyGud } from "@/components/DailyGud";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { RouteDialog } from "@/components/RouteDialog";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { dailyMonth, dailyView, ensureDaily } from "@/lib/daily";
+import { checkFeature } from "@/lib/policy";
 import { dailyWindow, DAILY_EPOCH } from "@/lib/scoring";
 
 export const metadata: Metadata = { title: "Daily Gud · PXL Arena" };
@@ -16,6 +18,8 @@ export const metadata: Metadata = { title: "Daily Gud · PXL Arena" };
  * the month; ?day=YYYY-MM-DD opens that day's full results in a dialog.
  */
 export default async function DailyPage({ searchParams }: PageProps<"/daily">) {
+  const gate = await checkFeature("daily");
+  if (!gate.visible) return <FeatureUnavailable title="Daily Gud" decision={gate} />;
   const { day, month } = await searchParams;
   const user = await currentUser();
   const today = dailyWindow().day;

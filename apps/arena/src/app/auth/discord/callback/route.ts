@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   const user = await currentUser();
   if (!user) return Response.redirect(new URL(loginHref("/me"), base), 303);
 
-  const result = await finishDiscordConnect(base, new URL(request.url).searchParams);
+  const result = await finishDiscordConnect(base, user.id, new URL(request.url).searchParams);
   if (!result.ok) {
     return Response.redirect(new URL("/me?discord=error#discord", base), 303);
   }

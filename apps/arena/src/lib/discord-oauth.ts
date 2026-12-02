@@ -27,16 +27,16 @@ function redirectUri(base: string) {
 }
 
 /**
- * Store signed state + attribution source + safe return path in an HttpOnly
+ * Store signed state + userId + attribution source + safe return path in an HttpOnly
  * cookie and return Discord's OAuth2 authorize URL (`identify` scope only).
  */
-export async function startDiscordConnect(base: string, sourceRaw?: string | null, nextPath?: string | null) {
+export async function startDiscordConnect(base: string, userId: string, sourceRaw?: string | null, nextPath?: string | null) {
   const state = randomBytes(16).toString("base64url");
   const expires = Date.now() + TTL_SEC * 1000;
   const src = sanitizeNotifySource(sourceRaw, "me");
   const safeNext = sanitizeNextPath(nextPath);
   const nextEnc = safeNext ? Buffer.from(safeNext, "utf8").toString("base64url") : "";
-  const sig = hmac(`discord-oauth:${state}:${expires}:${src}:${nextEnc}`);
+  const sig = hmac(`discord-oauth:${userId}:${state}:${expires}:${src}:${nextEnc}`);
   (await cookies()).set(COOKIE, `${state}.${expires}.${src}.${nextEnc}.${sig}`, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -62,7 +62,7 @@ export type DiscordConnectResult =
   | { ok: false; src: NotifyEventSource; next: string | null };
 
 /** Exchange the OAuth2 callback code for the user's Discord ID & username. */
-export async function finishDiscordConnect(base: string, params: URLSearchParams): Promise<DiscordConnectResult> {
+export async function finishDiscordConnect(base: string, userId: string, params: URLSearchParams): Promise<DiscordConnectResult> {
   const jar = await cookies();
   const raw = jar.get(COOKIE)?.value;
   jar.delete({ name: COOKIE, path: "/auth" });
@@ -75,7 +75,7 @@ export async function finishDiscordConnect(base: string, params: URLSearchParams
   const src = sanitizeNotifySource(srcRaw, "me");
   const next = nextEnc ? sanitizeNextPath(Buffer.from(nextEnc, "base64url").toString("utf8")) : null;
   if (!state || !(expires > Date.now())) return { ok: false, src, next };
-  const expected = `${state}.${expires}.${src}.${nextEnc}.${hmac(`discord-oauth:${state}:${expires}:${src}:${nextEnc}`)}`;
+  const expected = `${state}.${expires}.${src}.${nextEnc}.${hmac(`discord-oauth:${userId}:${state}:${expires}:${src}:${nextEnc}`)}`;
   if (!safeEqual(raw, expected)) return { ok: false, src, next };
 
   const code = params.get("code");
