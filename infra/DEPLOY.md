@@ -25,7 +25,7 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 | `site` | Dockerfile | `main` | `apps/site` | `https://psutacm.com` | **OFF** | `/api/health` |
 | `ide` | Dockerfile | `main` | `apps/ide` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
 
-> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, and `reviews` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
 
 ---
 
@@ -50,6 +50,7 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 
 ### `ide`
 * `NEXT_PUBLIC_RUN_URL` — `https://arena.psutacm.com/api/ide/public-run` — **mark as Build Variable in Coolify**
+* `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup)*
 
 ---
 
