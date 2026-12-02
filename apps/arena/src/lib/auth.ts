@@ -155,7 +155,7 @@ function adminEmails() {
 
 /**
  * Who may sign in: any @std.psut.edu.jo student (unless ALLOWLIST_ONLY=1, e.g.
- * on dev.arena), anyone on the admin allowlist (until its expiry date, if any),
+ * on dev-arena), anyone on the admin allowlist (until its expiry date, if any),
  * existing admins, and the bootstrap admins in ADMIN_EMAILS.
  * Returns the account to sign in as, or why not.
  */
