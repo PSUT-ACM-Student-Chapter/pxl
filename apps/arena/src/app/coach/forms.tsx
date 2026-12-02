@@ -6,6 +6,7 @@ import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
+import { ToggleCard } from "@/components/ToggleCard";
 import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
 import type { AudienceReach } from "@/lib/notify-rules";
 import { useKeptForm } from "../training/forms";
@@ -156,9 +157,13 @@ export function BlockForm({
         </label>
         <SubmitButton pending={pending}>{block ? "SAVE" : "ADD BLOCK"}</SubmitButton>
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
-      </label>
+      <ToggleCard
+        name="notifyTrainee"
+        label="Notify trainee"
+        hint="Send a coaching notification when this block is saved."
+        checked={notifyOn}
+        onChange={setNotifyOn}
+      />
       {notifyOn && (
         <NotificationComposerPreview
           category="coaching"
@@ -178,32 +183,36 @@ export function BlockForm({
 export function RuleForm({ pair, rule }: { pair: string; rule: { rule: "stretch" | "minimum"; count: number; offset: number; days: number; on: boolean } }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(saveRuleAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
+  const [enabled, setEnabled] = useState(rule.on);
   return (
-    <form ref={ref} onSubmit={onSubmit} className="space-y-2">
+    <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
       <input type="hidden" name="rule" value={rule.rule} />
-      <label className="flex items-center gap-2 text-sm">
-        <input name="on" type="checkbox" defaultChecked={rule.on} />
-        On (counts contests from when it&apos;s switched on or its numbers change)
-      </label>
-      <div className="flex flex-wrap items-end gap-2">
+      <ToggleCard
+        name="on"
+        label={rule.rule === "stretch" ? "Enable Stretch rule" : "Enable Bare Minimum rule"}
+        hint="Counts contests starting from when this rule is turned on or its numbers change."
+        checked={enabled}
+        onChange={setEnabled}
+      />
+      <div className={`flex flex-wrap items-end gap-2 transition-opacity ${enabled ? "" : "opacity-65"}`}>
         {rule.rule === "stretch" ? (
           <label className="block">
-            <span className="label">Problems</span>
-            <input name="count" type="number" required min={1} max={10} defaultValue={rule.count} className="field mt-1 w-auto" />
+            <span className="label">Min problems</span>
+            <input name="count" type="number" required min={1} max={10} defaultValue={rule.count} className="field mt-1 w-24" />
           </label>
         ) : (
           <input type="hidden" name="count" value={rule.count} />
         )}
         <label className="block">
           <span className="label">{rule.rule === "stretch" ? "Rated at least peak +" : "Rated at most peak +"}</span>
-          <input name="offset" type="number" required min={-500} max={500} step={100} defaultValue={rule.offset} className="field mt-1 w-auto" />
+          <input name="offset" type="number" required min={-500} max={500} step={100} defaultValue={rule.offset} className="field mt-1 w-28" />
         </label>
         <label className="block">
           <span className="label">Within (days)</span>
-          <input name="days" type="number" required min={1} max={30} defaultValue={rule.days} className="field mt-1 w-auto" />
+          <input name="days" type="number" required min={1} max={30} defaultValue={rule.days} className="field mt-1 w-24" />
         </label>
-        <SubmitButton pending={pending}>SAVE</SubmitButton>
+        <SubmitButton pending={pending}>SAVE RULE</SubmitButton>
       </div>
       <FormResult state={state} />
     </form>
@@ -364,6 +373,7 @@ export function GoalForm({
 }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const [kind, setKind] = useState<"rating" | "solves" | "custom">("rating");
   const [notifyOn, setNotifyOn] = useState(true);
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
@@ -371,19 +381,47 @@ export function GoalForm({
       <div className="flex flex-wrap items-end gap-2">
         <label className="block">
           <span className="label">Kind</span>
-          <select name="kind" defaultValue="rating" className="field mt-1 w-auto">
+          <select
+            name="kind"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as "rating" | "solves" | "custom")}
+            className="field mt-1 w-auto"
+          >
             <option value="rating">Reach a rating</option>
             <option value="solves">Solve N problems</option>
             <option value="custom">Something else</option>
           </select>
         </label>
-        <label className="block">
-          <span className="label">Target (rating or solves)</span>
-          <input name="target" type="number" min={1} max={4000} className="field mt-1 w-auto" />
-        </label>
+        {kind !== "custom" && (
+          <label className="block">
+            <span className="label">{kind === "rating" ? "Target rating" : "Number of solves"}</span>
+            <input
+              name="target"
+              type="number"
+              required
+              min={kind === "rating" ? 800 : 1}
+              max={4000}
+              placeholder={kind === "rating" ? "1400" : "30"}
+              className="field mt-1 w-28"
+            />
+          </label>
+        )}
         <label className="block min-w-48 flex-1">
-          <span className="label">Goal (needed for something else)</span>
-          <input name="title" dir="auto" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
+          <span className="label">{kind === "custom" ? "Goal" : "Label (optional)"}</span>
+          <input
+            name="title"
+            dir="auto"
+            required={kind === "custom"}
+            maxLength={200}
+            placeholder={
+              kind === "custom"
+                ? "Upsolve every Div. 2 you take part in"
+                : kind === "rating"
+                  ? "Reach Specialist"
+                  : "Finish 30 graph problems"
+            }
+            className="field mt-1"
+          />
         </label>
         <label className="block">
           <span className="label">Due (Amman, optional)</span>
@@ -391,9 +429,13 @@ export function GoalForm({
         </label>
         <BlockPicker {...choice} />
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
-      </label>
+      <ToggleCard
+        name="notifyTrainee"
+        label="Notify trainee"
+        hint="Send a coaching notification about this new goal."
+        checked={notifyOn}
+        onChange={setNotifyOn}
+      />
       {notifyOn && (
         <NotificationComposerPreview
           category="coaching"
@@ -560,9 +602,13 @@ export function TopicForm({
         <span className="label">Note (optional)</span>
         <textarea name="note" dir="auto" maxLength={1000} rows={2} defaultValue={topic?.note ?? ""} placeholder="What to focus on, what to read first" className="field mt-1" />
       </label>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
-      </label>
+      <ToggleCard
+        name="notifyTrainee"
+        label="Notify trainee"
+        hint="Send a coaching notification when this topic is saved."
+        checked={notifyOn}
+        onChange={setNotifyOn}
+      />
       {notifyOn && (
         <NotificationComposerPreview
           category="coaching"

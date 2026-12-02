@@ -12,6 +12,7 @@ import { canTakePart, coachRow, isActiveCoach, isManager, MAX_CAPACITY, myCoach,
 import { signed } from "@/lib/rating-moves";
 import { ConfirmSubmit } from "../training/forms";
 import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, starAction, stopCoachingAction, withdrawOfferAction } from "./actions";
+import { CoachGuide } from "./CoachNudges";
 import { AcceptOffer, OfferForm, PoolForm, VolunteerForm } from "./forms";
 
 export const metadata: Metadata = { title: "Coaching · PXL Arena" };
@@ -120,6 +121,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                   )}
                 </>
               )}
+              <CoachGuide role="trainee" defaultOpen={!coach} />
             </div>
           </Window>
 
@@ -193,6 +195,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                 <ConfirmSubmit message="Stop coaching? Coming back later needs approving again.">STOP COACHING</ConfirmSubmit>
               </form>
             )}
+            <CoachGuide role="coach" defaultOpen={!volunteered || trainees.length === 0} />
           </div>
         </Window>
       )}
