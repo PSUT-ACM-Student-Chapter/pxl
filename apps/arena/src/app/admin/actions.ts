@@ -1038,7 +1038,7 @@ export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise
   }
   const parsed = parseSetupOrder(raw);
   if (!parsed) return { error: "Invalid setup order." };
-  const intercepted = await testIntercept(admin, "admin", "setup.order", "Save /me setup section order", parsed);
+  const intercepted = await testIntercept(admin, "admin", "setup.order", "Save /me setup section order", { order: parsed });
   if (intercepted) return intercepted;
   await saveSetupOrderAsAdmin(admin, parsed);
   revalidatePath("/me");
