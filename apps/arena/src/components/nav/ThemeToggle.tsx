@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { savePref, setHtmlData } from "./prefs";
 
 type Theme = "system" | "light" | "dark";
@@ -22,11 +22,22 @@ export function ThemeToggle({ initial, variant = "icon" }: { initial: Theme; var
   const [theme, setTheme] = useState<Theme>(initial);
   const deviceDark = useSyncExternalStore(subscribe, () => query().matches, () => false);
   const dark = theme === "dark" || (theme === "system" && deviceDark);
+
+  useEffect(() => {
+    const onSync = (e: Event) => {
+      const next = (e as CustomEvent<Theme>).detail;
+      if (next === "light" || next === "dark" || next === "system") setTheme(next);
+    };
+    document.addEventListener("pxl:theme", onSync);
+    return () => document.removeEventListener("pxl:theme", onSync);
+  }, []);
+
   const toggle = () => {
-    const next = dark ? "light" : "dark";
+    const next: Theme = dark ? "light" : "dark";
     setTheme(next);
     setHtmlData("theme", next);
     savePref("pxl-theme", next);
+    document.dispatchEvent(new CustomEvent<Theme>("pxl:theme", { detail: next }));
   };
   const label = dark ? "Switch to light mode" : "Switch to dark mode";
   if (variant === "menu") {

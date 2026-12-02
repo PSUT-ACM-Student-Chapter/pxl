@@ -1,4 +1,4 @@
-// Coaching's rules that live in the database (see SPEC.md): the roster now,
+// Coaching's rules that live in the database: the roster now,
 // matching and the pair as they're built. Like refactor.test.ts, these need a
 // migrated local PGlite and the react-server condition, so `npm test` leaves
 // them out (one file at a time: the local PGlite server mixes up queries from

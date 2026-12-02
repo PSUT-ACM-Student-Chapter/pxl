@@ -1,11 +1,12 @@
 import "server-only";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { cache } from "react";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { db, hiitChecks, hiitDays, hiitEditions, problemTries, solves, users } from "@/db";
 import type { User } from "./auth";
 import { cached } from "./cache";
 import { visibleMember } from "./filters";
 import { bestDayStreak, isHiitDayUnlocked, isHiitEditorialUnlocked, isHiitOnTime } from "./hiit-rules";
+import { policyForUser } from "./policy";
 import { dayKey } from "./scoring";
 import { currentSemester } from "./semesters";
 import { manageableTracks } from "./tracks";
@@ -33,10 +34,13 @@ export type HiitLeader = {
   streak: number;
 };
 
-/** Admins, current heads of training, and current track trainers can manage HIIT editions. */
-export async function canManageHiit(user: Pick<User, "id" | "isAdmin"> | null): Promise<boolean> {
+/** Anyone whose policy grants `hiit.manage`, plus current track trainers. */
+export async function canManageHiit(
+  user: Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" | "isAdmin" | "isDeveloper" | "isCommittee"> | null,
+): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin) return true;
+  const policy = await policyForUser(user);
+  if (policy.can("hiit.manage")) return true;
   const sem = await currentSemester();
   return (await manageableTracks(user, sem)).length > 0;
 }
@@ -64,7 +68,7 @@ export async function hiitEditionBySlug(slug: string) {
   return row ?? null;
 }
 
-const loadActiveHiitWithDays = cached(
+const loadActiveHiitSpotlightBase = cached(
   async () => {
     const edition = await activeHiitEdition();
     if (!edition) return null;
@@ -87,55 +91,46 @@ const loadActiveHiitWithDays = cached(
       days,
     };
   },
-  ["hiit-spotlight-active"],
-  { revalidate: 60, tags: ["hiit"] },
+  ["arena:hiit-spotlight"],
+  { revalidate: 120, tags: ["hiit"] },
 );
 
-/** Compact active HIIT summary for the Home page spotlight and top navigation dot. Deduplicated per request. */
-export const hiitSpotlight = cache(async function hiitSpotlight(userId?: string | null) {
-  const active = await loadActiveHiitWithDays();
-  if (!active) return null;
-  const { days, ...edition } = active;
+/** Compact active HIIT summary for the Home page spotlight and top navigation dot. */
+export const hiitSpotlight = cache(async (userId?: string | null) => {
+  const base = await loadActiveHiitSpotlightBase();
+  if (!base) return null;
   const today = dayKey(new Date());
-  const unlocked = days.filter((d) => isHiitDayUnlocked(d.day, today));
+  const unlocked = base.days.filter((d) => isHiitDayUnlocked(d.day, today));
   const current = unlocked.at(-1) ?? null;
   if (!current) {
     return {
-      slug: edition.slug,
-      name: edition.name,
-      subtitle: edition.subtitle,
-      startsOn: edition.startsOn,
+      slug: base.slug,
+      name: base.name,
+      subtitle: base.subtitle,
+      startsOn: base.startsOn,
       dayNumber: 0,
-      totalDays: days.length,
+      totalDays: base.days.length,
       title: null as string | null,
       solvedToday: false,
     };
   }
   let solvedToday = false;
   if (userId) {
-    const [cfRow, checkRow] = await Promise.all([
-      current.problemKey
-        ? db
-            .select({ k: solves.problemKey })
-            .from(solves)
-            .where(and(eq(solves.userId, userId), eq(solves.problemKey, current.problemKey)))
-            .limit(1)
-        : Promise.resolve([]),
-      db
-        .select({ id: hiitChecks.hiitDayId })
-        .from(hiitChecks)
-        .where(and(eq(hiitChecks.userId, userId), eq(hiitChecks.hiitDayId, current.id)))
-        .limit(1),
-    ]);
-    solvedToday = cfRow.length > 0 || checkRow.length > 0;
+    const [row] = await db.execute<{ solved: boolean }>(sql`
+      select (
+        ${current.problemKey ? sql`exists (select 1 from ${solves} where ${solves.userId} = ${userId} and ${solves.problemKey} = ${current.problemKey}) or` : sql``}
+        exists (select 1 from ${hiitChecks} where ${hiitChecks.userId} = ${userId} and ${hiitChecks.hiitDayId} = ${current.id})
+      ) as solved
+    `);
+    solvedToday = Boolean(row?.solved);
   }
   return {
-    slug: edition.slug,
-    name: edition.name,
-    subtitle: edition.subtitle,
-    startsOn: edition.startsOn,
+    slug: base.slug,
+    name: base.name,
+    subtitle: base.subtitle,
+    startsOn: base.startsOn,
     dayNumber: current.dayNumber,
-    totalDays: days.length,
+    totalDays: base.days.length,
     title: current.title,
     solvedToday,
   };
@@ -160,7 +155,8 @@ export async function hiitEditionView(
   const keys = [...new Set(unlockedDays.map((d) => d.problemKey).filter((k): k is string => Boolean(k)))];
   const dayIds = unlockedDays.map((d) => d.id);
 
-  const [cfSolves, manualChecks, myTries] = await Promise.all([
+  // Fetch public leaderboard data plus the current user's own solves (even if hidden=true) in one parallel batch.
+  const [cfSolves, manualChecks, myTries, myHiddenSolves, myHiddenChecks] = await Promise.all([
     keys.length
       ? db
           .select({
@@ -193,25 +189,19 @@ export async function hiitEditionView(
           .from(problemTries)
           .where(and(eq(problemTries.userId, userId), inArray(problemTries.problemKey, keys)))
       : Promise.resolve([]),
+    userId && keys.length
+      ? db
+          .select({ key: solves.problemKey, solvedAt: solves.solvedAt })
+          .from(solves)
+          .where(and(eq(solves.userId, userId), inArray(solves.problemKey, keys)))
+      : Promise.resolve([]),
+    userId && dayIds.length
+      ? db
+          .select({ dayId: hiitChecks.hiitDayId, checkedAt: hiitChecks.checkedAt })
+          .from(hiitChecks)
+          .where(and(eq(hiitChecks.userId, userId), inArray(hiitChecks.hiitDayId, dayIds)))
+      : Promise.resolve([]),
   ]);
-
-  // Also check current user's own solves even if they have hidden=true on public boards.
-  const [myHiddenSolves, myHiddenChecks] = userId
-    ? await Promise.all([
-        keys.length
-          ? db
-              .select({ key: solves.problemKey, solvedAt: solves.solvedAt })
-              .from(solves)
-              .where(and(eq(solves.userId, userId), inArray(solves.problemKey, keys)))
-          : Promise.resolve([]),
-        dayIds.length
-          ? db
-              .select({ dayId: hiitChecks.hiitDayId, checkedAt: hiitChecks.checkedAt })
-              .from(hiitChecks)
-              .where(and(eq(hiitChecks.userId, userId), inArray(hiitChecks.hiitDayId, dayIds)))
-          : Promise.resolve([]),
-      ])
-    : [[], []];
 
   const myCfByKey = new Map(myHiddenSolves.map((r) => [r.key, r.solvedAt]));
   const myCheckById = new Map(myHiddenChecks.map((r) => [r.dayId, r.checkedAt]));

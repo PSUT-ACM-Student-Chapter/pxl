@@ -1,24 +1,67 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-export function CopyShareButton({ path, label = "COPY LINK" }: { path: string; label?: string }) {
+export function CopyShareButton({
+  path,
+  label = "SHARE",
+  className = "chip text-xs",
+}: {
+  path: string;
+  label?: string;
+  className?: string;
+}) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  function markCopied() {
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 2000);
+  }
 
   async function copy() {
-    const url = `${window.location.origin}${path}`;
+    const url = new URL(path, window.location.origin).toString();
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      markCopied();
+      return;
     } catch {
+      // Fallback for non-HTTPS origins where navigator.clipboard is unavailable.
+      let ta: HTMLTextAreaElement | null = null;
+      try {
+        ta = document.createElement("textarea");
+        ta.value = url;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        if (document.execCommand("copy")) {
+          markCopied();
+          return;
+        }
+      } catch {
+        // Fall through to prompt.
+      } finally {
+        ta?.remove();
+      }
       window.prompt("Copy form link:", url);
     }
   }
 
   return (
-    <button type="button" onClick={copy} className="chip text-xs">
-      {copied ? "✔ COPIED" : `🔗 ${label}`}
+    <button type="button" onClick={copy} title={`Copy full link (${path})`} className={className}>
+      {copied ? "✔ LINK COPIED" : `🔗 ${label}`}
     </button>
   );
 }

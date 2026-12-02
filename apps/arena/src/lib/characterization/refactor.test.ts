@@ -236,6 +236,51 @@ describe("Discord helpers", () => {
     answers = [{ status: 500, json: { message: "down" } }];
     assert.equal(await d.postToDiscord("arena", { content: "x" }), false);
   });
+
+  test("setupChannels: #arena lets @everyone send messages and use slash commands, while announcement channels stay read-only", async () => {
+    const SEND_MESSAGES = BigInt(1) << BigInt(11);
+    const USE_APPLICATION_COMMANDS = BigInt(1) << BigInt(31);
+    const MENTION_EVERYONE = BigInt(1) << BigInt(17);
+
+    calls = [];
+    answers = [
+      { status: 200, json: { id: "bot-1" } }, // GET /users/@me
+      { status: 200, json: [] }, // GET /guilds/g1/channels
+      { status: 200, json: [{ id: "role-arena", name: "Arena" }] }, // GET /guilds/g1/roles
+      { status: 200, json: { id: "cat-1" } }, // POST category PXL ARENA
+      { status: 200, json: { id: "ch-announce" } }, // POST #arena-announcements
+      { status: 200, json: { id: "ch-contests" } }, // POST #contest-announcements
+      { status: 200, json: { id: "ch-arena" } }, // POST #arena
+      { status: 200, json: { id: "ch-guide" } }, // POST #arena-commands
+    ];
+
+    await d.setupChannels("g1");
+
+    type Overwrite = { id: string; allow: string; deny: string };
+    const created = calls
+      .filter((c) => c.method === "POST" && c.path === "/guilds/g1/channels")
+      .map((c) => c.body as { name: string; permission_overwrites?: Overwrite[] });
+
+    const everyoneIn = (name: string) => {
+      const ch = created.find((c) => c.name === name);
+      assert.ok(ch, `expected channel ${name}`);
+      const ow = ch.permission_overwrites?.find((o) => o.id === "g1");
+      assert.ok(ow, `expected @everyone overwrite in ${name}`);
+      return { allow: BigInt(ow.allow), deny: BigInt(ow.deny) };
+    };
+
+    const arena = everyoneIn("arena");
+    assert.notEqual(arena.allow & SEND_MESSAGES, BigInt(0));
+    assert.notEqual(arena.allow & USE_APPLICATION_COMMANDS, BigInt(0));
+    assert.equal(arena.deny & SEND_MESSAGES, BigInt(0));
+    assert.notEqual(arena.deny & MENTION_EVERYONE, BigInt(0));
+
+    for (const ro of ["arena-announcements", "contest-announcements", "arena-commands"]) {
+      const perms = everyoneIn(ro);
+      assert.equal(perms.allow & SEND_MESSAGES, BigInt(0));
+      assert.notEqual(perms.deny & SEND_MESSAGES, BigInt(0));
+    }
+  });
 });
 
 after(async () => {

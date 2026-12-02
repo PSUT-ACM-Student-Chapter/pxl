@@ -77,10 +77,15 @@ export async function leaveMinidiv(id: string, userId: string) {
 
 /** The host cancels before the start. */
 export async function cancelMinidiv(id: string, userId: string) {
-  await db
+  const cancelled = await db
     .update(minidivs)
     .set({ status: "cancelled" })
-    .where(and(eq(minidivs.id, id), eq(minidivs.hostId, userId), eq(minidivs.status, "lobby")));
+    .where(and(eq(minidivs.id, id), eq(minidivs.hostId, userId), eq(minidivs.status, "lobby")))
+    .returning({ id: minidivs.id });
+  if (cancelled.length) {
+    const { endContestSessionForTarget } = await import("./ide-contest");
+    await endContestSessionForTarget({ minidivId: id }).catch(() => {});
+  }
 }
 
 /**
@@ -93,14 +98,21 @@ export async function forceStartMinidiv(id: string, by: { id: string; isAdmin: b
   if (md.hostId !== by.id && !by.isAdmin) return { ok: false, error: "Only the host or an admin can start it early." };
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(minidivPlayers).where(eq(minidivPlayers.minidivId, id));
   if (n < 1) return { ok: false, error: "Nobody is in the lobby." };
+  const now = new Date();
   const [moved] = await db
     .update(minidivs)
-    .set({ startsAt: new Date() })
+    .set({ startsAt: now })
     .where(and(eq(minidivs.id, id), eq(minidivs.status, "lobby")))
     .returning();
   if (!moved) return { ok: false, error: "This Mini Div isn't in the lobby anymore." };
   const started = await startIfDue(moved);
-  if (started.status === "cancelled") return { ok: false, error: "Couldn't find enough problems none of you solved, so it was cancelled." };
+  if (started.status === "cancelled") {
+    const { endContestSessionForTarget } = await import("./ide-contest");
+    await endContestSessionForTarget({ minidivId: id }).catch(() => {});
+    return { ok: false, error: "Couldn't find enough problems none of you solved, so it was cancelled." };
+  }
+  const { syncContestWindowForTarget } = await import("./ide-contest");
+  await syncContestWindowForTarget({ minidivId: id }, now, md.durationMin).catch(() => {});
   return { ok: true };
 }
 
@@ -286,20 +298,26 @@ export async function pollMinidiv(id: string) {
 type Cell = { acSec: number | null; wrong: number; pending: boolean };
 
 async function standingsOf(md: Minidiv) {
-  const players = await db
-    .select({ userId: users.id, handle: users.cfHandle, rating: users.cfRating, equipped: users.equipped })
-    .from(minidivPlayers)
-    .innerJoin(users, eq(users.id, minidivPlayers.userId))
-    .where(eq(minidivPlayers.minidivId, md.id));
-  const events = await db.select().from(minidivEvents).where(eq(minidivEvents.minidivId, md.id)).orderBy(asc(minidivEvents.at));
+  const [players, events, strictCtx] = await Promise.all([
+    db
+      .select({ userId: users.id, handle: users.cfHandle, rating: users.cfRating, equipped: users.equipped })
+      .from(minidivPlayers)
+      .innerJoin(users, eq(users.id, minidivPlayers.userId))
+      .where(eq(minidivPlayers.minidivId, md.id)),
+    db.select().from(minidivEvents).where(eq(minidivEvents.minidivId, md.id)).orderBy(asc(minidivEvents.at)),
+    (await import("./ide-contest")).getStrictModeContext({ minidivId: md.id }),
+  ]);
   const start = md.startsAt?.getTime() ?? 0;
   const table = players.map((p) => {
     const cells: Record<string, Cell> = {};
+    const verifiedInIde = !strictCtx.strictMode || strictCtx.verifiedUserIds.has(p.userId);
     for (const e of events.filter((x) => x.userId === p.userId)) {
       const c = (cells[e.letter] ??= { acSec: null, wrong: 0, pending: false });
       if (c.acSec != null) continue;
-      if (e.verdict === "OK") c.acSec = Math.floor((e.at.getTime() - start) / 1000);
-      else if (e.verdict === "TESTING") c.pending = true;
+      if (e.verdict === "OK") {
+        // In Strict Mode, a solve only counts if the player wrote a real contest file in PXL IDE.
+        if (verifiedInIde) c.acSec = Math.floor((e.at.getTime() - start) / 1000);
+      } else if (e.verdict === "TESTING") c.pending = true;
       else if (!isFreeVerdict(e.verdict)) c.wrong++;
     }
     const solvedCells = Object.values(cells).filter((c) => c.acSec != null);
@@ -312,6 +330,7 @@ async function standingsOf(md: Minidiv) {
       solved: solvedCells.length,
       penalty: solvedCells.reduce((s, c) => s + c.acSec! + c.wrong * PENALTY_SEC, 0),
       last: Math.max(0, ...solvedCells.map((c) => c.acSec!)),
+      strictUnverified: strictCtx.strictMode && !verifiedInIde,
     };
   });
   table.sort((a, b) => b.solved - a.solved || a.penalty - b.penalty || a.last - b.last);

@@ -46,7 +46,7 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
         return;
       }
       try {
-        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+        const reg = await navigator.serviceWorker.getRegistration("/");
         const sub = reg ? await reg.pushManager.getSubscription() : null;
         if (!cancelled) setState(sub ? "on" : "off");
       } catch {
@@ -84,11 +84,15 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(sub.toJSON()),
       });
-      if (!res.ok) throw new Error("Could not save push subscription.");
+      if (!res.ok) {
+        await sub.unsubscribe().catch(() => {});
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || "Could not save push subscription.");
+      }
       setState("on");
       setMsg("Enabled on this device. You'll receive alerts even when the browser is closed.");
-    } catch {
-      setMsg("Couldn't enable push notifications on this browser.");
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Couldn't enable push notifications on this browser.");
     } finally {
       setBusy(false);
     }
@@ -98,14 +102,15 @@ export function PushToggle({ publicKey }: { publicKey: string | null }) {
     setBusy(true);
     setMsg(null);
     try {
-      const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+      const reg = await navigator.serviceWorker.getRegistration("/");
       const sub = reg ? await reg.pushManager.getSubscription() : null;
       if (sub) {
-        await fetch("/api/push", {
+        const res = await fetch("/api/push", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ endpoint: sub.endpoint }),
         });
+        if (!res.ok) throw new Error("Couldn't remove subscription from server.");
         await sub.unsubscribe();
       }
       setState("off");

@@ -1,4 +1,4 @@
-import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes, sign } from "node:crypto";
+import { createCipheriv, createECDH, createPrivateKey, hkdfSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import { inArray } from "drizzle-orm";
 import { db, pushSubscriptions } from "@/db";
 
@@ -20,6 +20,35 @@ export type PushSubKeys = {
 
 const PUSH_CONCURRENCY = 10;
 const RECORD_SIZE = 4096;
+const MAX_PLAINTEXT_BYTES = RECORD_SIZE - 17;
+
+/** Allowlisted Web Push provider host suffixes to prevent SSRF via arbitrary endpoints. */
+const ALLOWED_PUSH_HOSTS = [
+  "fcm.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "push.services.mozilla.com",
+  "notify.windows.com",
+  "push.apple.com",
+  "webpush.apple.com",
+  "push.api.opera.com",
+] as const;
+
+export function isAllowedPushEndpoint(raw: string): boolean {
+  if (!raw || raw.length > 2048) return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" || u.port) return false;
+    const host = u.hostname.toLowerCase();
+    return ALLOWED_PUSH_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+  } catch {
+    return false;
+  }
+}
+
+export function safePushUrl(url?: string | null): string {
+  if (!url || !url.startsWith("/") || url.startsWith("//")) return "/notifications";
+  return url.slice(0, 500);
+}
 
 function b64url(buf: Buffer | Uint8Array): string {
   return Buffer.from(buf).toString("base64url");
@@ -48,6 +77,19 @@ export function pushConfigured(): boolean {
   return Boolean(vapidPublicKey() && vapidPrivateKey());
 }
 
+function buildVapidKeyObject(publicKeyB64: string, privateKeyB64: string): KeyObject {
+  const pub = fromB64url(publicKeyB64);
+  if (pub.length !== 65 || pub[0] !== 0x04) {
+    throw new Error("Invalid VAPID public key (expected 65-byte uncompressed P-256 point)");
+  }
+  const x = b64url(pub.subarray(1, 33));
+  const y = b64url(pub.subarray(33, 65));
+  return createPrivateKey({
+    key: { kty: "EC", crv: "P-256", x, y, d: privateKeyB64 },
+    format: "jwk",
+  });
+}
+
 /** Build an RFC 8292 VAPID ES256 JWT for the push endpoint's origin. */
 export function signVapidJwt(
   endpoint: string,
@@ -55,18 +97,9 @@ export function signVapidJwt(
   privateKeyB64: string,
   subject = vapidSubject(),
   nowSec = Math.floor(Date.now() / 1000),
+  keyObj?: KeyObject,
 ): string {
-  const pub = fromB64url(publicKeyB64);
-  if (pub.length !== 65 || pub[0] !== 0x04) {
-    throw new Error("Invalid VAPID public key (expected 65-byte uncompressed P-256 point)");
-  }
-  const x = b64url(pub.subarray(1, 33));
-  const y = b64url(pub.subarray(33, 65));
-  const key = createPrivateKey({
-    key: { kty: "EC", crv: "P-256", x, y, d: privateKeyB64 },
-    format: "jwk",
-  });
-
+  const key = keyObj ?? buildVapidKeyObject(publicKeyB64, privateKeyB64);
   const aud = new URL(endpoint).origin;
   const header = b64url(Buffer.from(JSON.stringify({ typ: "JWT", alg: "ES256" })));
   const payload = b64url(Buffer.from(JSON.stringify({ aud, exp: nowSec + 12 * 3600, sub: subject })));
@@ -77,6 +110,9 @@ export function signVapidJwt(
 
 /** Encrypt a UTF-8 push payload per RFC 8291 (`Content-Encoding: aes128gcm`). */
 export function encryptWebPushPayload(plaintext: Buffer, p256dhB64: string, authB64: string): Buffer {
+  if (plaintext.length > MAX_PLAINTEXT_BYTES) {
+    throw new Error(`Push payload too large (${plaintext.length} bytes > ${MAX_PLAINTEXT_BYTES})`);
+  }
   const uaPublic = fromB64url(p256dhB64);
   const authSecret = fromB64url(authB64);
   if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
@@ -117,12 +153,15 @@ async function sendOne(
   payloadBuf: Buffer,
   pubKey: string,
   privKey: string,
+  keyObj: KeyObject,
 ): Promise<"ok" | "gone" | "failed"> {
+  if (!isAllowedPushEndpoint(sub.endpoint)) return "gone";
   try {
     const body = encryptWebPushPayload(payloadBuf, sub.p256dh, sub.auth);
-    const jwt = signVapidJwt(sub.endpoint, pubKey, privKey);
+    const jwt = signVapidJwt(sub.endpoint, pubKey, privKey, vapidSubject(), Math.floor(Date.now() / 1000), keyObj);
     const res = await fetch(sub.endpoint, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/octet-stream",
         "Content-Encoding": "aes128gcm",
@@ -133,6 +172,7 @@ async function sendOne(
       body: new Uint8Array(body),
       signal: AbortSignal.timeout(8000),
     });
+    await res.body?.cancel().catch(() => {});
     if (res.status >= 200 && res.status < 300) return "ok";
     if (res.status === 404 || res.status === 410) return "gone";
     return "failed";
@@ -163,12 +203,13 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
 
     if (!subs.length) return { sent: 0, failed: 0 };
 
+    const keyObj = buildVapidKeyObject(pubKey, privKey);
     const bodyJson = Buffer.from(
       JSON.stringify({
         title: payload.title.slice(0, 120),
         body: payload.body.slice(0, 300),
-        url: payload.url && payload.url.startsWith("/") ? payload.url : "/notifications",
-        tag: payload.tag ?? "pxl-arena",
+        url: safePushUrl(payload.url),
+        tag: (payload.tag ?? "pxl-arena").slice(0, 64),
       }),
     );
 
@@ -178,7 +219,7 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
 
     for (let i = 0; i < subs.length; i += PUSH_CONCURRENCY) {
       const chunk = subs.slice(i, i + PUSH_CONCURRENCY);
-      const results = await Promise.all(chunk.map(async (s) => ({ id: s.id, status: await sendOne(s, bodyJson, pubKey, privKey) })));
+      const results = await Promise.all(chunk.map(async (s) => ({ id: s.id, status: await sendOne(s, bodyJson, pubKey, privKey, keyObj) })));
       for (const r of results) {
         if (r.status === "ok") sent++;
         else if (r.status === "gone") goneIds.push(r.id);

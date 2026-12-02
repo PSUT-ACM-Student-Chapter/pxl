@@ -234,22 +234,22 @@ trainers  1──* lectures                  rate_limits     (hashed, short-live
 
 ## Local development
 
-Requirements: Node.js 22+ (CI and Docker use 24) and npm.
+See [`LOCAL_DEV.md`](../../LOCAL_DEV.md) for the full monorepo local setup & seeding guide. Requirements: Node.js 22+ (CI and Docker use 24) and npm.
 
 ```bash
 cd apps/reviews
 npm install
-cp .env.example .env.local      # set APP_SECRET, ADMIN_PASSWORD, and local DATABASE_URL
+cp .env.example .env.local      # set APP_SECRET (32+ chars), ADMIN_PASSWORD, and local DATABASE_URL
 npm run db:local                # terminal 1: local Postgres (PGlite) on :5433, no Docker needed
 npm run db:migrate              # create the tables in the local database
+npm run db:seed                 # optional: seed demo admin, trainers, lectures, reviews & moderation queue
 npm run dev                     # terminal 2: http://localhost:3000
 ```
 
-- `APP_SECRET`: any random 32+ character string (`openssl rand -base64 32`).
+- `APP_SECRET`: **required** random 32+ character string (`openssl rand -base64 32`) — throws `APP_SECRET must be set (32+ chars)` if missing or short.
 - `DATABASE_URL` for the local database: `postgres://postgres:postgres@localhost:5433/postgres`.
-- **Never point local development at production.** Always use the local PGlite URL on port 5433.
-- First visit `/admin/login` → the one-time setup form (uses `ADMIN_PASSWORD`). Create a trainer →
-  create a lecture → **▶ PRESENT** shows the live code and QR.
+- **Never point local development at production.** Always use the local PGlite URL on port 5433 (`npm run db:seed` refuses non-local hosts).
+- After `npm run db:seed`, sign in at `/admin/login` with `admin@seed.local` / `seed-admin-pass` (or `/trainer/login` with `trainer@seed.local` / `seed-trainer-pass`), or use code `SEED01` for an open demo lecture. Re-run with `npm run db:seed -- --reset` to wipe & re-seed, or use `/admin/test-accounts` for ephemeral sandboxed accounts. Without seeding, visit `/admin/login` for the one-time setup form (uses `ADMIN_PASSWORD`).
 - To test from a phone on the same Wi-Fi, put your LAN IP in `allowedDevOrigins` in `next.config.ts` and open the
   admin page via that IP, so the QR points at your machine.
 - The local PGlite server mixes up replies across connections, so local dev uses a pool of 1

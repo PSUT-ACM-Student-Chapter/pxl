@@ -41,6 +41,8 @@ export function MoreSheet({
   // A link inside (or the browser) changed the page: close.
   useEffect(() => dialog.current?.close(), [pathname]);
 
+  const allowedHrefs = new Set([...groups.flatMap((g) => g.items.map((i) => i.href)), ...account.map((i) => i.href)]);
+  const quickLinks = QUICK_LINKS.filter((q) => allowedHrefs.has(q.href));
   const sections = [...groups.map((g) => ({ title: `${g.icon} ${g.label}`, items: g.items })), ...(account.length ? [{ title: "☺ you", items: account }] : [])];
   return (
     <dialog
@@ -64,22 +66,24 @@ export function MoreSheet({
         </button>
       </div>
       <div className="space-y-5 px-3 py-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))]">
-        <section aria-label="Quick access">
-          <h2 className="mb-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">Quick access</h2>
-          <div className="grid grid-cols-3 gap-2">
-            {QUICK_LINKS.map((q) => (
-              <Link
-                key={q.href}
-                href={q.href}
-                onClick={() => dialog.current?.close()}
-                className="flex min-h-14 flex-col items-center justify-center gap-1 border-2 border-line/25 bg-surface px-2 py-2 text-center text-xs font-semibold hover:border-line"
-              >
-                <span aria-hidden className="text-base leading-none">{q.icon}</span>
-                <span className="truncate">{q.label}</span>
-              </Link>
-            ))}
-          </div>
-        </section>
+        {quickLinks.length > 0 && (
+          <section aria-label="Quick access">
+            <h2 className="mb-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">Quick access</h2>
+            <div className="grid grid-cols-3 gap-2">
+              {quickLinks.map((q) => (
+                <Link
+                  key={q.href}
+                  href={q.href}
+                  onClick={() => dialog.current?.close()}
+                  className="flex min-h-14 flex-col items-center justify-center gap-1 border-2 border-line/25 bg-surface px-2 py-2 text-center text-xs font-semibold hover:border-line"
+                >
+                  <span aria-hidden className="text-base leading-none">{q.icon}</span>
+                  <span className="truncate">{q.label}</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
 
         <div className="border-2 border-line/25 bg-surface">
           <ThemeToggle initial={theme} variant="menu" />

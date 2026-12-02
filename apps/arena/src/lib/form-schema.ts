@@ -52,6 +52,145 @@ export type VisibilityRule = {
   value: string;
 };
 
+export const PREFILL_SOURCES = {
+  none: { label: "None" },
+  full_name: { label: "Full Name (from Google)" },
+  student_id: { label: "Student ID (from PSUT email)" },
+  email: { label: "University Email" },
+  cf_handle: { label: "Codeforces Handle" },
+} as const;
+
+export type PrefillSource = keyof typeof PREFILL_SOURCES;
+
+export const EVENT_MODES = {
+  in_person: { label: "In-person" },
+  online: { label: "Online" },
+  hybrid: { label: "Hybrid" },
+} as const;
+
+export type EventMode = keyof typeof EVENT_MODES;
+
+export type FormEventDetails = {
+  enabled: boolean;
+  /** True when the event is announced before a date is locked. */
+  tbd?: boolean;
+  /** Amman datetime-local string ("YYYY-MM-DDTHH:mm") or date ("YYYY-MM-DD"). */
+  startsAt?: string;
+  /** Optional end Amman datetime-local string ("YYYY-MM-DDTHH:mm") or date ("YYYY-MM-DD"). */
+  endsAt?: string;
+  /** Whether to show time alongside date (defaults to true). */
+  showTime?: boolean;
+  /** Event format: in-person, online, or hybrid. */
+  mode?: EventMode;
+  /** Optional location / room / online venue. */
+  location?: string;
+  /** Optional meeting, Discord, or contest link. */
+  url?: string;
+};
+
+export type TeamFinderPairingMode = "similar" | "balanced";
+export type AllowedTeamSize = 1 | 2 | 3;
+
+export type FormTeamFinderConfig = {
+  enabled: boolean;
+  /** Legacy max team size (1–3); superseded by `allowedSizes` when present. */
+  teamSize?: number;
+  /** Which team sizes are allowed to compete (e.g. [2, 3] means pairs or trios are okay, solo is not). */
+  allowedSizes?: AllowedTeamSize[];
+  /** Let solo students register to find a team (even if competing solo isn't allowed). Defaults to true when max size >= 2. */
+  allowSoloSearch?: boolean;
+  /** Let pairs of 2 search for a 3rd teammate (only relevant when 3 is allowed). Defaults to true. */
+  allowPairSearch?: boolean;
+  /** Whether to show automatic suggested team pairings on the Team Finder board (default true). */
+  autoSuggest?: boolean;
+  /** How solos are grouped: "similar" (close CF ratings) or "balanced" (snake-draft high+low mix). */
+  pairingMode?: TeamFinderPairingMode;
+  /** @deprecated Alias for allowPairSearch kept for backwards compatibility. */
+  allowPairs?: boolean;
+};
+
+export type ResolvedTeamPolicy = {
+  allowedSizes: AllowedTeamSize[];
+  maxTeamSize: AllowedTeamSize;
+  soloAllowedToCompete: boolean;
+  pairAllowedToCompete: boolean;
+  trioAllowedToCompete: boolean;
+  allowSoloSearch: boolean;
+  allowPairSearch: boolean;
+  summary: string;
+};
+
+/** Normalize a FormTeamFinderConfig into clear, unambiguous team-size and search rules. */
+export function resolveTeamPolicy(cfg?: FormTeamFinderConfig | null): ResolvedTeamPolicy {
+  const legacyMax = (cfg?.teamSize === 1 || cfg?.teamSize === 2 || cfg?.teamSize === 3 ? cfg.teamSize : 3) as AllowedTeamSize;
+  const rawSizes =
+    cfg?.allowedSizes && cfg.allowedSizes.length > 0
+      ? ([...new Set(cfg.allowedSizes)].filter((n): n is AllowedTeamSize => n === 1 || n === 2 || n === 3).sort() as AllowedTeamSize[])
+      : legacyMax === 1
+        ? ([1] as AllowedTeamSize[])
+        : legacyMax === 2
+          ? ([1, 2] as AllowedTeamSize[])
+          : ([1, 2, 3] as AllowedTeamSize[]);
+
+  const allowedSizes: AllowedTeamSize[] = rawSizes.length > 0 ? rawSizes : [1, 2, 3];
+  const maxTeamSize = allowedSizes[allowedSizes.length - 1] ?? 3;
+  const soloAllowedToCompete = allowedSizes.includes(1);
+  const pairAllowedToCompete = allowedSizes.includes(2);
+  const trioAllowedToCompete = allowedSizes.includes(3);
+
+  const allowSoloSearch = maxTeamSize >= 2 && cfg?.allowSoloSearch !== false;
+  const allowPairSearch = trioAllowedToCompete && (cfg?.allowPairSearch ?? cfg?.allowPairs) !== false;
+
+  const sizeNames: Record<AllowedTeamSize, string> = { 1: "Solo (1)", 2: "Pairs (2)", 3: "Trios (3)" };
+  const allowedText =
+    allowedSizes.length === 1
+      ? `${sizeNames[allowedSizes[0]]} only`
+      : allowedSizes.length === 2
+        ? `${sizeNames[allowedSizes[0]]} or ${sizeNames[allowedSizes[1]]}`
+        : "Solo (1), Pairs (2), or Trios (3)";
+  const disallowed = ([1, 2, 3] as AllowedTeamSize[]).filter((s) => !allowedSizes.includes(s));
+  const summary =
+    disallowed.length === 1 && disallowed[0] === 1
+      ? `${allowedText} allowed · Solo not allowed`
+      : `${allowedText} allowed`;
+
+  return {
+    allowedSizes,
+    maxTeamSize,
+    soloAllowedToCompete,
+    pairAllowedToCompete,
+    trioAllowedToCompete,
+    allowSoloSearch,
+    allowPairSearch,
+    summary,
+  };
+}
+
+export const TEAM_FINDER_STATUS_KEY = "_tf_status";
+export const TEAM_FINDER_NOTE_KEY = "_tf_note";
+export type TeamFinderStatus = "full" | "solo" | "need_1";
+
+/** Infer the canonical Team Finder status from a standard registration-mode answer so contradictory states can't occur. */
+export function deriveTeamFinderStatusFromMode(modeValue: unknown): TeamFinderStatus | null {
+  if (typeof modeValue !== "string") return null;
+  const lower = modeValue.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.includes("solo")) return "solo";
+  if (lower.includes("looking for a 3rd") || lower.includes("team of 2") || lower.includes("need 1") || lower.includes("pair")) {
+    return "need_1";
+  }
+  if (lower.includes("full team")) return "full";
+  return null;
+}
+
+export type FormBlock = {
+  id: string;
+  title: string;
+  description?: string;
+  /** Optional condition: show this entire block only when an earlier answer matches. */
+  visibilityRule?: VisibilityRule;
+};
+
 export type FormQuestion = {
   id: string;
   type: QuestionType;
@@ -65,6 +204,16 @@ export type FormQuestion = {
   branchByOption?: boolean;
   /** Inline conditional display: only show this question when an earlier answer matches. */
   visibilityRule?: VisibilityRule;
+  /** Optional automatic prefill for signed-in PSUT students (still editable). */
+  prefill?: PrefillSource;
+  /** Optional block grouping id within the parent section. */
+  blockId?: string;
+  /** Text validation rules (short_text / long_text / email / phone). */
+  minLength?: number;
+  maxLength?: number;
+  digitsOnly?: boolean;
+  /** Reject duplicate answers (case-insensitive) compared to other responses on this form. */
+  uniqueAcrossResponses?: boolean;
   /** Number / linear_scale bounds. */
   min?: number;
   max?: number;
@@ -81,11 +230,23 @@ export type FormSection = {
   description?: string;
   /** What happens after this section if no question option branches elsewhere. */
   afterAction: BranchTarget;
+  /** Optional reusable/duplicatable field blocks within this section. */
+  blocks?: FormBlock[];
   questions: FormQuestion[];
 };
 
 export type FormSchema = {
   version: 1;
+  /** Optional dynamic event schedule/location header toggled in the builder. */
+  eventDetails?: FormEventDetails;
+  /** Allow signed-in students to edit their submitted response while the form is open. */
+  allowEdit?: boolean;
+  /** Show a site-wide banner at the top of Arena while this form is open (defaults to true). */
+  showBanner?: boolean;
+  /** Optional short 1-line highlight text shown in the top site-wide banner. */
+  bannerNote?: string;
+  /** Optional contest Team Finder ("searching for team" board & suggestions). */
+  teamFinder?: FormTeamFinderConfig;
   sections: FormSection[];
 };
 
@@ -115,8 +276,39 @@ const visibilityRuleSchema: z.ZodType<VisibilityRule> = z.object({
 });
 
 const questionTypeValues = Object.keys(QUESTION_TYPES) as [QuestionType, ...QuestionType[]];
+const prefillValues = Object.keys(PREFILL_SOURCES) as [PrefillSource, ...PrefillSource[]];
+const eventModeValues = Object.keys(EVENT_MODES) as [EventMode, ...EventMode[]];
 
-const questionSchema: z.ZodType<FormQuestion> = z
+const eventDetailsSchema: z.ZodType<FormEventDetails> = z.object({
+  enabled: z.boolean(),
+  tbd: z.boolean().optional(),
+  startsAt: z.string().trim().max(40).optional(),
+  endsAt: z.string().trim().max(40).optional(),
+  showTime: z.boolean().optional(),
+  mode: z.enum(eventModeValues).optional(),
+  location: z.string().trim().max(200).optional(),
+  url: z.string().trim().max(300).optional(),
+});
+
+const teamFinderSchema: z.ZodType<FormTeamFinderConfig> = z.object({
+  enabled: z.boolean(),
+  teamSize: z.number().int().min(1).max(3).optional(),
+  allowedSizes: z.array(z.union([z.literal(1), z.literal(2), z.literal(3)])).min(1).max(3).optional(),
+  allowSoloSearch: z.boolean().optional(),
+  allowPairSearch: z.boolean().optional(),
+  autoSuggest: z.boolean().optional(),
+  pairingMode: z.enum(["similar", "balanced"]).optional(),
+  allowPairs: z.boolean().optional(),
+});
+
+const blockSchema: z.ZodType<FormBlock> = z.object({
+  id: z.string().trim().min(1).max(64),
+  title: z.string().trim().max(160),
+  description: z.string().trim().max(600).optional(),
+  visibilityRule: visibilityRuleSchema.optional(),
+});
+
+export const questionSchema: z.ZodType<FormQuestion> = z
   .object({
     id: z.string().trim().min(1).max(64),
     type: z.enum(questionTypeValues),
@@ -128,6 +320,12 @@ const questionSchema: z.ZodType<FormQuestion> = z
     allowOther: z.boolean().optional(),
     branchByOption: z.boolean().optional(),
     visibilityRule: visibilityRuleSchema.optional(),
+    prefill: z.enum(prefillValues).optional(),
+    blockId: z.string().trim().min(1).max(64).optional(),
+    minLength: z.number().int().min(1).max(5000).optional(),
+    maxLength: z.number().int().min(1).max(5000).optional(),
+    digitsOnly: z.boolean().optional(),
+    uniqueAcrossResponses: z.boolean().optional(),
     min: z.number().finite().optional(),
     max: z.number().finite().optional(),
     integerOnly: z.boolean().optional(),
@@ -161,6 +359,9 @@ const questionSchema: z.ZodType<FormQuestion> = z
     if (q.type === "number" && q.min != null && q.max != null && q.min > q.max) {
       ctx.addIssue({ code: "custom", message: `"${q.label}" minimum cannot be greater than maximum.` });
     }
+    if (q.minLength != null && q.maxLength != null && q.minLength > q.maxLength) {
+      ctx.addIssue({ code: "custom", message: `"${q.label}" min length cannot exceed max length.` });
+    }
   });
 
 const sectionSchema: z.ZodType<FormSection> = z.object({
@@ -168,12 +369,18 @@ const sectionSchema: z.ZodType<FormSection> = z.object({
   title: z.string().trim().max(200),
   description: z.string().trim().max(2000).optional(),
   afterAction: branchTargetSchema,
+  blocks: z.array(blockSchema).max(40).optional(),
   questions: z.array(questionSchema).max(100),
 });
 
 export const formSchemaValidator: z.ZodType<FormSchema> = z
   .object({
     version: z.literal(1),
+    eventDetails: eventDetailsSchema.optional(),
+    allowEdit: z.boolean().optional(),
+    showBanner: z.boolean().optional(),
+    bannerNote: z.string().trim().max(160).optional(),
+    teamFinder: teamFinderSchema.optional(),
     sections: z.array(sectionSchema).min(1, "A form needs at least one section.").max(25),
   })
   .superRefine((s, ctx) => {
@@ -185,6 +392,13 @@ export const formSchemaValidator: z.ZodType<FormSchema> = z
         ctx.addIssue({ code: "custom", message: "Duplicate section id." });
       }
       sectionIds.add(sec.id);
+      const blockIds = new Set<string>();
+      for (const b of sec.blocks ?? []) {
+        if (blockIds.has(b.id)) {
+          ctx.addIssue({ code: "custom", message: "Duplicate block id." });
+        }
+        blockIds.add(b.id);
+      }
       for (const q of sec.questions) {
         totalQuestions++;
         if (questionIds.has(q.id)) {
@@ -216,7 +430,7 @@ export function isValidSlug(slug: string): boolean {
   return /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/.test(slug);
 }
 
-/** Generate a short stable id for sections, questions and options. */
+/** Generate a short stable id for sections, blocks, questions and options. */
 export function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   const time = Date.now().toString(36).slice(-4);
@@ -228,12 +442,260 @@ export function allQuestions(schema: FormSchema): FormQuestion[] {
 }
 
 // ---------------------------------------------------------------------------
+// Student prefill, dynamic event schedule, deadline formatting, and blocks
+// ---------------------------------------------------------------------------
+
+export type PrefillViewer = {
+  name: string;
+  email: string;
+  handle: string | null;
+};
+
+/**
+ * Extract the PSUT student ID digits from a student email local part,
+ * e.g. `moh20241012@std.psut.edu.jo` -> `"20241012"`.
+ */
+export function extractStudentIdFromEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim().toLowerCase();
+  const at = trimmed.indexOf("@");
+  if (at <= 0) return null;
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1);
+  if (domain !== "std.psut.edu.jo") return null;
+  // Standard PSUT IDs are 8 digits starting with 20xx (e.g. 20241012).
+  const psutMatch = local.match(/(20\d{6})/);
+  if (psutMatch) return psutMatch[1];
+  const fallback = local.match(/(\d{7,10})/);
+  return fallback ? fallback[1] : null;
+}
+
+export function resolvePrefillValue(
+  source: PrefillSource | undefined,
+  viewer: PrefillViewer | null | undefined,
+): string | null {
+  if (!viewer || !source || source === "none") return null;
+  if (source === "full_name") return viewer.name.trim() || null;
+  if (source === "student_id") return extractStudentIdFromEmail(viewer.email);
+  if (source === "email") return viewer.email.trim() || null;
+  if (source === "cf_handle") return viewer.handle?.trim() || null;
+  return null;
+}
+
+export function prefillAnswersForSchema(
+  schema: FormSchema,
+  viewer: PrefillViewer | null | undefined,
+): { answers: FormAnswers; prefilledIds: Set<string> } {
+  const answers: FormAnswers = {};
+  const prefilledIds = new Set<string>();
+  if (!viewer) return { answers, prefilledIds };
+  for (const q of allQuestions(schema)) {
+    const val = resolvePrefillValue(q.prefill, viewer);
+    if (!val) continue;
+    const candidate: FormAnswerValue | null =
+      q.type === "number" ? (Number.isFinite(Number(val)) ? Number(val) : null) : val;
+    if (candidate === null) continue;
+    answers[q.id] = candidate;
+    // Only lock the field if the auto-filled value passes the question's validation rules.
+    if (validateQuestionAnswer(q, candidate).ok) {
+      prefilledIds.add(q.id);
+    }
+  }
+  return { answers, prefilledIds };
+}
+
+const AMMAN_DATE_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Amman",
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+const AMMAN_DATE_TIME_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Amman",
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+const AMMAN_TIME_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Amman",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function parseAmmanInputDate(raw: string | undefined): Date | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  const dt = s.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/);
+  if (dt) {
+    const d = new Date(`${dt[1]}T${dt[2]}:00+03:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const day = s.match(/^(\d{4}-\d{2}-\d{2})$/);
+  if (day) {
+    const d = new Date(`${day[1]}T12:00:00+03:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+function safeHttpUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Format toggled Event Details into concise, readable schedule, mode, location, and link. */
+export function formatEventSchedule(details: FormEventDetails | null | undefined): {
+  when: string | null;
+  location: string | null;
+  modeLabel: string | null;
+  url: string | null;
+} | null {
+  if (!details?.enabled) return null;
+  const showTime = details.showTime !== false;
+  const start = details.tbd ? null : parseAmmanInputDate(details.startsAt);
+  const end = details.tbd ? null : parseAmmanInputDate(details.endsAt);
+  const location = details.location?.trim() || null;
+  const modeLabel = details.mode ? EVENT_MODES[details.mode].label : null;
+  const url = safeHttpUrl(details.url);
+
+  let when: string | null = details.tbd ? "Date & time TBD" : null;
+  if (start) {
+    const startDay = details.startsAt!.slice(0, 10);
+    const endDay = details.endsAt?.slice(0, 10);
+    const hasStartTime = showTime && details.startsAt!.includes("T");
+    const hasEndTime = showTime && Boolean(details.endsAt?.includes("T"));
+
+    if (end && end > start) {
+      if (startDay === endDay && hasStartTime && hasEndTime) {
+        when = `${AMMAN_DATE_TIME_FMT.format(start)} – ${AMMAN_TIME_FMT.format(end)} (Amman)`;
+      } else if (hasStartTime && hasEndTime) {
+        when = `${AMMAN_DATE_TIME_FMT.format(start)} – ${AMMAN_DATE_TIME_FMT.format(end)} (Amman)`;
+      } else if (startDay === endDay) {
+        when = AMMAN_DATE_FMT.format(start);
+      } else {
+        when = `${AMMAN_DATE_FMT.format(start)} – ${AMMAN_DATE_FMT.format(end)}`;
+      }
+    } else if (hasStartTime) {
+      when = `${AMMAN_DATE_TIME_FMT.format(start)} (Amman)`;
+    } else {
+      when = AMMAN_DATE_FMT.format(start);
+    }
+  }
+
+  if (!when && !location && !modeLabel && !url) return null;
+  return { when, location, modeLabel, url };
+}
+
+export type DeadlineSummary = {
+  label: string;
+  countdown: string;
+  urgency: "normal" | "soon" | "urgent" | "closed";
+};
+
+/** Describe a form closing deadline with Amman timestamp, human countdown, and urgency tier. */
+export function describeDeadline(closesAt: Date | string | null | undefined, now = new Date()): DeadlineSummary | null {
+  if (!closesAt) return null;
+  const date = typeof closesAt === "string" ? parseAmmanInputDate(closesAt) ?? new Date(closesAt) : closesAt;
+  if (Number.isNaN(date.getTime())) return null;
+
+  const label = `${AMMAN_DATE_TIME_FMT.format(date)} (Amman)`;
+  const diffMs = date.getTime() - now.getTime();
+  if (diffMs <= 0) {
+    return { label, countdown: "Closed", urgency: "closed" };
+  }
+
+  const totalMin = Math.ceil(diffMs / 60_000);
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+
+  let countdown: string;
+  if (days >= 2) {
+    countdown = `Closes in ${days}d ${remHours}h`;
+  } else if (hours >= 1) {
+    countdown = mins > 0 && hours < 12 ? `Closes in ${hours}h ${mins}m` : `Closes in ${hours}h`;
+  } else {
+    countdown = `Closes in ${Math.max(1, totalMin)}m`;
+  }
+
+  const urgency: DeadlineSummary["urgency"] =
+    hours < 6 ? "urgent" : hours < 24 ? "soon" : "normal";
+
+  return { label, countdown, urgency };
+}
+
+export type SectionRenderItem =
+  | { kind: "question"; question: FormQuestion; qIdx: number }
+  | { kind: "block"; block: FormBlock; questions: { question: FormQuestion; qIdx: number }[] };
+
+/**
+ * Group consecutive questions that share a valid `blockId` into ordered block items
+ * while preserving standalone questions and empty blocks in place.
+ */
+export function groupSectionItems(section: FormSection): SectionRenderItem[] {
+  const blockMap = new Map<string, FormBlock>();
+  for (const b of section.blocks ?? []) blockMap.set(b.id, b);
+
+  const items: SectionRenderItem[] = [];
+  const placedBlocks = new Set<string>();
+
+  for (let qIdx = 0; qIdx < section.questions.length; qIdx++) {
+    const q = section.questions[qIdx];
+    const block = q.blockId ? blockMap.get(q.blockId) : undefined;
+    if (!block) {
+      items.push({ kind: "question", question: q, qIdx });
+      continue;
+    }
+    const last = items[items.length - 1];
+    if (last && last.kind === "block" && last.block.id === block.id) {
+      last.questions.push({ question: q, qIdx });
+    } else {
+      placedBlocks.add(block.id);
+      items.push({ kind: "block", block, questions: [{ question: q, qIdx }] });
+    }
+  }
+
+  // Append any empty blocks so managers can still add fields into them in the builder.
+  for (const b of section.blocks ?? []) {
+    if (!placedBlocks.has(b.id)) {
+      items.push({ kind: "block", block: b, questions: [] });
+    }
+  }
+
+  return items;
+}
+
+/** Smartly increment trailing numbers when duplicating a block (e.g. "Team Member 2" -> "Team Member 3"). */
+export function nextIncrementedTitle(title: string): string {
+  const trimmed = title.trim();
+  if (!trimmed) return "Block (Copy)";
+  const match = trimmed.match(/^(.*?)(\d+)$/);
+  if (match) {
+    return `${match[1]}${Number(match[2]) + 1}`;
+  }
+  return `${trimmed} (Copy)`;
+}
+
+// ---------------------------------------------------------------------------
 // Conditional visibility & section branching engine
 // ---------------------------------------------------------------------------
 
-/** True if a question should be shown given the current answers. */
-export function isQuestionVisible(question: FormQuestion, answers: FormAnswers): boolean {
-  const rule = question.visibilityRule;
+function evaluateVisibilityRule(rule: VisibilityRule | undefined, answers: FormAnswers): boolean {
   if (!rule || !rule.questionId || !rule.value) return true;
   const raw = answers[rule.questionId];
   const target = rule.value.trim().toLowerCase();
@@ -256,6 +718,24 @@ export function isQuestionVisible(question: FormQuestion, answers: FormAnswers):
   return true;
 }
 
+/** True if a block should be shown given the current answers. */
+export function isBlockVisible(block: FormBlock, answers: FormAnswers): boolean {
+  return evaluateVisibilityRule(block.visibilityRule, answers);
+}
+
+/** True if a question (and its parent block, if any) should be shown given the current answers. */
+export function isQuestionVisible(
+  question: FormQuestion,
+  answers: FormAnswers,
+  blocks?: FormBlock[],
+): boolean {
+  if (question.blockId && blocks?.length) {
+    const parent = blocks.find((b) => b.id === question.blockId);
+    if (parent && !isBlockVisible(parent, answers)) return false;
+  }
+  return evaluateVisibilityRule(question.visibilityRule, answers);
+}
+
 /**
  * Resolve the next section index from `sectionIndex` given `answers`, or `null`
  * to submit the form. Mirrors Google Forms:
@@ -276,7 +756,7 @@ export function resolveNextSectionIndex(
   let chosenTarget: BranchTarget | undefined;
   for (const q of section.questions) {
     if (!QUESTION_TYPES[q.type].canBranch || !q.branchByOption || !q.options?.length) continue;
-    if (!isQuestionVisible(q, answers)) continue;
+    if (!isQuestionVisible(q, answers, section.blocks)) continue;
     const raw = answers[q.id];
     if (typeof raw !== "string" || !raw.trim()) continue;
     const matched = q.options.find((o) => o.label === raw);
@@ -432,6 +912,21 @@ export function validateQuestionAnswer(
     }
   }
 
+  if (q.type === "short_text" || q.type === "long_text" || q.type === "email" || q.type === "phone") {
+    if (q.digitsOnly && !/^\d+$/.test(str)) {
+      return { ok: false, error: "Enter numbers only (digits 0–9)." };
+    }
+    if (q.minLength != null && q.maxLength != null && q.minLength === q.maxLength && str.length !== q.minLength) {
+      return { ok: false, error: `Must be exactly ${q.minLength} characters.` };
+    }
+    if (q.minLength != null && str.length < q.minLength) {
+      return { ok: false, error: `Must be at least ${q.minLength} characters.` };
+    }
+    if (q.maxLength != null && str.length > q.maxLength) {
+      return { ok: false, error: `Keep it at most ${q.maxLength} characters.` };
+    }
+  }
+
   return { ok: true, value: str };
 }
 
@@ -442,7 +937,7 @@ export function validateSectionAnswers(
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const q of section.questions) {
-    if (!isQuestionVisible(q, answers)) continue;
+    if (!isQuestionVisible(q, answers, section.blocks)) continue;
     const res = validateQuestionAnswer(q, answers[q.id]);
     if (!res.ok) errors[q.id] = res.error;
   }
@@ -483,7 +978,7 @@ export function validateSubmission(
   for (const idx of visitedIndices) {
     const section = schema.sections[idx];
     for (const q of section.questions) {
-      if (!isQuestionVisible(q, draft)) continue;
+      if (!isQuestionVisible(q, draft, section.blocks)) continue;
       const res = validateQuestionAnswer(q, rawAnswers[q.id]);
       if (!res.ok) {
         errors[q.id] = res.error;
@@ -491,6 +986,17 @@ export function validateSubmission(
       } else if (res.value !== undefined) {
         cleaned[q.id] = res.value;
       }
+    }
+  }
+
+  if (schema.teamFinder?.enabled) {
+    const rawTf = rawAnswers[TEAM_FINDER_STATUS_KEY];
+    if (rawTf === "solo" || rawTf === "need_1" || rawTf === "full") {
+      cleaned[TEAM_FINDER_STATUS_KEY] = rawTf;
+    }
+    const rawNote = rawAnswers[TEAM_FINDER_NOTE_KEY];
+    if (typeof rawNote === "string" && rawNote.trim()) {
+      cleaned[TEAM_FINDER_NOTE_KEY] = rawNote.trim().slice(0, 240);
     }
   }
 
@@ -656,6 +1162,66 @@ export function summarizeDailyTimeline(dayKeys: string[]): { day: string; count:
 }
 
 // ---------------------------------------------------------------------------
+// Reusable field block templates (built-in + club-saved)
+// ---------------------------------------------------------------------------
+
+export type FormBlockTemplateQuestion = Omit<FormQuestion, "id" | "blockId">;
+
+export type FormBlockTemplate = {
+  id: string;
+  name: string;
+  blurb: string;
+  title: string;
+  description?: string;
+  questions: FormBlockTemplateQuestion[];
+  /** True for templates saved in the database by club managers. */
+  isCustom?: boolean;
+};
+
+export const FORM_BLOCK_TEMPLATES: FormBlockTemplate[] = [
+  {
+    id: "blk_student_identity",
+    name: "Student Identity",
+    blurb: "Full Name & Student ID, auto-filled from PSUT Google account.",
+    title: "Your Info",
+    questions: [
+      { type: "short_text", label: "Full Name", required: true, placeholder: "Your full name", prefill: "full_name" },
+      { type: "short_text", label: "Student ID", required: true, placeholder: "e.g. 20241012", prefill: "student_id" },
+    ],
+  },
+  {
+    id: "blk_teammate",
+    name: "Teammate Info",
+    blurb: "Full Name, Student ID & Codeforces Handle — easy to duplicate per member.",
+    title: "Team Member 2",
+    questions: [
+      { type: "short_text", label: "Full Name", required: true, placeholder: "Teammate's full name" },
+      { type: "short_text", label: "Student ID", required: true, placeholder: "e.g. 20241012" },
+      { type: "short_text", label: "Codeforces Handle", required: false, placeholder: "Optional" },
+    ],
+  },
+  {
+    id: "blk_contact",
+    name: "Contact Details",
+    blurb: "Phone number & university email (auto-filled).",
+    title: "Contact Details",
+    questions: [
+      { type: "phone", label: "Phone Number", required: true, placeholder: "07X XXX XXXX" },
+      { type: "email", label: "University Email", required: true, prefill: "email" },
+    ],
+  },
+  {
+    id: "blk_blank",
+    name: "Blank Block",
+    blurb: "Create your own multi-field block to duplicate or save as a template.",
+    title: "Custom Block",
+    questions: [
+      { type: "short_text", label: "Field 1", required: false },
+    ],
+  },
+];
+
+// ---------------------------------------------------------------------------
 // Starter templates (modeled on real PSUT ACM chapter forms)
 // ---------------------------------------------------------------------------
 
@@ -671,11 +1237,141 @@ export type FormTemplate = {
   schema: FormSchema;
 };
 
+// ---------------------------------------------------------------------------
+// Contest Team Finder matching & suggestions
+// ---------------------------------------------------------------------------
+
+export type TeamSeekerTeammate = {
+  name: string;
+  studentId?: string | null;
+  handle?: string | null;
+  rating?: number | null;
+  email?: string | null;
+  discordId?: string | null;
+};
+
+export type TeamSeeker = {
+  responseId: string;
+  userId: string | null;
+  name: string;
+  handle: string | null;
+  rating: number | null;
+  email: string | null;
+  discordId?: string | null;
+  status: "solo" | "need_1";
+  teamName?: string | null;
+  note?: string | null;
+  teammate?: TeamSeekerTeammate | null;
+};
+
+export type SuggestedTeam = {
+  label: string;
+  members: TeamSeeker[];
+  avgRating: number | null;
+};
+
+/**
+ * Suggest teams from students looking for teammates:
+ * 1. Matches each 2-person pair (`need_1`) with the closest-rating `solo` player.
+ * 2. Groups remaining `solo` players into teams of `teamSize`:
+ *    - `similar`: adjacent ratings grouped together
+ *    - `balanced`: snake-draft (pairs strongest + weakest for even team averages)
+ */
+export function suggestTeamsFromSeekers(
+  seekers: TeamSeeker[],
+  teamSize = 3,
+  pairingMode: TeamFinderPairingMode = "similar",
+): SuggestedTeam[] {
+  if (teamSize <= 1) return [];
+  const size = Math.max(2, Math.min(3, Math.round(teamSize)));
+  const pairs = seekers.filter((s) => s.status === "need_1");
+  const solos = [...seekers.filter((s) => s.status === "solo")].sort((a, b) => (b.rating ?? 800) - (a.rating ?? 800));
+  const usedSoloIds = new Set<string>();
+  const suggestions: SuggestedTeam[] = [];
+
+  const avg = (list: TeamSeeker[]) => {
+    const rated: number[] = [];
+    for (const m of list) {
+      if (m.rating != null) rated.push(m.rating);
+      if (m.teammate?.rating != null) rated.push(m.teammate.rating);
+    }
+    if (!rated.length) return null;
+    return Math.round(rated.reduce((s, r) => s + r, 0) / rated.length);
+  };
+
+  if (size >= 3) {
+    for (const pair of pairs) {
+      const target = avg([pair]) ?? 1000;
+      let bestIdx = -1;
+      let bestDiff = Infinity;
+      for (let i = 0; i < solos.length; i++) {
+        if (usedSoloIds.has(solos[i].responseId)) continue;
+        const diff = Math.abs((solos[i].rating ?? 1000) - target);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const picked = solos[bestIdx];
+        usedSoloIds.add(picked.responseId);
+        const members = [pair, picked];
+        suggestions.push({
+          label: pair.teamName ? `${pair.teamName} + 1` : `Pair + ${picked.name}`,
+          members,
+          avgRating: avg(members),
+        });
+      }
+    }
+  }
+
+  const remainingSolos = solos.filter((s) => !usedSoloIds.has(s.responseId));
+  let teamNum = 1;
+
+  if (pairingMode === "balanced" && remainingSolos.length >= size * 2) {
+    const numTeams = Math.floor(remainingSolos.length / size);
+    const buckets: TeamSeeker[][] = Array.from({ length: numTeams }, () => []);
+    for (let idx = 0; idx < numTeams * size; idx++) {
+      const round = Math.floor(idx / numTeams);
+      const pos = idx % numTeams;
+      const bucketIdx = round % 2 === 0 ? pos : numTeams - 1 - pos;
+      buckets[bucketIdx].push(remainingSolos[idx]);
+    }
+    for (const members of buckets) {
+      suggestions.push({
+        label: `Suggested Team ${teamNum++}`,
+        members,
+        avgRating: avg(members),
+      });
+    }
+    const leftovers = remainingSolos.slice(numTeams * size);
+    if (leftovers.length >= 2) {
+      suggestions.push({
+        label: `Suggested Team ${teamNum++}`,
+        members: leftovers,
+        avgRating: avg(leftovers),
+      });
+    }
+  } else {
+    for (let i = 0; i < remainingSolos.length; i += size) {
+      const chunk = remainingSolos.slice(i, i + size);
+      if (chunk.length < 2) break;
+      suggestions.push({
+        label: `Suggested Team ${teamNum++}`,
+        members: chunk,
+        avgRating: avg(chunk),
+      });
+    }
+  }
+
+  return suggestions;
+}
+
 export const FORM_TEMPLATES: FormTemplate[] = [
   {
     id: "blank",
     name: "Blank form",
-    blurb: "Start from scratch with one section and one question.",
+    blurb: "Start from scratch with one section and auto-filled Full Name.",
     category: "event",
     access: "signed_in",
     title: "",
@@ -683,6 +1379,7 @@ export const FORM_TEMPLATES: FormTemplate[] = [
     confirmationMessage: "Thanks! Your response has been recorded.",
     schema: {
       version: 1,
+      allowEdit: true,
       sections: [
         {
           id: "sec_1",
@@ -690,7 +1387,14 @@ export const FORM_TEMPLATES: FormTemplate[] = [
           description: "",
           afterAction: "continue",
           questions: [
-            { id: "q_1", type: "short_text", label: "Full Name", required: true, placeholder: "Your full name" },
+            {
+              id: "q_1",
+              type: "short_text",
+              label: "Full Name",
+              required: true,
+              placeholder: "Your full name",
+              prefill: "full_name",
+            },
           ],
         },
       ],
@@ -699,47 +1403,102 @@ export const FORM_TEMPLATES: FormTemplate[] = [
   {
     id: "contest",
     name: "Contest / Tournament Registration",
-    blurb: "Solo vs Team branching — jumps to a Team Members section only for teams.",
+    blurb: "Block-based registration with Team Finder, dynamic event details, and smart Member 2/3 blocks.",
     category: "contest",
     access: "signed_in",
     title: "Programming Contest Registration",
-    description: "Date:\nTime:\nLocation:\nRequirement: Prior coding experience is recommended.",
+    description: "Register Solo (we'll pair you up), as a Pair looking for a 3rd, or as a Full Team.",
     confirmationMessage: "You're registered! Watch Discord and Arena announcements for final room assignments.",
     schema: {
       version: 1,
+      allowEdit: true,
+      teamFinder: { enabled: true, teamSize: 3 },
+      eventDetails: {
+        enabled: true,
+        showTime: true,
+        mode: "in_person",
+        location: "",
+      },
       sections: [
         {
           id: "sec_main",
-          title: "Participant Info",
+          title: "",
           description: "",
-          afterAction: "continue",
+          afterAction: "submit",
+          blocks: [
+            { id: "blk_me", title: "Your Info" },
+            {
+              id: "blk_m2",
+              title: "Team Member 2",
+              visibilityRule: { questionId: "q_mode", operator: "not_equals", value: "Solo (Looking for a team)" },
+            },
+            {
+              id: "blk_m3",
+              title: "Team Member 3",
+              description: "Only needed for a full 3-member team.",
+              visibilityRule: { questionId: "q_mode", operator: "equals", value: "Full Team (3 members)" },
+            },
+          ],
           questions: [
-            { id: "q_name", type: "short_text", label: "Full Name", required: true },
-            { id: "q_sid", type: "short_text", label: "Your Student ID", required: true, placeholder: "e.g. 20240123" },
+            { id: "q_name", type: "short_text", label: "Full Name", required: true, prefill: "full_name", blockId: "blk_me" },
+            {
+              id: "q_sid",
+              type: "short_text",
+              label: "Your Student ID",
+              required: true,
+              placeholder: "e.g. 20241012",
+              prefill: "student_id",
+              digitsOnly: true,
+              minLength: 8,
+              maxLength: 8,
+              uniqueAcrossResponses: true,
+              blockId: "blk_me",
+            },
             {
               id: "q_mode",
               type: "single_choice",
               label: "How would you like to register?",
               required: true,
-              branchByOption: true,
               options: [
-                { id: "opt_solo", label: "Solo (You will be paired up with a team)", next: "submit" },
-                { id: "opt_team", label: "Team (2–3 members)", next: { goto: "sec_team" } },
+                { id: "opt_solo", label: "Solo (Looking for a team)" },
+                { id: "opt_pair", label: "Team of 2 (Looking for a 3rd)" },
+                { id: "opt_team", label: "Full Team (3 members)" },
               ],
             },
-          ],
-        },
-        {
-          id: "sec_team",
-          title: "Team Members",
-          description: "A team consists of 2–3 members.",
-          afterAction: "submit",
-          questions: [
-            { id: "q_tname", type: "short_text", label: "Team Name", required: true },
-            { id: "q_m2_name", type: "short_text", label: "Team Member 2 – Full Name", required: true },
-            { id: "q_m2_sid", type: "short_text", label: "Team Member 2 – Student ID", required: true },
-            { id: "q_m3_name", type: "short_text", label: "Team Member 3 – Full Name", required: false },
-            { id: "q_m3_sid", type: "short_text", label: "Team Member 3 – Student ID", required: false },
+            {
+              id: "q_tname",
+              type: "short_text",
+              label: "Team Name",
+              required: true,
+              uniqueAcrossResponses: true,
+              visibilityRule: { questionId: "q_mode", operator: "not_equals", value: "Solo (Looking for a team)" },
+            },
+            { id: "q_m2_name", type: "short_text", label: "Full Name", required: true, blockId: "blk_m2" },
+            {
+              id: "q_m2_sid",
+              type: "short_text",
+              label: "Student ID",
+              required: true,
+              placeholder: "e.g. 20241012",
+              digitsOnly: true,
+              minLength: 8,
+              maxLength: 8,
+              uniqueAcrossResponses: true,
+              blockId: "blk_m2",
+            },
+            { id: "q_m3_name", type: "short_text", label: "Full Name", required: true, blockId: "blk_m3" },
+            {
+              id: "q_m3_sid",
+              type: "short_text",
+              label: "Student ID",
+              required: true,
+              placeholder: "e.g. 20241012",
+              digitsOnly: true,
+              minLength: 8,
+              maxLength: 8,
+              uniqueAcrossResponses: true,
+              blockId: "blk_m3",
+            },
           ],
         },
       ],
@@ -748,7 +1507,7 @@ export const FORM_TEMPLATES: FormTemplate[] = [
   {
     id: "event",
     name: "Event & Activity RSVP",
-    blurb: "Attendance form with conditional follow-up questions (e.g. optional group lunch).",
+    blurb: "Dynamic event date/time/location + conditional follow-up questions.",
     category: "event",
     access: "public",
     title: "ACM Chapter Event RSVP",
@@ -756,16 +1515,22 @@ export const FORM_TEMPLATES: FormTemplate[] = [
     confirmationMessage: "See you there! Be on time and bring your friends.",
     schema: {
       version: 1,
+      eventDetails: {
+        enabled: true,
+        showTime: true,
+        location: "",
+      },
       sections: [
         {
           id: "sec_rsvp",
           title: "",
           description: "",
           afterAction: "submit",
+          blocks: [{ id: "blk_student", title: "Student Info" }],
           questions: [
-            { id: "q_sname", type: "short_text", label: "Student Name", required: true },
-            { id: "q_ssid", type: "short_text", label: "Student ID", required: true },
-            { id: "q_phone", type: "phone", label: "Phone Number", required: true, placeholder: "07X XXX XXXX" },
+            { id: "q_sname", type: "short_text", label: "Student Name", required: true, prefill: "full_name", blockId: "blk_student" },
+            { id: "q_ssid", type: "short_text", label: "Student ID", required: true, prefill: "student_id", blockId: "blk_student" },
+            { id: "q_phone", type: "phone", label: "Phone Number", required: true, placeholder: "07X XXX XXXX", blockId: "blk_student" },
             {
               id: "q_lunch",
               type: "single_choice",
@@ -809,7 +1574,7 @@ export const FORM_TEMPLATES: FormTemplate[] = [
   {
     id: "membership",
     name: "Membership / Committee Application",
-    blurb: "Collect student info, interests, experience level, and motivation.",
+    blurb: "Collect auto-filled student info, interests, experience level, and motivation.",
     category: "membership",
     access: "signed_in",
     title: "PSUT ACM Chapter Membership",
@@ -823,9 +1588,10 @@ export const FORM_TEMPLATES: FormTemplate[] = [
           title: "About You",
           description: "",
           afterAction: "submit",
+          blocks: [{ id: "blk_you", title: "Student Identity" }],
           questions: [
-            { id: "q_mname", type: "short_text", label: "Full Name", required: true },
-            { id: "q_msid", type: "short_text", label: "Student ID", required: true },
+            { id: "q_mname", type: "short_text", label: "Full Name", required: true, prefill: "full_name", blockId: "blk_you" },
+            { id: "q_msid", type: "short_text", label: "Student ID", required: true, prefill: "student_id", blockId: "blk_you" },
             {
               id: "q_year",
               type: "dropdown",

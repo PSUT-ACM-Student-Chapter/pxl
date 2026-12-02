@@ -9,8 +9,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - Never commit or push to `main`. One branch per change, named after it.
 - After the checks and the ponytail review below, open a PR with what changed and how you tested it. Wait for CI (`check`) to pass.
 - **Merge only when the person you're working for says "merge".** Use a merge commit (`gh pr merge --merge`).
-- A merge to `main` deploys to production through CI (`.github/workflows/ide.yml` (repo root), needs the `VERCEL_TOKEN` repo
-  secret). Never deploy by hand. After merging, watch the run until `deploy` succeeds and check the page.
+- A merge to `main` deploys to production through CI (`.github/workflows/ide.yml` (repo root), via Coolify).
+  Never deploy by hand. After merging, watch the run until `deploy` succeeds and check the page.
 
 ## Before every PR
 - `npm run lint`, `npm run typecheck`, `npm test`. Try it locally. Say in the PR what you checked.
@@ -31,8 +31,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
   tighter run limits, live in `apps/arena`'s `public-run` route.
 
 ## Commits, secrets, dependencies
-- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
 - `lightningcss` is pinned to 1.32 in `overrides`: 1.33's native module doesn't load in this Next.js version.
 
 ## Code conventions

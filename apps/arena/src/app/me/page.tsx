@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, handleChecks } from "@/db";
@@ -5,46 +6,37 @@ import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
+import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
+import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { emailConfigured } from "@/lib/email";
-import { getNotifyConfig, getUserNotifyContext } from "@/lib/notify";
+import { getNotifyConfig, getUserNotifyContext, sanitizeNotifySource } from "@/lib/notify";
 import { visibleCategoriesForRoles } from "@/lib/notify-rules";
+import type { SetupBlockId } from "@/lib/setup-blocks";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { cancelCheck, disconnectApiKey, logoutEverywhere } from "./actions";
 import { ApiKeyForm, ConfirmCheckForm, NotificationPrefsForm, SettingsForm, StartCheckForm } from "./forms";
 import { unlinkDiscord } from "../link/discord/actions";
 
-export default async function MePage() {
-  const user = await requireUser();
-  const [[check], notifyCtx, notifyGlobal] = await Promise.all([
+export default async function MePage({ searchParams }: PageProps<"/me">) {
+  const [user, sp] = await Promise.all([requireUser(), searchParams]);
+  const [[check], notifyCtx, notifyGlobal, setupOrder] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
     getUserNotifyContext(user),
     getNotifyConfig(),
+    getSetupOrder(),
   ]);
   const checkLive = check && check.expiresAt > new Date();
   const visibleCategories = visibleCategoriesForRoles(notifyCtx.roles);
   const emailReady = emailConfigured() && notifyGlobal.channels.email;
+  const discordOAuthReady = discordOAuthConfigured();
+  const notifySource = sanitizeNotifySource(typeof sp.src === "string" ? sp.src : null, "me");
+  const discordBanner = typeof sp.discord === "string" ? sp.discord : null;
 
-  return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <div className="flex items-end gap-4">
-        <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
-        <div>
-          <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
-          <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
-          <p className="text-sm">
-            {user.email} · {user.kind}
-            {(user.isAdmin || user.isDeveloper) && (
-              <>
-                {" "}<Link href="/admin" className="chip ml-1 align-middle">ADMIN PANEL ▶</Link>
-              </>
-            )}
-          </p>
-        </div>
-      </div>
-
-      <Window title="LINK_HANDLE.EXE" tour="me-handle">
+  const sections: Record<SetupBlockId, ReactNode> = {
+    handle: (
+      <Window key="handle" title="LINK_HANDLE.EXE" tour="me-handle">
         {user.cfHandle && !check ? (
           <div className="space-y-3">
             <p>
@@ -98,49 +90,50 @@ export default async function MePage() {
           </div>
         )}
       </Window>
-
-      {user.cfHandle && (
-        <Window title="PRIVATE_GROUP_SOLVES">
-          <p className="mb-3">
-            Codeforces hides solves inside <strong>private groups and mashups</strong> (like ACM training sheets) from public
-            data, so your Arena count can be lower than your Codeforces profile. To count them, connect your own
-            <strong> read-only API key</strong>.
-          </p>
-          {user.cfApiKeyEnc ? (
-            <div className="space-y-3">
-              <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
-              <form action={disconnectApiKey}>
-                <button className="btn btn-ghost">REMOVE KEY</button>
-              </form>
-              <p className="text-sm text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <ol className="list-decimal space-y-1 pl-5 text-sm">
-                <li>
-                  Open{" "}
-                  <a href="https://codeforces.com/settings/api" target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
-                    codeforces.com/settings/api ↗
-                  </a>{" "}
-                  and press <strong>Add API key</strong> (name it &quot;PXL Arena&quot;).
-                </li>
-                <li>Paste the key and the secret below.</li>
-              </ol>
-              <ApiKeyForm />
-              <p className="text-sm text-ink/75">
-                Stored encrypted, used only to read your own submissions, never shown back. Problem names from private
-                groups stay hidden on your public profile, Stalk and the live feed.
-              </p>
-            </div>
-          )}
-        </Window>
-      )}
-
-      <Window title="SETTINGS.CFG" tour="me-settings">
+    ),
+    apikey: user.cfHandle ? (
+      <Window key="apikey" title="PRIVATE_GROUP_SOLVES" tour="me-apikey">
+        <p className="mb-3">
+          Codeforces hides solves inside <strong>private groups and mashups</strong> (like ACM training sheets) from public
+          data, so your Arena count can be lower than your Codeforces profile. To count them, connect your own
+          <strong> read-only API key</strong>.
+        </p>
+        {user.cfApiKeyEnc ? (
+          <div className="space-y-3">
+            <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
+            <form action={disconnectApiKey}>
+              <button className="btn btn-ghost">REMOVE KEY</button>
+            </form>
+            <p className="text-sm text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <ol className="list-decimal space-y-1 pl-5 text-sm">
+              <li>
+                Open{" "}
+                <a href="https://codeforces.com/settings/api" target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                  codeforces.com/settings/api ↗
+                </a>{" "}
+                and press <strong>Add API key</strong> (name it &quot;PXL Arena&quot;).
+              </li>
+              <li>Paste the key and the secret below.</li>
+            </ol>
+            <ApiKeyForm />
+            <p className="text-sm text-ink/75">
+              Stored encrypted, used only to read your own submissions, never shown back. Problem names from private
+              groups stay hidden on your public profile, Stalk and the live feed.
+            </p>
+          </div>
+        )}
+      </Window>
+    ) : null,
+    settings: (
+      <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
         <SettingsForm batch={user.batch} hidden={user.hidden} />
       </Window>
-
-      <div id="notifications" className="scroll-mt-20">
+    ),
+    notifications: (
+      <div key="notifications" id="notifications" className="scroll-mt-20">
         <Window title="NOTIFICATIONS.CFG" tour="me-notifications">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-ink/80">
@@ -157,28 +150,86 @@ export default async function MePage() {
             hasDiscord={Boolean(user.discordId)}
             emailReady={emailReady}
             discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
+            source={notifySource}
           />
         </Window>
       </div>
+    ),
+    discord: (
+      <div key="discord" id="discord" className="scroll-mt-20">
+        <Window title="DISCORD.LNK" tour="me-discord">
+          {discordBanner === "linked" && <Flash kind="ok">✓ Discord connected! PXL can now DM you directly.</Flash>}
+          {discordBanner === "setup" && <Flash>1-click Discord connect isn&apos;t configured yet. Use /link in #arena on the club Discord server.</Flash>}
+          {discordBanner === "error" && <Flash>Couldn&apos;t connect Discord. Try again or run /link in the server.</Flash>}
+          {user.discordId ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="flex-1">
+                ✓ Your Discord account is connected
+                {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
+                bot knows you for /rank, /profile, and DM alerts.
+              </p>
+              <form action={unlinkDiscord}>
+                <button className="chip chip-danger">DISCONNECT</button>
+              </form>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p>
+                {discordOAuthReady
+                  ? "Connect your Discord account in 1 click to get instant DM alerts for duels, sheets, and tournaments."
+                  : "Not connected. Join the PSUT ACM Discord server, type /link in #arena, and open the private link PXL sends you."}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {discordOAuthReady && (
+                  <a
+                    href={`/auth/discord?src=${notifySource}&next=${encodeURIComponent("/me#discord")}${notifySource !== "me" ? "&logged=1" : ""}`}
+                    className="btn inline-flex"
+                  >
+                    💬 CONNECT DISCORD ▶
+                  </a>
+                )}
+                {notifyGlobal.discordInviteUrl && (
+                  <a
+                    href={notifyGlobal.discordInviteUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="btn btn-ghost inline-flex"
+                  >
+                    💬 JOIN PSUT ACM DISCORD ↗
+                  </a>
+                )}
+              </div>
+              {discordOAuthReady && (
+                <p className="text-xs text-ink/70">
+                  Or type <code className="bg-surface px-1">/link</code> in <code className="bg-surface px-1">#arena</code> on the club Discord server.
+                </p>
+              )}
+            </div>
+          )}
+        </Window>
+      </div>
+    ),
+  };
 
-      <Window title="DISCORD.LNK">
-        {user.discordId ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="flex-1">
-              ✓ Your Discord account is connected
-              {user.discordLinkedAt ? ` (since ${user.discordLinkedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Amman" })})` : ""}. The PXL
-              bot knows you for /rank and /profile.
-            </p>
-            <form action={unlinkDiscord}>
-              <button className="chip chip-danger">DISCONNECT</button>
-            </form>
-          </div>
-        ) : (
-          <p>
-            Not connected. In the PSUT ACM Discord server, type <code className="bg-surface px-1">/link</code> and open the private link PXL sends you.
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <div className="flex items-end gap-4">
+        <Pxl mood={user.cfHandle ? "happy" : "think"} size={72} />
+        <div>
+          <p className="font-term text-xl text-acm-dark">&gt; player 1</p>
+          <h1 className="font-pixel text-sm leading-relaxed text-title sm:text-base">{user.name}</h1>
+          <p className="text-sm">
+            {user.email} · {user.kind}
+            {(user.isAdmin || user.isDeveloper) && (
+              <>
+                {" "}<Link href="/admin" className="chip ml-1 align-middle">ADMIN PANEL ▶</Link>
+              </>
+            )}
           </p>
-        )}
-      </Window>
+        </div>
+      </div>
+
+      {setupOrder.map((id) => sections[id])}
 
       <div className="flex flex-wrap gap-3">
         <form action="/auth/logout" method="post">

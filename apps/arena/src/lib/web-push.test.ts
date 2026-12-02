@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
 import { test } from "node:test";
-import { encryptWebPushPayload, signVapidJwt } from "./web-push";
+import { encryptWebPushPayload, isAllowedPushEndpoint, safePushUrl, signVapidJwt } from "./web-push";
+
+test("isAllowedPushEndpoint allows known Web Push providers and blocks SSRF targets", () => {
+  assert.equal(isAllowedPushEndpoint("https://fcm.googleapis.com/fcm/send/abc"), true);
+  assert.equal(isAllowedPushEndpoint("https://web.push.apple.com/QABCD123"), true);
+  assert.equal(isAllowedPushEndpoint("https://updates.push.services.mozilla.com/wpush/v2/xyz"), true);
+  assert.equal(isAllowedPushEndpoint("https://wns2-bl2p.notify.windows.com/?token=123"), true);
+
+  assert.equal(isAllowedPushEndpoint("http://fcm.googleapis.com/fcm/send/abc"), false);
+  assert.equal(isAllowedPushEndpoint("https://127.0.0.1/admin"), false);
+  assert.equal(isAllowedPushEndpoint("https://169.254.169.254/latest/meta-data"), false);
+  assert.equal(isAllowedPushEndpoint("https://evil.com/fcm.googleapis.com"), false);
+  assert.equal(isAllowedPushEndpoint("https://fcm.googleapis.com:8443/send"), false);
+});
+
+test("safePushUrl rejects protocol-relative and external URLs", () => {
+  assert.equal(safePushUrl("/duels/123"), "/duels/123");
+  assert.equal(safePushUrl("//evil.com/phish"), "/notifications");
+  assert.equal(safePushUrl("https://evil.com"), "/notifications");
+  assert.equal(safePushUrl(null), "/notifications");
+});
 
 test("signVapidJwt produces a valid ES256 JWT verifiable with the VAPID public key", () => {
   const ecdh = createECDH("prime256v1");

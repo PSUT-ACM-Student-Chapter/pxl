@@ -19,11 +19,13 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
   fix" findings (or say in the PR why not), rerun the checks, and put the verdict and what you fixed in the PR.
 
 ## Local development
+- Full guide: [`../../LOCAL_DEV.md`](../../LOCAL_DEV.md).
+- `.env.local` needs `DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres`, `DATABASE_POOL_MAX=1`, **`APP_SECRET`** (32+ random chars: `openssl rand -base64 32` — throws if missing/short), and `ADMIN_PASSWORD` (for first-time setup if not seeding).
 - `npm run db:local` (PGlite on :5433), then with `L=postgres://postgres:postgres@localhost:5433/postgres`:
-  `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run db:migrate` and `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L DATABASE_POOL_MAX=1 npm run dev`.
-- **Never point a local copy at production.** `.env.local` from `vercel env pull` holds the live database URLs:
-  override both, as above.
-- Test accounts and data you create locally stay local; remove them when you're done.
+  `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L npm run db:migrate`, `DATABASE_URL=$L npm run db:seed` (`-- --reset` to wipe & re-seed; refuses non-local DBs), and `DATABASE_URL=$L DATABASE_URL_UNPOOLED=$L DATABASE_POOL_MAX=1 npm run dev`.
+- **Never point a local copy at production.** Always override `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to point at
+  local PGlite as above.
+- Test accounts (`/admin/test-accounts`) and seeded data stay local; remove them when you're done.
 
 ## Anonymity comes first
 - Reviews must never be traceable to a student: no names, emails, IPs or exact times stored with a review (dates only),
@@ -37,8 +39,8 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - The site is an archive of semesters: never delete a past semester's lectures or reviews to "clean up".
 
 ## Commits, secrets, accounts
-- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`): Vercel refuses unknown commit emails.
-- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Vercel.
+- Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
+- Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
 - Accounts and hand-over: README → "Accounts & hand-over checklist".
 
 ## Code conventions that bite

@@ -51,8 +51,11 @@ function BlockSkeleton() {
 // Signed-in members land on "Today" (their Daily Gud, HIIT, gitgud, training, week, duels).
 // Everyone else gets who we are, HIIT + Training spotlights, and where to go.
 export default async function Home() {
-  const [user, look, globalLayout] = await Promise.all([
-    currentUser(),
+  // Already resolved & React.cache()'d in RootLayout, so this resolves immediately.
+  const user = await currentUser();
+  const isVerifiedMember = Boolean(user?.cfHandle);
+
+  const [look, globalLayout] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
@@ -60,7 +63,6 @@ export default async function Home() {
   ]);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
-  const isVerifiedMember = Boolean(user?.cfHandle);
 
   const effectiveLayout = user?.homeLayout ? normalizeHomeLayout(user.homeLayout, globalLayout) : globalLayout;
   const hiddenSet = new Set(effectiveLayout.hidden);

@@ -5,7 +5,7 @@ import { claimOnce, type coachingAccess, dm, pairOfCoach, type Result, type Who 
 import { discordConfigured, SITE } from "./discord";
 import { dayKey } from "./scoring";
 
-// NOTEBOOK (SPEC-coaching-v2.md, phase 7): a member's notebook (notes on a
+// NOTEBOOK (coaching v2, phase 7): a member's notebook (notes on a
 // problem, general notes and one cheat sheet), which only the member writes
 // and their current coach and managers read; and the coach's feedback, which
 // the trainee reads (unlike the private notes).

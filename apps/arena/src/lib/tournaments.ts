@@ -16,9 +16,10 @@ import {
   users,
 } from "@/db";
 import { evaluateBadges } from "./badges";
-import { cached } from "./cache";
+import { bustTag, cached } from "./cache";
 import * as cf from "./cf";
 import { notifyMany } from "./notify";
+import { hasCapabilityByUserId } from "./policy";
 import {
   notifyTournamentFinished,
   notifyTournamentOpen,
@@ -100,7 +101,7 @@ export async function canManageTournament(
   user: { id: string; isAdmin: boolean } | null,
 ): Promise<boolean> {
   if (!user) return false;
-  if (user.isAdmin) return true;
+  if (await hasCapabilityByUserId(user, "tournaments.manage")) return true;
   const [t] = await db.select({ createdBy: tournaments.createdBy }).from(tournaments).where(eq(tournaments.id, tournamentId));
   return Boolean(t && t.createdBy === user.id);
 }
@@ -123,7 +124,7 @@ export type TournamentBanner = {
  * Site-wide banner for active tournaments (live brackets, open registration,
  * or a freshly crowned champion within the last 24 hours).
  */
-const loadActiveTournamentBanner = cached(
+export const activeTournamentBanner = cached(
   async (): Promise<TournamentBanner | null> => {
     const active = await db
       .select({
@@ -140,102 +141,83 @@ const loadActiveTournamentBanner = cached(
       .orderBy(desc(tournaments.createdAt))
       .limit(4);
 
-    return computeTournamentBanner(active);
+    const running = active.filter((t) => t.status === "running");
+    if (running.length === 1) {
+      const t = running[0];
+      return {
+        tone: "live",
+        icon: "🔥",
+        text: `LIVE TOURNAMENT: ${t.title} — Round ${t.currentRound}/${t.totalRounds || "?"} is underway!`,
+        href: `/tournaments/${t.id}`,
+        cta: "LIVE TREE ▶",
+      };
+    }
+    if (running.length > 1) {
+      return {
+        tone: "live",
+        icon: "🔥",
+        text: `${running.length} TOURNAMENTS LIVE NOW: ${running.map((t) => t.title).join(" · ")}`,
+        href: "/tournaments",
+        cta: "WATCH LIVE ▶",
+      };
+    }
+
+    const open = active.filter((t) => t.status === "registration");
+    if (open.length === 1) {
+      const t = open[0];
+      const gate = t.maxRating != null ? ` (≤ ${t.maxRating})` : "";
+      return {
+        tone: "open",
+        icon: "🏆",
+        text: `TOURNAMENT REGISTRATION OPEN: ${t.title}${gate} — join the lobby!`,
+        href: `/tournaments/${t.id}`,
+        cta: "JOIN LOBBY ▶",
+      };
+    }
+    if (open.length > 1) {
+      return {
+        tone: "open",
+        icon: "🏆",
+        text: `${open.length} TOURNAMENTS OPEN FOR REGISTRATION: ${open.map((t) => t.title).join(" + ")}`,
+        href: "/tournaments",
+        cta: "VIEW BRACKETS ▶",
+      };
+    }
+
+    // Freshly finished champion in the last 24 hours.
+    const [recent] = await db
+      .select({
+        id: tournaments.id,
+        title: tournaments.title,
+        winnerHandle: users.cfHandle,
+      })
+      .from(tournaments)
+      .leftJoin(users, eq(users.id, tournaments.winnerId))
+      .where(
+        and(
+          eq(tournaments.status, "finished"),
+          sql`${tournaments.createdAt} > now() - interval '7 days'`,
+          sql`exists (select 1 from ${tournamentMatches} m where m.tournament_id = ${tournaments.id} and m.status = 'finished' and m.created_at > now() - interval '24 hours')`,
+        ),
+      )
+      .orderBy(desc(tournaments.createdAt))
+      .limit(1);
+
+    if (recent?.winnerHandle) {
+      return {
+        tone: "champion",
+        icon: "🏆",
+        text: `${recent.winnerHandle} won ${recent.title}!`,
+        href: `/tournaments/${recent.id}`,
+        cta: "VIEW BRACKET ▶",
+      };
+    }
+
+    return null;
   },
-  ["tournament-banner"],
-  { revalidate: 60, tags: ["tournament-banner"] },
+  ["arena:tournament-banner"],
+  { revalidate: 60, tags: ["tournaments"] },
 );
-
-export async function activeTournamentBanner(): Promise<TournamentBanner | null> {
-  return loadActiveTournamentBanner();
-}
-
-async function computeTournamentBanner(
-  active: {
-    id: string;
-    title: string;
-    status: string;
-    format: string;
-    maxRating: number | null;
-    currentRound: number;
-    totalRounds: number | null;
-  }[],
-): Promise<TournamentBanner | null> {
-
-  const running = active.filter((t) => t.status === "running");
-  if (running.length === 1) {
-    const t = running[0];
-    return {
-      tone: "live",
-      icon: "🔥",
-      text: `LIVE TOURNAMENT: ${t.title} — Round ${t.currentRound}/${t.totalRounds || "?"} is underway!`,
-      href: `/tournaments/${t.id}`,
-      cta: "LIVE TREE ▶",
-    };
-  }
-  if (running.length > 1) {
-    return {
-      tone: "live",
-      icon: "🔥",
-      text: `${running.length} TOURNAMENTS LIVE NOW: ${running.map((t) => t.title).join(" · ")}`,
-      href: "/tournaments",
-      cta: "WATCH LIVE ▶",
-    };
-  }
-
-  const open = active.filter((t) => t.status === "registration");
-  if (open.length === 1) {
-    const t = open[0];
-    const gate = t.maxRating != null ? ` (≤ ${t.maxRating})` : "";
-    return {
-      tone: "open",
-      icon: "🏆",
-      text: `TOURNAMENT REGISTRATION OPEN: ${t.title}${gate} — join the lobby!`,
-      href: `/tournaments/${t.id}`,
-      cta: "JOIN LOBBY ▶",
-    };
-  }
-  if (open.length > 1) {
-    return {
-      tone: "open",
-      icon: "🏆",
-      text: `${open.length} TOURNAMENTS OPEN FOR REGISTRATION: ${open.map((t) => t.title).join(" + ")}`,
-      href: "/tournaments",
-      cta: "VIEW BRACKETS ▶",
-    };
-  }
-
-  // Freshly finished champion in the last 24 hours.
-  const [recent] = await db
-    .select({
-      id: tournaments.id,
-      title: tournaments.title,
-      winnerHandle: users.cfHandle,
-    })
-    .from(tournaments)
-    .leftJoin(users, eq(users.id, tournaments.winnerId))
-    .where(
-      and(
-        eq(tournaments.status, "finished"),
-        sql`${tournaments.createdAt} > now() - interval '7 days'`,
-        sql`exists (select 1 from ${tournamentMatches} m where m.tournament_id = ${tournaments.id} and m.status = 'finished' and m.created_at > now() - interval '24 hours')`,
-      ),
-    )
-    .orderBy(desc(tournaments.createdAt))
-    .limit(1);
-
-  if (recent?.winnerHandle) {
-    return {
-      tone: "champion",
-      icon: "🏆",
-      text: `${recent.winnerHandle} won ${recent.title}!`,
-      href: `/tournaments/${recent.id}`,
-      cta: "VIEW BRACKET ▶",
-    };
-  }
-
-  return null;
-}
 
 /** Process any immediately due tournament slot; future slots are picked up by /api/cron/reminders. */
 async function startScheduler(tournamentId: string) {
@@ -257,6 +239,8 @@ export type CreateTournamentInput = {
   allowUnrated?: boolean;
   matchDurationMin?: number;
   ratedDuels?: boolean;
+  ideContestMode?: boolean;
+  ideStrictMode?: boolean;
   easyMaxRating?: number;
   mediumMaxRating?: number;
   cfFallback?: boolean;
@@ -274,6 +258,8 @@ export async function createTournament(creatorId: string, input: CreateTournamen
   const maxPlayers = Math.min(32, Math.max(4, Math.floor(input.maxPlayers || 16)));
   const easyMax = input.easyMaxRating ?? 1200;
   const medMax = Math.max(easyMax + 100, input.mediumMaxRating ?? 1600);
+  const ideContestMode = Boolean(input.ideContestMode);
+  const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
 
   const [created] = await db
     .insert(tournaments)
@@ -289,6 +275,8 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       allowUnrated: input.allowUnrated ?? true,
       matchDurationMin: Math.min(120, Math.max(15, input.matchDurationMin ?? 45)),
       ratedDuels: input.ratedDuels ?? false,
+      ideContestMode,
+      ideStrictMode,
       easyMaxRating: easyMax,
       mediumMaxRating: medMax,
       cfFallback: input.cfFallback ?? true,
@@ -302,6 +290,7 @@ export async function createTournament(creatorId: string, input: CreateTournamen
     })
     .returning();
 
+  bustTag("tournaments");
   await startScheduler(created.id);
   await notifyTournamentOpen(created).catch((e) => console.error("[tournaments] discord open failed", e));
   return { ok: true, id: created.id };
@@ -592,10 +581,34 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
 
     await tx.update(tournaments).set({ totalRounds }).where(eq(tournaments.id, tournamentId));
     discordPayload = { title: t.title, format: t.format, playerCount: seeded.length, matchups: round1Matchups };
-    return { ok: true as const };
+    return {
+      ok: true as const,
+      contestMeta: t.ideContestMode
+        ? {
+            title: `Tournament: ${t.title}`,
+            createdById: t.createdBy,
+            strictMode: t.ideStrictMode,
+            startsAt: baseStart,
+            durationMinutes: Math.min(1440, Math.max(60, totalRounds * t.roundIntervalMin + t.matchDurationMin)),
+          }
+        : null,
+    };
   });
 
   if (!res.ok) return res;
+  bustTag("tournaments");
+  if (res.contestMeta) {
+    const { createContestSession } = await import("./ide-contest");
+    await createContestSession({
+      title: res.contestMeta.title,
+      createdById: res.contestMeta.createdById,
+      scope: "tournament",
+      targetTournamentId: tournamentId,
+      strictMode: res.contestMeta.strictMode,
+      startsAt: res.contestMeta.startsAt,
+      durationMinutes: res.contestMeta.durationMinutes,
+    }).catch((e) => console.error("[tournaments] contest mode creation failed", e));
+  }
   await startScheduler(tournamentId);
   if (discordPayload) {
     const p = discordPayload as { title: string; format: TournamentFormat; playerCount: number; matchups: string[] };
@@ -762,6 +775,10 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
       targetRating: picked.targetRating,
       durationMin: t.matchDurationMin,
       rated: t.ratedDuels,
+      ideContestMode: t.ideContestMode,
+      ideStrictMode: t.ideStrictMode,
+      createdById: t.createdBy,
+      contestTitle: `${t.title} — R${m.round} M${m.slot}`,
     });
     if (!spawned.ok) return spawned;
 
@@ -931,6 +948,7 @@ export async function recordMatchOutcome(
       }
       if (updatedNext && updatedNext.round > t.currentRound) {
         await db.update(tournaments).set({ currentRound: updatedNext.round }).where(eq(tournaments.id, t.id));
+        bustTag("tournaments");
       }
     } else if (!m.nextMatchId && winnerId) {
       finishedWinnerId = winnerId;
@@ -998,6 +1016,7 @@ export async function recordMatchOutcome(
         }
       }
     });
+    if (shouldSchedule) bustTag("tournaments");
   }
 
   if (shouldSchedule) await startScheduler(t.id);
@@ -1010,6 +1029,7 @@ export async function recordMatchOutcome(
       .returning({ id: tournaments.id });
 
     if (claimedFinish.length) {
+      bustTag("tournaments");
       const participants = await db
         .select({ userId: tournamentPlayers.userId })
         .from(tournamentPlayers)
@@ -1031,6 +1051,9 @@ export async function recordMatchOutcome(
       await evaluateBadges(participants.map((p) => p.userId)).catch((e) =>
         console.error("[tournaments] badge eval failed", e),
       );
+
+      const { endContestSessionForTarget } = await import("./ide-contest");
+      await endContestSessionForTarget({ tournamentId: t.id }).catch(() => {});
     }
   }
 
@@ -1072,11 +1095,12 @@ export async function respawnMatchDuel(tournamentId: string, matchId: string): P
 
 export async function cancelTournament(tournamentId: string): Promise<Result> {
   await db.update(tournaments).set({ status: "cancelled" }).where(eq(tournaments.id, tournamentId));
+  bustTag("tournaments");
   return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
-// Scheduled Slot Processor (called by Vercel Workflow and cron safety net)
+// Scheduled Slot Processor (called by /api/cron/reminders and /api/cron/sync)
 // ---------------------------------------------------------------------------
 
 export async function processDueTournamentSlots(
