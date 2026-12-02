@@ -233,8 +233,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           {/* A little wider than the page: logo, then the five sections with room between them, you at the right. */}
           <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 xl:gap-x-8">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label={dev ? "PXL Arena DEV home" : "PXL Arena home"}>
-              <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
-                <span className="font-pixel -rotate-45 text-[8px] text-white">acm</span>
+              <span
+                className={`grid h-9 w-9 rotate-45 place-items-center border-[3px] ${dev ? "border-amber bg-white" : "border-line bg-acm"}`}
+              >
+                <span className={`font-pixel -rotate-45 text-[8px] ${dev ? "text-acm" : "text-white"}`}>acm</span>
               </span>
               <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline sm:text-xs">
                 PSUT ACM <span className={dev ? "text-amber" : "text-phosphor"}>{"// ARENA"}</span>

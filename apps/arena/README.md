@@ -1,6 +1,6 @@
 # PXL Arena — PSUT ACM Codeforces Leaderboard, Training & Duels
 
-**Live:** https://arena.psutacm.com · **Staging:** https://dev.arena.psutacm.com · **Monorepo:** `PSUT-ACM-Student-Chapter/pxl` (`apps/arena`)
+**Live:** https://arena.psutacm.com · **Staging:** https://dev-arena.psutacm.com · **Monorepo:** `PSUT-ACM-Student-Chapter/pxl` (`apps/arena`)
 
 Leaderboards, 1v1 duels, tournaments, practice quests, HIIT campaigns, coaching, semester training management,
 event registration forms, an online IDE, and live contest standings for **PSUT** students, built on the public
@@ -10,7 +10,7 @@ landing page [psutacm.com](https://psutacm.com). Same retro look and PXL mascot,
 and logins (see [Privacy rules](#privacy-rules-do-not-break-these)).
 
 This README is the handbook for whoever runs the Arena next: what it does, how it is built, how changes reach
-`dev.arena` and `arena.psutacm.com` on our VPS (**Coolify**), and which accounts to hand over. For the full VPS
+`dev-arena` and `arena.psutacm.com` on our VPS (**Coolify**), and which accounts to hand over. For the full VPS
 infrastructure guide, see [`infra/DEPLOY.md`](../../infra/DEPLOY.md). Each folder with something non-obvious in it
 has its own README (linked in the [repo map](#repo-map)).
 
@@ -320,7 +320,7 @@ See [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for the exact `arena-prod` vs `ar
 | `CF_CLUB_API_KEY`, `CF_CLUB_API_SECRET` | no | Optional club Codeforces API credentials |
 | `GITHUB_ISSUES_TOKEN`, `GITHUB_ISSUES_REPO` | no | Fine-grained GitHub token (Issues: write) for **OPEN AS GITHUB ISSUE** in `/admin?section=feedback` (default repo `PSUT-ACM-Student-Chapter/pxl`) |
 | `CRON_SECRET` | yes | Bearer token required by `/api/cron/sync` and `/api/cron/reminders` |
-| `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` (`https://dev.arena.psutacm.com` on `arena-dev`) — **Build Variable in Coolify** |
+| `NEXT_PUBLIC_APP_URL` | yes | `https://arena.psutacm.com` (`https://dev-arena.psutacm.com` on `arena-dev`) — **Build Variable in Coolify** |
 | `NEXT_PUBLIC_REVIEWS_URL` | no | Link to PXL Reviews (default `https://reviews.psutacm.com`) — **Build Variable in Coolify** |
 | `DEV_LOGIN` | dev only | `1` enables the fake login locally; ignored in production |
 
@@ -354,9 +354,9 @@ Arena uses a two-stage **`dev` → daily `prod`** pipeline gated by GitHub Actio
 
 ```
 push to any branch (apps/arena/**)    ->  arena.yml: npm ci, lint, typecheck, test
-merge to main (apps/arena/**)         ->  arena.yml: check, then POST COOLIFY_ARENA_DEV_WEBHOOK -> dev.arena.psutacm.com
+merge to main (apps/arena/**)         ->  arena.yml: check, then POST COOLIFY_ARENA_DEV_WEBHOOK -> dev-arena.psutacm.com
 daily 01:00 UTC / 04:00 Amman         ->  arena-prod.yml: if apps/arena changed since arena-prod:
-  (or manual workflow_dispatch)           lint, typecheck, test, build, check dev.arena /api/health,
+  (or manual workflow_dispatch)           lint, typecheck, test, build, check dev-arena /api/health,
                                           push arena-prod branch, POST COOLIFY_ARENA_PROD_WEBHOOK -> arena.psutacm.com
 ```
 
@@ -365,7 +365,7 @@ The workflow for collaborators:
 1. `git checkout -b my-change` (never commit straight to `main`).
 2. Make the change, run `npm run lint && npm run typecheck && npm test` locally.
 3. Push the branch and open a pull request on GitHub. Wait for the **arena / check** job to pass.
-4. Get review, then **merge** (only when approved). `arena.yml` deploys `dev.arena.psutacm.com` within a few minutes.
+4. Get review, then **merge** (only when approved). `arena.yml` deploys `dev-arena.psutacm.com` within a few minutes.
 5. `arena-prod.yml` automatically promotes tested changes to `arena.psutacm.com` daily at **01:00 UTC (04:00 Amman)** —
    or trigger an immediate/emergency release via Actions → **arena prod release** → **Run workflow** (with optional
    `force` and `skip_dev_health` inputs). Set repo variable `ARENA_PROD_PAUSED=true` to freeze scheduled prod releases.
@@ -377,7 +377,7 @@ Repository secrets & variables (GitHub → repo → Settings → Secrets and var
 | `COOLIFY_TOKEN` | Secret | `arena.yml`, `arena-prod.yml` | Coolify API token (`deploy` permission), shared by all apps |
 | `COOLIFY_ARENA_DEV_WEBHOOK` | Secret | `arena.yml` | Deploy webhook URL for `arena-dev` |
 | `COOLIFY_ARENA_PROD_WEBHOOK` | Secret | `arena-prod.yml` | Deploy webhook URL for `arena-prod` |
-| `ARENA_DEV_URL` | Secret (optional) | `arena-prod.yml` | `https://dev.arena.psutacm.com` (healthchecked before prod promotion) |
+| `ARENA_DEV_URL` | Secret (optional) | `arena-prod.yml` | `https://dev-arena.psutacm.com` (healthchecked before prod promotion) |
 | `ARENA_PROD_PAUSED` | Variable (optional) | `arena-prod.yml` | Set to `true` to temporarily freeze scheduled daily prod releases |
 | `ARENA_URL`, `CRON_SECRET` | Secret (legacy) | `arena-sync.yml` | Legacy fallback sync (disable once Coolify's `*/30` task is active) |
 | `ARENA_DATABASE_URL` | Secret (optional) | `arena-backup.yml` | Only needed if running off-VPS GitHub Actions `pg_dump` backups |
@@ -399,7 +399,7 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 ## Domain & DNS
 
 - `psutacm.com` is registered at **Porkbun** (chapter account). DNS is managed there.
-- `arena.psutacm.com` and `dev.arena.psutacm.com` point to the VPS IP. Coolify's Traefik proxy issues and renews
+- `arena.psutacm.com` and `dev-arena.psutacm.com` point to the VPS IP. Coolify's Traefik proxy issues and renews
   Let's Encrypt HTTPS certificates automatically.
 - Sister sites: `reviews.psutacm.com` (PXL Reviews), `psutacm.com` (landing page), `ide.psutacm.com` (PXL IDE) — separate Coolify apps on the same VPS.
 - If the domain ever changes: update it in Coolify, update `NEXT_PUBLIC_APP_URL` (Build Variable), and update the Google OAuth redirect URI.
@@ -412,7 +412,7 @@ Everything the Arena depends on, and what the next president / technical lead mu
 | --- | --- | --- |
 | **GitHub** org `PSUT-ACM-Student-Chapter` | The `pxl` monorepo, secrets and Actions | Make the successor an org owner; give the tech team write access to `pxl` |
 | **VPS & Coolify** (project `pxl`) | `arena-prod`, `arena-dev`, `pxl-postgres`, `pxl-piston`, env vars, scheduled tasks, logs, backups | Give the successor Coolify admin access and VPS SSH access |
-| **Google Cloud** project | OAuth client "PXL Arena" (redirect URIs for `arena` and `dev.arena`) | Add the successor as project Owner |
+| **Google Cloud** project | OAuth client "PXL Arena" (redirect URIs for `arena` and `dev-arena`) | Add the successor as project Owner |
 | **Discord** developer portal | PXL bot (`DISCORD_BOT_TOKEN`) + PXL Dev bot | Transfer the app to a chapter developer team |
 | **Resend** | Outbound notification emails (`RESEND_API_KEY`) | Transfer or add the successor |
 | **Porkbun** | `psutacm.com` domain + DNS | Transfer the account or add the successor; keep auto-renew on |
@@ -458,11 +458,11 @@ Forms use a server action in an `actions.ts` next to the page (start it with the
 | --- | --- |
 | CI deploy step fails calling Coolify webhook | `COOLIFY_TOKEN` or `COOLIFY_ARENA_*_WEBHOOK` is missing/revoked → check GitHub Actions secrets |
 | Container fails on startup / `/api/health` never passes | Check Coolify logs — `scripts/migrate.mjs` failed on a migration or `pxl-postgres` is unreachable on the Docker network. Previous healthy container stays live |
-| `arena-prod` didn't update after merging to `main` | Merging to `main` deploys `dev.arena.psutacm.com` immediately; `arena-prod.yml` promotes daily at 01:00 UTC (or run it manually in Actions). Check `ARENA_PROD_PAUSED` isn't `true` |
+| `arena-prod` didn't update after merging to `main` | Merging to `main` deploys `dev-arena.psutacm.com` immediately; `arena-prod.yml` promotes daily at 01:00 UTC (or run it manually in Actions). Check `ARENA_PROD_PAUSED` isn't `true` |
 | PXL IDE says runner unavailable / language missing | Ensure `pxl-piston` is running on the same Coolify Docker network (`IDE_RUNNER_URL=http://pxl-piston:2000`) and press **Prepare Runner** in `/admin?section=ide` |
 | Site live but data stale | Check Coolify Scheduled Tasks on `arena-prod` (`*/30` sync, `0 1 * * *` daily, `*/5` reminders) and verify `CRON_SECRET` |
 | "Codeforces didn't answer" | Codeforces is down or rate-limiting; the app retries on the next sync. Nothing to fix |
-| Google sign-in error `redirect_uri_mismatch` | Add `https://<domain>/auth/google/callback` in Google Cloud Console (both `arena` and `dev.arena`) |
+| Google sign-in error `redirect_uri_mismatch` | Add `https://<domain>/auth/google/callback` in Google Cloud Console (both `arena` and `dev-arena`) |
 | Sign-in says "Only @std.psut.edu.jo accounts" | Non-student email → add it to `/admin?section=access` |
 | Everyone got logged out | `APP_SECRET` changed (also breaks stored API keys; members reconnect them on `/me`) |
 
