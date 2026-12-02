@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Gochi_Hand, IBM_Plex_Mono, IBM_Plex_Sans, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { Suspense } from "react";
@@ -45,6 +45,16 @@ const hand = Gochi_Hand({ weight: "400", subsets: ["latin"], variable: "--font-h
 export const metadata: Metadata = {
   title: "PXL Arena · ACM PSUT",
   description: "Codeforces scoreboards and 1v1 duels for PSUT students, by the PSUT ACM Student Chapter.",
+  appleWebApp: {
+    capable: true,
+    title: "PXL Arena",
+    statusBarStyle: "black-translucent",
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0b1f4b",
+  viewportFit: "cover",
 };
 
 // The chapter's sibling sites (separate Next.js apps; Reviews stays strictly anonymous).
@@ -152,17 +162,20 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       data-look={look.on ? look.look : undefined}
       className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
-      <body className="flex min-h-full flex-col pb-14 font-sans antialiased md:pb-0">
+      <body className="flex min-h-full flex-col overflow-x-clip pb-[calc(4rem+env(safe-area-inset-bottom))] font-sans antialiased md:pb-0">
         {/* Today's look: the checker colors and PXL's outfit (the effects come from <LookFx>). */}
         <style>{`:root[data-look]{--look-check:${LOOKS[look.look].check[0]};--look-check-dark:${LOOKS[look.look].check[1]}}${outfitCss(look.look)}`}</style>
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
-        <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
-          <div className="mx-auto flex max-w-7xl items-center gap-x-5 px-4 py-2.5 lg:gap-x-7">
+        <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper">
+          <div className="mx-auto flex max-w-7xl items-center gap-x-3 px-3 py-2 sm:gap-x-5 sm:px-4 sm:py-2.5 lg:gap-x-7">
             <Link href="/" className="flex shrink-0 items-center gap-2.5" aria-label="PXL Arena home">
               <span className="grid h-8 w-8 rotate-45 place-items-center border-2 border-line bg-acm">
                 <span className="font-pixel -rotate-45 text-[7px] text-white">acm</span>
+              </span>
+              <span className="font-pixel text-[10px] leading-relaxed sm:hidden">
+                <span className="text-phosphor">ARENA</span>
               </span>
               <span className="font-pixel hidden text-[10px] leading-relaxed sm:inline">
                 PSUT ACM <span className="text-phosphor">{"// ARENA"}</span>
@@ -277,7 +290,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </p>
           </aside>
         )}
-        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-7">
+        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4 sm:py-7">
           {children}
         </main>
         <footer className="site-footer border-t-2 border-line bg-console px-4 py-3.5 text-center text-xs text-paper/75">
@@ -313,7 +326,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}
         />
-        <MoreSheet groups={groups} account={account} />
+        <MoreSheet groups={groups} account={account} theme={theme} />
         <CommandPalette pages={searchEntries(viewer)} />
         <LookFx look={look.look} on={look.on} />
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
