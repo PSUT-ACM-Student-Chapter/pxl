@@ -31,11 +31,13 @@ import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, markLinkAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
+import { CoachNudge } from "../CoachNudges";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, NoteForm, RuleForm, TopicForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo, TOPIC_STATUS } from "./blocks";
 import { CoachProblemsEditor, HideRatingsScope } from "./CoachProblemsEditor";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
+import { PastCoachesHistory } from "./past-history";
 import { RuleConformanceCharts, RuleConformanceStrip } from "./rule-charts";
 import { type Running, type Session, SessionClock, SessionControl, StillThere, StopButton } from "./sessions";
 import { SessionLog, TopicCard, TopicPlan } from "./topics";
@@ -77,7 +79,7 @@ function HintList({ a, hints, self }: { a: Assignment; hints: Hint[]; self: bool
     return a.solvedAt ? null : (
       <form action={startAssignmentAction} className="flex flex-wrap items-center gap-2">
         <input type="hidden" name="assignment" value={a.id} />
-        <button className="chip">▶ START</button>
+        <button className="chip">💡 START HINTS</button>
         <span className="text-ink/70">
           {hints.length} hint{hints.length === 1 ? "" : "s"} from your coach, unlocking over time once you start.
         </span>
@@ -295,7 +297,7 @@ function GoalList({ list, ratingNow, now, edit, move = [], none = "no goals yet.
             </div>
             {edit && (
               <details>
-                <summary className="cursor-pointer text-xs text-ink/70 hover:text-ink">Manage</summary>
+                <summary className="chip cursor-pointer list-none">⚙ MANAGE</summary>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 border-2 border-line bg-panel p-2">
                   <MoveTo what="goal" id={g.id} current={g.blockId} list={move} />
                   <form action={deleteGoalAction}>
@@ -535,7 +537,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         )}
         {edit && (
           <details className="pt-1">
-            <summary className="cursor-pointer text-xs font-semibold text-acm-dark hover:underline">+ Add problem to this topic</summary>
+            <summary className="chip cursor-pointer list-none">+ ADD PROBLEM</summary>
             <div className="mt-2 border-2 border-line bg-panel p-2.5">
               <AssignForm key={t.id} pair={pair!.id} choice={choice} topics={topicList} defaultTopic={t.id} />
             </div>
@@ -553,12 +555,35 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const stale = !trainee.syncedAt || now.getTime() - trainee.syncedAt.getTime() > 5 * 60_000;
   const noCoach = empty(`no coach right now${access.role === "self" ? ": join the pool on the coaching page." : "."}`);
 
+  const hasUnstartedHints = set.some((a) => !a.solvedAt && !a.startedAt && hints.some((h) => h.assignmentId === a.id));
+  const anyRuleOn = ruleList.some((r) => Boolean(r.onSince));
+
   const body = (
     <>
       {tab === "next" && (
         <Window title="NEXT.EXE">
           {road ? (
             <div className="space-y-4">
+              {edit && topicList.length === 0 && set.length === 0 && (
+                <CoachNudge
+                  id="coach-next-start-plan"
+                  text="Get started by creating a 2–4 week Training Block, adding Topics, or pasting a list of Codeforces problems on PLAN."
+                  action={{ label: "OPEN PLAN ▶", href: href("plan") }}
+                />
+              )}
+              {edit && (topicList.length > 0 || set.length > 0) && !anyRuleOn && (
+                <CoachNudge
+                  id="coach-next-targets"
+                  text="Automate follow-ups: set a Goal, enable Stretch / Bare Minimum contest rules, or turn on Smart Reminders on TARGETS."
+                  action={{ label: "OPEN TARGETS ▶", href: href("targets") }}
+                />
+              )}
+              {access.role === "self" && !running && (road.next || road.overdue.length > 0) && (
+                <CoachNudge
+                  id="trainee-next-timer"
+                  text="Press ⏱ STUDY TIMER when working on a problem to build your Time-to-Solve chart, or 🙈 HIDE RATINGS to practice without rating bias."
+                />
+              )}
               {running && (
                 <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-amber/30 p-2 text-sm">
                   <span className="label">Studying now</span>
@@ -653,6 +678,35 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             <div className="space-y-5">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
 
+              {edit && tries.length > 0 ? (
+                <CoachNudge
+                  id="coach-plan-unsolved-tries"
+                  text={`Your trainee has ${tries.length} unsolved Codeforces ${tries.length === 1 ? "try" : "tries"} — open UNSOLVED TRIES below to assign them for upsolving in one click.`}
+                />
+              ) : edit && blockList.length === 0 ? (
+                <CoachNudge
+                  id="coach-plan-blocks"
+                  text="Try + TRAINING BLOCK to organize 2–4 weeks at a time and get automatic before-vs-during progress reports."
+                />
+              ) : edit && set.length > 0 && hints.length === 0 ? (
+                <CoachNudge
+                  id="coach-plan-hints"
+                  text="Click ✎ EDIT & HINTS on any problem to add up to 3 timed hints that unlock step-by-step after your trainee starts."
+                />
+              ) : null}
+
+              {access.role === "self" && hasUnstartedHints ? (
+                <CoachNudge
+                  id="trainee-plan-hints"
+                  text="Your coach left timed hints on some problems — click 💡 START HINTS when you begin so clues unlock gradually if you get stuck."
+                />
+              ) : access.role === "self" && set.length > 0 ? (
+                <CoachNudge
+                  id="trainee-plan-check-now"
+                  text="Press ↻ CHECK NOW right after getting AC on Codeforces to tick off solved problems, and update topic statuses so your coach sees your pace."
+                />
+              ) : null}
+
               {edit && (
                 <div className="flex flex-wrap items-start gap-2">
                   <details className="w-full sm:w-auto">
@@ -660,7 +714,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     <div className="mt-2 space-y-3 border-2 border-line bg-surface p-3">
                       <AssignForm key={activeTopic ?? "all"} pair={pair.id} choice={choice} topics={topicList} defaultTopic={activeTopic} />
                       <details>
-                        <summary className="cursor-pointer text-xs text-ink/75 hover:text-ink">Paste a list of problems</summary>
+                        <summary className="chip cursor-pointer list-none">📋 PASTE A LIST</summary>
                         <div className="mt-2">
                           <AssignListForm key={activeTopic ?? "all"} pair={pair.id} choice={choice} topics={topicList} defaultTopic={activeTopic} />
                         </div>
@@ -715,7 +769,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
               {!edit && blockList.length > 0 && (
                 <details>
-                  <summary className="cursor-pointer text-sm font-semibold">Training block reports ({blockList.length})</summary>
+                  <summary className="chip cursor-pointer list-none">▤ BLOCK REPORTS ({blockList.length})</summary>
                   <div className="mt-2">
                     <BlockPlan pairId={pair.id} list={blockList} states={states} data={{ set, solves: tracker?.list ?? [], history: tracker?.history ?? [] }} now={now} edit={false} topics={topicList} />
                   </div>
@@ -810,6 +864,18 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           <Window title="CONTEST_RULES.EXE">
             {pair ? (
               <div className="space-y-4">
+                {edit && !anyRuleOn && (
+                  <CoachNudge
+                    id="coach-targets-rules"
+                    text="Try turning on Stretch (push above peak rating) or Bare Minimum (upsolve problems they attempted) — both auto-judge every Codeforces contest."
+                  />
+                )}
+                {access.role === "self" && anyRuleOn && (
+                  <CoachNudge
+                    id="trainee-targets-rules"
+                    text="After every Codeforces contest you enter, check back here (or on NEXT) to see your open Stretch & Bare Minimum upsolve windows."
+                  />
+                )}
                 <p className="text-xs text-ink/75">
                   Checked after every live contest they take part in (rated or not). Each rule can run by rating (against peak before the round, at least 800) or by Codeforces division letter (judged right away). Changing settings counts contests from then on.
                 </p>
@@ -819,19 +885,19 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     ? CONTEST_TYPES.flatMap((t) => (r.targets?.[t.id] ? [{ label: t.label, letter: r.targets[t.id]! }] : []))
                     : [];
                   return (
-                    <div key={r.rule} className="space-y-2.5 border-t-2 border-ink/10 pt-3">
+                    <div key={r.rule} className="space-y-2.5 border-2 border-line bg-surface p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="label">{RULE_LABELS[r.rule]}</h2>
-                        <span className={`${badge} ${r.onSince ? "bg-phosphor" : "bg-surface text-ink/70"}`}>
+                        <span className={`${badge} ${r.onSince ? "bg-phosphor text-ink" : "bg-panel text-ink/65"}`}>
                           {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
                         </span>
-                        <span className={`${badge} bg-surface text-ink/80`}>{byLetter ? "BY LETTER" : "BY RATING"}</span>
+                        <span className={`${badge} bg-panel text-ink/80`}>{byLetter ? "BY LETTER" : "BY RATING"}</span>
                       </div>
                       <p className="text-sm">{ruleText(r)}</p>
                       {letterPills.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {letterPills.map((p) => (
-                            <span key={p.label} className="border-2 border-line bg-surface px-2 py-0.5 font-term text-sm">
+                            <span key={p.label} className="border-2 border-line bg-panel px-2 py-0.5 font-term text-sm">
                               {p.label} · {r.rule === "stretch" ? `${p.letter}+` : `A–${p.letter}`}
                             </span>
                           ))}
@@ -839,8 +905,10 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                       )}
                       {edit && (
                         <details>
-                          <summary className="chip cursor-pointer list-none">CONFIGURE {RULE_LABELS[r.rule]}</summary>
-                          <div className="mt-2 border-2 border-line bg-surface p-3">
+                          <summary className="chip cursor-pointer list-none">
+                            ⚙ {r.onSince ? `EDIT ${RULE_LABELS[r.rule]}` : `CONFIGURE ${RULE_LABELS[r.rule]}`}
+                          </summary>
+                          <div className="mt-2 border-2 border-line bg-panel p-3">
                             <RuleForm
                               pair={pair.id}
                               rule={{ ...r, on: Boolean(r.onSince) }}
@@ -998,39 +1066,87 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               <p className="mt-2 text-xs text-ink/70">Median minutes of study sessions per solved problem, in bands of 100 rating.</p>
             </Window>
           )}
-          {pair && <Window title={`CUSTOM_CHARTS (${saved.length})`}><Dashboard pairId={pair.id} list={saved} edit={edit} /></Window>}
+          {pair && (
+            <Window title={`CUSTOM_CHARTS (${saved.length})`}>
+              <div className="space-y-4">
+                {edit && saved.length === 0 && (
+                  <CoachNudge
+                    id="coach-progress-custom-charts"
+                    text="Build custom charts here — for example, submissions by verdict (to spot WA/TLE habits) or solves by tag."
+                  />
+                )}
+                <Dashboard pairId={pair.id} list={saved} edit={edit} />
+              </div>
+            </Window>
+          )}
         </>
       )}
 
-      {tab === "progress" && (access.role === "past" || history.length > 0) &&
-        (history.length === 0 ? (
-          <Window title="HISTORY.EXE">{empty("no past coaches yet.")}</Window>
-        ) : (
-          history.map((h) => (
-            <Window key={h.pair.id} title={`PAST · ${h.pair.coachHandle ?? "DELETED MEMBER"} · ${fullDateFmt.format(h.pair.startedAt)} – ${fullDateFmt.format(h.pair.endedAt!)}`}>
-              <div className="space-y-4">
-                <p className="text-sm">
-                  Coached by {h.pair.coachHandle ? <Handle handle={h.pair.coachHandle} rating={h.pair.coachRating} /> : "a deleted member"}.
-                </p>
-                <h2 className="label">Problem set</h2>
-                <SetList set={h.set} now={now} feedback={h.feedback} />
-                <h2 className="label">Goals</h2>
-                <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
-                <h2 className="label">Learning plan</h2>
-                <TopicPlan pairId={h.pair.id} list={h.topics} status={false} edit={false} />
-                {h.notes && (
-                  <>
-                    <h2 className="label">Notes</h2>
-                    <NoteList list={h.notes} edit={false} />
-                  </>
-                )}
-              </div>
-            </Window>
-          ))
-        ))}
+      {tab === "progress" && (access.role === "past" || history.length > 0) && (
+        <PastCoachesHistory
+          defaultOpen={access.role === "past"}
+          items={history.map((h) => {
+            const doneCount = h.set.filter((a) => a.solvedAt).length;
+            const summaryParts = [
+              h.set.length > 0 ? `${doneCount}/${h.set.length} problems` : null,
+              h.goals.length > 0 ? `${h.goals.length} goal${h.goals.length === 1 ? "" : "s"}` : null,
+              h.topics.length > 0 ? `${h.topics.length} topic${h.topics.length === 1 ? "" : "s"}` : null,
+              h.notes && h.notes.length > 0 ? `${h.notes.length} note${h.notes.length === 1 ? "" : "s"}` : null,
+            ].filter(Boolean);
+            const hasContent = summaryParts.length > 0;
+            return {
+              id: h.pair.id,
+              coachLabel: h.pair.coachHandle ? <Handle handle={h.pair.coachHandle} rating={h.pair.coachRating} /> : "deleted member",
+              period: `${fullDateFmt.format(h.pair.startedAt)} – ${fullDateFmt.format(h.pair.endedAt!)}`,
+              summary: hasContent ? summaryParts.join(" · ") : "no items recorded",
+              hasContent,
+              body: (
+                <>
+                  {h.set.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Problem set</h3>
+                      <SetList set={h.set} now={now} feedback={h.feedback} />
+                    </div>
+                  )}
+                  {h.goals.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Goals</h3>
+                      <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
+                    </div>
+                  )}
+                  {h.topics.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Learning plan</h3>
+                      <TopicPlan pairId={h.pair.id} list={h.topics} status={false} edit={false} />
+                    </div>
+                  )}
+                  {h.notes && h.notes.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Notes</h3>
+                      <NoteList list={h.notes} edit={false} />
+                    </div>
+                  )}
+                </>
+              ),
+            };
+          })}
+        />
+      )}
 
       {tab === "notes" && (
         <>
+          {edit && feedback && feedback.length === 0 && (
+            <CoachNudge
+              id="coach-notes-feedback"
+              text="Private Notes stay hidden from your trainee. Use Coach Feedback below (or on any solved problem in PLAN) for takeaways they can read."
+            />
+          )}
+          {access.role === "self" && noteBook && noteBook.length === 0 && (
+            <CoachNudge
+              id="trainee-notes-cheatsheet"
+              text="Save formulas & templates in CHEAT_SHEET.TXT (exportable as a PDF for contests) and log key problem ideas in your NOTEBOOK."
+            />
+          )}
           {access.role !== "self" && (
             <Window title="PRIVATE_NOTES.EXE">
               {pair && notes ? (

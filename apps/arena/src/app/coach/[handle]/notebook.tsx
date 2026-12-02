@@ -53,7 +53,7 @@ export function Notebook({ list, edit, handle }: { list: Note[]; edit: boolean; 
                   <UserText className="whitespace-pre-wrap" text={n.body} />
                   {edit && (
                     <details>
-                      <summary className="cursor-pointer">Edit</summary>
+                      <summary className="chip cursor-pointer list-none">✎ EDIT</summary>
                       <div className="mt-2 space-y-2">
                         <NotebookForm note={n} />
                         <form action={deleteTraineeNoteAction}>
