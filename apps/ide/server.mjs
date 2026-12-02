@@ -1,9 +1,13 @@
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import next from "next";
 import { WebSocketServer } from "ws";
 import { createRoomHub, isValidRoomId } from "./server/rooms.mjs";
 import { createRoomStore } from "./server/store.mjs";
 
+const dir = path.dirname(fileURLToPath(import.meta.url));
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME || "0.0.0.0";
 const port = Number(process.env.PORT) || 3000;
@@ -104,8 +108,21 @@ async function main() {
   await store.init();
   console.log(`[pxl-ide] room store ready (${store.kind})`);
 
+  // In standalone production builds, Next.js strips build-time modules (including
+  // next/dist/compiled/webpack/webpack-lib) and expects the pre-serialized config
+  // from .next/required-server-files.json in __NEXT_PRIVATE_STANDALONE_CONFIG.
+  if (!dev && !process.env.__NEXT_PRIVATE_STANDALONE_CONFIG) {
+    const requiredFilesPath = path.join(dir, ".next", "required-server-files.json");
+    if (fs.existsSync(requiredFilesPath)) {
+      const { config } = JSON.parse(fs.readFileSync(requiredFilesPath, "utf8"));
+      if (config) {
+        process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(config);
+      }
+    }
+  }
+
   const hub = createRoomHub(store);
-  const app = next({ dev, hostname, port });
+  const app = next({ dev, dir, hostname, port });
   await app.prepare();
   const handle = app.getRequestHandler();
   const handleUpgrade = app.getUpgradeHandler();

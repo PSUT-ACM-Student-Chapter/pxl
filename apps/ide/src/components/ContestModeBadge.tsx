@@ -4,12 +4,32 @@ import { useEffect, useRef, useState } from "react";
 import type { CloudSyncStatus } from "@/lib/cloud-sync";
 import { arenaLaunchUrl, formatRemaining, type ActiveContestSession, type ArenaUser } from "@/lib/contest-mode";
 
-const SYNC_LABEL: Partial<Record<CloudSyncStatus, { text: string; cls: string; title: string }>> = {
-  loading: { text: "☁ …", cls: "text-paper/70", title: "Loading your Arena cloud workspace…" },
-  saving: { text: "☁ …", cls: "text-amber", title: "Syncing files to your Arena account…" },
-  synced: { text: "☁", cls: "text-phosphor", title: "Files synced with your Arena account across devices" },
-  offline: { text: "☁ !", cls: "text-signal", title: "Cloud sync offline — changes are saved locally" },
+const SYNC_META: Partial<Record<CloudSyncStatus, { cls: string; title: string; pulse?: boolean }>> = {
+  loading: { cls: "text-paper/80", title: "Loading your Arena cloud workspace…", pulse: true },
+  saving: { cls: "text-amber", title: "Syncing files to your Arena account…", pulse: true },
+  synced: { cls: "text-phosphor", title: "Files synced with your Arena account across devices" },
+  offline: { cls: "text-[#ff707f]", title: "Cloud sync offline — changes are saved locally" },
 };
+
+function CloudSyncIcon({ status, className }: { status: CloudSyncStatus; className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+      {status === "synced" && <path d="m8.5 13 2 2 4-4" strokeWidth="1.75" />}
+      {status === "saving" && <path d="M11 15.5V10m-2.25 2.25L11 10l2.25 2.25" strokeWidth="1.75" />}
+      {status === "offline" && <path d="M11 9.5v3.5m0 2.75h.01" strokeWidth="1.75" />}
+    </svg>
+  );
+}
 
 export function ContestModeBadge({
   arenaOrigin,
@@ -58,7 +78,7 @@ export function ContestModeBadge({
   }, [open]);
 
   const launchUrl = arenaLaunchUrl(arenaOrigin, returnOrigin);
-  const syncBadge = SYNC_LABEL[syncStatus];
+  const syncBadge = SYNC_META[syncStatus];
 
   return (
     <div ref={box} className="relative flex shrink-0 items-center gap-1.5">
@@ -96,7 +116,15 @@ export function ContestModeBadge({
         >
           <span className="inline-block h-2 w-2 rounded-full bg-phosphor" aria-hidden />
           <span className="max-w-28 truncate">{user.handle ? `@${user.handle}` : user.name}</span>
-          {syncBadge && <span className={`text-[10px] ${syncBadge.cls}`}>{syncBadge.text}</span>}
+          {syncBadge && (
+            <>
+              <CloudSyncIcon
+                status={syncStatus}
+                className={`h-4 w-4 shrink-0 ${syncBadge.cls}${syncBadge.pulse ? " motion-safe:animate-pulse" : ""}`}
+              />
+              <span className="sr-only"> ({syncBadge.title})</span>
+            </>
+          )}
         </button>
       ) : (
         <a
