@@ -92,3 +92,68 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
 ## 5. First-Time IDE Setup
 
 After deploying `pxl-piston` and `arena-dev` / `arena-prod`, open **`/admin → IDE`** in Arena and press **Prepare Runner** once. It installs `gcc` (C++), `java`, and `python` into the persistent `piston-packages` volume (shared by both `arena-dev` and `arena-prod`).
+
+---
+
+## 6. Database Backups (Coolify Scheduled Backups → Private S3 / R2)
+
+> **Never upload database dumps as GitHub Actions artifacts.** On a public repository, anyone logged into GitHub can download workflow artifacts. Because `pxl-postgres` is private on the VPS's internal Docker network, backups run inside Coolify instead.
+
+1. **Create a private S3-compatible bucket** (e.g. **Cloudflare R2** — 10 GB free, no egress fees — or **Backblaze B2**). Create an API key scoped **only** to that bucket.
+2. **Add the bucket in Coolify:** **S3 Storages → Add** and test the connection.
+3. **Enable Scheduled Backups on `pxl-postgres`:**
+   * Open `pxl-postgres` → **Backups** → **Add Scheduled Backup**.
+   * Back up **`arena_prod`**, **`reviews_prod`**, and **`ide_prod`** (daily, e.g. `0 2 * * *` UTC).
+   * Enable **Save to S3** and pick the private bucket above.
+   * Set retention (e.g. keep 7–14 days locally on the VPS, 30–90 days in S3/R2).
+4. **Before any risky migration or destructive change:** open `pxl-postgres` → **Backups** → click **Backup Now** and wait for it to finish before merging.
+5. **Test a restore at least once per semester** into a throwaway database:
+   ```bash
+   pg_restore --clean --no-owner -d "postgres://postgres:postgres@localhost:5434/postgres" <backup-file>.dump
+   ```
+
+---
+
+## 7. Protecting Production from Human Mistakes
+
+GitHub branch protection protects git history, **not** the VPS, Coolify, or Postgres. Apply these server-side guardrails:
+
+* **Least-privilege Postgres roles:** Create separate users (`arena_prod`, `arena_dev`, `reviews_prod`, `ide_prod`) that each own **only** their own database and have **no** superuser privileges. A bad script or migration on `arena-dev` must never be able to read or drop `arena_prod`, `reviews_prod`, or `ide_prod`.
+* **Keep `pxl-postgres` private:** Never expose port `5432` publicly. Connect only over the internal Coolify Docker network (or an ad-hoc SSH tunnel when debugging).
+* **Limit Coolify & VPS SSH access:** Give Coolify admin and VPS SSH access only to 1–2 trusted leads. Disable SSH password authentication (`PasswordAuthentication no`), use SSH keys only, and revoke old leads' keys/accounts at each committee handover.
+* **Keep Coolify Auto Deploy OFF** on all 5 apps so nothing deploys without passing GitHub Actions checks.
+* **Enable automatic VPS snapshots** (weekly) at your VPS provider as a last-resort disaster recovery net for the whole server.
+* **Release freeze switch:** Set repository variable `ARENA_PROD_PAUSED=true` during contests or exams to pause scheduled `arena-prod.yml` promotions.
+
+---
+
+## 8. GitHub Branch Protection & Public-Repo Settings
+
+Configure these in **GitHub → Settings** before (or immediately after) making the repository public:
+
+### Branch Rulesets (**Settings → Rules → Rulesets**)
+1. **`Protect main`** (Target branch: `main`, Enforcement: Active):
+   * **Restrict deletions** — blocks accidental deletion of `main`.
+   * **Block force pushes** — prevents history rewrites on `main`.
+   * **Require a pull request before merging** — blocks direct `git push origin main` (set required approvals to `1`, or `0` if maintaining solo — PRs still gate direct pushes).
+   * **Require conversation resolution before merging** (optional).
+   * *Note on required status checks:* Because `arena.yml`, `reviews.yml`, `site.yml`, and `ide.yml` use `paths:` filters, do **not** mark individual app `check` jobs as globally required unless you add an always-run gate job (otherwise PRs touching a different app wait forever for skipped checks).
+2. **`Protect arena-prod`** (Target branch: `arena-prod`, Enforcement: Active):
+   * **Restrict deletions** — blocks accidental deletion of `arena-prod`.
+   * **Block force pushes** — `.github/workflows/arena-prod.yml` uses a fast-forward `git push` (not `-f`), so scheduled promotions continue working while destructive rewrites are blocked.
+
+### Actions & Security (**Settings → Code security** & **Settings → Actions → General**)
+* Enable **Secret scanning** and **Push protection** (free on public repos).
+* Enable **Dependabot alerts**.
+* Under **Actions → General → Fork pull request workflows**: select **Require approval for first-time contributors**.
+* Under **Actions → General → Workflow permissions**: select **Read repository contents and packages permissions** (each workflow already declares explicit minimal `permissions:`).
+* **Optional extra lock on prod deploys:** You can move prod webhook secrets into a GitHub **Environment** named `production` restricted to `main`, **only if you also add `environment: production`** to the deploy jobs in `arena-prod.yml`, `reviews.yml`, `site.yml`, and `ide.yml` (otherwise GitHub Actions will not inject environment secrets and deploys will skip).
+* **Before flipping to Public:**
+  * Verify no old `.dump` artifacts remain downloadable:
+    ```bash
+    gh api repos/PSUT-ACM-Student-Chapter/pxl/actions/artifacts --jq '.artifacts[] | {id, name, expired}'
+    ```
+    Delete any remaining backup artifacts with `gh api -X DELETE repos/PSUT-ACM-Student-Chapter/pxl/actions/artifacts/<id>`.
+  * Remove any unused `ARENA_DATABASE_URL` / `REVIEWS_DATABASE_URL` repository secrets.
+  * Review open PRs and Issues for anything that shouldn't be public.
+

@@ -6,7 +6,7 @@ Rules every committee member (and every Claude session) follows, for every app. 
 ## Where things are
 - `apps/arena` (arena.psutacm.com), `apps/reviews` (reviews.psutacm.com), `apps/site` (psutacm.com),
   `apps/ide` (ide.psutacm.com). Each is its own Next.js project: run `npm` commands **inside its folder**.
-- CI and deploys: `.github/workflows/<app>.yml` (plus `arena-sync`, `arena-backup`, `reviews-backup`).
+- CI and deploys: `.github/workflows/<app>.yml` (plus `arena-prod`, `arena-sync`).
 
 ## Architecture
 Four separate Next.js 16 / React 19 apps self-hosted on Coolify. They share no database, logins or packages; the only link between
@@ -64,8 +64,8 @@ calendar (`/api/contests.ics`).
 
 ## Safety
 - Never point a local copy at a production database (see each app's README for the local PGlite setup).
-- Anything that deletes data: run that app's backup workflow first (`gh workflow run arena-backup.yml` /
-  `reviews-backup.yml`) and say so in the PR. Migrations are additive while old code is live; never edit merged ones.
+- Anything that deletes data: take a manual backup in Coolify (`pxl-postgres` → Backups → **Backup Now**) first and
+  say so in the PR. Migrations are additive while old code is live; never edit merged ones.
 - Secrets never go in code, commits, PRs or chat. Set them with `gh secret set NAME` (it prompts) or in Coolify.
 - Commit as your GitHub account (`<id>+<login>@users.noreply.github.com`).
 - Every site is an archive (semesters, committees, results): never delete past data to "clean up".

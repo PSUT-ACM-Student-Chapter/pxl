@@ -33,4 +33,4 @@ container.
 - Keep migrations **backwards compatible** with the code that is still live while the new container boots: add
   nullable columns or columns with defaults, add tables; remove things in a *later* deploy once no code uses them.
 - Large data backfills belong in a script or a careful migration.
-- Before something risky, take a database backup first (Coolify Postgres backup or the `arena-backup.yml` workflow).
+- Before something risky, take a database backup first in Coolify (`pxl-postgres` → Backups → **Backup Now**).

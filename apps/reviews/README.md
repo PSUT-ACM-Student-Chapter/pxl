@@ -157,7 +157,7 @@ never log student reviews in the activity log, and never connect this app to the
 | Local database | **PGlite** (Postgres compiled to WebAssembly — no Docker needed) | 0.5 |
 | Tests | Node's built-in test runner via **tsx** | — |
 | Hosting | Self-hosted on VPS via **Coolify** (`Dockerfile`, `/api/health`) | Node 24 |
-| CI/CD, backups | **GitHub Actions** (`.github/workflows/reviews.yml`, `reviews-backup.yml`) → Coolify webhook | — |
+| CI/CD | **GitHub Actions** (`.github/workflows/reviews.yml`) → Coolify webhook | — |
 | Domain | `psutacm.com` at **Porkbun** (HTTPS via Coolify's Traefik proxy) | — |
 
 ---
@@ -222,7 +222,7 @@ trainers  1──* lectures                  rate_limits     (hashed, short-live
 | [`drizzle/`](drizzle/README.md) | Generated SQL migrations — committed, applied on container startup by `scripts/migrate.mjs` |
 | `scripts/migrate.mjs` | Startup migration runner guarded by a Postgres advisory lock |
 | `Dockerfile`, `.dockerignore` | Multi-stage Node 24 standalone image for Coolify (`node scripts/migrate.mjs && exec node server.js`) |
-| [`.github/workflows/`](../../.github/workflows/README.md) | CI + Coolify deploy webhook, monthly database backup |
+| [`.github/workflows/`](../../.github/workflows/README.md) | CI + Coolify deploy webhook |
 | `public/` | Static files served as-is (currently empty; the site icons live in `src/app/`) |
 | `drizzle.config.ts` | drizzle-kit settings (schema path, migrations folder, `DATABASE_URL`) |
 | `next.config.ts` | Standalone output and `allowedDevOrigins` for testing on a phone |
@@ -298,7 +298,6 @@ GitHub repository secrets (Settings → Secrets and variables → Actions):
 | --- | --- | --- |
 | `COOLIFY_TOKEN` | `reviews.yml` | Coolify API token (`deploy` permission), shared by all apps. |
 | `COOLIFY_REVIEWS_WEBHOOK` | `reviews.yml` | Deploy webhook URL for the `reviews` Coolify app. |
-| `REVIEWS_DATABASE_URL` | `reviews-backup.yml` | Optional database URL if running off-VPS GitHub Actions `pg_dump` backups. |
 
 ---
 
@@ -340,7 +339,7 @@ git switch -c my-change          # work on a branch, never directly on main
 cd apps/reviews
 # …edit, then check locally:
 npm run lint && npm run typecheck && npm test
-git push -u origin my-change     # CI checks the branch
+git push -u origin my-change     # open a PR; CI checks the branch
 ```
 
 Open a pull request on GitHub. The **reviews / check** result shows on the PR; fix anything red. When it's
@@ -352,11 +351,11 @@ Coolify's deployment logs).
 
 ## CI & deployment
 
-`.github/workflows/reviews.yml` (repo root) runs on every push touching `apps/reviews/**`:
+`.github/workflows/reviews.yml` (repo root) runs on every PR and push to `main` touching `apps/reviews/**`:
 
 | Job | When | Steps |
 | --- | --- | --- |
-| `check` | every push | `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` |
+| `check` | every PR / push to `main` | `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` |
 | `deploy` | push/merge to `main`, after `check` passes | POSTs to `COOLIFY_REVIEWS_WEBHOOK` with `COOLIFY_TOKEN` |
 
 Coolify has **Auto Deploy OFF**, so GitHub Actions gates every release. When triggered, Coolify builds
@@ -370,10 +369,8 @@ deployment in Coolify (then revert the bad commit on `main`).
 
 ## Backups
 
-- **VPS / Coolify:** Configure scheduled PostgreSQL backups directly on `pxl-postgres` in Coolify (recommended, since
-  Postgres is private on the internal Docker network).
-- **GitHub Actions (optional):** `.github/workflows/reviews-backup.yml` runs a monthly `pg_dump` (1st of each month,
-  03:29 UTC, kept 90 days) if `REVIEWS_DATABASE_URL` is configured and reachable.
+- **VPS / Coolify:** Configure scheduled PostgreSQL backups directly on `pxl-postgres` in Coolify to a private S3/R2
+  bucket (see [`infra/DEPLOY.md`](../../infra/DEPLOY.md)). Never upload dumps as GitHub Actions artifacts.
 - **Restore:** `pg_restore --clean --no-owner -d "<database url>" acm-reviews-YYYY-MM-DD.dump`.
 - The dump contains trainer/admin emails and password hashes, so only trusted maintainers should have access to it.
 
