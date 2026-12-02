@@ -26,7 +26,9 @@ export default async function Dashboard({ searchParams }: PageProps<"/admin">) {
     attendanceByWeek(semester.id, { archived }),
     allSemesters(),
     semesterTotals(),
-    db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(eq(trainers.active, true)).orderBy(asc(trainers.name)),
+    semester.isCurrent
+      ? db.select({ id: trainers.id, name: trainers.name }).from(trainers).where(eq(trainers.active, true)).orderBy(asc(trainers.name))
+      : Promise.resolve([]),
   ]);
   const totalReviews = rows.reduce((s, r) => s + r.reviews, 0);
   const totalLectures = rows.reduce((s, r) => s + r.lectures, 0);

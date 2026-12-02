@@ -5,7 +5,7 @@ import { claimOnce, type Result, type Who } from "./coaching";
 import { sessionCheck, SESSION_CHECK_MS } from "./coach-stats";
 import { discordConfigured, md, sendDm } from "./discord";
 
-// Study sessions (SPEC-coach-polish.md, phase 5): the trainee starts one on an
+// Study sessions (coaching polish, phase 5): the trainee starts one on an
 // assigned problem or a TOPICS item and stops it; one runs at a time per pair
 // (a unique index). The math (when to ask "still there?", when to stop, totals)
 // is pure, in coach-stats.ts.
@@ -90,7 +90,7 @@ export async function answerStillHere(trainee: Who, sessionId: string): Promise<
 /**
  * From the cron: every running session gets sessionCheck's verdict. A solve
  * stops it at the solve; 4 hours in, the trainee gets one "still there?" DM
- * per 4-hour round (claimed in kv, an approved DM: SPEC-coach-polish.md),
+ * per 4-hour round (claimed in kv, an approved DM),
  * and no answer in an hour stops it when the DM went out. No Discord, or a
  * DM that fails, stops it at the 4-hour mark. A pair that ended (or lost its
  * trainee) stops its session when it ended.

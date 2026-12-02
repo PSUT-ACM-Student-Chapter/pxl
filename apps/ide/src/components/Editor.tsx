@@ -15,22 +15,15 @@ import * as Y from "yjs";
 import type { Language } from "@/lib/ide";
 import type { Diagnostic } from "@/lib/ide-diagnostics";
 
-// The code editor: CodeMirror 6 with the Arena's colors. It works without
-// eval or extra scripts, so it fits the site's Content-Security-Policy.
+// The code editor: CodeMirror 6 with the Arena's colors and direct
+// copy/paste/burst hooks for Contest Mode.
 
-// Each language's parser is its own chunk, loaded when a file in that language is open.
 const LANG = {
   cpp: () => import("@codemirror/lang-cpp").then((m) => m.cpp()),
   java: () => import("@codemirror/lang-java").then((m) => m.java()),
   python: () => import("@codemirror/lang-python").then((m) => m.python()),
 } satisfies Record<Language, () => Promise<unknown>>;
 
-/**
- * Tab accepts an open suggestion, or types spaces up to the next 4-column stop
- * (no tab characters, so Python stays consistent); with text selected it indents
- * the lines. Shift+Tab un-indents. Keyboard users leave the editor with Esc, then
- * Tab (Esc turns on CodeMirror's tab focus mode for 2 seconds).
- */
 const tabKeys = keymap.of([
   {
     key: "Tab",
@@ -54,7 +47,6 @@ const tabKeys = keymap.of([
   { key: "Escape", run: temporarilySetTabFocusMode },
 ]);
 
-// Colors come from CSS variables (globals.css: --code-*), so the editor follows light/dark mode.
 const theme = EditorView.theme({
   "&": { backgroundColor: "var(--code-bg)", color: "var(--color-ink)", height: "100%" },
   ".cm-content": { fontFamily: "var(--font-plex-mono), ui-monospace, monospace", caretColor: "var(--color-ink)" },
@@ -88,7 +80,6 @@ const highlight = HighlightStyle.define([
   { tag: t.definition(t.variableName), color: "var(--code-def)" },
 ]);
 
-/** Where a problem sits in the text: from its column to the end of that word, or the whole line. */
 function span(doc: Text, d: Pick<Diagnostic, "line" | "col">) {
   const line = doc.line(Math.min(Math.max(d.line, 1), doc.lines));
   if (d.col === null) return { from: line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0), to: line.to };
@@ -115,8 +106,10 @@ export function Editor({
   fontSize = 15,
   yText = null,
   awareness = null,
+  onCopyText,
+  onPasteText,
+  onCodeBurst,
 }: {
-  /** Optional tab/file id: swapping it preserves per-file undo history without recreating EditorView. */
   docId?: string;
   value: string;
   language: Language;
@@ -124,18 +117,17 @@ export function Editor({
   onRun?: () => void;
   readOnly?: boolean;
   label: string;
-  /** Problems from the last run: underlined, with the message on hover and a mark in the gutter. */
   diagnostics?: Diagnostic[];
-  /** Move the cursor to a line (`n` changes on every request, so the same line can be jumped to again). */
   jump?: Jump | null;
-  /** The highlighted text whenever it changes ("" when nothing is selected). */
   onSelection?: (text: string) => void;
-  /** Editor text size in px (default 15; larger in presentation mode). */
   fontSize?: number;
   /** Optional Yjs collaborative text buffer; when set, Yjs owns the document content and live cursors. */
   yText?: Y.Text | null;
   /** Optional Yjs awareness instance for live collaborator cursors and selections. */
   awareness?: Awareness | null;
+  onCopyText?: (text: string) => void;
+  onPasteText?: (text: string) => void;
+  onCodeBurst?: (text: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -146,11 +138,13 @@ export function Editor({
   const activeYText = useRef<Y.Text | null>(yText);
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
   const size = useRef(new Compartment());
-  // Latest callbacks without re-creating the editor.
-  const cb = useRef({ onChange, onRun, onSelection, readOnly, fontSize, label });
+  const externalSync = useRef(false);
+  const lastDomPasteAt = useRef(0);
+
+  const cb = useRef({ onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label });
   useEffect(() => {
-    cb.current = { onChange, onRun, onSelection, readOnly, fontSize, label };
-  }, [onChange, onRun, onSelection, readOnly, fontSize, label]);
+    cb.current = { onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label };
+  }, [onChange, onRun, onSelection, onCopyText, onPasteText, onCodeBurst, readOnly, fontSize, label]);
 
   const buildState = useRef((doc: string, yt: Y.Text | null, aw: Awareness | null, ro: boolean) => {
     undoManagerRef.current?.destroy();
@@ -167,7 +161,6 @@ export function Editor({
     return EditorState.create({
       doc: yt ? yt.toString() : doc,
       extensions: [
-        // Ctrl/Cmd+Enter runs the code (before basicSetup's own Mod-Enter binding).
         keymap.of([{ key: "Mod-Enter", preventDefault: true, run: () => (cb.current.onRun?.(), true) }]),
         basicSetup,
         tabKeys,
@@ -180,8 +173,58 @@ export function Editor({
         readOnlyComp.current.of([EditorState.readOnly.of(ro), EditorView.editable.of(!ro)]),
         EditorView.contentAttributes.of({ "aria-label": cb.current.label }),
         ...collabExt,
+        EditorView.domEventHandlers({
+          copy(_e, v) {
+            const sel = v.state.selection.main;
+            const text = sel.empty ? v.state.doc.lineAt(sel.head).text : v.state.sliceDoc(sel.from, sel.to);
+            if (text) cb.current.onCopyText?.(text);
+            return false;
+          },
+          cut(_e, v) {
+            const sel = v.state.selection.main;
+            const text = sel.empty ? v.state.doc.lineAt(sel.head).text : v.state.sliceDoc(sel.from, sel.to);
+            if (text) cb.current.onCopyText?.(text);
+            return false;
+          },
+          paste(e) {
+            const text = e.clipboardData?.getData("text/plain") ?? "";
+            if (text) {
+              lastDomPasteAt.current = Date.now();
+              cb.current.onPasteText?.(text);
+            }
+            return false;
+          },
+          drop(e) {
+            const text = e.dataTransfer?.getData("text/plain") ?? "";
+            if (text && !e.dataTransfer?.types.includes("Files")) {
+              lastDomPasteAt.current = Date.now();
+              cb.current.onPasteText?.(text);
+            }
+            return false;
+          },
+        }),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged && !yt) cb.current.onChange?.(u.state.doc.toString());
+          if (u.docChanged) {
+            if (!yt) cb.current.onChange?.(u.state.doc.toString());
+
+            if (!externalSync.current && !yt) {
+              const isUndoRedo = u.transactions.some((tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo"));
+              const isIndent = u.transactions.some((tr) => tr.isUserEvent("input.indent"));
+              const isPasteTr = u.transactions.some((tr) => tr.isUserEvent("input.paste"));
+              if (!isUndoRedo && !isIndent) {
+                let inserted = "";
+                u.changes.iterChanges((_fA, _tA, _fB, _tB, ins) => {
+                  inserted += ins.toString();
+                });
+                if (isPasteTr && inserted && Date.now() - lastDomPasteAt.current > 250) {
+                  lastDomPasteAt.current = Date.now();
+                  cb.current.onPasteText?.(inserted);
+                } else if (!isPasteTr && inserted.length >= 60 && inserted.trim().length >= 20 && Date.now() - lastDomPasteAt.current > 250) {
+                  cb.current.onCodeBurst?.(inserted);
+                }
+              }
+            }
+          }
           if (u.selectionSet || u.docChanged) {
             const sel = u.state.selection.main;
             cb.current.onSelection?.(sel.empty ? "" : u.state.sliceDoc(sel.from, sel.to));
@@ -246,7 +289,6 @@ export function Editor({
   useEffect(() => {
     let current = true;
     LANG[language]().then((ext) => {
-      // A quick switch to another language: only the latest one applies.
       if (current) view.current?.dispatch({ effects: lang.current.reconfigure(ext as never) });
     });
     return () => {
@@ -258,7 +300,11 @@ export function Editor({
   useEffect(() => {
     if (yText) return;
     const v = view.current;
-    if (v && v.state.doc.toString() !== value) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
+    if (v && v.state.doc.toString() !== value) {
+      externalSync.current = true;
+      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
+      externalSync.current = false;
+    }
   }, [value, yText]);
 
   useEffect(() => {

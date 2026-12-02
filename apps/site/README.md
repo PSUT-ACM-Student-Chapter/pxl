@@ -175,7 +175,7 @@ Security reports go to the contacts in `public/.well-known/security.txt`.
 | --- | --- | --- | --- |
 | `psutacm.com` (apex) | A | VPS IP | this site on Coolify |
 | `www` | A / CNAME | VPS IP / `psutacm.com` | redirects `www.psutacm.com` to `psutacm.com` |
-| `arena`, `dev.arena` | A / CNAME | VPS IP | PXL Arena (prod & dev) |
+| `arena`, `dev-arena` | A / CNAME | VPS IP | PXL Arena (prod & dev) |
 | `reviews` | A / CNAME | VPS IP | PXL Reviews |
 | `ide` | A / CNAME | VPS IP | PXL IDE |
 | apex | MX | `fwd1.porkbun.com`, `fwd2.porkbun.com` | Porkbun email forwarding |

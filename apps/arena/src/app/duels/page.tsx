@@ -2,18 +2,22 @@ import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
 import Link from "next/link";
 import { after } from "next/server";
 import { db, problems, users } from "@/db";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { DURATIONS, duelsFor, expireStale, pollAbandoned, recentDuels } from "@/lib/duels";
+import { checkFeature } from "@/lib/policy";
 import { cancelDuel, declineDuel, acceptDuel } from "./actions";
 import { ChallengeForm } from "./ChallengeForm";
 import { Empty } from "@/components/Empty";
 
 export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const me = await requireUser();
+  const gate = await checkFeature("duels");
+  if (!gate.visible) return <FeatureUnavailable title="1v1 Duels" decision={gate} />;
   const { vs, problem } = await searchParams;
   if (!me.cfHandle) {
     return (

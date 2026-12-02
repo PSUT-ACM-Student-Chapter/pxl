@@ -78,7 +78,7 @@ export async function deleteTestAccountAction(form: FormData) {
   if (isSelf) {
     const restored = await restoreReturnSession();
     revalidatePath("/", "layout");
-    redirect(restored ? "/admin?section=test-accounts" : "/login");
+    redirect(restored ? "/admin?section=system&tab=test-accounts" : "/login");
   }
   revalidatePath("/admin");
 }
@@ -95,7 +95,7 @@ export async function purgeExpiredAction(): Promise<TestActionState> {
 export async function returnFromTestAccount() {
   const restored = await restoreReturnSession();
   revalidatePath("/", "layout");
-  redirect(restored ? "/admin?section=test-accounts" : "/login");
+  redirect(restored ? "/admin?section=system&tab=test-accounts" : "/login");
 }
 
 const MUTATIONS = new Set<LiveMutation>([

@@ -1008,9 +1008,17 @@ export function StudentsForm({ track, semester }: { track: string; semester: str
 }
 
 /** A delete/remove button that asks first. */
-export function ConfirmSubmit({ message, children }: { message: string; children: React.ReactNode }) {
+export function ConfirmSubmit({
+  message,
+  children,
+  className = "chip chip-danger",
+}: {
+  message: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
   return (
-    <button className="chip chip-danger" onClick={(e) => !confirm(message) && e.preventDefault()}>
+    <button className={className} onClick={(e) => !confirm(message) && e.preventDefault()}>
       {children}
     </button>
   );

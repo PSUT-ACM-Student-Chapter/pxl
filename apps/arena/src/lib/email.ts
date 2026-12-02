@@ -12,12 +12,13 @@ import {
 // EMAIL_API_BASE exists only for local testing against a fake server.
 // Sending never throws: an email outage must not break Arena actions.
 
-const API = () => process.env.EMAIL_API_BASE ?? "https://api.resend.com";
-const SITE = () => (process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com").replace(/\/$/, "");
-const FROM = () => process.env.EMAIL_FROM ?? "PXL Arena <arena@psutacm.com>";
+const API = () => process.env.EMAIL_API_BASE?.trim() || "https://api.resend.com";
+const SITE = () => (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://arena.psutacm.com").replace(/\/$/, "");
+export const emailFrom = () => process.env.EMAIL_FROM?.trim() || "PXL Arena <arena@psutacm.com>";
+const apiKey = () => process.env.RESEND_API_KEY?.trim() || "";
 
 export function emailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY);
+  return Boolean(apiKey());
 }
 
 /** Escape HTML special characters so user/title text never injects markup. */
@@ -82,7 +83,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const meta = NOTIFICATION_CATEGORIES[input.category];
   const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
-  const settingsUrl = `${SITE()}/me#notifications`;
+  const settingsUrl = `${SITE()}/me?src=email#notifications`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
@@ -164,18 +165,18 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 }
 
 export async function sendEmail(input: NotificationEmailInput): Promise<{ ok: boolean; error?: string }> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) return { ok: false, error: "RESEND_API_KEY is not set." };
+  const key = apiKey();
+  if (!key) return { ok: false, error: "RESEND_API_KEY is not set." };
   try {
     const rendered = renderNotificationEmail(input);
     const res = await fetch(`${API()}/emails`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: FROM(),
+        from: emailFrom(),
         to: [input.to],
         subject: rendered.subject,
         html: rendered.html,
@@ -202,12 +203,14 @@ export async function sendEmail(input: NotificationEmailInput): Promise<{ ok: bo
 /** Send up to 100 emails per batch request via Resend's batch endpoint. Never throws. */
 export async function sendEmailBatch(
   items: NotificationEmailInput[],
-): Promise<{ sent: number; failed: number; deliveredUserIds: string[] }> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey || items.length === 0) return { sent: 0, failed: items.length, deliveredUserIds: [] };
+): Promise<{ sent: number; failed: number; deliveredUserIds: string[]; error?: string }> {
+  const key = apiKey();
+  if (items.length === 0) return { sent: 0, failed: 0, deliveredUserIds: [] };
+  if (!key) return { sent: 0, failed: items.length, deliveredUserIds: [], error: "RESEND_API_KEY is not set." };
 
   let sent = 0;
   let failed = 0;
+  let firstError: string | undefined;
   const deliveredUserIds: string[] = [];
   const CHUNK = 100;
   for (let i = 0; i < items.length; i += CHUNK) {
@@ -217,7 +220,7 @@ export async function sendEmailBatch(
       const payload = chunk.map((item) => {
         const rendered = renderNotificationEmail(item);
         return {
-          from: FROM(),
+          from: emailFrom(),
           to: [item.to],
           subject: rendered.subject,
           html: rendered.html,
@@ -228,7 +231,7 @@ export async function sendEmailBatch(
       const res = await fetch(`${API()}/emails/batch`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${key}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
@@ -237,16 +240,20 @@ export async function sendEmailBatch(
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { message?: string };
-        console.error("[email] batch failed", data.message ?? res.status);
+        const msg = data.message ?? `Email provider answered ${res.status}`;
+        console.error("[email] batch failed", msg);
+        firstError ??= msg;
         failed += chunk.length;
       } else {
         sent += chunk.length;
         for (const item of chunk) deliveredUserIds.push(item.userId);
       }
     } catch (e) {
-      console.error("[email] batch failed", (e as Error).message);
+      const msg = (e as Error).message;
+      console.error("[email] batch failed", msg);
+      firstError ??= msg;
       failed += chunk.length;
     }
   }
-  return { sent, failed, deliveredUserIds };
+  return { sent, failed, deliveredUserIds, ...(firstError ? { error: firstError } : {}) };
 }
