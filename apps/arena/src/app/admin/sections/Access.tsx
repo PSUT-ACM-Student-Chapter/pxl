@@ -21,7 +21,7 @@ export async function Access({ kind }: { kind: string }) {
         <p className="mb-3 text-sm">
           PSUT students sign in with their @std.psut.edu.jo Google account. Anyone else (graduates, trainers, guests from other universities…) needs to be
           added here first, with a type. Need a type that isn&apos;t listed?{" "}
-          <Link href="/admin?section=kinds" className="chip align-middle">
+          <Link href="/admin?section=people&tab=kinds" className="chip align-middle">
             + CREATE A TYPE
           </Link>
         </p>
@@ -30,13 +30,13 @@ export async function Access({ kind }: { kind: string }) {
 
       <Window title={`ALLOWLIST (${entries.length})`}>
         <nav aria-label="Filter by type" className="mb-3 flex flex-wrap gap-2">
-          <Link href="/admin?section=access" aria-current={!kind ? "true" : undefined} className={`chip ${!kind ? "!bg-navy !text-paper" : ""}`}>
+          <Link href="/admin?section=people&tab=access" aria-current={!kind ? "true" : undefined} className={`chip ${!kind ? "!bg-navy !text-paper" : ""}`}>
             ALL ({entries.length})
           </Link>
           {choices.map((k) => (
             <Link
               key={k.slug}
-              href={`/admin?section=access&kind=${k.slug}`}
+              href={`/admin?section=people&tab=access&kind=${k.slug}`}
               aria-current={kind === k.slug ? "true" : undefined}
               className={`chip ${kind === k.slug ? "!bg-navy !text-paper" : ""}`}
             >
@@ -115,7 +115,7 @@ export async function Kinds() {
                   {k.members} member{k.members === 1 ? "" : "s"} · {k.allowlisted} allowlisted
                 </span>
                 {k.members > 0 && (
-                  <Link href={`/admin?section=members&kind=${k.slug}`} className="chip ml-auto">
+                  <Link href={`/admin?section=people&tab=members&kind=${k.slug}`} className="chip ml-auto">
                     SEE MEMBERS ▶
                   </Link>
                 )}

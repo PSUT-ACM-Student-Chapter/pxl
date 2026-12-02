@@ -7,6 +7,7 @@ import { z } from "zod";
 import { db, trackItems, trackLectureDone, trackProblemChecks, trackProblems, tracks, trackStudents, trackTemplates } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { postLecture, postTrackAnnouncement, SITE } from "@/lib/discord";
 import { notifyMany } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
@@ -695,6 +696,7 @@ export async function setTrackSortMode(form: FormData) {
   const mode = form.get("mode");
   if (!ctx || (mode !== "manual" && mode !== "date")) return;
   await db.update(tracks).set({ sortMode: mode }).where(eq(tracks.slug, ctx.track.slug));
+  bustTag("tracks");
   await logAdmin(ctx.user, "training.sort_mode", ctx.track.slug, mode);
   refresh(ctx.track.slug);
 }
@@ -728,6 +730,7 @@ export async function moveItem(form: FormData) {
   }
   if (ctx.track.sortMode !== "manual") {
     await db.update(tracks).set({ sortMode: "manual" }).where(eq(tracks.slug, ctx.track.slug));
+    bustTag("tracks");
   }
   refresh(ctx.track.slug);
 }
@@ -763,6 +766,7 @@ export async function reorderItems(
   }
   if (ctx.track.sortMode !== "manual") {
     await db.update(tracks).set({ sortMode: "manual" }).where(eq(tracks.slug, ctx.track.slug));
+    bustTag("tracks");
   }
   refresh(ctx.track.slug);
   return { ok: true };

@@ -1,0 +1,214 @@
+# Local Development & Data Seeding
+
+This guide covers running every app in the `pxl` monorepo locally, setting required secrets like **`APP_SECRET`**, and seeding realistic local data so you can test changes without an empty database.
+
+> **Safety rule:** Never point a local `.env.local` at a production or staging database. Arena (`:5434`) and Reviews (`:5433`) both run locally on **PGlite** (no Docker required), and `npm run db:seed` refuses to run against any non-local host.
+
+## Prerequisites
+
+- **Node.js 22+** (CI and Docker use **Node 24**) and **npm**
+- Run all `npm` commands **inside the app's folder** (`apps/arena`, `apps/reviews`, `apps/ide`, or `apps/site`).
+
+---
+
+## Don't forget `APP_SECRET`
+
+Both **PXL Arena** and **PXL Reviews** require `APP_SECRET` to be set to **at least 32 characters**. If it is missing or too short, sign-in, cookies, and API routes will throw:
+
+```text
+Error: APP_SECRET must be set (32+ chars)
+```
+
+Generate a random local secret with either command:
+
+```bash
+openssl rand -base64 32
+# or (works everywhere Node is installed):
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Put that value in `apps/arena/.env.local` and/or `apps/reviews/.env.local`. Locally it only signs your local session cookies, live codes, and encrypted test keys — changing it just logs out your local browser.
+
+---
+
+## 1. PXL Arena (`apps/arena`)
+
+### Quickstart
+
+```bash
+cd apps/arena
+npm install
+```
+
+Create `apps/arena/.env.local` (starting from `.env.example`):
+
+```dotenv
+DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres
+APP_SECRET=<paste 32+ char value from openssl rand -base64 32>
+DEV_LOGIN=1
+ADMIN_EMAILS=admin@seed.local
+IDE_LOCAL_RUNNER=1
+```
+
+| Variable | Why you need it locally |
+| --- | --- |
+| `DATABASE_URL` | Points at local PGlite on port `5434` (never prod/staging). |
+| `APP_SECRET` | **Required (32+ chars).** Signs session/OAuth cookies and encrypts CF API keys. |
+| `DEV_LOGIN=1` | Enables "sign in as any email" on `/login` without needing Google OAuth credentials (ignored in production). |
+| `ADMIN_EMAILS` | Grants admin on sign-in for listed emails (e.g. `admin@seed.local` or your own test email). |
+| `IDE_LOCAL_RUNNER=1` | Optional: lets `/ide` compile and run C++/Java/Python directly on your machine without Piston (ignored in production). |
+
+Start the local database, run migrations, seed demo data, and start Next.js:
+
+```bash
+# Terminal 1 — local Postgres (PGlite) on :5434 (keep running)
+npm run db:local
+
+# Terminal 2 — migrate, seed, and start the dev server
+npm run db:migrate
+npm run db:seed
+npm run dev                  # http://localhost:3000
+```
+
+### Seeding & generating test data in Arena
+
+You have three ways to populate local data depending on what you are testing:
+
+1. **CLI seed script (`npm run db:seed`)** — best for testing public pages, leaderboards, duels, Daily Gud, HIIT, training, and tournaments immediately:
+   - Seeds fixture problems, 6 verified public members across ratings (920–2040) and batches (2022–2025), solves, rating curves, badges, solved & active GIT GUD quests, today's & yesterday's Daily Gud, a finished duel + a pending duel challenge, upcoming contests, Beginner/Intermediate lectures & homework, an active HIIT campaign (`Seed HIIT 2026`), and a knockout tournament open for registration.
+   - Sign in at `/login` (with `DEV_LOGIN=1`) using any seeded email:
+     - `admin@seed.local` — Admin + Dev + Committee (`pxl_admin`, rating 1720)
+     - `trainer@seed.local` — Trainer + Committee (`pxl_trainer`, rating 2040)
+     - `sara@seed.local`, `omar@seed.local`, `lina@seed.local`, `zaid@seed.local` — Students across ratings
+   - Idempotent (safe to re-run). To wipe seeded `@seed.local` data and regenerate fresh timestamps:
+     ```bash
+     npm run db:seed -- --reset
+     ```
+2. **In-app Ephemeral Test Accounts (`/admin?section=test-accounts`)** — best for testing specific user states, onboarding, coaching workspaces, or intercepted side effects:
+   - Sign in as an admin (`admin@seed.local`), open `/admin?section=test-accounts`, pick one of the 6 presets (or custom builder), and click to impersonate.
+   - Creates isolated companion accounts (coach/trainee/opponent) and logs intercepted Discord/email/GitHub/admin side effects in the `TestModeBanner` drawer without touching public boards.
+3. **Live Codeforces problemset (optional):** open `/admin` → **Sync now** once if you want the full live Codeforces problemset cached in your local DB.
+
+### Arena checks
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+
+# Characterization tests (require local PGlite running & migrated on :5434):
+DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres npx tsx --conditions=react-server --test --test-concurrency=1 --test-force-exit src/lib/characterization/*.test.ts
+```
+
+---
+
+## 2. PXL Reviews (`apps/reviews`)
+
+### Quickstart
+
+```bash
+cd apps/reviews
+npm install
+```
+
+Create `apps/reviews/.env.local` (starting from `.env.example`):
+
+```dotenv
+DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres
+DATABASE_POOL_MAX=1
+APP_SECRET=<paste 32+ char value from openssl rand -base64 32>
+ADMIN_PASSWORD=local-setup-password
+```
+
+| Variable | Why you need it locally |
+| --- | --- |
+| `DATABASE_URL` | Points at local PGlite on port `5433`. |
+| `DATABASE_POOL_MAX=1` | Keeps PGlite on a single connection so replies don't interleave. |
+| `APP_SECRET` | **Required (32+ chars).** Signs sessions, live codes, and anonymous submission keys. |
+| `ADMIN_PASSWORD` | Only used for the one-time `/admin/login` bootstrap if you don't run `npm run db:seed`. |
+
+Start the local database, migrate, seed, and run:
+
+```bash
+# Terminal 1 — local Postgres (PGlite) on :5433 (keep running)
+npm run db:local
+
+# Terminal 2 — migrate, seed, and start the dev server
+npm run db:migrate
+npm run db:seed
+npm run dev                  # http://localhost:3000
+```
+
+### Seeding & generating test data in Reviews
+
+1. **CLI seed script (`npm run db:seed`)**:
+   - Seeds a ready-to-use admin, 3 active trainers, 6 lectures across `level_0`–`level_2` (including 4 past lectures for `PROGRESS.DAT` trend charts and 1 open demo lecture), ~27 anonymous reviews, and 2 held comments (`filter` + `report`) so `/admin/moderation` is ready to test.
+   - Local logins created by the seed script:
+     - **Admin (`/admin/login`):** `admin@seed.local` / `seed-admin-pass`
+     - **Trainer (`/trainer/login`):** `trainer@seed.local` / `seed-trainer-pass`
+     - **Open student lecture code:** `SEED01` (open for 60 minutes)
+   - Re-run anytime; use `npm run db:seed -- --reset` to wipe & regenerate seeded records.
+2. **In-app Ephemeral Test Accounts (`/admin/test-accounts`)**:
+   - Spin up temporary test admins or trainers with configurable score profiles (`high`, `low`, `mixed`), switch into them with one click, and inspect intercepted mutations in `test_reactions`.
+
+### Reviews checks
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+```
+
+---
+
+## 3. PXL IDE (`apps/ide`)
+
+No database and no `APP_SECRET` required:
+
+```bash
+cd apps/ide
+npm install
+npm run dev                  # http://localhost:3000 (Python runs in-browser via Pyodide)
+```
+
+To test **C++ / Java** against a local Arena instead of production `arena.psutacm.com`:
+
+```bash
+# Terminal 1 (apps/arena)
+IDE_LOCAL_RUNNER=1 npm run dev -- -p 3100
+
+# Terminal 2 (apps/ide)
+NEXT_PUBLIC_RUN_URL=http://localhost:3100/api/ide/public-run npm run dev
+```
+
+---
+
+## 4. Chapter Landing Page (`apps/site`)
+
+Static site — no database, no login, no `APP_SECRET`:
+
+```bash
+cd apps/site
+npm install
+npm run dev                  # http://localhost:3000
+```
+
+---
+
+## Resetting a local database completely
+
+If you want a 100% clean slate (not just re-seeding `@seed.local` rows):
+
+1. Stop `npm run db:local` (Ctrl+C).
+2. Delete the local PGlite folder inside that app: `rm -rf .pglite`.
+3. Restart `npm run db:local`, then run `npm run db:migrate && npm run db:seed`.
+
+## Common gotchas
+
+| Error / symptom | Fix |
+| --- | --- |
+| `Error: APP_SECRET must be set (32+ chars)` | Add a 32+ character `APP_SECRET` to `.env.local` (see top of this guide) and restart `npm run dev`. |
+| Can't sign in on Arena `/login` | Make sure `DEV_LOGIN=1` is in `apps/arena/.env.local` and restart `npm run dev`. |
+| Signed in on Arena, but `/admin` says forbidden | Add your login email to `ADMIN_EMAILS` in `apps/arena/.env.local` (or sign in as `admin@seed.local` after `npm run db:seed`). |
+| `npm run db:seed` refuses to run | `DATABASE_URL` must point to `localhost` / `127.0.0.1` / `::1` and `NODE_ENV` must not be `production`. |
+| Port `5434` / `5433` already in use | Another `npm run db:local` process is already running — reuse it or stop the old terminal. |
