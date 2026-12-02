@@ -4,6 +4,7 @@ import { adminLog, allowlist, db, duels, handleChecks, memberKinds, minidivs, so
 import { bustTag, cached } from "./cache";
 import { serverNow } from "./clock";
 import { DEFAULT_HOME_LAYOUT, type HomeLayoutConfig, normalizeHomeLayout } from "./home-blocks";
+import { DEFAULT_SETUP_ORDER, normalizeSetupOrder, type SetupBlockId } from "./setup-blocks";
 import { getKv, setKv } from "./kv";
 import { weekStart } from "./scoring";
 import { notHidden } from "./filters";
@@ -228,5 +229,31 @@ export async function saveGlobalHomeLayoutAsAdmin(admin: Admin, layout: HomeLayo
   await saveGlobalHomeLayout(layout);
   const detail = `order: ${layout.order.join(", ")}${layout.hidden.length ? ` · hidden: ${layout.hidden.join(", ")}` : ""}`;
   await logAdmin(admin, "home.layout", null, detail);
+}
+
+const SETUP_ORDER_KEY = "site:setup-order";
+
+const loadSetupOrder = cached(
+  async (): Promise<SetupBlockId[]> => {
+    const raw = await getKv(SETUP_ORDER_KEY);
+    if (!raw) return DEFAULT_SETUP_ORDER;
+    try {
+      return normalizeSetupOrder(JSON.parse(raw));
+    } catch {
+      return DEFAULT_SETUP_ORDER;
+    }
+  },
+  ["arena:setup-order"],
+  { revalidate: 300, tags: ["setup-order"] },
+);
+
+export async function getSetupOrder(): Promise<SetupBlockId[]> {
+  return loadSetupOrder();
+}
+
+export async function saveSetupOrderAsAdmin(admin: Admin, order: SetupBlockId[]) {
+  await setKv(SETUP_ORDER_KEY, JSON.stringify(order));
+  bustTag("setup-order");
+  await logAdmin(admin, "setup.order", null, `order: ${order.join(", ")}`);
 }
 
