@@ -425,7 +425,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         </main>
         <footer className="site-footer border-t-[3px] border-line bg-console px-4 py-4 text-center font-term text-lg text-phosphor">
           <p>
-            PSUT ACM apps: <span className="text-paper">ARENA</span> ·{" "}
+            PSUT ACM apps: <span className={dev ? "text-amber" : "text-paper"}>{dev ? "ARENA DEV" : "ARENA"}</span> ·{" "}
             <a href={REVIEWS_URL} rel="noreferrer noopener" className="underline hover:text-paper">
               REVIEWS ↗
             </a>
