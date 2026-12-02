@@ -18,7 +18,6 @@ export function NotificationOpenLink({
   id: string;
   href: string;
   external?: boolean;
-  unread?: boolean;
   className?: string;
   onClick?: () => void;
   children: React.ReactNode;

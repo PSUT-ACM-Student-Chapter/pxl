@@ -453,12 +453,12 @@ export function GrowthAnalyticsCharts({ data }: { data: PlatformAnalytics }) {
           </div>
 
           <div className="border-2 border-line bg-surface p-3">
-            <span className="block font-pixel text-[7px] text-ink/70">IMPROVED FROM PROMPTS</span>
+            <span className="block font-pixel text-[7px] text-ink/70">PROMPT → DISCORD LINK</span>
             <span className="mt-1 block font-pixel text-lg text-acm-dark">
-              {notif.nudgeClickUsers > 0 ? `${notif.nudgeConversionPct}%` : `${notif.improvedOfNotifiedPct}%`}
+              {notif.nudgeConversionPct !== null ? `${notif.nudgeConversionPct}%` : "—"}
             </span>
             <span className="font-term text-base text-ink/75">
-              {notif.improvedUsers} upgraded ({notif.linkedFromNotif} linked Discord · {notif.prefsFromNotif} updated prefs)
+              {notif.linkedFromNotif} linked from {notif.nudgeClickUsers} clicker{notif.nudgeClickUsers === 1 ? "" : "s"} · {notif.prefsFromNotif} adjusted prefs
             </span>
           </div>
 
@@ -483,11 +483,11 @@ export function GrowthAnalyticsCharts({ data }: { data: PlatformAnalytics }) {
               <div className="relative h-full w-full">
                 <div
                   className="absolute inset-y-0 left-0 bg-sky transition-all"
-                  style={{ width: `${notif.sent ? Math.max(2, notif.readRatePct) : 0}%` }}
+                  style={{ width: `${notif.read ? Math.max(2, notif.readRatePct) : 0}%` }}
                 />
                 <div
                   className="absolute inset-y-0 left-0 bg-acm transition-all"
-                  style={{ width: `${notif.sent ? Math.max(2, notif.clickRatePct) : 0}%` }}
+                  style={{ width: `${notif.clicked ? Math.max(2, notif.clickRatePct) : 0}%` }}
                 />
               </div>
             </div>

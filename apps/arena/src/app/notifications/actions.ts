@@ -36,13 +36,15 @@ export async function markClickedById(id: string) {
   const user = await requireUser();
   const parsed = uuid.safeParse(id);
   if (!parsed.success) return;
-  await markNotificationClicked(user.id, parsed.data);
+  const changed = await markNotificationClicked(user.id, parsed.data);
+  if (!changed) return;
   revalidatePath("/notifications");
   revalidatePath("/", "layout");
 }
 
 export async function logDiscordNudgeClick(source: string) {
   const user = await requireUser();
+  if (user.discordId || user.testExpiresAt) return;
   await recordNotificationEvent(user.id, "discord_nudge_click", sanitizeNotifySource(source, "nudge"));
 }
 

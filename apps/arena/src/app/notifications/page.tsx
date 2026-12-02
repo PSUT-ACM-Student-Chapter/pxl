@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Empty } from "@/components/Empty";
+import { Flash } from "@/components/Flash";
 import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
 import { Window } from "@/components/Window";
@@ -61,6 +62,8 @@ export default async function NotificationsPage({ searchParams }: PageProps<"/no
           </Link>
         </div>
       </div>
+
+      {sp.discord === "linked" && <Flash kind="ok">✓ Discord connected! PXL will now DM you directly.</Flash>}
 
       {!user.discordId && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-sky/40 px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">

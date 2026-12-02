@@ -1,8 +1,8 @@
 import { eq } from "drizzle-orm";
-import { revalidateTag } from "next/cache";
 import { db, users } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import { bustTag } from "@/lib/cache";
 import { finishDiscordConnect } from "@/lib/discord-oauth";
 import { setKv } from "@/lib/kv";
 import { recordNotificationEvent } from "@/lib/notify";
@@ -11,7 +11,8 @@ import { loginHref } from "@/lib/safe-next";
 export async function GET(request: Request) {
   const base = await baseUrl();
   const user = await currentUser();
-  if (!user) return Response.redirect(new URL(loginHref("/me"), base), 303);
+  if (!user) return Response.redirect(new URL(loginHref("/me#discord"), base), 303);
+  if (user.testExpiresAt) return Response.redirect(new URL("/me?discord=error#discord", base), 303);
 
   const result = await finishDiscordConnect(base, user.id, new URL(request.url).searchParams);
   if (!result.ok) {
@@ -28,9 +29,11 @@ export async function GET(request: Request) {
     await setKv(`discord:name:${result.discordId}`, JSON.stringify({ name: result.username, at: Date.now() })).catch(() => {});
   }
   await recordNotificationEvent(user.id, "discord_linked", result.src);
-  revalidateTag("analytics", "max");
+  bustTag("analytics");
 
-  const dest = result.next ? new URL(result.next, base) : new URL("/me#notifications", base);
-  dest.searchParams.set("discord", "linked");
+  const dest = result.next ? new URL(result.next, base) : new URL("/me#discord", base);
+  if (dest.pathname === "/me" || dest.pathname === "/notifications") {
+    dest.searchParams.set("discord", "linked");
+  }
   return Response.redirect(dest, 303);
 }

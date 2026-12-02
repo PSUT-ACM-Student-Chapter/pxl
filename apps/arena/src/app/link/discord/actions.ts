@@ -4,12 +4,14 @@ import { eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { db, users } from "@/db";
 import { requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { readLinkToken } from "@/lib/discord-bot";
 import { recordNotificationEvent } from "@/lib/notify";
 
 /** Connect the Discord account in the token to the signed-in Arena member. */
 export async function linkDiscord(form: FormData) {
   const me = await requireUser();
+  if (me.testExpiresAt) redirect("/me?discord=error#discord");
   const link = readLinkToken(String(form.get("t") ?? ""));
   if (!link) redirect("/link/discord?error=expired");
   await db.transaction(async (tx) => {
@@ -18,7 +20,8 @@ export async function linkDiscord(form: FormData) {
     await tx.update(users).set({ discordId: link.discordId, discordLinkedAt: new Date() }).where(eq(users.id, me.id));
   });
   await recordNotificationEvent(me.id, "discord_linked", "bot");
-  redirect("/me?discord=linked");
+  bustTag("analytics");
+  redirect("/me?discord=linked#discord");
 }
 
 export async function unlinkDiscord() {

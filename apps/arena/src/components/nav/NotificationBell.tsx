@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
-import { logDiscordNudgeClick, markAllRead, markClickedById } from "@/app/notifications/actions";
+import { logDiscordNudgeClick, markAllRead, markClickedById, markReadById } from "@/app/notifications/actions";
 import { dateTimeFmt } from "@/components/format";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES, sanitizeNotificationUrl } from "@/lib/notify-rules";
 
@@ -126,7 +126,10 @@ export function NotificationBell({
             ) : (
               <a
                 href={discordConnectHref}
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  if (!discordConnectHref.startsWith("/auth/discord")) void logDiscordNudgeClick("bell");
+                  setOpen(false);
+                }}
                 className="shrink-0 font-semibold text-acm-dark underline"
               >
                 Connect ▶
@@ -145,7 +148,8 @@ export function NotificationBell({
               const href = safeUrl ?? "/notifications";
               const isExternal = Boolean(safeUrl && /^https:\/\//i.test(safeUrl));
               const onPick = () => {
-                void markClickedById(n.id);
+                if (safeUrl) void markClickedById(n.id);
+                else if (!n.read) void markReadById(n.id);
                 setOpen(false);
               };
               const content = (

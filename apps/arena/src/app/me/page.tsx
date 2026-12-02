@@ -169,6 +169,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
       <div id="discord" className="scroll-mt-20">
         <Window title="DISCORD.LNK" tour="me-discord">
           {discordBanner === "linked" && <Flash kind="ok">✓ Discord connected! PXL can now DM you directly.</Flash>}
+          {discordBanner === "setup" && <Flash>1-click Discord connect isn&apos;t configured yet. Use /link in #arena on the club Discord server.</Flash>}
           {discordBanner === "error" && <Flash>Couldn&apos;t connect Discord. Try again or run /link in the server.</Flash>}
           {user.discordId ? (
             <div className="flex flex-wrap items-center gap-3">
@@ -190,7 +191,10 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {discordOAuthReady && (
-                  <a href={`/auth/discord?src=${notifySource}&next=/me`} className="btn inline-flex">
+                  <a
+                    href={`/auth/discord?src=${notifySource}&next=${encodeURIComponent("/me#discord")}${notifySource !== "me" ? "&logged=1" : ""}`}
+                    className="btn inline-flex"
+                  >
                     💬 CONNECT DISCORD ▶
                   </a>
                 )}

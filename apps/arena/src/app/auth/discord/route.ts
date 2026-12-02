@@ -9,19 +9,23 @@ export async function GET(request: Request) {
   const sp = new URL(request.url).searchParams;
   const src = sanitizeNotifySource(sp.get("src"), "me");
   const next = sanitizeNextPath(sp.get("next"));
+  const alreadyLogged = sp.get("logged") === "1";
 
   const user = await currentUser();
   if (!user) {
-    const returnTo = `/auth/discord?src=${src}${next ? `&next=${encodeURIComponent(next)}` : ""}`;
-    return Response.redirect(new URL(loginHref(returnTo), base), 303);
+    // /auth/* paths are rejected by sanitizeNextPath; return to /me#discord preserving src.
+    return Response.redirect(new URL(loginHref(`/me?src=${src}#discord`), base), 303);
   }
-
-  if (src === "nudge" || src === "bell" || src === "inbox" || src === "email") {
-    await recordNotificationEvent(user.id, "discord_nudge_click", src);
+  if (user.testExpiresAt) {
+    return Response.redirect(new URL("/me?discord=error#discord", base), 303);
   }
-
   if (!discordOAuthConfigured()) {
     return Response.redirect(new URL("/me?discord=setup#discord", base), 303);
   }
+
+  if (!alreadyLogged && !user.discordId && (src === "nudge" || src === "bell" || src === "inbox" || src === "email")) {
+    await recordNotificationEvent(user.id, "discord_nudge_click", src);
+  }
+
   return Response.redirect(await startDiscordConnect(base, user.id, src, next), 303);
 }

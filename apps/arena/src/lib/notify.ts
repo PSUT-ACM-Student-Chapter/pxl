@@ -422,16 +422,18 @@ export async function markNotificationRead(userId: string, id: string) {
     .where(and(eq(notifications.id, id), eq(notifications.userId, userId), isNull(notifications.readAt)));
 }
 
-/** Mark a notification as both read and clicked (preserves first timestamps). */
-export async function markNotificationClicked(userId: string, id: string) {
+/** Mark a notification as both read and clicked (preserves first timestamps). Returns true if updated. */
+export async function markNotificationClicked(userId: string, id: string): Promise<boolean> {
   const now = new Date().toISOString();
-  await db
+  const rows = await db
     .update(notifications)
     .set({
       readAt: sql`coalesce(${notifications.readAt}, ${now}::timestamptz)`,
       clickedAt: sql`coalesce(${notifications.clickedAt}, ${now}::timestamptz)`,
     })
-    .where(and(eq(notifications.id, id), eq(notifications.userId, userId)));
+    .where(and(eq(notifications.id, id), eq(notifications.userId, userId), or(isNull(notifications.readAt), isNull(notifications.clickedAt))))
+    .returning({ id: notifications.id });
+  return rows.length > 0;
 }
 
 export async function markAllNotificationsRead(userId: string) {

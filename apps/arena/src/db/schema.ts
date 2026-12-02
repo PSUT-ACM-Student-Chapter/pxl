@@ -1350,6 +1350,7 @@ export const notifications = pgTable(
     index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
     uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
     index("notifications_actor_cat_created_idx").on(t.actorId, t.category, t.createdAt),
+    index("notifications_created_at_idx").on(t.createdAt),
   ],
 );
 

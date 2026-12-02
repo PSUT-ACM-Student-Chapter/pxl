@@ -121,6 +121,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const user = await currentUser();
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
+  const discordOAuthReady = discordOAuthConfigured();
   const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
@@ -133,7 +134,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user ? trainingMenu(user.id) : null,
     user ? coachingMenu(user.id) : null,
     hiitSpotlight(user?.id),
-    member && !user?.discordId ? getNotifyConfig().catch(() => null) : null,
+    member && !user?.discordId && !discordOAuthReady ? getNotifyConfig().catch(() => null) : null,
     user && !user.isAdmin ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     user ? listNotifications(user.id, { limit: 5 }) : [],
     isTest ? serverNow() : 0,
@@ -186,7 +187,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     reviewsUrl: REVIEWS_URL,
     ideUrl: IDE_URL,
   };
-  const discordOAuthReady = discordOAuthConfigured();
   const discordInviteUrl = member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null;
   const bellDiscordHref = discordOAuthReady ? "/auth/discord?src=bell" : (discordInviteUrl ?? "/me?src=bell#discord");
   const bellDiscordExternal = !discordOAuthReady && Boolean(discordInviteUrl);

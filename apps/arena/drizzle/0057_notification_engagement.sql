@@ -17,3 +17,5 @@ END $$;
 CREATE INDEX IF NOT EXISTS "notification_events_time_kind_idx" ON "notification_events" USING btree ("created_at","kind");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "notification_events_user_kind_idx" ON "notification_events" USING btree ("user_id","kind","created_at");
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "notifications_created_at_idx" ON "notifications" USING btree ("created_at");
