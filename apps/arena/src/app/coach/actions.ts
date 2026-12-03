@@ -16,6 +16,7 @@ import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopic
 import { notifyAdmins, notifyUser } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
 import { dayKey } from "@/lib/scoring";
+import { tleGoalTitle } from "@/lib/tle-sheet";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -326,26 +327,53 @@ export async function openHintAction(form: FormData) {
 
 export async function addGoalAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
+  const optRating = z.union([z.literal("").transform(() => null), z.coerce.number().int()]);
   const parsed = z
     .object({
       pair: uuid,
-      kind: z.enum(["rating", "solves", "custom"]),
+      kind: z.enum(["rating", "solves", "tle", "custom"]),
       title: text.max(200, "Keep it under 200 characters."),
       target: z.union([z.literal(""), z.coerce.number().int().min(1, "Pick a target above 0.").max(4000, "Pick a target up to 4000.")]),
+      tleFrom: optRating,
+      tleTo: optRating,
       due: z.string().trim(),
       block,
     })
-    .safeParse({ pair: form.get("pair"), kind: form.get("kind"), title: form.get("title") ?? "", target: form.get("target") ?? "", due: form.get("due") ?? "", block: form.get("block") ?? "" });
+    .safeParse({
+      pair: form.get("pair"),
+      kind: form.get("kind"),
+      title: form.get("title") ?? "",
+      target: form.get("target") ?? "",
+      tleFrom: form.get("tleFrom") ?? "",
+      tleTo: form.get("tleTo") ?? "",
+      due: form.get("due") ?? "",
+      block: form.get("block") ?? "",
+    });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const r = await addGoal(me, parsed.data.pair, { ...parsed.data, target: parsed.data.target || null, dueAt, blockId: parsed.data.block });
+  const target = parsed.data.target || null;
+  const r = await addGoal(me, parsed.data.pair, {
+    kind: parsed.data.kind,
+    title: parsed.data.title,
+    target,
+    tleFrom: parsed.data.tleFrom,
+    tleTo: parsed.data.tleTo,
+    dueAt,
+    blockId: parsed.data.block,
+  });
   if ("ok" in r && form.get("notifyTrainee") === "on") {
-    const label = parsed.data.title || (parsed.data.kind === "rating" ? `Reach ${parsed.data.target} rating` : `Solve ${parsed.data.target} problems`);
+    const label =
+      parsed.data.title ||
+      (parsed.data.kind === "rating"
+        ? `Reach ${target} rating`
+        : parsed.data.kind === "tle" && parsed.data.tleFrom && parsed.data.tleTo
+          ? tleGoalTitle(parsed.data.tleFrom, parsed.data.tleTo, target)
+          : `Solve ${target} problems`);
     notifyTraineeOfPair(parsed.data.pair, me, {
       title: `${me.cfHandle} set a new coaching goal`,
       body: label,
-      tab: "goals",
+      tab: "targets",
       form,
     });
   }

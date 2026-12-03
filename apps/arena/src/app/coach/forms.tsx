@@ -6,8 +6,9 @@ import { FormResult } from "@/components/Flash";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { BUSY_WAIT_MS } from "@/components/ProfileRefresher";
 import { SubmitButton } from "@/components/SubmitButton";
-import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
+import { BY_LABELS, CHART_BYS, CHART_COUNTS, CHART_FRAMES, COUNT_LABELS, FRAME_LABELS, type GoalKind, MAX_HINTS, MAX_PROBLEM_LIST } from "@/lib/coach-stats";
 import type { AudienceReach } from "@/lib/notify-rules";
+import { SHEET_RATINGS, tleGoalTitle, tleRangeSummary, tleRangeTotal, type TleLevelSummary } from "@/lib/tle-sheet";
 import { useKeptForm } from "../training/forms";
 import { acceptOfferAction, addChartAction, addFeedbackAction, addGoalAction, addNoteAction, assignAction, assignListAction, type CoachState, editAssignmentAction, joinPoolAction, pairDirectlyAction, saveBlockAction, saveHintsAction, saveRuleAction, saveTopicAction, saveTraineeNoteAction, sendOfferAction, volunteerAction } from "./actions";
 
@@ -350,47 +351,157 @@ export function AssignListForm({ pair, choice, topics, defaultTopic }: { pair: s
   );
 }
 
-/** The coach sets a goal for a trainee: a rating, a number of solves, or anything else (ticked by hand). */
+const GOAL_KINDS: { id: GoalKind; label: string }[] = [
+  { id: "rating", label: "Reach rating" },
+  { id: "solves", label: "Solve N" },
+  { id: "tle", label: "TLE CP-31 range" },
+  { id: "custom", label: "Custom" },
+];
+
+/** The coach sets a goal for a trainee: a rating, a number of solves, a TLE CP-31 rating range, or a custom goal. */
 export function GoalForm({
   pair,
   choice,
+  tleLevels,
   traineeReach,
   discordInviteUrl,
 }: {
   pair: string;
   choice: BlockChoice;
+  tleLevels?: readonly TleLevelSummary[];
   traineeReach?: AudienceReach | null;
   discordInviteUrl?: string | null;
 }) {
   const [state, action, pending] = useActionState<CoachState, FormData>(addGoalAction, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
+  const [kind, setKind] = useState<GoalKind>("rating");
+  const [tleFrom, setTleFrom] = useState<number>(800);
+  const [tleTo, setTleTo] = useState<number>(1000);
   const [notifyOn, setNotifyOn] = useState(true);
+
+  const rangeTotal = tleRangeTotal(tleFrom, tleTo);
+  const rangeDone = tleLevels ? tleRangeSummary(tleLevels, tleFrom, tleTo).done : null;
+
   return (
     <form ref={ref} onSubmit={onSubmit} className="space-y-3">
       <input type="hidden" name="pair" value={pair} />
+      <input type="hidden" name="kind" value={kind} />
+
+      <div className="space-y-1">
+        <span className="label block">Goal type</span>
+        <div role="radiogroup" aria-label="Goal type" className="flex flex-wrap gap-1.5">
+          {GOAL_KINDS.map((k) => {
+            const active = kind === k.id;
+            return (
+              <button
+                key={k.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => setKind(k.id)}
+                className={`border-2 border-line px-2.5 py-1 text-xs font-semibold ${active ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-beige"}`}
+              >
+                {k.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {kind === "tle" ? (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="block">
+              <span className="label">From rating</span>
+              <select
+                name="tleFrom"
+                value={tleFrom}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setTleFrom(v);
+                  if (tleTo < v) setTleTo(v);
+                }}
+                className="field mt-1 w-auto"
+              >
+                {SHEET_RATINGS.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="label">To rating</span>
+              <select
+                name="tleTo"
+                value={tleTo}
+                onChange={(e) => setTleTo(Number(e.target.value))}
+                className="field mt-1 w-auto"
+              >
+                {SHEET_RATINGS.filter((r) => r >= tleFrom).map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="label">Problems (blank = all)</span>
+              <input
+                name="target"
+                type="number"
+                min={1}
+                max={rangeTotal}
+                placeholder={`All (${rangeTotal})`}
+                className="field mt-1 w-36"
+              />
+            </label>
+            <label className="block min-w-48 flex-1">
+              <span className="label">Title (optional)</span>
+              <input name="title" dir="auto" maxLength={200} placeholder={tleGoalTitle(tleFrom, tleTo)} className="field mt-1" />
+            </label>
+          </div>
+          <p className="text-xs text-ink/75">
+            {tleFrom === tleTo ? `TLE ${tleFrom}` : `TLE ${tleFrom}–${tleTo}`} · {rangeTotal} problems
+            {rangeDone !== null && ` · ${rangeDone}/${rangeTotal} already solved`}
+          </p>
+        </div>
+      ) : kind === "custom" ? (
+        <label className="block">
+          <span className="label">Goal</span>
+          <input name="title" dir="auto" required maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
+        </label>
+      ) : (
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="block">
+            <span className="label">{kind === "rating" ? "Target rating" : "Problems to solve"}</span>
+            <input
+              name="target"
+              type="number"
+              required
+              min={1}
+              max={4000}
+              placeholder={kind === "rating" ? "1400" : "50"}
+              className="field mt-1 w-36"
+            />
+          </label>
+          <label className="block min-w-48 flex-1">
+            <span className="label">Title (optional)</span>
+            <input
+              name="title"
+              dir="auto"
+              maxLength={200}
+              placeholder={kind === "rating" ? "Reach 1400" : "Solve 50 problems"}
+              className="field mt-1"
+            />
+          </label>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-end gap-2">
-        <label className="block">
-          <span className="label">Kind</span>
-          <select name="kind" defaultValue="rating" className="field mt-1 w-auto">
-            <option value="rating">Reach a rating</option>
-            <option value="solves">Solve N problems</option>
-            <option value="custom">Something else</option>
-          </select>
-        </label>
-        <label className="block">
-          <span className="label">Target (rating or solves)</span>
-          <input name="target" type="number" min={1} max={4000} className="field mt-1 w-auto" />
-        </label>
-        <label className="block min-w-48 flex-1">
-          <span className="label">Goal (needed for something else)</span>
-          <input name="title" dir="auto" maxLength={200} placeholder="Upsolve every Div. 2 you take part in" className="field mt-1" />
-        </label>
         <label className="block">
           <span className="label">Due (Amman, optional)</span>
           <input name="due" type="datetime-local" className="field mt-1 w-auto" />
         </label>
         <BlockPicker {...choice} />
       </div>
+
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" name="notifyTrainee" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify trainee
       </label>
@@ -399,7 +510,7 @@ export function GoalForm({
           category="coaching"
           reach={traineeReach}
           defaultTitle="Your coach set a new coaching goal"
-          defaultBody="Open your coaching Goals tab on PXL Arena to view the target and deadline."
+          defaultBody="Open your coaching Targets tab on PXL Arena to view the goal and deadline."
           previewUrl="/coach"
           discordInviteUrl={discordInviteUrl}
         />

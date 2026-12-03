@@ -135,6 +135,11 @@ test("goalProgress: rating from the rating when it was set, solves since then, c
   assert.deepEqual(goalProgress(solves, { ...none, solvesSince: 5 }), { done: false, from: 0, now: 5, target: 20, fraction: 0.25 });
   assert.equal(goalProgress(solves, { ...none, solvesSince: 25 }).done, true);
 
+  const tle = { kind: "tle" as const, target: 62, doneAt: null };
+  assert.deepEqual(goalProgress(tle, { ...none, tleSolved: 31 }), { done: false, from: 0, now: 31, target: 62, fraction: 0.5 });
+  assert.deepEqual(goalProgress(tle, { ...none, tleSolved: 62 }), { done: true, from: 0, now: 62, target: 62, fraction: 1 });
+  assert.equal(goalProgress({ kind: "tle", target: 20, doneAt: null }, { ...none, tleSolved: 25 }).done, true);
+
   assert.equal(goalProgress({ kind: "custom", target: null, doneAt: null }, none).done, false);
   assert.deepEqual(goalProgress({ kind: "custom", target: null, doneAt: new Date() }, none), { done: true, from: 0, now: 1, target: 1, fraction: 1 });
 });
