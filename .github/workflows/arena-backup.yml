@@ -11,6 +11,9 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      file: ${{ steps.dump.outputs.file }}
+      size: ${{ steps.dump.outputs.size }}
     env:
       DATABASE_URL: ${{ secrets.ARENA_DATABASE_URL }}
     steps:
@@ -18,6 +21,7 @@ jobs:
         if: env.DATABASE_URL == ''
         run: echo "::notice::ARENA_DATABASE_URL isn't set, so there's nothing to back up."
       - name: Dump the database
+        id: dump
         if: env.DATABASE_URL != ''
         run: |
           set -euo pipefail
@@ -25,7 +29,10 @@ jobs:
           docker run --rm -e DATABASE_URL postgres:18-alpine \
             pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" > "$file"
           test -s "$file"
+          size="$(du -h "$file" | cut -f1)"
           echo "FILE=$file" >> "$GITHUB_ENV"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
           ls -lh "$file"
       - name: Keep it for 90 days
         if: env.DATABASE_URL != ''
@@ -35,3 +42,29 @@ jobs:
           path: ${{ env.FILE }}
           retention-days: 90
           if-no-files-found: error
+
+  notify:
+    needs: backup
+    if: always() && (needs.backup.result == 'failure' || needs.backup.outputs.file != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify backup failure
+        if: needs.backup.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Arena database backup failed"
+          description: "The scheduled or manual `pg_dump` backup for Arena failed."
+      - name: Notify backup success
+        if: needs.backup.result == 'success' && needs.backup.outputs.file != ''
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
+          status: success
+          title: "💾 Arena database backup saved"
+          description: "Artifact `${{ needs.backup.outputs.file }}` (${{ needs.backup.outputs.size }}) uploaded with 90-day retention."

@@ -40,6 +40,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      deployed: ${{ steps.trigger.outputs.deployed }}
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_IDE_WEBHOOK }}
@@ -48,7 +50,46 @@ jobs:
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_IDE_WEBHOOK aren't set, so this push wasn't deployed."
       - name: Trigger Coolify deploy
+        id: trigger
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         run: |
           set -euo pipefail
           curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: [check, deploy]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify CI failure on main
+        if: needs.check.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 IDE CI failed on main"
+          description: "Checks failed on `main` — deploy to `ide.psutacm.com` was blocked."
+          app_url: "https://ide.psutacm.com"
+      - name: Notify deploy failure
+        if: needs.deploy.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 IDE deploy failed"
+          description: "Failed to trigger Coolify deployment for `ide.psutacm.com`."
+          app_url: "https://ide.psutacm.com"
+      - name: Notify deploy triggered
+        if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
+          status: success
+          title: "🚀 IDE deploy triggered"
+          description: "Checks passed and Coolify rollout was triggered for `ide.psutacm.com`."
+          app_url: "https://ide.psutacm.com"

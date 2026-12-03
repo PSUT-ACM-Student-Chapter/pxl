@@ -1,0 +1,104 @@
+# External uptime monitor for all PXL sites (runs outside the VPS so it catches full server outages).
+# Checks /api/health every 15 minutes with a 10-second retry before alerting Discord.
+# Silent when all sites are healthy (set `notify_ok: true` on manual dispatch to test the webhook).
+#
+# Repository secret: DISCORD_ALERTS_WEBHOOK (falls back to DISCORD_DEPLOYS_WEBHOOK).
+name: uptime monitor
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      notify_ok:
+        description: "Send a Discord confirmation even if all sites are healthy (useful for testing the webhook)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: uptime-monitor
+  cancel-in-progress: false
+
+jobs:
+  check-sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - name: Check /api/health on all PXL sites
+        id: health
+        run: |
+          set -euo pipefail
+
+          SITES=(
+            "Arena (prod)|https://arena.psutacm.com/api/health"
+            "Arena (dev)|https://dev.arena.psutacm.com/api/health"
+            "Reviews|https://reviews.psutacm.com/api/health"
+            "Site|https://psutacm.com/api/health"
+            "IDE|https://ide.psutacm.com/api/health"
+          )
+
+          check_url() {
+            local url="$1"
+            curl -sS --max-time 15 -o /dev/null -w "%{http_code}" "$url" 2>/dev/null || echo "000"
+          }
+
+          FAILURES=""
+          for entry in "${SITES[@]}"; do
+            name="${entry%%|*}"
+            url="${entry#*|}"
+            code="$(check_url "$url")"
+            if [ "$code" != "200" ]; then
+              echo "::warning::$name returned HTTP $code — retrying in 10s..."
+              sleep 10
+              code="$(check_url "$url")"
+            fi
+
+            if [ "$code" = "200" ]; then
+              echo "OK   $name ($url) -> HTTP 200"
+            else
+              label="HTTP $code"
+              if [ "$code" = "000" ]; then
+                label="unreachable / timeout"
+              fi
+              echo "::error::DOWN $name ($url) -> $label"
+              FAILURES="${FAILURES}- **${name}** (${url}) — \`${label}\`"$'\n'
+            fi
+          done
+
+          if [ -n "$FAILURES" ]; then
+            delim="EOF_$(openssl rand -hex 8)"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "report<<$delim"
+              printf "%s" "$FAILURES"
+              echo "$delim"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Notify Discord on outage
+        if: steps.health.outputs.failed == 'true'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🔴 PXL site health check failed"
+          description: ${{ steps.health.outputs.report }}
+
+      - name: Notify Discord on manual test
+        if: steps.health.outputs.failed == 'false' && inputs.notify_ok == true
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: success
+          title: "✅ All PXL sites are healthy"
+          description: "All 5 `/api/health` endpoints (`arena`, `dev.arena`, `reviews`, `psutacm.com`, `ide`) returned HTTP 200."
+
+      - name: Fail job if any site is down
+        if: steps.health.outputs.failed == 'true'
+        run: exit 1

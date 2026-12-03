@@ -34,6 +34,9 @@ jobs:
   promote:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      released: ${{ steps.trigger.outputs.released }}
+      summary: ${{ steps.diff.outputs.summary }}
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_PROD_WEBHOOK }}
@@ -65,21 +68,31 @@ jobs:
         id: diff
         if: steps.secrets.outputs.ready == 'true'
         run: |
-          if [ "${{ inputs.force }}" = "true" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          delim="EOF_$(openssl rand -hex 8)"
           if ! git rev-parse -q --verify refs/remotes/origin/arena-prod >/dev/null; then
             echo "No arena-prod branch yet — treating as initial release."
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "summary=Initial release to \`arena-prod\`." >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git diff --quiet origin/arena-prod..HEAD -- apps/arena/; then
-            echo "No changes in apps/arena since arena-prod — nothing to release."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.force }}" = "true" ]; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "summary=Forced redeploy (no code changes since last release)." >> "$GITHUB_OUTPUT"
+            else
+              echo "No changes in apps/arena since arena-prod — nothing to release."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
           fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "summary<<$delim"
+            echo "Promoted commits:"
+            git log --pretty=format:"- \`%h\` %s (%an)" -n 10 origin/arena-prod..HEAD -- apps/arena/
+            echo ""
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         if: steps.diff.outputs.changed == 'true'
@@ -111,7 +124,37 @@ jobs:
           git push -f origin HEAD:refs/heads/arena-prod
 
       - name: Trigger Coolify deploy (arena prod)
+        id: trigger
         if: steps.diff.outputs.changed == 'true'
         run: |
           set -euo pipefail
           curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          echo "released=true" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: promote
+    if: always() && (needs.promote.result == 'failure' || needs.promote.outputs.released == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify release failure
+        if: needs.promote.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Arena Prod release failed"
+          description: "Promotion to `arena.psutacm.com` failed (checks, `dev.arena` health gate, or Coolify trigger). Open the run logs to inspect."
+          app_url: "https://arena.psutacm.com"
+      - name: Notify release triggered
+        if: needs.promote.result == 'success' && needs.promote.outputs.released == 'true'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
+          status: success
+          title: "🚀 Arena Prod release triggered"
+          description: ${{ needs.promote.outputs.summary }}
+          app_url: "https://arena.psutacm.com"

@@ -79,6 +79,8 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
   * `COOLIFY_SITE_WEBHOOK` — Deploy webhook URL from `site`
   * `COOLIFY_IDE_WEBHOOK` — Deploy webhook URL from `ide`
   * `ARENA_DEV_URL` — `https://dev.arena.psutacm.com` *(optional: lets the daily release verify dev health before promoting to prod)*
+  * `DISCORD_ALERTS_WEBHOOK` — Discord webhook URL for failure alerts, uptime outages, and rollout notifications
+  * `DISCORD_DEPLOYS_WEBHOOK` — *(optional)* separate Discord webhook URL for rollout/backup confirmations; falls back to `DISCORD_ALERTS_WEBHOOK` if unset
 * **Variables (optional):**
   * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the daily Arena prod auto-releases.
 
@@ -87,3 +89,10 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
 ## 5. First-Time IDE Setup
 
 After deploying `pxl-piston` and `arena-dev` / `arena-prod`, open **`/admin → IDE`** in Arena and press **Prepare Runner** once. It installs `gcc` (C++), `java`, and `python` into the persistent `piston-packages` volume (shared by both `arena-dev` and `arena-prod`).
+
+---
+
+## 6. Monitoring & Discord Alerts
+
+* **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, and server disk warnings directly from the VPS.
+* **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, DB backups, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.
