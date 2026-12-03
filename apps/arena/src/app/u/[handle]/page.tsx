@@ -37,7 +37,9 @@ import { TitleChip } from "@/components/Handle";
 import { type BadgeItem, equippedItem, nameStyle, SHOP_ITEMS } from "@/lib/shop-catalog";
 import { ownedItems, wallet } from "@/lib/shop";
 import { MarkSolves, ProgressTable, WeaknessTable } from "@/components/Progress";
+import { TleProgress } from "@/components/TleProgress";
 import { memberProgress, recentForMarking } from "@/lib/progress";
+import { sheetSummary } from "@/lib/sheet";
 import { setHelp, toggleShowcase } from "./actions";
 import { PROFILE_TABS } from "@/components/sections";
 
@@ -171,7 +173,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const isMe = viewer?.id === member.id;
   const needBadges = tab === "overview" || member.showcase.length > 0;
   // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
-  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
+  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
     serverNow(),
     // Their Discord username, so members can message them (signed-in viewers only).
     viewer && member.discordId ? discordName(member.discordId) : null,
@@ -182,6 +184,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "overview" ? ownedItems(member.id) : Promise.resolve(new Set<string>()),
     tab === "progress" ? memberProgress(member.id) : null,
     tab === "progress" && isMe ? recentForMarking(member.id) : null,
+    tab === "progress" ? sheetSummary(member.id) : null,
     // Head-to-head record between the viewer and this member.
     viewer && !isMe ? headToHead(viewer.id, member.id) : null,
     // Badges: only compute full progress on overview; showcase only needs earned rows.
@@ -517,6 +520,12 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
                 <WeaknessTable p={prog} isMe={isMe} />
               </Window>
             </div>
+          )}
+
+          {tleSummary && (
+            <Window title="TLE_CP31.TXT">
+              <TleProgress summary={tleSummary} isMe={isMe} />
+            </Window>
           )}
 
           {toMark && (

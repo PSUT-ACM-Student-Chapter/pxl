@@ -14,6 +14,7 @@ import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { PAIR_MENU as MENU } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { Tabs } from "@/components/Tabs";
+import { TleProgress } from "@/components/TleProgress";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -29,6 +30,8 @@ import { blocks, coachingAccess, goals, hintsFor, memberForPage, myTrainees, not
 import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
 import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
+import { sheetSummary } from "@/lib/sheet";
+import { tleRangeSummary, type TleSummary } from "@/lib/tle-sheet";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteGoalAction, deleteNoteAction, markLinkAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
 import { CoachNudge } from "../CoachNudges";
@@ -271,19 +274,47 @@ function SetList({
 }
 
 /** A pair's goals with their progress; `edit` gives TICK directly and tucks MOVE / DELETE into Manage. */
-function GoalList({ list, ratingNow, now, edit, move = [], none = "no goals yet." }: { list: Goal[]; ratingNow: number | null; now: Date; edit: boolean; move?: Block[]; none?: string }) {
+function GoalList({
+  list,
+  ratingNow,
+  now,
+  edit,
+  self = false,
+  tle = null,
+  move = [],
+  none = "no goals yet.",
+}: {
+  list: Goal[];
+  ratingNow: number | null;
+  now: Date;
+  edit: boolean;
+  self?: boolean;
+  tle?: TleSummary | null;
+  move?: Block[];
+  none?: string;
+}) {
   if (!list.length) return empty(none);
   return (
     <ul className="space-y-3">
       {list.map((g) => {
-        const p = goalProgress(g, { ratingThen: g.ratingThen, ratingNow, solvesSince: g.solvesSince });
+        const tleRange = g.kind === "tle" && g.tleFrom !== null && g.tleTo !== null && tle ? tleRangeSummary(tle.levels, g.tleFrom, g.tleTo) : null;
+        const p = goalProgress(g, { ratingThen: g.ratingThen, ratingNow, solvesSince: g.solvesSince, tleSolved: tleRange?.done ?? 0 });
         const late = !p.done && g.dueAt && g.dueAt <= now;
+        const firstUnsolved = tleRange?.levels.find((l) => l.done < l.total)?.rating ?? g.tleFrom;
         return (
-          <li key={g.id} className="space-y-1.5 text-sm">
+          <li key={g.id} className={`space-y-2 text-sm ${g.kind === "tle" ? "border-2 border-line bg-surface p-2.5" : ""}`}>
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-0 flex-1">
                 <Meter label={`${p.done ? "✓ " : ""}${cleanText(g.title)}`} value={Math.round(p.fraction * 100)} max={100} color={late ? "bg-signal" : "bg-phosphor"}>
-                  {g.kind === "rating" ? `${p.from} → ${p.now} / ${p.target}` : g.kind === "solves" ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}` : p.done ? "done" : "to do"}
+                  {g.kind === "rating"
+                    ? `${p.from} → ${p.now} / ${p.target}`
+                    : g.kind === "solves"
+                      ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}`
+                      : g.kind === "tle"
+                        ? `${p.now}/${p.target} solved`
+                        : p.done
+                          ? "done"
+                          : "to do"}
                   {g.dueAt && ` · due ${dateTimeFmt.format(g.dueAt)}`}
                 </Meter>
               </div>
@@ -295,6 +326,33 @@ function GoalList({ list, ratingNow, now, edit, move = [], none = "no goals yet.
                 </form>
               )}
             </div>
+            {tleRange && tleRange.levels.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {tleRange.levels.map((l) => {
+                  const full = l.done === l.total;
+                  return (
+                    <span
+                      key={l.rating}
+                      className={`inline-flex items-center gap-1 border border-line px-1.5 py-0.5 font-term text-sm ${
+                        full ? "bg-phosphor/40" : l.done > 0 ? "bg-panel" : "bg-panel text-ink/65"
+                      }`}
+                      style={{ fontVariantNumeric: "tabular-nums" }}
+                    >
+                      <span className="font-pixel text-[8px]">{l.rating}</span>
+                      <span>{full ? "✓" : `${l.done}/${l.total}`}</span>
+                    </span>
+                  );
+                })}
+                {self && !p.done && g.tleFrom !== null && g.tleTo !== null && firstUnsolved !== null && (
+                  <Link
+                    href={`/gitgud?tab=sheet&r=${firstUnsolved}&from=${g.tleFrom}&to=${g.tleTo}`}
+                    className="chip ml-auto"
+                  >
+                    PRACTICE ▶
+                  </Link>
+                )}
+              </div>
+            )}
             {edit && (
               <details>
                 <summary className="chip cursor-pointer list-none">⚙ MANAGE</summary>
@@ -396,8 +454,9 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
   const roster = myList.flatMap((t) => (t.handle ? [{ handle: t.handle, rating: t.rating }] : []));
   const hintIds = pair && (tab === "plan" || tab === "next") ? set.map((a) => a.id) : [];
-  const [tracker, hints, ruleList, reminderRulesMap, notifyPair, tries, running, sessionList] = await Promise.all([
+  const [tracker, tleSummary, hints, ruleList, reminderRulesMap, notifyPair, tries, running, sessionList] = await Promise.all([
     (tab === "progress" && access.role !== "past") || needsPlanTracker ? trackerData(trainee.id) : null,
+    tab === "progress" || tab === "targets" ? sheetSummary(trainee.id) : null,
     access.role === "self" ? traineeHints(hintIds) : hintsFor(hintIds),
     pair && (tab === "targets" || tab === "next" || (tab === "progress" && access.role !== "past")) ? ruleResults(pair.id, trainee.id, now) : [],
     pair && edit && tab === "targets" ? getReminderRulesForScope(pair.id) : null,
@@ -846,12 +905,14 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           <Window title={pair ? `GOALS (${goalList.length})` : "GOALS.EXE"}>
             {pair ? (
               <div className="space-y-4">
-                {grouped(goalList, (items, none) => <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} move={blockList} none={none || undefined} />)}
+                {grouped(goalList, (items, none) => (
+                  <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} self={access.role === "self"} tle={tleSummary} move={blockList} none={none || undefined} />
+                ))}
                 {edit && (
                   <details open={goalList.length === 0}>
                     <summary className="chip cursor-pointer list-none">+ ADD GOAL</summary>
                     <div className="mt-2 border-2 border-line bg-surface p-3">
-                      <GoalForm pair={pair.id} choice={choice} traineeReach={traineeReach} discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null} />
+                      <GoalForm pair={pair.id} choice={choice} tleLevels={tleSummary?.levels} traineeReach={traineeReach} discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null} />
                     </div>
                   </details>
                 )}
@@ -1022,6 +1083,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               ))}
             </dl>
           </Window>
+          {tleSummary && (
+            <Window title="TLE_CP31.TXT">
+              <TleProgress summary={tleSummary} isMe={access.role === "self"} />
+            </Window>
+          )}
           {pair && ruleList.some((r) => r.onSince && r.contests.some((c) => c.result !== "none")) && (
             <Window title="UPSOLVE_CONFORMANCE.EXE">
               <RuleConformanceCharts rules={ruleList} />
@@ -1111,7 +1177,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                   {h.goals.length > 0 && (
                     <div className="space-y-1">
                       <h3 className="label">Goals</h3>
-                      <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
+                      <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} tle={tleSummary} />
                     </div>
                   )}
                   {h.topics.length > 0 && (

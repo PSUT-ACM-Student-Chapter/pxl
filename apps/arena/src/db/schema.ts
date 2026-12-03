@@ -1193,7 +1193,7 @@ export const coachHints = pgTable(
   (t) => [uniqueIndex("coach_hints_assignment_position_idx").on(t.assignmentId, t.position)],
 );
 
-export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "custom"]);
+export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "tle", "custom"]);
 
 export const coachGoals = pgTable(
   "coach_goals",
@@ -1204,8 +1204,11 @@ export const coachGoals = pgTable(
       .references(() => coachings.id, { onDelete: "cascade" }),
     kind: coachGoalKindEnum("kind").notNull(),
     title: text("title").notNull(),
-    // The rating to reach or the number of solves (null for custom goals).
+    // The rating to reach, number of solves, or TLE problems to solve (null for custom goals).
     target: integer("target"),
+    // For TLE CP-31 range goals: inclusive sheet rating range (800–1900).
+    tleFrom: integer("tle_from"),
+    tleTo: integer("tle_to"),
     dueAt: timestamp("due_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     // Ticked by hand (custom goals).
