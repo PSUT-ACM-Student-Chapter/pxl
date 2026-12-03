@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hms } from "@/components/format";
-import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import type { LiveView } from "@/lib/live";
 
@@ -247,28 +246,23 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood={view.isLive ? "wow" : "happy"} size={56} />
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">LIVE ROUNDS</h1>
-              {view.isLive ? (
-                <span className="border-2 border-signal bg-signal/15 px-2 py-0.5 font-pixel text-[9px] text-signal">
-                  <span className="blink">●</span> LIVE · {view.standings.length} IN
-                </span>
-              ) : (
-                <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[9px] text-ink/75">
-                  ROUND RECAP
-                </span>
-              )}
-            </div>
+      <div className={`flex flex-wrap items-center justify-between gap-4 border-2 border-line p-4 ${view.isLive ? "bg-signal/10" : "bg-surface"}`}>
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {view.isLive ? (
+              <span className="border-2 border-signal bg-signal px-2 py-0.5 font-pixel text-[9px] text-white">
+                <span className="blink">●</span> LIVE · {view.standings.length} IN
+              </span>
+            ) : (
+              <span className="border-2 border-line bg-panel px-2 py-0.5 font-pixel text-[9px] text-ink/80">
+                LAST ROUND RECAP
+              </span>
+            )}
             {view.contests.map((c) => {
               const end = c.start + c.durationSec * 1000;
               return (
-                <p key={c.id} className="font-term text-xl text-acm-dark">
-                  &gt; {view.isLive ? "active: " : "last round: "}
-                  <a href={`https://codeforces.com/contest/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold underline">
+                <span key={c.id} className="font-term text-xl text-title">
+                  <a href={`https://codeforces.com/contest/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold underline hover:text-acm-dark">
                     {c.name} ↗
                   </a>{" "}
                   {view.isLive &&
@@ -277,23 +271,23 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                     ) : (
                       <span className="text-ink/75">[{c.phase === "SYSTEM_TEST" ? "system testing…" : "waiting for system tests…"}]</span>
                     ))}
-                </p>
+                </span>
               );
             })}
-            {next && (
-              <p className="font-term text-lg text-ink/75">
-                &gt; next:{" "}
-                <a href={`https://codeforces.com/contests/${next.id}`} target="_blank" rel="noreferrer" className="underline">
-                  {next.name}
-                </a>{" "}
-                in <strong className="text-title">{until(next.start - now)}</strong>
-              </p>
-            )}
           </div>
+          {next && (
+            <p className="font-term text-lg text-ink/75">
+              &gt; next:{" "}
+              <a href={`https://codeforces.com/contests/${next.id}`} target="_blank" rel="noreferrer" className="underline">
+                {next.name}
+              </a>{" "}
+              in <strong className="text-title">{until(next.start - now)}</strong>
+            </p>
+          )}
         </div>
 
         {!view.isLive && view.contests[0] && (
-          <Link href={`/ratings?round=${view.contests[0].id}`} className="btn">
+          <Link href={`/contests?tab=results&round=${view.contests[0].id}`} className="btn">
             RATING CHANGES ▶
           </Link>
         )}

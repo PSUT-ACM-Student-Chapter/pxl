@@ -4,7 +4,7 @@ import { RANKS } from "@/lib/scoring";
 // IMPORTANT: Never put <text> inside the returned SVG! Next.js ImageResponse
 // (Satori + resvg) renders <img src="data:image/svg+xml;base64,..."> without
 // Satori's bundled font, turning every SVG <text> glyph into tofu boxes (□□□)
-// on Linux/Vercel. Instead, buildPlot returns exact coordinates for all ticks,
+// on Linux. Instead, buildPlot returns exact coordinates for all ticks,
 // axis titles, and point labels so route.tsx renders them as Satori JSX.
 
 export type Series = {

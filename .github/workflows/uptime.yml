@@ -19,6 +19,9 @@ concurrency:
   group: uptime-monitor
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   check-sites:
     runs-on: ubuntu-latest
@@ -35,7 +38,7 @@ jobs:
 
           SITES=(
             "Arena (prod)|https://arena.psutacm.com/api/health"
-            "Arena (dev)|https://dev.arena.psutacm.com/api/health"
+            "Arena (dev)|https://dev-arena.psutacm.com/api/health"
             "Reviews|https://reviews.psutacm.com/api/health"
             "Site|https://psutacm.com/api/health"
             "IDE|https://ide.psutacm.com/api/health"
@@ -97,7 +100,7 @@ jobs:
           webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
           status: success
           title: "✅ All PXL sites are healthy"
-          description: "All 5 `/api/health` endpoints (`arena`, `dev.arena`, `reviews`, `psutacm.com`, `ide`) returned HTTP 200."
+          description: "All 5 `/api/health` endpoints (`arena`, `dev-arena`, `reviews`, `psutacm.com`, `ide`) returned HTTP 200."
 
       - name: Fail job if any site is down
         if: steps.health.outputs.failed == 'true'

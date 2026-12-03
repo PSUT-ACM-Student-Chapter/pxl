@@ -7,7 +7,7 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 1. **Docker `output: "standalone"` per app:** Zero provider lock-in — moving servers later is just deploying the same Dockerfiles.
 2. **Container-startup migrations (`scripts/migrate.mjs` with Postgres advisory lock):** Postgres stays 100% private on the internal Docker network (never exposed to the public internet). If a migration fails, the new container exits before `/api/health` passes and Traefik keeps serving the previous healthy container with zero downtime.
 3. **GitHub Actions as the deploy gatekeeper:** Turn **Auto Deploy OFF** on every Coolify app. GitHub Actions runs `lint`, `typecheck`, and tests first, then triggers Coolify’s deploy webhook.
-4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` deploys immediately to `dev.arena.psutacm.com`. Once daily at 01:00 UTC / 04:00 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions runs a full build + checks `dev.arena`'s `/api/health`, advances the `arena-prod` branch to the tested commit, and triggers Coolify to deploy `arena-prod`.
+4. **Arena `dev` → `prod` promotion (4x daily):** Every merge to `main` touching `apps/arena` deploys immediately to `dev-arena.psutacm.com`. Four times daily at 01:17, 07:17, 13:17, 19:17 UTC / 04:17, 10:17, 16:17, 22:17 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions reads the exact healthy commit live on `dev-arena` (`/api/health`), runs a full build on that commit, advances `arena-prod` to it, triggers Coolify to deploy `arena-prod`, and waits for the rollout to go live.
 
 ---
 
@@ -19,13 +19,13 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 | --- | --- | --- | --- | --- | --- | --- |
 | `pxl-postgres` | PostgreSQL 16 | — | — | *(internal only)* | — | — |
 | `pxl-piston` | Docker Compose (`infra/piston/docker-compose.yml`) | — | — | *(internal only)* | — | — |
-| `arena-dev` | Dockerfile | `main` | `apps/arena` | `https://dev.arena.psutacm.com` | **OFF** | `/api/health` |
+| `arena-dev` | Dockerfile | `main` | `apps/arena` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
 | `arena-prod` | Dockerfile | **`arena-prod`** | `apps/arena` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
 | `reviews` | Dockerfile | `main` | `apps/reviews` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
 | `site` | Dockerfile | `main` | `apps/site` | `https://psutacm.com` | **OFF** | `/api/health` |
 | `ide` | Dockerfile | `main` | `apps/ide` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
 
-> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, and `reviews` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
 
 ---
 
@@ -35,12 +35,16 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)
 * `DATABASE_POOL_MAX` — `15`
 * `IDE_RUNNER_URL` — `http://pxl-piston:2000`
-* `APP_SECRET` — **keep identical to Vercel on `arena-prod`**; generate a **new** one for `arena-dev`
-* `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev.arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
+* `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
+* `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com` — **mark as Build Variable in Coolify**
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
 * `ALLOWLIST_ONLY` — set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
 * `DISCORD_BOT_TOKEN` — live PXL bot on `arena-prod`; separate **PXL Dev** test bot on `arena-dev`
+* `DISCORD_PUBLIC_KEY` — Discord app Public Key from **Developer Portal → General Information** (required on `arena-dev` for PXL Dev slash commands)
+* `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` — optional Discord OAuth2 credentials for 1-click **Connect Discord** on the website (add `https://<domain>/auth/discord/callback` under **Developer Portal → OAuth2 → Redirects**)
+* `RESEND_API_KEY` — Resend API key for outbound notification emails (required for email delivery; verify your sending domain in Resend)
+* `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
 
 ### `reviews`
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`
@@ -50,12 +54,13 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 
 ### `ide`
 * `NEXT_PUBLIC_RUN_URL` — `https://arena.psutacm.com/api/ide/public-run` — **mark as Build Variable in Coolify**
+* `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup)*
 
 ---
 
 ## 3. Coolify Scheduled Tasks (on `arena-prod` only)
 
-Add 3 Scheduled Tasks inside Coolify on **`arena-prod`** (replaces Vercel Cron, Vercel Workflow, and `.github/workflows/arena-sync.yml` — do **not** run these on `arena-dev` so you don't double-hit Codeforces):
+Add 3 Scheduled Tasks inside Coolify on **`arena-prod`** (replaces `.github/workflows/arena-sync.yml` — do **not** run these on `arena-dev` so you don't double-hit Codeforces):
 
 | Task | Schedule (UTC) | Command |
 | --- | --- | --- |
@@ -72,17 +77,17 @@ Add 3 Scheduled Tasks inside Coolify on **`arena-prod`** (replaces Vercel Cron, 
 Set these in **GitHub → Settings → Secrets and variables → Actions**:
 
 * **Secrets:**
-  * `COOLIFY_TOKEN` — API token from Coolify (**Keys & Tokens → API tokens**, `deploy` permission)
+  * `COOLIFY_TOKEN` — API token from Coolify (**Keys & Tokens → API tokens**, `deploy` + `read` permissions so Actions can both trigger deploys and poll `/api/v1/deployments/{uuid}` until live)
   * `COOLIFY_ARENA_DEV_WEBHOOK` — Deploy webhook URL from `arena-dev`
   * `COOLIFY_ARENA_PROD_WEBHOOK` — Deploy webhook URL from `arena-prod`
   * `COOLIFY_REVIEWS_WEBHOOK` — Deploy webhook URL from `reviews`
   * `COOLIFY_SITE_WEBHOOK` — Deploy webhook URL from `site`
   * `COOLIFY_IDE_WEBHOOK` — Deploy webhook URL from `ide`
-  * `ARENA_DEV_URL` — `https://dev.arena.psutacm.com` *(optional: lets the daily release verify dev health before promoting to prod)*
+  * `ARENA_DEV_URL` — `https://dev-arena.psutacm.com` *(optional: lets the scheduled release verify dev health before promoting to prod)*
   * `DISCORD_ALERTS_WEBHOOK` — Discord webhook URL for failure alerts, uptime outages, and rollout notifications
-  * `DISCORD_DEPLOYS_WEBHOOK` — *(optional)* separate Discord webhook URL for rollout/backup confirmations; falls back to `DISCORD_ALERTS_WEBHOOK` if unset
+  * `DISCORD_DEPLOYS_WEBHOOK` — *(optional)* separate Discord webhook URL for rollout notifications; falls back to `DISCORD_ALERTS_WEBHOOK` if unset
 * **Variables (optional):**
-  * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the daily Arena prod auto-releases.
+  * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the scheduled Arena prod auto-releases.
 
 ---
 
@@ -92,7 +97,71 @@ After deploying `pxl-piston` and `arena-dev` / `arena-prod`, open **`/admin → 
 
 ---
 
-## 6. Monitoring & Discord Alerts
+## 6. Database Backups (Coolify Scheduled Backups → Private S3 / R2)
 
-* **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, and server disk warnings directly from the VPS.
-* **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, DB backups, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.
+> **Never upload database dumps as GitHub Actions artifacts.** On a public repository, anyone logged into GitHub can download workflow artifacts. Because `pxl-postgres` is private on the VPS's internal Docker network, backups run inside Coolify instead.
+
+1. **Create a private S3-compatible bucket** (e.g. **Cloudflare R2** — 10 GB free, no egress fees — or **Backblaze B2**). Create an API key scoped **only** to that bucket.
+2. **Add the bucket in Coolify:** **S3 Storages → Add** and test the connection.
+3. **Enable Scheduled Backups on `pxl-postgres`:**
+   * Open `pxl-postgres` → **Backups** → **Add Scheduled Backup**.
+   * Back up **`arena_prod`**, **`reviews_prod`**, and **`ide_prod`** (daily, e.g. `0 2 * * *` UTC).
+   * Enable **Save to S3** and pick the private bucket above.
+   * Set retention (e.g. keep 7–14 days locally on the VPS, 30–90 days in S3/R2).
+4. **Before any risky migration or destructive change:** open `pxl-postgres` → **Backups** → click **Backup Now** and wait for it to finish before merging.
+5. **Test a restore at least once per semester** into a throwaway database:
+   ```bash
+   pg_restore --clean --no-owner -d "postgres://postgres:postgres@localhost:5434/postgres" <backup-file>.dump
+   ```
+
+---
+
+## 7. Protecting Production from Human Mistakes
+
+GitHub branch protection protects git history, **not** the VPS, Coolify, or Postgres. Apply these server-side guardrails:
+
+* **Least-privilege Postgres roles:** Create separate users (`arena_prod`, `arena_dev`, `reviews_prod`, `ide_prod`) that each own **only** their own database and have **no** superuser privileges. A bad script or migration on `arena-dev` must never be able to read or drop `arena_prod`, `reviews_prod`, or `ide_prod`.
+* **Keep `pxl-postgres` private:** Never expose port `5432` publicly. Connect only over the internal Coolify Docker network (or an ad-hoc SSH tunnel when debugging).
+* **Limit Coolify & VPS SSH access:** Give Coolify admin and VPS SSH access only to 1–2 trusted leads. Disable SSH password authentication (`PasswordAuthentication no`), use SSH keys only, and revoke old leads' keys/accounts at each committee handover.
+* **Keep Coolify Auto Deploy OFF** on all 5 apps so nothing deploys without passing GitHub Actions checks.
+* **Enable automatic VPS snapshots** (weekly) at your VPS provider as a last-resort disaster recovery net for the whole server.
+* **Release freeze switch:** Set repository variable `ARENA_PROD_PAUSED=true` during contests or exams to pause scheduled `arena-prod.yml` promotions.
+
+---
+
+## 8. GitHub Branch Protection & Public-Repo Settings
+
+Configure these in **GitHub → Settings** before (or immediately after) making the repository public:
+
+### Branch Rulesets (**Settings → Rules → Rulesets**)
+1. **`Protect main`** (Target branch: `main`, Enforcement: Active):
+   * **Restrict deletions** — blocks accidental deletion of `main`.
+   * **Block force pushes** — prevents history rewrites on `main`.
+   * **Require a pull request before merging** — blocks direct `git push origin main` (set required approvals to `1`, or `0` if maintaining solo — PRs still gate direct pushes).
+   * **Require conversation resolution before merging** (optional).
+   * *Note on required status checks:* Because `arena.yml`, `reviews.yml`, `site.yml`, and `ide.yml` use `paths:` filters, do **not** mark individual app `check` jobs as globally required unless you add an always-run gate job (otherwise PRs touching a different app wait forever for skipped checks).
+2. **`Protect arena-prod`** (Target branch: `arena-prod`, Enforcement: Active):
+   * **Restrict deletions** — blocks accidental deletion of `arena-prod`.
+   * **Block force pushes** — `.github/workflows/arena-prod.yml` uses a fast-forward `git push` (not `-f`), so scheduled promotions continue working while destructive rewrites are blocked.
+
+### Actions & Security (**Settings → Code security** & **Settings → Actions → General**)
+* Enable **Secret scanning** and **Push protection** (free on public repos).
+* Enable **Dependabot alerts**.
+* Under **Actions → General → Fork pull request workflows**: select **Require approval for first-time contributors**.
+* Under **Actions → General → Workflow permissions**: select **Read repository contents and packages permissions** (each workflow already declares explicit minimal `permissions:`).
+* **Optional extra lock on prod deploys:** You can move prod webhook secrets into a GitHub **Environment** named `production` restricted to `main`, **only if you also add `environment: production`** to the deploy jobs in `arena-prod.yml`, `reviews.yml`, `site.yml`, and `ide.yml` (otherwise GitHub Actions will not inject environment secrets and deploys will skip).
+* **Before flipping to Public:**
+  * Verify no old `.dump` artifacts remain downloadable:
+    ```bash
+    gh api repos/PSUT-ACM-Student-Chapter/pxl/actions/artifacts --jq '.artifacts[] | {id, name, expired}'
+    ```
+    Delete any remaining backup artifacts with `gh api -X DELETE repos/PSUT-ACM-Student-Chapter/pxl/actions/artifacts/<id>`.
+  * Remove any unused `ARENA_DATABASE_URL` / `REVIEWS_DATABASE_URL` repository secrets.
+  * Review open PRs and Issues for anything that shouldn't be public.
+
+---
+
+## 9. Monitoring & Discord Alerts
+
+* **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, DB backup failures, and server disk warnings directly from the VPS.
+* **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, `arena-sync.yml`, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.

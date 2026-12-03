@@ -96,6 +96,8 @@ export async function createTournamentAction(form: FormData) {
     allowUnrated: form.get("allowUnrated") === "on",
     matchDurationMin: intOrNull(form.get("matchDurationMin")) ?? 45,
     ratedDuels: form.get("ratedDuels") === "on",
+    ideContestMode: form.get("ideContestMode") === "on",
+    ideStrictMode: form.get("ideContestMode") === "on" && form.get("ideStrictMode") === "on",
     easyMaxRating: intOrNull(form.get("easyMaxRating")) ?? 1200,
     mediumMaxRating: intOrNull(form.get("mediumMaxRating")) ?? 1600,
     cfFallback: form.get("cfFallback") === "on",

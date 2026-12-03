@@ -1,5 +1,5 @@
-import Link from "next/link";
 import { dateTimeFmt } from "@/components/format";
+import { NotificationOpenLink } from "@/components/NotificationOpenLink";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES, sanitizeNotificationUrl } from "@/lib/notify-rules";
 import { markRead } from "@/app/notifications/actions";
 
@@ -38,22 +38,28 @@ export function NotificationList({ items, compact = false }: { items: Notificati
                   </span>
                   <span className="text-xs text-ink/65">{dateTimeFmt.format(n.createdAt)}</span>
                 </div>
-                <p className={compact ? "text-sm font-semibold text-title" : "font-semibold text-title"}>{n.title}</p>
+                {safeUrl ? (
+                  <NotificationOpenLink
+                    id={n.id}
+                    href={safeUrl}
+                    external={isExternal}
+                    className={`block hover:underline ${compact ? "text-sm font-semibold text-title" : "font-semibold text-title"}`}
+                  >
+                    {n.title}
+                  </NotificationOpenLink>
+                ) : (
+                  <p className={compact ? "text-sm font-semibold text-title" : "font-semibold text-title"}>{n.title}</p>
+                )}
                 <p className={compact ? "line-clamp-2 text-xs text-ink/80" : "whitespace-pre-line text-sm text-ink/85"}>
                   {n.body}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                {safeUrl &&
-                  (isExternal ? (
-                    <a href={safeUrl} target="_blank" rel="noreferrer noopener" className="chip">
-                      OPEN ↗
-                    </a>
-                  ) : (
-                    <Link href={safeUrl} className="chip">
-                      OPEN ▶
-                    </Link>
-                  ))}
+                {safeUrl && (
+                  <NotificationOpenLink id={n.id} href={safeUrl} external={isExternal} className="chip">
+                    {isExternal ? "OPEN ↗" : "OPEN ▶"}
+                  </NotificationOpenLink>
+                )}
                 {isUnread && (
                   <form action={markRead}>
                     <input type="hidden" name="id" value={n.id} />

@@ -4,7 +4,7 @@ import { coachCharts, coachSubmissions, db, problems, solves } from "@/db";
 import { lockCoaching, pairOfCoach, type Result, type Who } from "./coaching";
 import type { ChartBy, ChartCount, ChartItem, Frame } from "./coach-stats";
 
-// DASHBOARD (SPEC-coaching-v2.md, phase 8): charts the current coach saves on
+// DASHBOARD (coaching v2, phase 8): charts the current coach saves on
 // the pair (count × by × frame); the trainee and managers read them.
 
 /** The most charts on one dashboard (each is worked out on every visit). */
