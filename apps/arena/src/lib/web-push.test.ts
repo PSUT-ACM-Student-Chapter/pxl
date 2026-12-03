@@ -1,19 +1,44 @@
 import assert from "node:assert/strict";
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
 import { test } from "node:test";
-import { encryptWebPushPayload, isAllowedPushEndpoint, safePushUrl, signVapidJwt } from "./web-push";
+import { encryptWebPushPayload, isAllowedPushEndpoint, normalizePushKey, safePushUrl, signVapidJwt } from "./web-push";
 
 test("isAllowedPushEndpoint allows known Web Push providers and blocks SSRF targets", () => {
   assert.equal(isAllowedPushEndpoint("https://fcm.googleapis.com/fcm/send/abc"), true);
+  assert.equal(isAllowedPushEndpoint("https://jmt17.google.com/fcm/send/abc"), true);
   assert.equal(isAllowedPushEndpoint("https://web.push.apple.com/QABCD123"), true);
   assert.equal(isAllowedPushEndpoint("https://updates.push.services.mozilla.com/wpush/v2/xyz"), true);
   assert.equal(isAllowedPushEndpoint("https://wns2-bl2p.notify.windows.com/?token=123"), true);
+  assert.equal(isAllowedPushEndpoint("https://push.samsungosp.com/v1/send/xyz"), true);
+  assert.equal(isAllowedPushEndpoint("https://push-api.cloud.huawei.com/v1/send/xyz"), true);
 
   assert.equal(isAllowedPushEndpoint("http://fcm.googleapis.com/fcm/send/abc"), false);
   assert.equal(isAllowedPushEndpoint("https://127.0.0.1/admin"), false);
   assert.equal(isAllowedPushEndpoint("https://169.254.169.254/latest/meta-data"), false);
   assert.equal(isAllowedPushEndpoint("https://evil.com/fcm.googleapis.com"), false);
   assert.equal(isAllowedPushEndpoint("https://fcm.googleapis.com:8443/send"), false);
+});
+
+test("normalizePushKey accepts standard base64 with padding and unpadded base64url", () => {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  const pub = ecdh.getPublicKey();
+  const auth = randomBytes(16);
+
+  // Chrome/Edge/Safari emit standard base64 (+, /, =)
+  const pubStd = pub.toString("base64");
+  const authStd = auth.toString("base64");
+  assert.equal(normalizePushKey(pubStd, 65, true), pub.toString("base64url"));
+  assert.equal(normalizePushKey(authStd, 16), auth.toString("base64url"));
+
+  // Firefox emits unpadded base64url
+  assert.equal(normalizePushKey(pub.toString("base64url"), 65, true), pub.toString("base64url"));
+  assert.equal(normalizePushKey(auth.toString("base64url"), 16), auth.toString("base64url"));
+
+  // Invalid inputs
+  assert.equal(normalizePushKey("not valid!", 16), null);
+  assert.equal(normalizePushKey(randomBytes(15).toString("base64"), 16), null);
+  assert.equal(normalizePushKey(Buffer.concat([Buffer.from([0x02]), randomBytes(64)]).toString("base64"), 65, true), null);
 });
 
 test("safePushUrl rejects protocol-relative and external URLs", () => {

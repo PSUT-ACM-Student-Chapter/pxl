@@ -2,28 +2,15 @@ import { NextResponse } from "next/server";
 import { and, count, eq } from "drizzle-orm";
 import { db, pushSubscriptions } from "@/db";
 import { currentUser, isTestUser } from "@/lib/auth";
-import { isAllowedPushEndpoint, pushConfigured, sendWebPushToUsers, vapidPublicKey } from "@/lib/web-push";
+import { isAllowedPushEndpoint, normalizePushKey, pushConfigured, sendWebPushToUsers, vapidPublicKey } from "@/lib/web-push";
 
 const MAX_DEVICES_PER_USER = 10;
 const TEST_PUSH_COOLDOWN_MS = 10_000;
-const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const lastTestByUser = new Map<string, number>();
 
 function validEndpoint(raw: unknown): string | null {
   if (typeof raw !== "string" || !isAllowedPushEndpoint(raw)) return null;
   return raw;
-}
-
-function validKey(raw: unknown, expectedBytes: number, requireUncompressedPoint = false): string | null {
-  if (typeof raw !== "string" || raw.length > 256 || !BASE64URL_RE.test(raw)) return null;
-  try {
-    const buf = Buffer.from(raw, "base64url");
-    if (buf.length !== expectedBytes) return null;
-    if (requireUncompressedPoint && buf[0] !== 0x04) return null;
-    return raw;
-  } catch {
-    return null;
-  }
 }
 
 export async function GET() {
@@ -55,10 +42,22 @@ export async function POST(req: Request) {
   }
   const obj = body as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
   const endpoint = validEndpoint(obj?.endpoint);
-  const p256dh = validKey(obj?.keys?.p256dh, 65, true);
-  const auth = validKey(obj?.keys?.auth, 16);
+  const p256dh = normalizePushKey(obj?.keys?.p256dh, 65, true);
+  const auth = normalizePushKey(obj?.keys?.auth, 16);
   if (!endpoint || !p256dh || !auth) {
-    return NextResponse.json({ error: "Invalid push subscription payload" }, { status: 400 });
+    let host: string | null = null;
+    if (typeof obj?.endpoint === "string") {
+      try {
+        host = new URL(obj.endpoint).hostname;
+      } catch {
+        host = null;
+      }
+    }
+    console.warn("[push] rejected subscription", { host, endpointOk: Boolean(endpoint), p256dhOk: Boolean(p256dh), authOk: Boolean(auth) });
+    return NextResponse.json(
+      { error: !endpoint ? "Unsupported browser push endpoint." : "Invalid push subscription payload" },
+      { status: 400 },
+    );
   }
 
   const [{ n }] = await db

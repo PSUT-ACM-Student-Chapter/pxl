@@ -24,14 +24,51 @@ const MAX_PLAINTEXT_BYTES = RECORD_SIZE - 17;
 
 /** Allowlisted Web Push provider host suffixes to prevent SSRF via arbitrary endpoints. */
 const ALLOWED_PUSH_HOSTS = [
+  // Chrome / Chromium / Android / Brave / Vivaldi / Arc (FCM)
   "fcm.googleapis.com",
+  "jmt17.google.com",
+  "android.googleapis.com",
+  "permanent-fcm.googleapis.com",
+  // Firefox (desktop & Android)
   "updates.push.services.mozilla.com",
   "push.services.mozilla.com",
+  // Microsoft Edge (WNS)
   "notify.windows.com",
+  // Apple Safari (macOS & iOS/iPadOS Home Screen PWAs)
   "push.apple.com",
   "webpush.apple.com",
+  // Opera, Samsung Internet, Huawei Browser, Yandex
   "push.api.opera.com",
+  "push.samsungosp.com",
+  "push-api.cloud.huawei.com",
+  "push.hicloud.com",
+  "push.yandex.ru",
 ] as const;
+
+const BASE64_ANY_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+
+/**
+ * Validate and normalize a browser PushSubscription key (`p256dh` or `auth`)
+ * to unpadded base64url. Chrome, Edge, and Safari `PushSubscription.toJSON()`
+ * emit standard base64 (`+`, `/`, `=` padding), while Firefox emits unpadded
+ * base64url.
+ */
+export function normalizePushKey(
+  raw: unknown,
+  expectedBytes: number,
+  requireUncompressedPoint = false,
+): string | null {
+  if (typeof raw !== "string" || raw.length > 256 || !BASE64_ANY_RE.test(raw)) return null;
+  try {
+    const normalized = raw.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const buf = Buffer.from(normalized, "base64url");
+    if (buf.length !== expectedBytes) return null;
+    if (requireUncompressedPoint && buf[0] !== 0x04) return null;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
 
 export function isAllowedPushEndpoint(raw: string): boolean {
   if (!raw || raw.length > 2048) return false;
