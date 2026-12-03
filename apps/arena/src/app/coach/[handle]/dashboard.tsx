@@ -3,7 +3,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteChartAction, moveChartAction } from "../actions";
 import { ChartForm } from "../forms";
 
-// The pair's DASHBOARD (SPEC-coaching-v2.md, phase 8), and the small bar chart OVERVIEW uses too.
+// The pair's DASHBOARD (coaching v2, phase 8), and the small bar chart OVERVIEW uses too.
 
 /** A small bar chart: one column per entry, labelled underneath. */
 export function Bars({ items, label }: { items: { label: string; value: number; title: string }[]; label: string }) {

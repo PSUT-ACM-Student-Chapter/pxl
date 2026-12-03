@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   buildBlockUnsolvedMessage,
   buildCoachInactiveMessage,
+  buildFormDeadlineNudgeMessage,
   buildHiitStreakRiskMessage,
   buildTournamentUnregisteredMessage,
   buildTrackLectureIncompleteMessage,
@@ -75,4 +76,45 @@ test("buildCoachInactiveMessage, buildTournamentUnregisteredMessage, and buildHi
   });
   assert.ok(hiit.title.includes("5-day HIIT streak"));
   assert.ok(hiit.body.includes("6 days in a row"));
+});
+
+test("buildFormDeadlineNudgeMessage adapts urgency and includes event context", () => {
+  const urgent = buildFormDeadlineNudgeMessage({
+    title: "Cook the Code",
+    hoursLeft: 3.2,
+    spotsLeft: 5,
+    eventWhen: "Sat, 5 Dec, 14:00 (Amman)",
+    eventLocation: "Lab 204",
+    customNote: "Bring your student ID",
+  });
+  assert.ok(urgent.title.includes("Last call (3h left)"));
+  assert.ok(urgent.body.includes("When: Sat, 5 Dec, 14:00 (Amman)"));
+  assert.ok(urgent.body.includes("Where: Lab 204"));
+  assert.ok(urgent.body.includes("5 spots left"));
+  assert.ok(urgent.body.includes("Note: Bring your student ID"));
+
+  const normal = buildFormDeadlineNudgeMessage({
+    title: "Workshop RSVP",
+    hoursLeft: 20,
+  });
+  assert.ok(normal.title.includes("Closes in 20h"));
+
+  const startedContest = buildFormDeadlineNudgeMessage({
+    title: "Spring Contest",
+    hoursLeft: 14,
+    engagement: "started",
+    category: "contest",
+  });
+  assert.ok(startedContest.title.includes("partway through"));
+  assert.ok(startedContest.body.includes("progress is saved"));
+  assert.ok(startedContest.body.includes("Looking for a team"));
+
+  const openedContest = buildFormDeadlineNudgeMessage({
+    title: "Spring Contest",
+    hoursLeft: 14,
+    engagement: "opened",
+    category: "contest",
+  });
+  assert.ok(openedContest.title.includes("Still thinking"));
+  assert.ok(openedContest.body.includes("Looking for a team"));
 });

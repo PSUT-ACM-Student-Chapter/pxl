@@ -71,16 +71,22 @@ const KBD = "ml-auto font-mono text-[11px] opacity-60";
 
 export function FileMenu({
   onNew,
+  onNewFolder,
   onUpload,
+  uploadDisabled = false,
   onDownload,
+  onOpenTemplates,
   onReset,
   onDelete,
   onOpenTrash,
   trashCount,
 }: {
   onNew: () => void;
+  onNewFolder: () => void;
   onUpload: () => void;
+  uploadDisabled?: boolean;
   onDownload: () => void;
+  onOpenTemplates: () => void;
   onReset: () => void;
   onDelete: () => void;
   onOpenTrash: () => void;
@@ -100,11 +106,26 @@ export function FileMenu({
               <span>New file</span>
               <span className={KBD}>Alt+N</span>
             </button>
-            <button type="button" role="menuitem" onClick={pick(onUpload)} className={ITEM} title="Upload a .cpp, .java, or .py file from your computer">
+            <button type="button" role="menuitem" onClick={pick(onNewFolder)} className={ITEM}>
+              <span className="w-3.5 shrink-0 text-center">📁</span>
+              <span>New folder…</span>
+            </button>
+            <button type="button" role="menuitem" onClick={pick(onOpenTemplates)} className={ITEM}>
+              <span className="w-3.5 shrink-0 text-center">★</span>
+              <span>Manage templates</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={uploadDisabled}
+              onClick={pick(onUpload)}
+              className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
+              title={uploadDisabled ? "Uploads are disabled during Contest Mode" : "Upload a .cpp, .java, or .py file from your computer"}
+            >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                 <path d="M8 10V2.5M4.5 6L8 2.5 11.5 6M2.5 11.5v2h11v-2" />
               </svg>
-              <span>Upload file…</span>
+              <span>{uploadDisabled ? "Upload (locked)" : "Upload file…"}</span>
             </button>
             <button type="button" role="menuitem" onClick={pick(onDownload)} className={ITEM} title="Download this file">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">

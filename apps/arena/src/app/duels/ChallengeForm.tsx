@@ -59,6 +59,23 @@ export function ChallengeForm({
           <span>Rated (changes duel rating)</span>
         </label>
       )}
+      <div className="space-y-2 border-2 border-line bg-surface p-3 text-sm">
+        <label className="flex items-start gap-2.5">
+          <input type="checkbox" name="ideContestMode" className="mt-0.5 h-4 w-4 accent-signal" />
+          <span>
+            <strong className="font-mono">Enable PXL IDE Contest Mode</strong>
+            <span className="block text-xs text-ink/75">
+              Proctor both players in PXL IDE: records pastes, tab switches, code snapshots, replay slider &amp; similarity check.
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2.5 pl-6">
+          <input type="checkbox" name="ideStrictMode" className="mt-0.5 h-4 w-4 accent-acm" />
+          <span className="text-xs text-ink/80">
+            <strong className="font-mono text-title">Strict Mode:</strong> a solve only counts with a real contest file in PXL IDE.
+          </span>
+        </label>
+      </div>
       <SubmitButton pendingText="SENDING…">⚔ SEND CHALLENGE</SubmitButton>
       {state?.error && <Flash>{state.error}</Flash>}
     </form>

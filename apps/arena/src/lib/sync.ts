@@ -1,13 +1,13 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, like, lt, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { coachings, coachSubmissions, codeRuns, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
 import { decrypt } from "./crypto";
-import { bustTag } from "./cache";
+import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
 
@@ -15,7 +15,7 @@ import { isFreeVerdict, solvePoints } from "./scoring";
 //  - Light sync (≤ every 15 min, triggered by page views or the external
 //    scheduler): ONE user.info call for everyone, then submissions only for
 //    members who were online on Codeforces since we last looked.
-//  - Daily sync (Vercel cron): also refreshes the problemset.
+//  - Daily sync (daily cron): also refreshes the problemset.
 // Everything is incremental, so a typical run is 1–10 API calls.
 
 const LIGHT_EVERY_MS = 15 * 60 * 1000;
@@ -373,7 +373,12 @@ export async function syncProblems() {
       and s.problem_rating is null and p.rating is not null
       and s.solved_at > now() - interval '60 days'`);
   // Contest start times and lengths (for upsolving and in-round badges).
-  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds);
+  // Unrated rounds aren't kept, so no picker (normalProblem) offers their problems. A round members
+  // were rated in stays even if its name matches (old rated mirrors like "Bubble Cup 11 [Online Mirror, Div. 1]").
+  const ratedIn = db.selectDistinct({ id: ratingChanges.contestId }).from(ratingChanges);
+  const rated = new Set((await ratedIn).map((r) => r.id));
+  const finished = (await cf.contestList()).filter((c) => c.phase === "FINISHED" && c.startTimeSeconds && (!cf.isUnrated(c.name) || rated.has(c.id)));
+  await db.delete(contests).where(and(sql`${contests.name} ~* ${cf.UNRATED_ROUND.source}`, notInArray(contests.id, ratedIn)));
   const contestRows = finished.map((c) => ({
     id: c.id,
     name: c.name.slice(0, 200),
@@ -501,23 +506,36 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
   }
 }
 
+const loadLastSyncMs = cached(
+  async () => {
+    const v = await getKv("sync:last");
+    return v ? Number(v) : null;
+  },
+  ["arena:last-sync"],
+  { revalidate: 30, tags: ["sync"] },
+);
+
 /** When the last finished sync ended, or null if it never ran. */
 export const lastSyncAt = cache(async () => {
-  const v = await getKv("sync:last");
-  return v ? new Date(Number(v)) : null;
+  const ms = await loadLastSyncMs();
+  return ms != null ? new Date(ms) : null;
 });
 
 /** Called from pages: if data is stale, refresh in the background after responding. */
 export async function syncIfStale() {
   const last = await lastSyncAt();
   if (last && Date.now() - last.getTime() < LIGHT_EVERY_MS) return;
-  after(async () => {
-    try {
-      await syncAll();
-    } catch (e) {
-      console.error("[sync] background sync failed", e);
-    }
-  });
+  try {
+    after(async () => {
+      try {
+        await syncAll();
+      } catch (e) {
+        console.error("[sync] background sync failed", e);
+      }
+    });
+  } catch {
+    // Outside a Next.js request context — skip background refresh.
+  }
 }
 
 /**

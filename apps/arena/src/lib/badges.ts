@@ -512,17 +512,26 @@ export function badgeLabel(badgeId: string, clubs: { slug: string; name: string 
   return t ? `${f.name} ${t}` : f.name;
 }
 
+const loadRecentUnlocks = cached(
+  async (limit: number) => {
+    const rows = await db
+      .select({ handle: users.cfHandle, badgeId: userBadges.badgeId, at: userBadges.earnedAt })
+      .from(userBadges)
+      .innerJoin(users, eq(users.id, userBadges.userId))
+      .where(and(visibleMember, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
+      .orderBy(desc(userBadges.earnedAt))
+      .limit(limit);
+    const clubs = await clubCatalog();
+    return rows.map((r) => ({ handle: r.handle!, label: badgeLabel(r.badgeId, clubs), at: r.at.toISOString() }));
+  },
+  ["arena:recent-unlocks"],
+  { revalidate: 60, tags: ["badges", "sync"] },
+);
+
 /** Recent announced unlocks for the home feed. */
 export async function recentUnlocks(limit = 8) {
-  const rows = await db
-    .select({ handle: users.cfHandle, badgeId: userBadges.badgeId, at: userBadges.earnedAt })
-    .from(userBadges)
-    .innerJoin(users, eq(users.id, userBadges.userId))
-    .where(and(visibleMember, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
-    .orderBy(desc(userBadges.earnedAt))
-    .limit(limit);
-  const clubs = await clubCatalog();
-  return rows.map((r) => ({ handle: r.handle!, label: badgeLabel(r.badgeId, clubs), at: r.at }));
+  const rows = await loadRecentUnlocks(limit);
+  return rows.map((r) => ({ ...r, at: new Date(r.at) }));
 }
 
 /** Every badge row a member holds (automatic and club). */

@@ -2,7 +2,7 @@ export function Window({
   title,
   children,
   className = "",
-  bodyClassName = "p-5 sm:p-6",
+  bodyClassName = "p-3.5 sm:p-5",
   tour,
   barRight,
   barProps,

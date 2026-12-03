@@ -13,16 +13,21 @@ const challengeSchema = z.object({
   targetRating: z.coerce.number().int().min(800).max(3500).multipleOf(100),
   durationMin: z.coerce.number().refine((n) => (DURATIONS as readonly number[]).includes(n)),
   rated: z.boolean(),
+  ideContestMode: z.boolean().default(false),
+  ideStrictMode: z.boolean().default(false),
   problemKey: z.string().regex(/^\d+-[A-Z]\d?$/).optional(),
 });
 
 export async function challenge(_prev: ChallengeState, form: FormData): Promise<ChallengeState> {
   const me = await requireMember();
+  const ideContestMode = form.get("ideContestMode") === "on";
   const parsed = challengeSchema.safeParse({
     opponentHandle: form.get("opponent"),
     targetRating: form.get("rating"),
     durationMin: form.get("duration"),
     rated: form.get("rated") === "on",
+    ideContestMode,
+    ideStrictMode: ideContestMode && form.get("ideStrictMode") === "on",
     problemKey: form.get("problem") || undefined,
   });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };

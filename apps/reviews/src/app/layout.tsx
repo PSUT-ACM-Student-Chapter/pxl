@@ -2,9 +2,6 @@ import type { Metadata } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { LookFx } from "@/components/LookFx";
-import { TestModeBanner } from "@/components/TestModeBanner";
-import { currentAdmin, currentTrainer, hasReturnAdminSession, isTestAccount } from "@/lib/auth";
-import { openTestLectureCodes, recentTestReactions } from "@/lib/test-accounts";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -16,25 +13,7 @@ export const metadata: Metadata = {
   description: "Anonymous lecture reviews for the PSUT ACM Student Chapter problem-solving trainings.",
 };
 
-export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const [admin, trainer] = await Promise.all([currentAdmin().catch(() => null), currentTrainer().catch(() => null)]);
-  const testAdmin = isTestAccount(admin) ? admin : null;
-  const testTrainer = isTestAccount(trainer) ? trainer : null;
-  const activeTest = testAdmin
-    ? { role: "admin" as const, account: testAdmin }
-    : testTrainer
-      ? { role: "trainer" as const, account: testTrainer }
-      : null;
-
-  const [hasReturn, openCodes, reactions] = activeTest
-    ? await Promise.all([
-        activeTest.role === "admin" ? hasReturnAdminSession() : Promise.resolve(true),
-        activeTest.role === "trainer" ? openTestLectureCodes(activeTest.account.id) : Promise.resolve([]),
-        recentTestReactions(activeTest.account.testGroupId ?? activeTest.account.id, 30),
-      ])
-    : [false, [], []];
-  const nowMs = activeTest ? new Date().getTime() : 0;
-
+export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${pressStart.variable} ${vt323.variable} ${plexMono.variable} h-full`}>
       <body className="flex min-h-full flex-col font-sans antialiased">
@@ -54,24 +33,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         </header>
         <div className="checker" aria-hidden />
-        {activeTest && activeTest.account.testExpiresAt && (
-          <TestModeBanner
-            role={activeTest.role}
-            name={activeTest.account.name}
-            groupId={activeTest.account.testGroupId ?? activeTest.account.id}
-            expiresAtMs={activeTest.account.testExpiresAt.getTime()}
-            nowMs={nowMs}
-            hasReturn={hasReturn}
-            openCodes={openCodes}
-            reactions={reactions.map((r) => ({
-              id: r.id,
-              kind: r.kind,
-              action: r.action,
-              summary: r.summary,
-              at: r.at.toISOString(),
-            }))}
-          />
-        )}
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">{children}</main>
         <footer className="border-t-[3px] border-ink bg-ink py-4 text-center font-term text-lg text-phosphor">
           &gt; reviews are anonymous. no names, no emails, no IPs stored.<span className="blink">_</span>{" "}

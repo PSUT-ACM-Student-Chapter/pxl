@@ -14,7 +14,7 @@ import { ProfileCharts } from "@/components/ProfileCharts";
 import { ProfileInsights } from "@/components/ProfileInsights";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
-import { Heatmap } from "@/components/Heatmap";
+import { RatingHeatmap } from "@/components/RatingHeatmap";
 import { Meter } from "@/components/Meter";
 import { RatingChart } from "@/components/RatingChart";
 import { parseSolvesQuery, SolvesExplorer } from "@/components/SolvesExplorer";
@@ -30,7 +30,7 @@ import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { HANDLE_RE, problemUrl, profileUrl } from "@/lib/cf";
 import { levelFor, nextCfRank } from "@/lib/level";
-import { comboMultiplier, rankColor, rankInk } from "@/lib/scoring";
+import { comboMultiplier, dayKey, rankColor, rankInk } from "@/lib/scoring";
 import { memberSolvesWithTries, stalk } from "@/lib/stalk";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { TitleChip } from "@/components/Handle";
@@ -49,10 +49,10 @@ function isStale(d: Date) {
 
 function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
-    <div className="border-[3px] border-line bg-surface px-3 py-2 shadow-[3px_3px_0_0_var(--color-shadow)]">
-      <div className="label text-ink/75">{label}</div>
+    <div className="border-2 border-line/25 bg-surface px-3.5 py-2.5">
+      <div className="label text-ink/65">{label}</div>
       <div className="mt-1 font-pixel text-base text-title">{value}</div>
-      {sub && <div className="mt-0.5 truncate text-xs text-ink/75">{sub}</div>}
+      {sub && <div className="mt-0.5 truncate text-xs text-ink/70">{sub}</div>}
     </div>
   );
 }
@@ -60,7 +60,7 @@ function Stat({ label, value, sub }: { label: string; value: React.ReactNode; su
 // Live Codeforces-API charts not yet built from local DB tables.
 const MORE_CHARTS = GRAPH_KINDS.filter((k) => ["extreme", "speed"].includes(k.id));
 
-// Three tabs (?tab=, PROFILE_TABS) instead of one long scroll.
+// Four tabs (?tab=, PROFILE_TABS) instead of one long scroll.
 type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
 
 /** Wins, losses and draws between the viewer and this member. */
@@ -81,7 +81,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const { handle } = await params;
   const decoded = decodeURIComponent(handle);
   const sp = await searchParams;
-  const asked = sp.tab;
+  const asked = sp.tab === "history" ? "progress" : sp.tab;
   const tab: ProfileTab = PROFILE_TABS.some((t) => t.id === asked) ? (asked as ProfileTab) : "overview";
   const viewer = await currentUser();
   const p = await profile(decoded, viewer?.id);
@@ -171,26 +171,31 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
   const { member } = p;
   const isMe = viewer?.id === member.id;
+  const needBadges = tab === "overview" || member.showcase.length > 0;
   // Everything below needs only the member, so it's fetched at once, and only for the tab that shows it.
-  const [discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
+  const [now, discord, [semester, roles, trainees], shop, owned, prog, toMark, tleSummary, h2h, [measured, earnedRows], rar, clubs, doneQuests, historySolves, solvesTabData, contestDna] = await Promise.all([
+    serverNow(),
     // Their Discord username, so members can message them (signed-in viewers only).
     viewer && member.discordId ? discordName(member.discordId) : null,
     // Head of training / trainer / student this semester, so members know who to ask.
     currentSemester().then((semester) => Promise.all([semester, trainingRoles(member.id, semester.id), coachBadge(member.id)])),
-    // Shop: your wallet on your own profile, and what they own (for the collection).
+    // Shop: your wallet on your own profile, and what they own (only needed on overview).
     isMe ? wallet(member.id) : null,
-    ownedItems(member.id),
+    tab === "overview" ? ownedItems(member.id) : Promise.resolve(new Set<string>()),
     tab === "progress" ? memberProgress(member.id) : null,
     tab === "progress" && isMe ? recentForMarking(member.id) : null,
     tab === "progress" ? sheetSummary(member.id) : null,
     // Head-to-head record between the viewer and this member.
     viewer && !isMe ? headToHead(viewer.id, member.id) : null,
-    // Badges: cached read-only progress + stored unlocks (writes happen in afterSync / post-action hooks).
-    Promise.all([measureBadges(member.id), earnedBadges(member.id)]),
-    rarity(),
-    clubCatalog(),
-    tab === "history" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
-    tab === "history"
+    // Badges: only compute full progress on overview; showcase only needs earned rows.
+    Promise.all([
+      tab === "overview" ? measureBadges(member.id) : Promise.resolve(null),
+      needBadges ? earnedBadges(member.id) : Promise.resolve([]),
+    ]),
+    tab === "overview" ? rarity() : Promise.resolve({ holders: new Map<string, number>(), members: 0 }),
+    needBadges ? clubCatalog() : Promise.resolve([]),
+    tab === "progress" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
+    tab === "progress"
       ? db
           .select({ at: solves.solvedAt, rating: problems.rating })
           .from(solves)
@@ -201,7 +206,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     tab === "solves"
       ? Promise.all([
           memberSolvesWithTries(member.id),
-          serverNow(),
           viewer && !isMe
             ? db
                 .select({ key: solves.problemKey })
@@ -322,17 +326,25 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
                 <CopyButton text={discord} label="COPY" className="chip" />
               </p>
             )}
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
-              {p.weekRank && (
+            {p.weekRank && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
                 <Link href="/leaderboard" className="border-2 border-line bg-amber px-1.5 py-0.5 font-pixel text-[8px] hover:brightness-110">
                   #{p.weekRank} THIS WEEK
                 </Link>
-              )}
-              {p.streak > 0 && <span className="border-2 border-line bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">{p.streak}-DAY STREAK</span>}
-              <span className="border-2 border-line bg-surface px-1.5 py-0.5 font-pixel text-[8px]">
-                {member.duelWins}W {member.duelLosses}L
-              </span>
-            </div>
+                {h2h && h2h.w + h2h.l + h2h.d > 0 && (
+                  <span className="border border-line/40 bg-surface px-2 py-0.5 text-xs font-semibold">
+                    H2H vs you: {h2h.w}W–{h2h.l}L{h2h.d ? `–${h2h.d}D` : ""}
+                  </span>
+                )}
+              </div>
+            )}
+            {!p.weekRank && h2h && h2h.w + h2h.l + h2h.d > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 sm:justify-start">
+                <span className="border border-line/40 bg-surface px-2 py-0.5 text-xs font-semibold">
+                  H2H vs you: {h2h.w}W–{h2h.l}L{h2h.d ? `–${h2h.d}D` : ""}
+                </span>
+              </div>
+            )}
             <div className="grid gap-3 pt-3 sm:max-w-md">
               <Meter label={`Level ${lvl.level}`} value={lvl.into} max={lvl.need}>
                 {lvl.into}/{lvl.need} GP to level {lvl.level + 1}
@@ -370,7 +382,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         </div>
       </section>
 
-      {/* Stat tiles */}
+      {/* Four focused KPI tiles (secondary metrics live in their respective tabs). */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label="Rating" value={member.cfRating ?? "—"} sub={`max ${member.cfMaxRating ?? "—"} · ${p.contests} contests`} />
         <Stat
@@ -378,16 +390,16 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
           value={p.totalSolved}
           sub={`${p.privateSolved ? `incl. ${p.privateSolved} private · ` : member.cfApiKeyEnc ? "" : "public only · "}synced ${member.cfSyncedAt ? agoShort(member.cfSyncedAt, new Date()) : "never"}`}
         />
-        <Stat label="GP this week" value={`${p.gp.week} GP`} sub={`${p.gp.month} this month · ${p.gp.all} all-time`} />
-        <Stat label="Streak" value={`${p.streak} day${p.streak === 1 ? "" : "s"}`} sub={`best ${p.bestStreak}`} />
-        <Stat label="Duel rating" value={member.duelRating} sub={`${member.duelWins}W ${member.duelLosses}L ${member.duelDraws}D`} />
-        {h2h ? (
-          <Stat label="You vs them" value={`${h2h.w}–${h2h.l}`} sub={h2h.d ? `${h2h.d} draws` : h2h.w + h2h.l ? "head to head" : "no duels yet"} />
-        ) : (
-          <Stat label="Badges" value={earned} sub="see the cabinet below" />
-        )}
-        <Stat label="Gitguds" value={`${p.gp.done} solved`} sub={`combo ×${comboMultiplier(member.questCombo)} · ${member.questCombo} in a row`} />
-        <Stat label="Member since" value={member.createdAt.getFullYear()} sub={member.createdAt.toLocaleDateString("en-GB", { month: "long", timeZone: "Asia/Amman" })} />
+        <Stat
+          label="GP · Gitguds"
+          value={`${p.gp.week} GP`}
+          sub={`${p.gp.all} all-time · ${p.gp.done} solved (×${comboMultiplier(member.questCombo)})`}
+        />
+        <Stat
+          label="Streak · Duels"
+          value={`${p.streak}d`}
+          sub={`best ${p.bestStreak}d · ${member.duelRating} ELO (${member.duelWins}W ${member.duelLosses}L)`}
+        />
       </div>
 
       <ProfileRefresher handle={member.cfHandle!} stale={!member.cfSyncedAt || isStale(member.cfSyncedAt)} />
@@ -403,8 +415,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
       {tab === "overview" && (
         <>
-          <Window title="ACTIVITY.MAP" tour="profile-activity">
-            <Heatmap perDay={p.perDay} />
+          <Window title="RATING_HEATMAP.MAP" tour="profile-activity">
+            <RatingHeatmap days={[...p.ratingPerDay.entries()]} todayKey={dayKey(new Date(now))} />
           </Window>
 
           {collection.length > 0 && (
@@ -493,16 +505,22 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         </>
       )}
 
-      {tab === "progress" && prog && (
+      {tab === "progress" && (
         <>
-          <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
-            <Window title="PROGRESS.EXE" tour="profile-progress">
-              <ProgressTable p={prog} isMe={isMe} />
-            </Window>
-            <Window title="WEAKNESS.TXT">
-              <WeaknessTable p={prog} isMe={isMe} />
-            </Window>
-          </div>
+          <Window title="RATING.GRAPH">
+            <RatingChart history={history} />
+          </Window>
+
+          {prog && (
+            <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
+              <Window title="PROGRESS.EXE" tour="profile-progress">
+                <ProgressTable p={prog} isMe={isMe} />
+              </Window>
+              <Window title="WEAKNESS.TXT">
+                <WeaknessTable p={prog} isMe={isMe} />
+              </Window>
+            </div>
+          )}
 
           {tleSummary && (
             <Window title="TLE_CP31.TXT">
@@ -515,14 +533,6 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               <MarkSolves recent={toMark} action={setHelp} />
             </Window>
           )}
-        </>
-      )}
-
-      {tab === "history" && (
-        <>
-          <Window title="RATING.GRAPH">
-            <RatingChart history={history} />
-          </Window>
 
           <Window title="INSIGHTS.EXE">
             <ProfileInsights history={history} solves={historySolves} />
@@ -545,7 +555,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
               tags={p.tags}
               perDay={[...p.perDay.entries()]}
               doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
-              nowMs={await serverNow()}
+              nowMs={now}
             />
           </Window>
         </>
@@ -555,8 +565,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         <SolvesExplorer
           handle={member.cfHandle!}
           solves={solvesTabData[0]}
-          viewerSolved={solvesTabData[2]}
-          now={solvesTabData[1]}
+          viewerSolved={solvesTabData[1]}
+          now={now}
           basePath={`/u/${encodeURIComponent(member.cfHandle!)}`}
           tabParam="solves"
           query={parseSolvesQuery(sp)}
