@@ -84,6 +84,8 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
   * `COOLIFY_SITE_WEBHOOK` — Deploy webhook URL from `site`
   * `COOLIFY_IDE_WEBHOOK` — Deploy webhook URL from `ide`
   * `ARENA_DEV_URL` — `https://dev-arena.psutacm.com` *(optional: lets the scheduled release verify dev health before promoting to prod)*
+  * `DISCORD_ALERTS_WEBHOOK` — Discord webhook URL for failure alerts, uptime outages, and rollout notifications
+  * `DISCORD_DEPLOYS_WEBHOOK` — *(optional)* separate Discord webhook URL for rollout notifications; falls back to `DISCORD_ALERTS_WEBHOOK` if unset
 * **Variables (optional):**
   * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the scheduled Arena prod auto-releases.
 
@@ -157,3 +159,9 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
   * Remove any unused `ARENA_DATABASE_URL` / `REVIEWS_DATABASE_URL` repository secrets.
   * Review open PRs and Issues for anything that shouldn't be public.
 
+---
+
+## 9. Monitoring & Discord Alerts
+
+* **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, DB backup failures, and server disk warnings directly from the VPS.
+* **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, `arena-sync.yml`, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.

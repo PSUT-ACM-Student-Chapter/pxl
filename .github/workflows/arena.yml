@@ -50,6 +50,8 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      deployed: ${{ steps.trigger.outputs.deployed }}
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ARENA_DEV_WEBHOOK }}
@@ -58,7 +60,46 @@ jobs:
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_DEV_WEBHOOK aren't set, so dev-arena wasn't deployed."
       - name: Trigger Coolify deploy (dev-arena)
+        id: trigger
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         run: |
           set -euo pipefail
           curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: [check, deploy-dev]
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify CI failure on main
+        if: needs.check.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Arena Dev CI failed on main"
+          description: "Checks failed on `main` — deploy to `dev-arena` was blocked."
+          app_url: "https://dev-arena.psutacm.com"
+      - name: Notify deploy failure
+        if: needs.deploy-dev.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Arena Dev deploy failed"
+          description: "Failed to trigger Coolify deployment for `dev-arena`."
+          app_url: "https://dev-arena.psutacm.com"
+      - name: Notify deploy triggered
+        if: needs.deploy-dev.result == 'success' && needs.deploy-dev.outputs.deployed == 'true'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
+          status: success
+          title: "🚀 Arena Dev deploy triggered"
+          description: "Checks passed and Coolify rollout was triggered for `dev-arena`."
+          app_url: "https://dev-arena.psutacm.com"
