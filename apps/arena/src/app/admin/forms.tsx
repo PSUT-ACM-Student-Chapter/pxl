@@ -587,7 +587,7 @@ export function HomeLayoutForm({ current }: { current: HomeLayoutConfig }) {
           {!isBuiltIn && (
             <button
               type="button"
-              onClick={() => setLayout({ order: [...DEFAULT_HOME_LAYOUT.order], hidden: [] })}
+              onClick={() => setLayout({ order: [...DEFAULT_HOME_LAYOUT.order], hidden: [...DEFAULT_HOME_LAYOUT.hidden] })}
               className="chip"
             >
               ↺ RESET DEFAULT

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DEFAULT_SORT, DISCORD_BUDGET, examBadge, examCountdown, findBlock, fitLines, formatSort, linkLabel, parseEstimate, parseLinks, parseSort, openInOrder, type Priority, reminderAt, reminderDue, sortBlocks, timeLeft } from "./todo-rules";
 
@@ -134,3 +135,20 @@ test("discord: a long list is cut to fit one message", () => {
   assert.ok(kept.map((l) => l.text).join("\n").length <= DISCORD_BUDGET);
   assert.deepEqual(fitLines([{ text: "short" }]), [{ text: "short" }]);
 });
+
+test("migrations: 0062_ensure_todo_list and subsequent entries have strictly increasing journal timestamps", () => {
+  const journal = JSON.parse(readFileSync(new URL("../../drizzle/meta/_journal.json", import.meta.url), "utf8")) as {
+    entries: { idx: number; tag: string; when: number }[];
+  };
+  const idx62 = journal.entries.findIndex((e) => e.tag === "0062_ensure_todo_list");
+  assert.ok(idx62 >= 0, "0062_ensure_todo_list must be registered in _journal.json");
+  const maxBefore = Math.max(...journal.entries.slice(0, idx62).map((e) => e.when));
+  assert.ok(journal.entries[idx62].when > maxBefore, "0062_ensure_todo_list must have when > every earlier entry so Drizzle runs it");
+  for (let i = idx62 + 1; i < journal.entries.length; i++) {
+    assert.ok(
+      journal.entries[i].when > journal.entries[i - 1].when,
+      `${journal.entries[i].tag} must have when > ${journal.entries[i - 1].tag}`,
+    );
+  }
+});
+

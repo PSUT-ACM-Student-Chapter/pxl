@@ -12,12 +12,13 @@ import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { checkFeature } from "@/lib/policy";
 import { getSort, type TodoBlock, type TodoTask, todoList } from "@/lib/todo";
-import { examBadge, examCountdown, linkLabel, linkParts, minutesText, type Priority, PRIORITY_LABEL, sortBlocks, type TaskStatus, timeLeft } from "@/lib/todo-rules";
+import { examBadge, examCountdown, minutesText, type Priority, PRIORITY_LABEL, sortBlocks, timeLeft } from "@/lib/todo-rules";
 import { toAmmanInput } from "@/lib/track-input";
 import { quoteText } from "@/lib/user-text";
 import { ConfirmSubmit } from "../training/forms";
-import { moveTaskAction, taskStatusAction, tidyAction } from "./actions";
-import { BlockForm, QuickAdd, SortForm, TaskForm } from "./forms";
+import { tidyAction } from "./actions";
+import { BlockForm, QuickAdd, SortForm } from "./forms";
+import { TaskCard } from "./TaskCard";
 
 export const metadata: Metadata = { title: "To-do list · PXL Arena" };
 
@@ -28,13 +29,8 @@ export const metadata: Metadata = { title: "To-do list · PXL Arena" };
 const badge = "inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle";
 const PRIORITY_STYLE: Record<Priority, { icon: string; color: string }> = {
   high: { icon: "!", color: "bg-signal text-white" },
-  medium: { icon: "=", color: "bg-amber" },
-  low: { icon: "-", color: "bg-sky" },
-};
-const STATUS: Record<TaskStatus, { label: string; className: string }> = {
-  todo: { label: "TODO", className: "bg-surface" },
-  doing: { label: "DOING", className: "bg-amber" },
-  done: { label: "✓ DONE", className: "bg-phosphor" },
+  medium: { icon: "=", color: "bg-amber text-console" },
+  low: { icon: "-", color: "bg-sky text-ink" },
 };
 
 export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
@@ -77,9 +73,9 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
     {
       title: "MORE",
       items: [
-        { id: "loose", label: `LOOSE TASKS (${tasksOf(null).length})`, hint: "quick to-dos with no block", icon: "✎", color: "bg-beige" },
-        { id: "new", label: "NEW BLOCK", hint: "e.g. Mid 1, with a priority and an exam date", icon: "+", color: "bg-phosphor" },
-        { id: "archived", label: "ARCHIVED", hint: "old blocks and tasks, to restore or delete", icon: "▤", color: "bg-panel" },
+        { id: "loose", label: `LOOSE TASKS (${tasksOf(null).length})`, hint: "quick to-dos with no block", icon: "✎", color: "bg-beige text-console" },
+        { id: "new", label: "NEW BLOCK", hint: "e.g. Mid 1, with a priority and an exam date", icon: "+", color: "bg-phosphor text-console" },
+        { id: "archived", label: "ARCHIVED", hint: "old blocks and tasks, to restore or delete", icon: "▤", color: "bg-panel text-ink" },
       ],
     },
   ];
@@ -109,13 +105,13 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
           </>
         }
       >
-        {block && <BlockView block={block} tasks={tasksOf(block.id)} now={now} choices={choices} />}
+        {block && <BlockView block={block} tasks={tasksOf(block.id)} now={now} choices={choices} readOnly={!gate.writable} />}
         {current === "loose" && (
           <Window title="LOOSE TASKS" tour="todo-block">
             <div className="space-y-4">
-              <p className="text-sm text-ink/80">Quick to-dos that don&apos;t belong to an exam. Move one into a block from its details.</p>
-              <QuickAdd block={null} />
-              <TaskList tasks={tasksOf(null)} choices={choices} />
+              <p className="text-sm text-ink/80">Quick to-dos that don&apos;t belong to an exam. Move one into a block from its editor.</p>
+              {gate.writable && <QuickAdd block={null} />}
+              <TaskList tasks={tasksOf(null)} choices={choices} readOnly={!gate.writable} />
             </div>
           </Window>
         )}
@@ -135,114 +131,112 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
   );
 }
 
-function BlockView({ block, tasks, now, choices }: { block: TodoBlock; tasks: TodoTask[]; now: Date; choices: { id: string; name: string }[] }) {
+function BlockView({ block, tasks, now, choices, readOnly }: { block: TodoBlock; tasks: TodoTask[]; now: Date; choices: { id: string; name: string }[]; readOnly: boolean }) {
   const left = timeLeft(tasks);
   const when = examBadge(block.examAt, now);
   return (
     <Window title={block.name.toUpperCase()} tour="todo-block">
       <div className="space-y-4">
-        <div className="space-y-1 text-sm">
-          <p className="flex flex-wrap items-center gap-2">
-            <span className={`${badge} ${PRIORITY_STYLE[block.priority].color}`}>{PRIORITY_LABEL[block.priority].toUpperCase()} PRIORITY</span>
-            {when === "today" && <span className={`${badge} bg-signal text-white`}>TODAY</span>}
-            {when === "tomorrow" && <span className={`${badge} bg-signal text-white`}>TOMORROW</span>}
-            {block.examAt ? <span>Exam {weekdayTimeFmt.format(block.examAt)}</span> : <span className="text-ink/75">No exam date</span>}
-          </p>
-          {block.examAt && when !== "over" && (
-            <p className="font-semibold">
-              Exam {examCountdown(block.examAt, now)}
-              {left.open > 0 && ` · ${left.minutes ? `${minutesText(left.minutes)} of study left` : "no study time estimated"}`}
+        {/* Compact sticky-note summary strip */}
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          <div className={`border-2 border-line p-2.5 text-sm ${when === "today" || when === "tomorrow" ? "bg-signal/15" : "bg-surface"}`}>
+            <div className="flex items-center justify-between gap-1">
+              <span className="font-pixel text-[7px] text-ink/65">EXAM</span>
+              <span className={`${badge} ${PRIORITY_STYLE[block.priority].color}`}>{PRIORITY_LABEL[block.priority].toUpperCase()}</span>
+            </div>
+            {block.examAt ? (
+              <>
+                <p className="mt-1 font-semibold">
+                  {when === "over" ? "Exam passed" : `Exam ${examCountdown(block.examAt, now)}`}
+                </p>
+                <p className="text-xs text-ink/75">{weekdayTimeFmt.format(block.examAt)}</p>
+              </>
+            ) : (
+              <p className="mt-1 text-ink/70">No exam date set</p>
+            )}
+          </div>
+
+          <div className="border-2 border-line bg-surface p-2.5 text-sm">
+            <span className="font-pixel text-[7px] text-ink/65">STUDY LEFT</span>
+            <p className="mt-1 font-semibold">
+              {left.open === 0 ? (tasks.length ? "All done! ✓" : "No tasks yet") : left.minutes ? `⏱ ${minutesText(left.minutes)}` : "No estimates"}
             </p>
-          )}
-          {!block.examAt && left.minutes > 0 && <p className="font-semibold">{minutesText(left.minutes)} of study left</p>}
-          {left.unestimated > 0 && left.minutes > 0 && (
-            <p className="text-ink/80">
-              Not counted: {left.unestimated} open {left.unestimated === 1 ? "task has" : "tasks have"} no estimate.
+            <p className="text-xs text-ink/75">
+              {left.open > 0
+                ? `${left.open} open${left.unestimated > 0 && left.minutes > 0 ? ` · ${left.unestimated} unestimated` : ""}`
+                : tasks.length
+                  ? `${tasks.length}/${tasks.length} finished`
+                  : "Add tasks below"}
             </p>
-          )}
+          </div>
+
+          <div className="border-2 border-line bg-surface p-2.5 text-sm">
+            <span className="font-pixel text-[7px] text-ink/65">PROGRESS</span>
+            {tasks.length > 0 ? (
+              <div className="mt-1.5">
+                <Meter label="Progress" value={left.done} max={tasks.length}>
+                  {left.done}/{tasks.length} done
+                </Meter>
+              </div>
+            ) : (
+              <p className="mt-1 text-ink/70">0/0 tasks</p>
+            )}
+          </div>
         </div>
-        {tasks.length > 0 && (
-          <Meter label="Progress" value={left.done} max={tasks.length}>
-            {left.done}/{tasks.length} done
-          </Meter>
-        )}
-        {when === "over" && (
+
+        {!readOnly && when === "over" && (
           <div className="space-y-2">
             <Flash kind="info">Exam&apos;s over: archive it? Its tasks go with it, and you can restore it any time.</Flash>
             <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
           </div>
         )}
-        <QuickAdd block={block.id} />
-        <TaskList tasks={tasks} choices={choices} />
-        <details className="border-t-2 border-line/15 pt-3">
-          <summary className="chip">✎ EDIT BLOCK</summary>
-          <div className="mt-3 space-y-3">
-            <BlockForm block={{ id: block.id, name: block.name, priority: block.priority, examAt: block.examAt ? toAmmanInput(block.examAt) : "" }} />
-            <div className="flex flex-wrap gap-2">
-              <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
-              <form action={tidyAction}>
-                <input type="hidden" name="block" value={block.id} />
-                <input type="hidden" name="delete" value="1" />
-                <ConfirmSubmit message={`Delete ${quoteText(block.name)} and its ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}? This can't be undone (archive keeps them).`}>
-                  DELETE BLOCK
-                </ConfirmSubmit>
-              </form>
+        {!readOnly && <QuickAdd block={block.id} />}
+        <TaskList tasks={tasks} choices={choices} readOnly={readOnly} />
+        {!readOnly && (
+          <details className="border-t-2 border-line/15 pt-3">
+            <summary className="chip">✎ EDIT BLOCK</summary>
+            <div className="mt-3 space-y-3">
+              <BlockForm block={{ id: block.id, name: block.name, priority: block.priority, examAt: block.examAt ? toAmmanInput(block.examAt) : "" }} />
+              <div className="flex flex-wrap gap-2">
+                <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
+                <form action={tidyAction}>
+                  <input type="hidden" name="block" value={block.id} />
+                  <input type="hidden" name="delete" value="1" />
+                  <ConfirmSubmit message={`Delete ${quoteText(block.name)} and its ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}? This can't be undone (archive keeps them).`}>
+                    DELETE BLOCK
+                  </ConfirmSubmit>
+                </form>
+              </div>
             </div>
-          </div>
-        </details>
+          </details>
+        )}
       </div>
     </Window>
   );
 }
 
-function TaskList({ tasks, choices }: { tasks: TodoTask[]; choices: { id: string; name: string }[] }) {
+function TaskList({ tasks, choices, readOnly }: { tasks: TodoTask[]; choices: { id: string; name: string }[]; readOnly: boolean }) {
   if (!tasks.length) return <p className="text-sm text-ink/75">Nothing here yet: type what to study above and press Enter.</p>;
   return (
     <ol className="space-y-2" data-tour="todo-tasks">
       {tasks.map((t, i) => (
-        <li key={t.id} className="border-2 border-line bg-surface p-2.5 text-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex shrink-0 gap-1">
-              <MoveButton task={t.id} by="-1" disabled={i === 0} />
-              <MoveButton task={t.id} by="1" disabled={i === tasks.length - 1} />
-            </div>
-            <span className={`${badge} ${STATUS[t.status].className}`}>{STATUS[t.status].label}</span>
-            <UserText as="span" text={t.title} className={`min-w-0 flex-1 font-semibold ${t.status === "done" ? "text-ink/60 line-through" : ""}`} />
-            {t.estimateMin != null && <span className="text-xs text-ink/80">⏱ {minutesText(t.estimateMin)}</span>}
-            <form action={taskStatusAction} className="flex gap-1">
-              <input type="hidden" name="task" value={t.id} />
-              {(Object.keys(STATUS) as TaskStatus[])
-                .filter((s) => s !== t.status)
-                .map((s) => (
-                  <button key={s} name="status" value={s} className="chip">
-                    {STATUS[s].label}
-                  </button>
-                ))}
-            </form>
-          </div>
-          {t.links.length > 0 && (
-            <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 pl-16">
-              {t.links.map((l, j) => (
-                <li key={j}>
-                  <a href={linkParts(l).url} target="_blank" rel="noopener noreferrer nofollow" className="text-acm-dark underline">
-                    {linkLabel(l)} ↗
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-          <details className="mt-1.5 pl-16">
-            <summary className="cursor-pointer text-xs text-ink/80">{t.notes ? "Notes and details" : "Details"}</summary>
-            <div className="mt-2 space-y-3">
-              {t.notes && <Markdown text={t.notes} className="border-l-[3px] border-line/30 pl-3" />}
-              <TaskForm task={{ id: t.id, title: t.title, blockId: t.blockId, notes: t.notes, links: t.links, estimate: t.estimateMin ? minutesText(t.estimateMin) : "" }} blocks={choices} />
-              <div className="flex flex-wrap gap-2">
-                {t.status === "done" && <TidyButton task={t.id} archived="1" label="ARCHIVE" />}
-                <DeleteTask task={t} />
-              </div>
-            </div>
-          </details>
-        </li>
+        <TaskCard
+          key={t.id}
+          task={{
+            id: t.id,
+            title: t.title,
+            status: t.status,
+            blockId: t.blockId,
+            notes: t.notes,
+            links: t.links,
+            estimateMin: t.estimateMin,
+          }}
+          choices={choices}
+          canMoveUp={i > 0}
+          canMoveDown={i < tasks.length - 1}
+          readOnly={readOnly}
+          renderedNotes={t.notes ? <Markdown text={t.notes} className="border-l-[3px] border-line/30 pl-3" /> : undefined}
+        />
       ))}
     </ol>
   );
@@ -294,23 +288,6 @@ function Archived({ blocks, tasks, loose }: { blocks: TodoBlock[]; tasks: TodoTa
         )}
       </div>
     </Window>
-  );
-}
-
-function MoveButton({ task, by, disabled }: { task: string; by: "-1" | "1"; disabled: boolean }) {
-  return (
-    <form action={moveTaskAction}>
-      <input type="hidden" name="task" value={task} />
-      <input type="hidden" name="by" value={by} />
-      <button
-        disabled={disabled}
-        title={by === "-1" ? "Move up" : "Move down"}
-        aria-label={by === "-1" ? "Move up" : "Move down"}
-        className="grid h-7 w-7 cursor-pointer place-items-center border border-line bg-panel text-xs hover:bg-beige disabled:cursor-not-allowed disabled:opacity-35"
-      >
-        {by === "-1" ? "↑" : "↓"}
-      </button>
-    </form>
   );
 }
 

@@ -24,7 +24,10 @@ async function me(): Promise<{ id: string } | { error: string }> {
   return gate.ok ? user : { error: gate.error };
 }
 
-const refresh = () => revalidatePath("/todo");
+const refresh = () => {
+  revalidatePath("/todo");
+  revalidatePath("/");
+};
 
 const blockFields = (form: FormData) => {
   const name = oneLine(text(form.get("name")));
