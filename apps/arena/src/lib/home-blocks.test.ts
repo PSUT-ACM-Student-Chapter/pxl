@@ -29,11 +29,26 @@ test("normalizeHomeOrder deduplicates and appends missing blocks in fallback ord
 
 test("normalizeHomeLayout preserves valid hidden blocks and falls back cleanly", () => {
   assert.deepEqual(normalizeHomeLayout(null), DEFAULT_HOME_LAYOUT);
+  assert.ok(DEFAULT_HOME_LAYOUT.hidden.includes("todo"), "todo card is hidden by default");
   const custom = normalizeHomeLayout({ order: ["live-feed", "hiit"], hidden: ["duels", "bogus", "duels"] });
   assert.equal(custom.order[0], "live-feed");
   assert.equal(custom.order[1], "hiit");
   assert.equal(custom.order.length, HOME_BLOCK_IDS.length);
-  assert.deepEqual(custom.hidden, ["duels"]);
+  // live-feed was explicitly present in order (so stays visible); todo and updates were absent (so inherit default-hidden).
+  assert.deepEqual(custom.hidden, ["duels", "todo", "updates"]);
+});
+
+test("normalizeHomeLayout keeps newly added opt-in blocks hidden on legacy layouts, but respects explicit opt-in", () => {
+  const legacyOrder = HOME_BLOCK_IDS.filter((id) => id !== "todo");
+  const fromLegacy = normalizeHomeLayout({ order: legacyOrder, hidden: ["updates", "live-feed"] });
+  assert.ok(fromLegacy.hidden.includes("todo"), "legacy layout inherits todo as hidden");
+
+  const optedIn = normalizeHomeLayout({ order: [...HOME_BLOCK_IDS], hidden: ["updates", "live-feed"] });
+  assert.ok(!optedIn.hidden.includes("todo"), "explicitly opted-in layout keeps todo visible");
+
+  const missingOrder = normalizeHomeLayout({ hidden: ["duels"] });
+  assert.ok(missingOrder.hidden.includes("todo"), "missing order still inherits default-hidden todo");
+  assert.ok(missingOrder.hidden.includes("duels"), "missing order preserves explicit hidden blocks");
 });
 
 test("parseHomeLayout validates complete order and valid hidden list", () => {

@@ -54,6 +54,7 @@ export function TodayRetro({
   globalLayout,
   userLayout,
   isAdmin,
+  todoBlock,
   updatesBlock,
   liveFeedBlock,
 }: {
@@ -63,6 +64,7 @@ export function TodayRetro({
   globalLayout: HomeLayoutConfig;
   userLayout: { order: string[]; hidden: string[] } | null;
   isAdmin: boolean;
+  todoBlock?: HomeBlockEntry;
   updatesBlock: HomeBlockEntry;
   liveFeedBlock: HomeBlockEntry;
 }) {
@@ -152,6 +154,7 @@ export function TodayRetro({
       title: `TRAINING · ${t.training.semester.toUpperCase()}`,
       content: <TrainingBox t={t} />,
     },
+    ...(todoBlock ? { todo: todoBlock } : {}),
     updates: updatesBlock,
     "live-feed": liveFeedBlock,
   };

@@ -13,6 +13,7 @@ import { serverNow } from "@/lib/clock";
 import { normalizeHomeLayout } from "@/lib/home-blocks";
 import { LOOKS } from "@/lib/looks";
 import { listNotifications, unreadNotificationCount } from "@/lib/notify";
+import { checkFeature } from "@/lib/policy";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
@@ -20,6 +21,7 @@ import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
 import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
+import { TodoCardBody } from "./_home/TodoCard";
 
 async function LiveFeedBody() {
   const [ticker, unlocks, now] = await Promise.all([recentSolves(20), recentUnlocks(8), serverNow()]);
@@ -55,9 +57,10 @@ export default async function Home() {
   const user = await currentUser();
   const isVerifiedMember = Boolean(user?.cfHandle);
 
-  const [look, globalLayout] = await Promise.all([
+  const [look, globalLayout, todoGate] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
+    isVerifiedMember ? checkFeature("todo") : null,
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
@@ -108,6 +111,21 @@ export default async function Home() {
           globalLayout={globalLayout}
           userLayout={user.homeLayout}
           isAdmin={user.isAdmin}
+          todoBlock={
+            todoGate?.visible
+              ? {
+                  title: "📝 TO-DO LIST",
+                  bodyClassName: "p-3.5 sm:p-5 bg-amber/15",
+                  content: hiddenSet.has("todo") ? (
+                    <BlockSkeleton />
+                  ) : (
+                    <Suspense fallback={<BlockSkeleton />}>
+                      <TodoCardBody userId={user.id} readOnly={!todoGate.writable} />
+                    </Suspense>
+                  ),
+                }
+              : undefined
+          }
           updatesBlock={{
             title: "LATEST UPDATES",
             content: hiddenSet.has("updates") ? (
