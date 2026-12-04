@@ -140,6 +140,11 @@ export async function listFormResponses(formId: string) {
       userName: users.name,
       userEmail: users.email,
       userRating: users.cfRating,
+      userCreatedAt: users.createdAt,
+      userBatch: users.batch,
+      userLastSolvedAt: users.lastSolvedAt,
+      userDiscordLinked: sql<boolean>`${users.discordId} is not null`,
+      userKind: users.kind,
     })
     .from(formResponses)
     .leftJoin(users, eq(users.id, formResponses.userId))
