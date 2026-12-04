@@ -83,3 +83,35 @@ export const SHEET_RATINGS = Object.keys(TLE_SHEET).map(Number);
 
 /** Every sheet problem with its sheet rating, in sheet order. */
 export const SHEET_PROBLEMS = SHEET_RATINGS.flatMap((rating) => TLE_SHEET[rating].map((key) => ({ key, rating })));
+
+export type TleLevelSummary = { rating: number; done: number; total: number };
+export type TleSummary = { levels: TleLevelSummary[]; done: number; total: number };
+
+export const isSheetRating = (r: number) => SHEET_RATINGS.includes(r);
+
+/** Sheet ratings in the inclusive range [from, to], ascending. */
+export function tleRatingsInRange(from: number, to: number) {
+  return SHEET_RATINGS.filter((r) => r >= from && r <= to);
+}
+
+/** Total number of CP-31 problems across [from, to]. */
+export function tleRangeTotal(from: number, to: number) {
+  return tleRatingsInRange(from, to).reduce((n, r) => n + TLE_SHEET[r].length, 0);
+}
+
+/** Slice a member's per-rating CP-31 summary to [from, to]. */
+export function tleRangeSummary(levels: readonly TleLevelSummary[], from: number, to: number): TleSummary {
+  const inRange = levels.filter((l) => l.rating >= from && l.rating <= to);
+  return {
+    levels: inRange,
+    done: inRange.reduce((n, l) => n + l.done, 0),
+    total: inRange.reduce((n, l) => n + l.total, 0),
+  };
+}
+
+/** Default human-readable title for a TLE rating-range goal. */
+export function tleGoalTitle(from: number, to: number, target?: number | null) {
+  const span = from === to ? `TLE ${from}` : `TLE ${from}–${to}`;
+  const full = tleRangeTotal(from, to);
+  return target && target < full ? `Solve ${target} from ${span}` : span;
+}

@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { allHiitEditions, canManageHiit, hiitEditionView } from "@/lib/hiit";
+import { checkFeature } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
 import { HiitBoard } from "./HiitBoard";
 
@@ -17,6 +19,8 @@ export const metadata: Metadata = {
  * on Discord / socials to promote the website). Supports ?edition=<slug>.
  */
 export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
+  const gate = await checkFeature("hiit");
+  if (!gate.visible) return <FeatureUnavailable title="HIIT" decision={gate} />;
   const sp = await searchParams;
   const user = await currentUser();
   const manager = await canManageHiit(user);
@@ -28,6 +32,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
 
   return (
     <div className="space-y-6">
+      <FeatureReadOnlyBanner title="HIIT" decision={gate} />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex items-end gap-4">
           <Pxl mood="happy" size={56} />
@@ -74,7 +79,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
       )}
 
       {!edition || !view ? (
-        <Window title="HIIT.EXE">
+        <Window title="HIIT.EXE" tour="hiit-today">
           <div className="space-y-3">
             <p className="font-term text-xl text-ink/80">
               &gt; no HIIT edition is live right now. the next &ldquo;question a day keeps the moon away&rdquo; campaign will appear here!
@@ -116,7 +121,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
             </div>
           )}
 
-          <Window title={`${edition.slug.toUpperCase()}.HIIT · ${edition.startsOn} → ${edition.endsOn}`}>
+          <Window title={`${edition.slug.toUpperCase()}.HIIT · ${edition.startsOn} → ${edition.endsOn}`} tour="hiit-today">
             <HiitBoard
               days={view.days}
               today={view.today}
@@ -125,7 +130,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
             />
           </Window>
 
-          <Window title={`LEADERBOARD (${view.leaderboard.length})`}>
+          <Window title={`LEADERBOARD (${view.leaderboard.length})`} tour="hiit-board">
             {view.leaderboard.length === 0 ? (
               <p className="font-term text-xl text-ink/70">&gt; nobody has solved a problem in this edition yet. be the first!</p>
             ) : (

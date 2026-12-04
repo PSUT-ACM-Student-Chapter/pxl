@@ -2,7 +2,7 @@ import "server-only";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, problems, solves, users } from "@/db";
 import { visibleMember, pickRandom } from "./filters";
-import { SHEET_PROBLEMS, SHEET_RATINGS, TLE_SHEET } from "./tle-sheet";
+import { SHEET_PROBLEMS, SHEET_RATINGS, TLE_SHEET, type TleSummary } from "./tle-sheet";
 
 // The TLE CP-31 sheet, on the web: the PSUT TLE bot's ;tle (a random unsolved
 // sheet problem at a rating) and ;tle_lb, plus progress from the solves the
@@ -12,6 +12,20 @@ import { SHEET_PROBLEMS, SHEET_RATINGS, TLE_SHEET } from "./tle-sheet";
 const ALL_KEYS = SHEET_PROBLEMS.map((p) => p.key);
 
 export type SheetProblem = { key: string; name: string; rating: number; solved: boolean };
+
+/** Lightweight per-rating CP-31 counts for one member (single query on solves, no problem names). */
+export async function sheetSummary(userId: string): Promise<TleSummary> {
+  const mine = await db
+    .select({ key: solves.problemKey })
+    .from(solves)
+    .where(and(eq(solves.userId, userId), inArray(solves.problemKey, ALL_KEYS)));
+  const solved = new Set(mine.map((s) => s.key));
+  const levels = SHEET_RATINGS.map((rating) => {
+    const list = TLE_SHEET[rating];
+    return { rating, done: list.filter((key) => solved.has(key)).length, total: list.length };
+  });
+  return { levels, done: solved.size, total: ALL_KEYS.length };
+}
 
 /** The member's sheet: every problem with its name and whether they solved it, per rating. */
 export async function sheetProgress(userId: string) {

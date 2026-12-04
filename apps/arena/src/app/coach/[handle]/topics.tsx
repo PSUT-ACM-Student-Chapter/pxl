@@ -343,7 +343,7 @@ export function TopicCard({
       {children}
       {edit && (
         <details>
-          <summary className="cursor-pointer text-xs text-ink/70 hover:text-ink">Edit topic</summary>
+          <summary className="chip cursor-pointer list-none">✎ EDIT TOPIC</summary>
           <div className="mt-2 space-y-2 border-2 border-line bg-panel p-2.5">
             <TopicForm pair={pairId} topic={t} choice={allBlocks} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />
             <div className="flex flex-wrap gap-2">

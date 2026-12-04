@@ -10,7 +10,7 @@ import { ConfirmSubmit } from "../../training/forms";
 import { deleteBlockAction, moveToBlockAction, moveToTopicAction } from "../actions";
 import { BlockForm } from "../forms";
 
-// Training blocks on the tracker (SPEC-coaching-v2.md, phase 1).
+// Training blocks on the tracker (coaching v2, phase 1).
 
 type Block = Awaited<ReturnType<typeof blocks>>[number];
 type BlockTopic = { id: string; title: string; status: TopicStatus; blockId: string | null; done: number; total: number };
@@ -121,7 +121,7 @@ export function BlockPlan({
             )}
             {edit && (
               <details>
-                <summary className="cursor-pointer text-sm">Edit</summary>
+                <summary className="chip cursor-pointer list-none">✎ EDIT BLOCK</summary>
                 <div className="mt-2 space-y-2">
                   <BlockForm pair={pairId} block={b} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />
                   {state === "upcoming" && (

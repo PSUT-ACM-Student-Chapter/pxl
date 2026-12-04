@@ -1,8 +1,9 @@
 "use client";
 
-import { startTransition, useActionState } from "react";
+import { startTransition, useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { ToggleCard } from "@/components/ToggleCard";
 import { REMINDER_KINDS, type ReminderKind } from "@/lib/reminder-messages";
 import { type ReminderFormState, saveReminderRuleAction } from "@/app/notifications/actions";
 
@@ -18,6 +19,7 @@ export function ReminderRuleForm({
   title?: string;
 }) {
   const meta = REMINDER_KINDS[kind];
+  const [enabled, setEnabled] = useState(initial?.enabled ?? false);
   const [state, action, pending] = useActionState<ReminderFormState, FormData>(saveReminderRuleAction, undefined);
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -26,18 +28,18 @@ export function ReminderRuleForm({
   };
 
   return (
-    <form onSubmit={onSubmit} className="space-y-2.5 border-2 border-ink/15 bg-surface p-3">
+    <form onSubmit={onSubmit} className="space-y-3 border-2 border-line bg-surface p-3">
       <input type="hidden" name="kind" value={kind} />
       <input type="hidden" name="scopeId" value={scopeId} />
-      <label className="flex items-start gap-2.5 text-sm">
-        <input type="checkbox" name="enabled" defaultChecked={initial?.enabled ?? false} className="mt-0.5 h-4 w-4 accent-acm" />
-        <span>
-          <strong>{title ?? meta.label}</strong>
-          <span className="block text-xs text-ink/70">{meta.hint}</span>
-        </span>
-      </label>
+      <ToggleCard
+        name="enabled"
+        label={title ?? meta.label}
+        hint={meta.hint}
+        checked={enabled}
+        onChange={setEnabled}
+      />
 
-      <div className="flex flex-wrap items-end gap-3">
+      <div className={`flex flex-wrap items-end gap-3 transition-opacity ${enabled ? "" : "opacity-65"}`}>
         <label className="block">
           <span className="label text-xs">{meta.thresholdLabel}</span>
           <input
