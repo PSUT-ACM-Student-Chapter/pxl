@@ -2,10 +2,13 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { currentUser, requireMember } from "@/lib/auth";
-import { tryLock } from "@/lib/kv";
+import { currentUser, isTestUser, requireMember } from "@/lib/auth";
+import { linkButton, postToDiscord, SITE } from "@/lib/discord";
+import { tryLock, unlock } from "@/lib/kv";
 import { checkFeature, currentPolicy } from "@/lib/policy";
+import { recordTestReaction } from "@/lib/test-accounts";
 import { GOAL_PLEDGES } from "@/lib/wrapped-archetypes";
+import { availableShareKinds, buildDiscordShareEmbed, isWrappedShareKind } from "@/lib/wrapped-share";
 import { canViewEdition, getClaimTeaser, getOrBuildPersonalWrapped, getWrappedEdition, updateWrappedPreferences } from "@/lib/wrapped";
 
 export type WrappedActionState = { ok?: string; error?: string } | undefined;
@@ -84,3 +87,62 @@ export async function lookupWrappedHandleAction(fd: FormData) {
   }
   redirect(`/wrapped/${year}/claim/${encodeURIComponent(raw)}`);
 }
+
+/** Share either the full Rewind overview (with 16:9 Trading Card PNG) or a specific metric to Discord #arena. */
+export async function shareWrappedToDiscordAction(_prev: WrappedActionState, fd: FormData): Promise<WrappedActionState> {
+  const gate = await checkFeature("wrapped");
+  if (!gate.writable) return { error: gate.message ?? "PXL Rewind is currently read-only or unavailable." };
+  const me = await requireMember();
+  const year = Number(fd.get("year"));
+  const rawKind = String(fd.get("kind") ?? "overview").trim();
+  if (!isValidYear(year)) return { error: "Invalid year." };
+  if (!isWrappedShareKind(rawKind)) return { error: "Pick a valid highlight to share." };
+
+  const edition = await getWrappedEdition(year);
+  if (!edition || edition.status !== "live") {
+    return { error: "Sharing to Discord unlocks once this Rewind edition is LIVE." };
+  }
+
+  const built = await getOrBuildPersonalWrapped(year, me.id, { allowOnDemandCf: false });
+  if (!built) return { error: "Your Rewind isn't ready yet." };
+  if (!built.snapshot.isPublic) {
+    return { error: "Your Rewind is currently Private — switch it to Shareable first before posting to Discord." };
+  }
+
+  const allowed = availableShareKinds(built.payload);
+  const picked = allowed.find((o) => o.id === rawKind);
+  if (!picked) return { error: "You don't have stats for that highlight yet." };
+
+  const embed = buildDiscordShareEmbed(built.payload, picked.id, SITE);
+
+  if (isTestUser(me)) {
+    await recordTestReaction(me, "discord", "wrapped.share", `Shared ${year} Rewind (${picked.label}) to #arena`, {
+      kind: picked.id,
+      title: embed.title,
+    });
+    return { ok: `[TEST] Posted your ${picked.label} highlight to #arena!` };
+  }
+
+  const burstKey = `wrapped:discord-share-burst:${me.id}`;
+  const kindKey = `wrapped:discord-share:${year}:${me.id}:${picked.id}`;
+  if (!(await tryLock(burstKey, 30))) {
+    return { error: "Easy there! Wait 30 seconds before sharing another highlight." };
+  }
+  if (!(await tryLock(kindKey, 6 * 3600))) {
+    await unlock(burstKey);
+    return { error: `You already shared your ${picked.label} to Discord recently (6h cooldown per highlight).` };
+  }
+
+  const posted = await postToDiscord("arena", {
+    embeds: [embed],
+    components: [{ type: 1, components: [linkButton(`Open ${built.payload.handle}'s ${year} Rewind`, embed.url, "✦")] }],
+  });
+
+  if (!posted) {
+    await Promise.all([unlock(burstKey), unlock(kindKey)]);
+    return { error: "Couldn't post to Discord right now (check that PXL Bot's #arena channel is connected)." };
+  }
+
+  return { ok: `Shared your ${picked.label} to Discord #arena!` };
+}
+
