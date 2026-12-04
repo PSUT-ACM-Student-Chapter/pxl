@@ -5,6 +5,9 @@ import {
   coachBlocks,
   coachings,
   db,
+  formEngagements,
+  formResponses,
+  forms,
   hiitChecks,
   hiitDays,
   hiitEditions,
@@ -20,10 +23,12 @@ import {
   trackStudents,
   users,
 } from "@/db";
+import { formatEventSchedule } from "./form-schema";
 import { notifyMany, notifyUser } from "./notify";
 import {
   buildBlockUnsolvedMessage,
   buildCoachInactiveMessage,
+  buildFormDeadlineNudgeMessage,
   buildHiitStreakRiskMessage,
   buildTournamentUnregisteredMessage,
   buildTrackLectureIncompleteMessage,
@@ -72,7 +77,8 @@ export async function upsertReminderRule(input: {
   customNote?: string | null;
 }) {
   const cooldownHours = Math.max(6, Math.min(336, Math.round(input.cooldownHours)));
-  const threshold = Math.max(1, Math.min(90, Math.round(input.threshold)));
+  const maxThreshold = input.kind === "form_deadline_nudge" ? 168 : 90;
+  const threshold = Math.max(1, Math.min(maxThreshold, Math.round(input.threshold)));
   const customNote = (input.customNote ?? "").trim().slice(0, 300) || null;
   await db
     .insert(reminderRules)
@@ -131,6 +137,7 @@ export async function runReminderAutomations(): Promise<{ rulesChecked: number; 
           if (rule.kind === "track_lecture_incomplete") return await evalTrackLectureIncomplete(rule, now, bucket);
           if (rule.kind === "tournament_unregistered") return await evalTournamentUnregistered(rule, now, bucket);
           if (rule.kind === "hiit_streak_risk") return await evalHiitStreakRisk(rule, today);
+          if (rule.kind === "form_deadline_nudge") return await evalFormDeadlineNudge(rule, now, bucket);
         } catch (e) {
           console.error(`[reminders] rule ${rule.kind}:${rule.scopeId} failed`, (e as Error).message);
         }
@@ -188,7 +195,7 @@ async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, buck
 
   const blockIds = blocks.map((b) => b.id);
   const assignments = await db
-    .select({ blockId: coachAssignments.blockId, problemKey: coachAssignments.problemKey })
+    .select({ blockId: coachAssignments.blockId, problemKey: coachAssignments.problemKey, doneAt: coachAssignments.doneAt })
     .from(coachAssignments)
     .where(and(eq(coachAssignments.coachingId, pair.id), inArray(coachAssignments.blockId, blockIds)));
   if (!assignments.length) return 0;
@@ -204,7 +211,7 @@ async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, buck
   for (const b of blocks) {
     const inBlock = assignments.filter((a) => a.blockId === b.id);
     if (!inBlock.length) continue;
-    const remaining = inBlock.filter((a) => !solvedSet.has(a.problemKey)).length;
+    const remaining = inBlock.filter((a) => !a.doneAt && !solvedSet.has(a.problemKey)).length;
     if (remaining === 0) continue;
 
     const daysLeft = Math.max(0, daysBetweenKeys(today, b.endsOn));
@@ -493,6 +500,83 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise
       body: msg.body,
       url: "/hiit",
       dedupeKey: `reminder:${rule.id}:${today}`,
+    });
+    sent += res.reached;
+  }
+  return sent;
+}
+
+async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: number): Promise<number> {
+  const [form] = await db.select().from(forms).where(eq(forms.id, rule.scopeId));
+  if (!form || form.status !== "open" || !form.closesAt) {
+    await disableRule(rule.id);
+    return 0;
+  }
+
+  const hoursLeft = (form.closesAt.getTime() - now.getTime()) / 3_600_000;
+  if (hoursLeft <= 0) {
+    await disableRule(rule.id);
+    return 0;
+  }
+  if (hoursLeft > rule.threshold) return 0;
+
+  const [responses, engagements, candidates] = await Promise.all([
+    db.select({ userId: formResponses.userId }).from(formResponses).where(eq(formResponses.formId, form.id)),
+    db
+      .select({ userId: formEngagements.userId, stage: formEngagements.stage })
+      .from(formEngagements)
+      .where(eq(formEngagements.formId, form.id)),
+    db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.banned, false), isNull(users.testExpiresAt))),
+  ]);
+
+  if (form.maxResponses != null && responses.length >= form.maxResponses) {
+    await disableRule(rule.id);
+    return 0;
+  }
+
+  const submittedIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
+  const stageByUser = new Map<string, "opened" | "started" | "submitted">();
+  for (const e of engagements) stageByUser.set(e.userId, e.stage);
+
+  const buckets: Record<"started" | "opened" | "unopened", string[]> = {
+    started: [],
+    opened: [],
+    unopened: [],
+  };
+  for (const u of candidates) {
+    if (submittedIds.has(u.id)) continue;
+    const st = stageByUser.get(u.id);
+    if (st === "started") buckets.started.push(u.id);
+    else if (st === "opened") buckets.opened.push(u.id);
+    else buckets.unopened.push(u.id);
+  }
+
+  const spotsLeft = form.maxResponses != null ? Math.max(0, form.maxResponses - responses.length) : null;
+  const schedule = formatEventSchedule(form.schema?.eventDetails);
+
+  let sent = 0;
+  for (const engagement of ["started", "opened", "unopened"] as const) {
+    const uids = buckets[engagement];
+    if (!uids.length) continue;
+    const msg = buildFormDeadlineNudgeMessage({
+      title: form.title,
+      hoursLeft,
+      spotsLeft,
+      eventWhen: schedule?.when ?? null,
+      eventLocation: schedule?.location ?? null,
+      engagement,
+      category: form.category,
+      customNote: rule.customNote,
+    });
+    const res = await notifyMany(uids, {
+      category: "events",
+      title: msg.title,
+      body: msg.body,
+      url: `/forms/${form.slug}`,
+      dedupeKey: `reminder:${rule.id}:${bucket}`,
     });
     sent += res.reached;
   }

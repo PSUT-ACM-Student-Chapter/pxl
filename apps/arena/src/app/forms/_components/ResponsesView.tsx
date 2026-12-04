@@ -11,11 +11,15 @@ import {
   formatAnswerValue,
   summarizeQuestion,
   type FormAnswers,
+  type FormCategory,
   type FormSchema,
+  type TeamSeeker,
 } from "@/lib/form-schema";
 import { deleteResponseAction } from "../actions";
 import { ConfirmActionButton } from "./CopyShareButton";
 import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
+import { EngagementPanel, type SerializedEngagement } from "./EngagementPanel";
+import { TeamFinderBoard } from "./TeamFinderBoard";
 
 export type SerializedResponse = {
   id: string;
@@ -87,21 +91,29 @@ function activeFilterLabel(filter: PartyFilter): string {
 }
 
 export function ResponsesView({
-  slug,
+  formId,
   formTitle,
+  formCategory,
+  slug,
   schema,
   responses,
   analytics,
+  engagements = [],
+  teamSeekers = [],
   stats,
 }: {
-  slug: string;
+  formId: string;
   formTitle: string;
+  formCategory: FormCategory;
+  slug: string;
   schema: FormSchema;
   responses: SerializedResponse[];
   analytics: FormRegistrationAnalytics;
+  engagements?: SerializedEngagement[];
+  teamSeekers?: TeamSeeker[];
   stats: ResponseDashboardStats;
 }) {
-  const [tab, setTab] = useState<"summary" | "table" | "individual">("summary");
+  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "team_finder">("summary");
   const [query, setQuery] = useState("");
   const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
   const [indIdx, setIndIdx] = useState(0);
@@ -110,6 +122,13 @@ export function ResponsesView({
   const [velocityMetric, setVelocityMetric] = useState<"users" | "responses">(
     analytics.hasTeamStructure ? "users" : "responses",
   );
+
+  const openedTotal = engagements.length;
+  const startedUnfinished = engagements.filter((e) => e.stage === "started").length;
+  const openedOnly = engagements.filter((e) => e.stage === "opened").length;
+  const unfinishedCount = startedUnfinished + openedOnly;
+  const submittedTracked = engagements.filter((e) => e.stage === "submitted").length;
+  const completionPct = openedTotal > 0 ? Math.round((submittedTracked / openedTotal) * 100) : null;
 
   const questions = useMemo(() => allQuestions(schema), [schema]);
 
@@ -191,7 +210,7 @@ export function ResponsesView({
   function jumpToFilteredTable(nextFilter: PartyFilter) {
     setPartyFilter(nextFilter);
     setIndIdx(0);
-    if (tab === "summary") setTab("table");
+    if (tab !== "table" && tab !== "individual") setTab("table");
   }
 
   function openIndividualAt(filteredIndex: number) {
@@ -543,6 +562,33 @@ export function ResponsesView({
         </div>
       )}
 
+      {/* Engagement Funnel Strip */}
+      {openedTotal > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+            <span className="font-pixel text-[8px] text-title">FUNNEL</span>
+            <span>
+              👁 Opened: <strong className="text-title">{openedTotal}</strong>
+            </span>
+            <span>
+              ✎ Started (unfinished): <strong className="text-amber-900 dark:text-amber">{startedUnfinished}</strong>
+            </span>
+            <span>
+              👀 Opened only: <strong className="text-title">{openedOnly}</strong>
+            </span>
+            <span>
+              ✔ Submitted: <strong className="text-acm-dark">{submittedTracked}</strong>
+              {completionPct != null ? ` (${completionPct}%)` : ""}
+            </span>
+          </div>
+          {unfinishedCount > 0 && responses.length > 0 && tab !== "activity" && (
+            <button type="button" onClick={() => setTab("activity")} className="chip text-xs">
+              VIEW {unfinishedCount} UNFINISHED &amp; NUDGE →
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Export & Share Summary Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
         <div className="text-xs text-ink/80">
@@ -585,17 +631,27 @@ export function ResponsesView({
       </div>
 
       {responses.length === 0 ? (
-        <div className="window">
-          <div className="window-bar">
-            <span aria-hidden>▤</span>
-            <span>RESPONSES</span>
+        <div className="space-y-5">
+          <div className="window">
+            <div className="window-bar">
+              <span aria-hidden>▤</span>
+              <span>RESPONSES</span>
+            </div>
+            <div className="p-8 text-center">
+              <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
+              <p className="mt-1 text-xs text-ink/65">
+                Share the form link with students — submissions, team counts, and charts will appear here live.
+              </p>
+            </div>
           </div>
-          <div className="p-8 text-center">
-            <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
-            <p className="mt-1 text-xs text-ink/65">
-              Share the form link with students — submissions, team counts, and charts will appear here live.
-            </p>
-          </div>
+          {unfinishedCount > 0 && (
+            <EngagementPanel
+              formId={formId}
+              formTitle={formTitle}
+              formCategory={formCategory}
+              engagements={engagements}
+            />
+          )}
         </div>
       ) : (
         <>
@@ -681,12 +737,16 @@ export function ResponsesView({
           {/* View Tabs + Filters + Search */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex border-2 border-line bg-surface">
+              <div className="flex flex-wrap border-2 border-line bg-surface">
                 {(
                   [
                     ["summary", "▤ SUMMARY"],
                     ["table", `⊞ TABLE (${filtered.length})`],
                     ["individual", `≡ INDIVIDUAL (${filtered.length})`],
+                    ["activity", `👁 UNFINISHED (${unfinishedCount})`],
+                    ...(schema.teamFinder?.enabled
+                      ? ([["team_finder", `🤝 TEAM FINDER (${teamSeekers.length})`]] as const)
+                      : []),
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -702,7 +762,7 @@ export function ResponsesView({
                 ))}
               </div>
 
-              {tab !== "summary" && (
+              {(tab === "table" || tab === "individual") && (
                 <input
                   type="search"
                   value={query}
@@ -716,7 +776,7 @@ export function ResponsesView({
               )}
             </div>
 
-            {tab !== "summary" && showFilterBar && (
+            {(tab === "table" || tab === "individual") && showFilterBar && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <button
@@ -788,6 +848,25 @@ export function ResponsesView({
               </div>
             )}
           </div>
+
+          {tab === "activity" && (
+            <EngagementPanel
+              formId={formId}
+              formTitle={formTitle}
+              formCategory={formCategory}
+              engagements={engagements}
+            />
+          )}
+
+          {tab === "team_finder" && schema.teamFinder?.enabled && (
+            <TeamFinderBoard
+              seekers={teamSeekers}
+              teamSize={schema.teamFinder.teamSize ?? 3}
+              pairingMode={schema.teamFinder.pairingMode ?? "similar"}
+              autoSuggest={schema.teamFinder.autoSuggest !== false}
+              managerView
+            />
+          )}
 
           {/* SUMMARY VIEW */}
           {tab === "summary" && (

@@ -244,6 +244,13 @@ export function parsePartySizeHint(raw: unknown): number | null {
 
 function detectFormStructure(schema: FormSchema, category?: FormCategory): DetectedFormStructure {
   const questions = allQuestions(schema);
+  const blockTitleById = new Map<string, string>();
+  for (const sec of schema.sections) {
+    for (const blk of sec.blocks ?? []) {
+      blockTitleById.set(blk.id, blk.title.trim());
+    }
+  }
+
   const slotMap = new Map<number, MemberSlotQuestions>();
   let primaryNameId: string | null = null;
   let primaryStudentIdId: string | null = null;
@@ -254,7 +261,8 @@ function detectFormStructure(schema: FormSchema, category?: FormCategory): Detec
 
   for (const q of questions) {
     const label = q.label.trim();
-    const slotNum = extractSlotNumber(label);
+    const blockTitle = q.blockId ? (blockTitleById.get(q.blockId) ?? "") : "";
+    const slotNum = extractSlotNumber(label) ?? (blockTitle ? extractSlotNumber(blockTitle) : null);
     const isStudentId = STUDENT_ID_RE.test(label);
     const isTeamName = TEAM_NAME_RE.test(label);
 

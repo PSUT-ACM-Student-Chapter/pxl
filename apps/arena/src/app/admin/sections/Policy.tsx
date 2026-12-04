@@ -1,0 +1,712 @@
+import { eq, or } from "drizzle-orm";
+import Link from "next/link";
+import { Window } from "@/components/Window";
+import { db, users } from "@/db";
+import { memberKindsWithUsage } from "@/lib/admin";
+import {
+  ARENA_CAPABILITIES,
+  ARENA_CAPABILITY_KEYS,
+  ARENA_FEATURES,
+  ARENA_FEATURE_KEYS,
+  featureOverridesWithUsers,
+  getPolicySnapshot,
+  policyForUser,
+  rolesWithUsage,
+  simulatePolicy,
+} from "@/lib/policy";
+import { ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
+import { FEATURE_MODES, type FeatureMode } from "@/lib/policy-engine";
+import { ConfirmButton } from "../forms";
+import {
+  deleteRoleAction,
+  quickSetFeatureModeAction,
+  removeFeatureOverrideAction,
+  resetFeaturePolicyAction,
+  saveFeaturePolicyAction,
+  saveRoleAction,
+  setFeatureOverrideAction,
+} from "../policy-actions";
+
+const CAP_GROUPS = [...new Set(ARENA_CAPABILITIES.map((c) => c.group))];
+const FEATURE_GROUPS = [...new Set(ARENA_FEATURES.map((f) => f.group))];
+
+const MODE_STYLE: Record<FeatureMode, { label: string; cls: string }> = {
+  enabled: { label: "LIVE", cls: "bg-phosphor text-console" },
+  targeted: { label: "TARGETED", cls: "bg-sky text-console" },
+  read_only: { label: "READ-ONLY", cls: "bg-amber text-console" },
+  disabled: { label: "OFF", cls: "bg-signal text-white" },
+};
+
+function toDatetimeLocal(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toISOString().slice(0, 16);
+}
+
+// ---------------------------------------------------------------------------
+// 1. FEATURES (/admin?section=policy&tab=features)
+// ---------------------------------------------------------------------------
+
+export async function FeaturesSection() {
+  const [snapshot, kinds, overrides] = await Promise.all([
+    getPolicySnapshot(),
+    memberKindsWithUsage(),
+    featureOverridesWithUsers(),
+  ]);
+
+  const counts = { live: 0, limited: 0, off: 0 };
+  for (const f of ARENA_FEATURES) {
+    const mode = snapshot.features[f.key]?.mode ?? f.defaultMode;
+    if (mode === "enabled") counts.live++;
+    else if (mode === "disabled") counts.off++;
+    else counts.limited++;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-3 gap-2.5">
+        <div className="border-2 border-line bg-surface p-2.5">
+          <span className="block font-pixel text-[7px] tracking-widest text-ink/70">LIVE</span>
+          <span className="mt-1 block font-pixel text-lg text-title">{counts.live}</span>
+        </div>
+        <div className="border-2 border-line bg-surface p-2.5">
+          <span className="block font-pixel text-[7px] tracking-widest text-ink/70">READ-ONLY / TARGETED</span>
+          <span className="mt-1 block font-pixel text-lg text-title">{counts.limited}</span>
+        </div>
+        <div className="border-2 border-line bg-surface p-2.5">
+          <span className="block font-pixel text-[7px] tracking-widest text-ink/70">TURNED OFF</span>
+          <span className="mt-1 block font-pixel text-lg text-title">{counts.off}</span>
+        </div>
+      </div>
+
+      {FEATURE_GROUPS.map((group) => (
+        <Window key={group} title={group}>
+          <ul className="divide-y-2 divide-ink/15">
+            {ARENA_FEATURES.filter((f) => f.group === group).map((def) => {
+              const saved = snapshot.features[def.key];
+              const mode: FeatureMode = saved?.mode ?? def.defaultMode;
+              const defaultAudience = "defaultAudience" in def ? def.defaultAudience : undefined;
+              const defaultNavVisible = "navVisible" in def ? def.navVisible : undefined;
+              const audience = saved?.audience ?? defaultAudience ?? {};
+              const navVisible = saved?.navVisible ?? defaultNavVisible ?? true;
+              const style = MODE_STYLE[mode];
+              const featOverrides = overrides.filter((o) => o.featureKey === def.key);
+              const supportsReadOnly = "supportsReadOnly" in def ? def.supportsReadOnly !== false : true;
+
+              return (
+                <li key={def.key} className="py-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${style.cls}`}>{style.label}</span>
+                        <span className="font-semibold text-title">{def.label}</span>
+                        {!navVisible && <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px] text-ink/75">NAV HIDDEN</span>}
+                        {saved?.startsAt && <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px] text-ink/75">SCHEDULED</span>}
+                        {featOverrides.length > 0 && (
+                          <span className="bg-grape px-1.5 py-0.5 font-pixel text-[7px] text-white">{featOverrides.length} OVERRIDE{featOverrides.length === 1 ? "" : "S"}</span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs text-ink/75">
+                        {def.description}
+                        {saved?.message ? ` · “${saved.message}”` : ""}
+                      </p>
+                    </div>
+
+                    {/* One-click quick toggles for the 90% case */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <QuickModeButton featureKey={def.key} mode="enabled" active={mode === "enabled"} label="LIVE" />
+                      {supportsReadOnly && (
+                        <QuickModeButton featureKey={def.key} mode="read_only" active={mode === "read_only"} label="READ-ONLY" />
+                      )}
+                      <QuickModeButton featureKey={def.key} mode="disabled" active={mode === "disabled"} label="OFF" danger />
+                    </div>
+                  </div>
+
+                  <details className="mt-2">
+                    <summary className="chip cursor-pointer text-xs">OPTIONS ▾</summary>
+                    <div className="mt-2.5 border-2 border-line bg-panel p-3.5 text-ink">
+                      <form action={saveFeaturePolicyAction} className="space-y-4">
+                        <input type="hidden" name="key" value={def.key} />
+
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div>
+                            <label htmlFor={`fm-${def.key}`} className="label block">
+                              Mode
+                            </label>
+                            <select id={`fm-${def.key}`} name="mode" defaultValue={mode} className="field mt-1 !py-1.5 text-sm">
+                              {FEATURE_MODES.map((m) => (
+                                <option key={m} value={m}>
+                                  {MODE_STYLE[m].label} ({m})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor={`fmsg-${def.key}`} className="label block">
+                              Message when paused / read-only
+                            </label>
+                            <input
+                              id={`fmsg-${def.key}`}
+                              name="message"
+                              maxLength={280}
+                              defaultValue={saved?.message ?? ""}
+                              placeholder="Optional note shown to members"
+                              className="field mt-1 !py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-x-5 gap-y-2 border-t border-line/20 pt-3 text-sm">
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" name="navVisible" defaultChecked={navVisible} className="h-4 w-4 accent-acm" />
+                            Show in menu &amp; search
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" name="requiresAuth" defaultChecked={Boolean(audience.requiresAuth)} className="h-4 w-4 accent-acm" />
+                            Signed-in only
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" name="requiresHandle" defaultChecked={Boolean(audience.requiresHandle)} className="h-4 w-4 accent-acm" />
+                            Verified CF handle only
+                          </label>
+                        </div>
+
+                        <div className="grid gap-3 border-t border-line/20 pt-3 md:grid-cols-2">
+                          <div className="space-y-2 rounded-none border-2 border-line/40 bg-surface p-3">
+                            <p className="font-pixel text-[7px] tracking-widest text-ink/70">TARGET ROLES (OPTIONAL)</p>
+                            <div className="flex flex-wrap gap-1.5 text-xs">
+                              {snapshot.roles.map((r) => (
+                                <label key={r.slug} className="flex cursor-pointer items-center gap-1.5 border border-line/50 bg-panel px-2 py-1 text-ink">
+                                  <input
+                                    type="checkbox"
+                                    name="roles"
+                                    value={r.slug}
+                                    defaultChecked={Boolean(audience.roles?.includes(r.slug))}
+                                    className="accent-acm"
+                                  />
+                                  {r.name}
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-2 border-2 border-line/40 bg-surface p-3">
+                            <p className="font-pixel text-[7px] tracking-widest text-ink/70">TARGET TYPES &amp; BATCHES (OPTIONAL)</p>
+                            <div className="flex flex-wrap gap-1.5 text-xs">
+                              {kinds.map((k) => (
+                                <label key={k.slug} className="flex cursor-pointer items-center gap-1.5 border border-line/50 bg-panel px-2 py-1 text-ink">
+                                  <input
+                                    type="checkbox"
+                                    name="memberKinds"
+                                    value={k.slug}
+                                    defaultChecked={Boolean(audience.memberKinds?.includes(k.slug))}
+                                    className="accent-acm"
+                                  />
+                                  {k.label}
+                                </label>
+                              ))}
+                            </div>
+                            <input
+                              name="batches"
+                              defaultValue={audience.batches?.join(", ") ?? ""}
+                              placeholder="Batches: 2023, 2024"
+                              className="field !py-1 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid gap-3 border-t border-line/20 pt-3 sm:grid-cols-2">
+                          <div>
+                            <label htmlFor={`fs-${def.key}`} className="label block">
+                              Schedule opens (UTC, optional)
+                            </label>
+                            <input
+                              id={`fs-${def.key}`}
+                              name="startsAt"
+                              type="datetime-local"
+                              defaultValue={toDatetimeLocal(saved?.startsAt ?? null)}
+                              className="field mt-1 !py-1.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor={`fe-${def.key}`} className="label block">
+                              Schedule closes (UTC, optional)
+                            </label>
+                            <input
+                              id={`fe-${def.key}`}
+                              name="endsAt"
+                              type="datetime-local"
+                              defaultValue={toDatetimeLocal(saved?.endsAt ?? null)}
+                              className="field mt-1 !py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button className="btn">SAVE</button>
+                        </div>
+                      </form>
+                      {saved && (
+                        <form action={resetFeaturePolicyAction} className="mt-2">
+                          <input type="hidden" name="key" value={def.key} />
+                          <ConfirmButton message={`Reset ${def.label} back to its default policy?`} className="chip">
+                            RESET TO DEFAULT
+                          </ConfirmButton>
+                        </form>
+                      )}
+                    </div>
+                  </details>
+                </li>
+              );
+            })}
+          </ul>
+        </Window>
+      ))}
+
+      <details open={overrides.length > 0}>
+        <summary className="chip cursor-pointer">
+          PER-USER OVERRIDES ({overrides.length}) ▾
+        </summary>
+        <div className="mt-3">
+          <Window title={`USER_OVERRIDES (${overrides.length})`}>
+            <p className="mb-3 text-xs text-ink/80">
+              Give one member early access to a targeted/off feature, or block them from a specific feature.
+            </p>
+            <form action={setFeatureOverrideAction} className="mb-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto_1fr_auto] sm:items-end">
+              <div>
+                <label htmlFor="ov-feat" className="label block">
+                  Feature
+                </label>
+                <select id="ov-feat" name="featureKey" className="field mt-1 !py-1.5 text-sm">
+                  {ARENA_FEATURES.map((f) => (
+                    <option key={f.key} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ov-who" className="label block">
+                  Handle or email
+                </label>
+                <input id="ov-who" name="who" required placeholder="handle or email" className="field mt-1 !py-1.5 text-sm" />
+              </div>
+              <div>
+                <label htmlFor="ov-eff" className="label block">
+                  Access
+                </label>
+                <select id="ov-eff" name="effect" className="field mt-1 !py-1.5 text-sm">
+                  <option value="allow">ALLOW</option>
+                  <option value="deny">DENY</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ov-note" className="label block">
+                  Note
+                </label>
+                <input id="ov-note" name="note" maxLength={140} placeholder="Optional" className="field mt-1 !py-1.5 text-sm" />
+              </div>
+              <button className="btn">SAVE</button>
+            </form>
+
+            {overrides.length === 0 ? (
+              <p className="font-term text-lg text-ink/70">&gt; no per-user overrides set.</p>
+            ) : (
+              <ul className="divide-y-2 divide-ink/15 text-sm">
+                {overrides.map((o) => (
+                  <li key={`${o.userId}:${o.featureKey}`} className="flex flex-wrap items-center gap-2 py-2">
+                    <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${o.effect === "allow" ? "bg-phosphor text-console" : "bg-signal text-white"}`}>
+                      {o.effect.toUpperCase()}
+                    </span>
+                    <span className="font-semibold">{ARENA_FEATURES.find((f) => f.key === o.featureKey)?.label ?? o.featureKey}</span>
+                    <span className="text-ink/80">→ {o.handle ?? o.email}</span>
+                    {o.note && <span className="text-xs text-ink/65">({o.note})</span>}
+                    <form action={removeFeatureOverrideAction} className="ml-auto">
+                      <input type="hidden" name="userId" value={o.userId} />
+                      <input type="hidden" name="featureKey" value={o.featureKey} />
+                      <button className="chip chip-danger">REMOVE</button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Window>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+function QuickModeButton({
+  featureKey,
+  mode,
+  active,
+  label,
+  danger = false,
+}: {
+  featureKey: string;
+  mode: FeatureMode;
+  active: boolean;
+  label: string;
+  danger?: boolean;
+}) {
+  return (
+    <form action={quickSetFeatureModeAction}>
+      <input type="hidden" name="key" value={featureKey} />
+      <input type="hidden" name="mode" value={mode} />
+      <button
+        disabled={active}
+        className={`chip !py-1 text-[10px] ${
+          active
+            ? "!bg-navy !text-paper opacity-100"
+            : danger
+              ? "chip-danger opacity-80 hover:opacity-100"
+              : "opacity-80 hover:opacity-100"
+        }`}
+      >
+        {label}
+      </button>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. ROLES (/admin?section=policy&tab=roles)
+// ---------------------------------------------------------------------------
+
+export async function RolesSection() {
+  const roleRows = await rolesWithUsage();
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-ink/80">
+          Assign roles to members under{" "}
+          <Link href="/admin?section=people&tab=members" className="underline">
+            People → Members
+          </Link>
+          .
+        </p>
+      </div>
+
+      <details>
+        <summary className="btn inline-flex cursor-pointer">✚ NEW CUSTOM ROLE</summary>
+        <div className="mt-3">
+          <Window title="NEW_ROLE.EXE">
+            <form action={saveRoleAction} className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label htmlFor="new-role-slug" className="label block">
+                    Slug
+                  </label>
+                  <input id="new-role-slug" name="slug" required pattern="[a-z0-9][a-z0-9_-]{1,31}" placeholder="event-host" className="field mt-1 !py-1.5 text-sm" />
+                </div>
+                <div>
+                  <label htmlFor="new-role-name" className="label block">
+                    Name
+                  </label>
+                  <input id="new-role-name" name="name" required maxLength={48} placeholder="Event Host" className="field mt-1 !py-1.5 text-sm" />
+                </div>
+                <div>
+                  <label htmlFor="new-role-color" className="label block">
+                    Color
+                  </label>
+                  <select id="new-role-color" name="color" defaultValue="bg-sky text-console" className="field mt-1 !py-1.5 text-sm">
+                    {ROLE_COLOR_CHOICES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="new-role-priority" className="label block">
+                    Priority
+                  </label>
+                  <input id="new-role-priority" name="priority" type="number" min={0} max={999} defaultValue={20} className="field mt-1 !py-1.5 text-sm" />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="new-role-desc" className="label block">
+                  Description
+                </label>
+                <input id="new-role-desc" name="description" maxLength={200} placeholder="What this role can manage" className="field mt-1 !py-1.5 text-sm" />
+              </div>
+
+              <CapabilityMatrix selected={new Set()} prefix="new" />
+
+              <button className="btn">CREATE ROLE</button>
+            </form>
+          </Window>
+        </div>
+      </details>
+
+      <Window title={`ROLES (${roleRows.length})`}>
+        <ul className="divide-y-2 divide-ink/15">
+          {roleRows.map((r) => {
+            const capSet = new Set(r.capabilities);
+            return (
+              <li key={r.slug} className="py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2 py-0.5 font-pixel text-[8px] ${r.color}`}>{r.name.toUpperCase()}</span>
+                  {r.isSuper && <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] text-white">ALL ACCESS</span>}
+                  {r.isSystem && !r.isSuper && <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px] text-ink/75">BUILT-IN</span>}
+                  <span className="font-term text-lg text-ink/75">
+                    {r.memberCount} member{r.memberCount === 1 ? "" : "s"}
+                    {!r.isSuper && ` · ${r.capabilities.length} permission${r.capabilities.length === 1 ? "" : "s"}`}
+                  </span>
+                </div>
+                {r.description && <p className="mt-1 text-xs text-ink/75">{r.description}</p>}
+
+                <details className="mt-2">
+                  <summary className="chip cursor-pointer text-xs">EDIT ▾</summary>
+                  <div className="mt-2.5 border-2 border-line bg-panel p-3.5 text-ink">
+                    <form action={saveRoleAction} className="space-y-4">
+                      <input type="hidden" name="slug" value={r.slug} />
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div>
+                          <label htmlFor={`rn-${r.slug}`} className="label block">
+                            Name
+                          </label>
+                          <input id={`rn-${r.slug}`} name="name" required maxLength={48} defaultValue={r.name} className="field mt-1 !py-1.5 text-sm" />
+                        </div>
+                        <div>
+                          <label htmlFor={`rc-${r.slug}`} className="label block">
+                            Color
+                          </label>
+                          <select id={`rc-${r.slug}`} name="color" defaultValue={r.color} className="field mt-1 !py-1.5 text-sm">
+                            {ROLE_COLOR_CHOICES.map((c) => (
+                              <option key={c.value} value={c.value}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor={`rp-${r.slug}`} className="label block">
+                            Priority
+                          </label>
+                          <input id={`rp-${r.slug}`} name="priority" type="number" min={0} max={999} defaultValue={r.priority} className="field mt-1 !py-1.5 text-sm" />
+                        </div>
+                      </div>
+                      <div>
+                        <label htmlFor={`rd-${r.slug}`} className="label block">
+                          Description
+                        </label>
+                        <input id={`rd-${r.slug}`} name="description" maxLength={200} defaultValue={r.description ?? ""} className="field mt-1 !py-1.5 text-sm" />
+                      </div>
+
+                      {r.isSuper ? (
+                        <p className="border-2 border-line/40 bg-surface p-2.5 text-xs text-ink/80">
+                          Super-admin roles always hold every permission to prevent accidental lockout.
+                        </p>
+                      ) : (
+                        <CapabilityMatrix selected={capSet} prefix={r.slug} />
+                      )}
+
+                      <button className="btn">SAVE ROLE</button>
+                    </form>
+                    {!r.isSystem && !r.isSuper && (
+                      <form action={deleteRoleAction} className="mt-2">
+                        <input type="hidden" name="slug" value={r.slug} />
+                        <ConfirmButton message={`Delete custom role "${r.name}"?`} className="chip chip-danger">
+                          DELETE ROLE
+                        </ConfirmButton>
+                      </form>
+                    )}
+                  </div>
+                </details>
+              </li>
+            );
+          })}
+        </ul>
+      </Window>
+    </div>
+  );
+}
+
+function CapabilityMatrix({ selected, prefix }: { selected: Set<string>; prefix: string }) {
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      {CAP_GROUPS.map((group) => (
+        <div key={group} className="border-2 border-line/40 bg-surface p-3 text-ink">
+          <p className="mb-2 font-pixel text-[8px] text-title">{group}</p>
+          <div className="space-y-2">
+            {ARENA_CAPABILITIES.filter((c) => c.group === group).map((cap) => (
+              <label key={cap.key} htmlFor={`${prefix}-${cap.key}`} className="flex cursor-pointer items-start gap-2 text-xs">
+                <input
+                  id={`${prefix}-${cap.key}`}
+                  type="checkbox"
+                  name="capabilities"
+                  value={cap.key}
+                  defaultChecked={selected.has(cap.key)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-acm"
+                />
+                <span>
+                  <span className="font-semibold text-ink">{cap.label}</span>
+                  <span className="block text-ink/70">{cap.description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. INSPECTOR (/admin?section=policy&tab=inspector)
+// ---------------------------------------------------------------------------
+
+export async function InspectorSection({
+  who,
+  simRole,
+  simKind,
+  simAuth,
+}: {
+  who: string;
+  simRole: string;
+  simKind: string;
+  simAuth: string;
+}) {
+  const [snapshot, kinds] = await Promise.all([getPolicySnapshot(), memberKindsWithUsage()]);
+
+  let inspectedLabel = "Anonymous visitor";
+  let targetUser = null;
+
+  if (who) {
+    const q = who.toLowerCase();
+    const [found] = await db
+      .select()
+      .from(users)
+      .where(or(eq(users.email, q), eq(users.cfHandleLower, q)));
+    if (found) {
+      targetUser = found;
+      inspectedLabel = `${found.cfHandle ?? found.email} (${found.name})`;
+    } else {
+      inspectedLabel = `No member matched "${who}" — showing anonymous visitor`;
+    }
+  }
+
+  const policy = targetUser
+    ? await policyForUser(targetUser)
+    : simRole || simKind || simAuth
+      ? await simulatePolicy({
+          signedIn: simAuth !== "anon",
+          hasHandle: simAuth === "handle",
+          roles: simRole ? [simRole] : [],
+          kind: simKind || null,
+        })
+      : await policyForUser(null);
+
+  if (!targetUser && (simRole || simKind || simAuth)) {
+    const parts = [
+      simAuth === "anon" ? "Anonymous" : simAuth === "handle" ? "Signed-in + Handle" : "Signed-in (no handle)",
+      simRole ? `Role: ${simRole}` : "",
+      simKind ? `Type: ${simKind}` : "",
+    ].filter(Boolean);
+    inspectedLabel = `Simulation · ${parts.join(" · ")}`;
+  }
+
+  const report = policy.explainAll(ARENA_CAPABILITY_KEYS, ARENA_FEATURE_KEYS);
+  const grantedCaps = ARENA_CAPABILITIES.filter((c) => report.capabilities[c.key].allowed);
+
+  return (
+    <div className="space-y-5">
+      <Window title="CHECK_ACCESS">
+        <form method="get" action="/admin" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] sm:items-end">
+          <input type="hidden" name="section" value="policy" />
+          <input type="hidden" name="tab" value="inspector" />
+          <div>
+            <label htmlFor="ins-who" className="label block">
+              Member (handle or email)
+            </label>
+            <input id="ins-who" name="who" defaultValue={who} placeholder="Leave blank to simulate" className="field mt-1 !py-1.5 text-sm" />
+          </div>
+          <div>
+            <label htmlFor="ins-auth" className="label block">
+              State
+            </label>
+            <select id="ins-auth" name="simAuth" defaultValue={simAuth || "handle"} className="field mt-1 !py-1.5 text-sm">
+              <option value="anon">Anonymous</option>
+              <option value="signed_in">Signed-in</option>
+              <option value="handle">Verified handle</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="ins-role" className="label block">
+              Role
+            </label>
+            <select id="ins-role" name="simRole" defaultValue={simRole} className="field mt-1 !py-1.5 text-sm">
+              <option value="">(none)</option>
+              {snapshot.roles.map((r) => (
+                <option key={r.slug} value={r.slug}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="ins-kind" className="label block">
+              Type
+            </label>
+            <select id="ins-kind" name="simKind" defaultValue={simKind} className="field mt-1 !py-1.5 text-sm">
+              <option value="">(any)</option>
+              {kinds.map((k) => (
+                <option key={k.slug} value={k.slug}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button className="btn">CHECK</button>
+        </form>
+        <p className="mt-3 font-term text-lg text-acm-dark">
+          &gt; <strong>{inspectedLabel}</strong>
+          {policy.roles.length > 0 && ` · ${policy.roles.map((r) => r.name).join(", ")}`}
+        </p>
+      </Window>
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Window title="FEATURES">
+          <ul className="divide-y divide-ink/15 text-sm">
+            {ARENA_FEATURES.map((f) => {
+              const d = report.features[f.key];
+              const badge =
+                d.access === "full"
+                  ? "bg-phosphor text-console"
+                  : d.access === "read_only"
+                    ? "bg-amber text-console"
+                    : "bg-signal text-white";
+              return (
+                <li key={f.key} className="flex flex-wrap items-center gap-2 py-2">
+                  <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${badge}`}>{d.access.toUpperCase()}</span>
+                  <span className="font-medium">{f.label}</span>
+                  <span className="ml-auto font-mono text-xs text-ink/65">{d.reason}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </Window>
+
+        <Window title={`GRANTED PERMISSIONS (${grantedCaps.length}/${ARENA_CAPABILITIES.length})`}>
+          {grantedCaps.length === 0 ? (
+            <p className="font-term text-lg text-ink/70">&gt; standard member (no admin/manager permissions).</p>
+          ) : (
+            <ul className="divide-y divide-ink/15 text-sm">
+              {grantedCaps.map((c) => (
+                <li key={c.key} className="flex flex-wrap items-center gap-2 py-2">
+                  <span className="bg-phosphor px-1.5 py-0.5 font-pixel text-[7px] text-console">ALLOW</span>
+                  <span className="font-medium">{c.label}</span>
+                  <span className="ml-auto font-mono text-xs text-ink/65">{report.capabilities[c.key].reason}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Window>
+      </div>
+    </div>
+  );
+}
