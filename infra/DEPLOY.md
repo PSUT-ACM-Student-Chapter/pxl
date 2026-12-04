@@ -7,7 +7,7 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 1. **Docker `output: "standalone"` per app:** Zero provider lock-in — moving servers later is just deploying the same Dockerfiles.
 2. **Container-startup migrations (`scripts/migrate.mjs` with Postgres advisory lock):** Postgres stays 100% private on the internal Docker network (never exposed to the public internet). If a migration fails, the new container exits before `/api/health` passes and Traefik keeps serving the previous healthy container with zero downtime.
 3. **GitHub Actions as the deploy gatekeeper:** Turn **Auto Deploy OFF** on every Coolify app. GitHub Actions runs `lint`, `typecheck`, and tests first, then triggers Coolify’s deploy webhook.
-4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` deploys immediately to `dev.arena.psutacm.com`. Once daily at 01:00 UTC / 04:00 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions runs a full build + checks `dev.arena`'s `/api/health`, advances the `arena-prod` branch to the tested commit, and triggers Coolify to deploy `arena-prod`.
+4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` deploys immediately to `dev.arena.psutacm.com`. Once daily at 01:37 UTC / 04:37 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions runs a full build + checks `dev.arena`'s `/api/health`, advances the `arena-prod` branch to the tested commit, and triggers Coolify to deploy `arena-prod`.
 
 ---
 

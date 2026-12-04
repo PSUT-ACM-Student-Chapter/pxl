@@ -1,5 +1,5 @@
 # PXL Arena production release (arena.psutacm.com):
-# - Runs daily at 01:00 UTC (04:00 Amman), promoting main → arena-prod branch only if apps/arena changed
+# - Runs daily at 01:37 UTC (04:37 Amman), promoting main → arena-prod branch only if apps/arena changed
 #   since the last release (and only if repo variable ARENA_PROD_PAUSED != 'true').
 # - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
 #   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
@@ -11,7 +11,7 @@ name: arena prod release
 
 on:
   schedule:
-    - cron: "0 1 * * *"
+    - cron: "37 1 * * *"
   workflow_dispatch:
     inputs:
       force:
