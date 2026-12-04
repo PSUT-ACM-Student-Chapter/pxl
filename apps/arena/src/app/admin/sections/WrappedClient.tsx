@@ -97,6 +97,7 @@ export function DiscordWrappedConfigForm({
   selectedLegacy,
   legacyBotId,
   legacyBotPrefix,
+  petsChannelId,
 }: {
   year: number;
   connectedGuildName: string | null;
@@ -109,6 +110,7 @@ export function DiscordWrappedConfigForm({
   selectedLegacy: string[];
   legacyBotId: string | null;
   legacyBotPrefix: string;
+  petsChannelId: string | null;
 }) {
   const [cfgState, cfgAction] = useActionState(saveWrappedDiscordConfigAction, undefined);
   const [syncState, syncAction] = useActionState(syncDiscordBatchAction, undefined);
@@ -213,6 +215,27 @@ export function DiscordWrappedConfigForm({
               <input name="legacyBotId" defaultValue={legacyBotId ?? ""} className="field mt-1 w-full" placeholder="e.g. 511786918783090688" />
             </label>
           </div>
+        </div>
+
+        <div className="border-t-2 border-ink/10 pt-3">
+          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink/75">
+            4. Pets channel (optional) 🐾
+          </p>
+          <p className="mb-2 text-xs text-ink/75">
+            Pick your server&apos;s pets channel to compute Pet Tax Paid, Total Awws, Petfluencer of the Year, and Top 3 Most-Loved Pet Posts. Changing #pets or prefix after a sync requires <strong>FRESH RESCAN</strong>.
+          </p>
+          {channels.length === 0 && <input type="hidden" name="petsChannelId" value={petsChannelId ?? ""} />}
+          <select name="petsChannelId" defaultValue={petsChannelId ?? ""} className="field min-w-56 text-xs" disabled={channels.length === 0}>
+            <option value="">None</option>
+            {channels.map((ch) => (
+              <option key={`pet-${ch.id}`} value={ch.id}>
+                🐾 #{ch.name}
+              </option>
+            ))}
+            {petsChannelId && channels.length > 0 && !channels.some((c) => c.id === petsChannelId) && (
+              <option value={petsChannelId}>(channel {petsChannelId} — no longer visible)</option>
+            )}
+          </select>
         </div>
 
         <SubmitButton className="btn bg-acm text-white" pendingText="SAVING…">SAVE DISCORD CHANNELS</SubmitButton>

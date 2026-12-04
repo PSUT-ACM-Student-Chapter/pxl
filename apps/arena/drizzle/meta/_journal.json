@@ -456,6 +456,13 @@
       "when": 1796755200000,
       "tag": "0064_pxl_rewind_wrapped",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796841600000,
+      "tag": "0065_wrapped_bot_and_pets",
+      "breakpoints": true
     }
   ]
 }

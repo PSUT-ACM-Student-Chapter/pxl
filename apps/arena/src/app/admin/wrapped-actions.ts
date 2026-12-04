@@ -66,6 +66,8 @@ export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, f
   const legacyBotChannelIds = fd.getAll("legacyBotChannelId").map(String).filter(Boolean);
   const legacyBotId = String(fd.get("legacyBotId") ?? "").trim() || null;
   const legacyBotPrefix = String(fd.get("legacyBotPrefix") ?? ";").trim().slice(0, 5) || ";";
+  const petsRaw = String(fd.get("petsChannelId") ?? "").trim();
+  const petsChannelId = petsRaw && /^\d{5,25}$/.test(petsRaw) ? petsRaw : null;
 
   if (isTestUser(me)) {
     await recordTestReaction(me, "admin", "wrapped.discord-config", `Saved Discord server config for ${year}`, {
@@ -73,23 +75,24 @@ export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, f
       discordScanAll,
       discordChannelIds,
       legacyBotChannelIds,
+      petsChannelId,
     });
     return { ok: `[TEST] Saved Discord server config for ${year}.` };
   }
 
   try {
-    await upsertWrappedEdition(year, { discordGuildId, discordScanAll, discordChannelIds, legacyBotChannelIds, legacyBotId, legacyBotPrefix });
+    await upsertWrappedEdition(year, { discordGuildId, discordScanAll, discordChannelIds, legacyBotChannelIds, legacyBotId, legacyBotPrefix, petsChannelId });
     await logAdmin(
       me,
       "wrapped.discord-config",
       String(year),
-      `guild=${discordGuildId ?? "default"}, scanAll=${discordScanAll}, channels=${discordChannelIds.length}, legacy=${legacyBotChannelIds.length}`,
+      `guild=${discordGuildId ?? "default"}, scanAll=${discordScanAll}, channels=${discordChannelIds.length}, legacy=${legacyBotChannelIds.length}, pets=${petsChannelId ?? "none"}`,
     );
     revalidatePath("/admin");
     return {
       ok: discordScanAll
-        ? `Saved Discord server (${discordGuildId ?? "default"}) — set to SCAN ENTIRE SERVER (${legacyBotChannelIds.length} legacy TLE channel(s), prefix "${legacyBotPrefix}").`
-        : `Saved Discord server (${discordGuildId ?? "default"}): ${discordChannelIds.length} public channel(s) and ${legacyBotChannelIds.length} legacy bot channel(s).`,
+        ? `Saved Discord server (${discordGuildId ?? "default"}) — SCAN ENTIRE SERVER (${legacyBotChannelIds.length} legacy TLE channel(s), prefix "${legacyBotPrefix}"${petsChannelId ? ", + #pets" : ""}).`
+        : `Saved Discord server (${discordGuildId ?? "default"}): ${discordChannelIds.length} public channel(s), ${legacyBotChannelIds.length} legacy bot channel(s)${petsChannelId ? ", + #pets" : ""}.`,
     };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Failed to save Discord configuration." };

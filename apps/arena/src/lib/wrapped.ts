@@ -27,6 +27,7 @@ import {
 } from "@/db";
 import { bustTag, cached } from "./cache";
 import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
+import { buildClubBotAndPetsSummary, buildPersonalBotAndPetsInsights, leaderboardChecksCount } from "./wrapped-bot-parse";
 import { buildPersonalInsights, classifyArchetype, classifyClock, classifyTalkToSolve } from "./wrapped-archetypes";
 import { ensureHandleCfSummary } from "./wrapped-cf";
 import { ammanHour, ammanWeekday, rankNameFor, yearBounds } from "./wrapped-cf-stats";
@@ -90,6 +91,7 @@ export async function upsertWrappedEdition(
     legacyBotChannelIds: string[];
     legacyBotId: string | null;
     legacyBotPrefix: string;
+    petsChannelId: string | null;
   }> = {},
 ) {
   const values = {
@@ -101,6 +103,7 @@ export async function upsertWrappedEdition(
     legacyBotChannelIds: patch.legacyBotChannelIds ?? [],
     legacyBotId: patch.legacyBotId ?? null,
     legacyBotPrefix: patch.legacyBotPrefix ?? ";",
+    petsChannelId: patch.petsChannelId ?? null,
   };
   const set = {
     ...(patch.status !== undefined ? { status: patch.status } : {}),
@@ -110,6 +113,7 @@ export async function upsertWrappedEdition(
     ...(patch.legacyBotChannelIds !== undefined ? { legacyBotChannelIds: patch.legacyBotChannelIds } : {}),
     ...(patch.legacyBotId !== undefined ? { legacyBotId: patch.legacyBotId } : {}),
     ...(patch.legacyBotPrefix !== undefined ? { legacyBotPrefix: patch.legacyBotPrefix } : {}),
+    ...(patch.petsChannelId !== undefined ? { petsChannelId: patch.petsChannelId } : {}),
   };
 
   if (Object.keys(set).length === 0) {
@@ -567,7 +571,11 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
   };
 }
 
-export async function loadDiscordSummaryForUser(year: number, discordId: string | null): Promise<DiscordYearSummary | null> {
+export async function loadDiscordSummaryForUser(
+  year: number,
+  discordId: string | null,
+  clubBot?: ClubWrappedPayload["botAndPets"],
+): Promise<DiscordYearSummary | null> {
   if (!discordId) return null;
   const [row] = await db
     .select()
@@ -618,19 +626,26 @@ export async function loadDiscordSummaryForUser(year: number, discordId: string 
     legacyBotCommands: row.legacyBotCommands,
     legacyBotTopCommands: row.legacyBotTopCommands ?? [],
     legacyBotNogudCount: row.legacyBotNogudCount,
+    botInsights: buildPersonalBotAndPetsInsights(row.botDetails ?? null, clubBot ?? null),
   };
 }
 
 /**
  * Get or build a member's Personal Wrapped for `year`.
- * Fast path: returns cached `wrapped_snapshots` row in 1 PK lookup unless `forceRebuild` is true.
+ * Fast path: returns cached `wrapped_snapshots` row in 1 PK lookup unless `forceRebuild` is true
+ * or the member linked Discord since their snapshot was built (instant late-joiner unlock!).
  */
 export async function getOrBuildPersonalWrapped(
   year: number,
   userId: string,
   opts: { forceRebuild?: boolean; allowOnDemandCf?: boolean } = {},
 ): Promise<{ snapshot: typeof wrappedSnapshots.$inferSelect; payload: PersonalWrappedPayload } | null> {
-  const edition = await getWrappedEdition(year);
+  const [edition, uRow] = await Promise.all([
+    getWrappedEdition(year),
+    db.select().from(users).where(eq(users.id, userId)).limit(1),
+  ]);
+  const u = uRow[0];
+  if (!u || !u.cfHandle) return null;
 
   if (!opts.forceRebuild) {
     const [existing] = await db
@@ -641,14 +656,15 @@ export async function getOrBuildPersonalWrapped(
     if (existing) {
       const staleAfterClub = Boolean(edition?.clubBuiltAt && existing.builtAt < edition.clubBuiltAt);
       const staleAfterDiscord = Boolean(edition?.discordSyncedAt && existing.builtAt < edition.discordSyncedAt);
-      if (!staleAfterClub && !staleAfterDiscord) {
+      const staleAfterLink = Boolean(
+        (u.discordLinkedAt && existing.builtAt < u.discordLinkedAt) ||
+          (existing.payload.discord && existing.payload.discord.discordId !== u.discordId),
+      );
+      if (!staleAfterClub && !staleAfterDiscord && !staleAfterLink) {
         return { snapshot: existing, payload: existing.payload };
       }
     }
   }
-
-  const [u] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-  if (!u || !u.cfHandle) return null;
 
   // Prefer deep CF summary (teams, verdicts, heartbreak, persistent problem, languages);
   // fetch on demand once if missing, falling back to Arena DB tables if CF is offline.
@@ -669,7 +685,7 @@ export async function getOrBuildPersonalWrapped(
 
   const [arena, discord] = await Promise.all([
     loadArenaYearSummary(u.id, year),
-    loadDiscordSummaryForUser(year, u.discordId),
+    loadDiscordSummaryForUser(year, u.discordId, edition?.clubSnapshot?.botAndPets ?? null),
   ]);
 
   // Check if this member is a #1 PXL Champion in any category of this edition!
@@ -1340,6 +1356,119 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
       discordEntry(d, rank, `${d.legacyBotCommands} cmds`, d.legacyBotNogudCount ? `${d.legacyBotNogudCount}× ;nogud` : "True OG"),
     ),
   });
+  pushCat({
+    id: "discord-petfluencer",
+    wing: "discord",
+    title: "PETFLUENCER OF THE YEAR",
+    subtitle: "Most pet photos & videos dropped in #pets",
+    icon: "🐾",
+    podium: makePodium(discordEligible, (d) => d.botDetails?.petPosts ?? 0, (d, rank) =>
+      discordEntry(d, rank, `${d.botDetails?.petPosts ?? 0} posts`, `${d.botDetails?.petReactionsReceived ?? 0} awws received`),
+    ),
+  });
+  pushCat({
+    id: "discord-pet-awws",
+    wing: "discord",
+    title: "HIGHEST AWW / POST",
+    subtitle: "Most reactions per #pets post (min 3 posts)",
+    icon: "🥺",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.petPosts ?? 0) >= 3),
+      (d) => Math.round(((d.botDetails?.petReactionsReceived ?? 0) / Math.max(1, d.botDetails?.petPosts ?? 1)) * 10) / 10,
+      (d, rank) => {
+        const avg = Math.round(((d.botDetails?.petReactionsReceived ?? 0) / Math.max(1, d.botDetails?.petPosts ?? 1)) * 10) / 10;
+        return discordEntry(d, rank, `${avg} awws/post`, `${d.botDetails?.petPosts ?? 0} pet drops`);
+      },
+    ),
+  });
+  pushCat({
+    id: "discord-prizes",
+    wing: "discord",
+    title: "CHIEF PRIZE INSPECTOR",
+    subtitle: "Asked ;where for the prizes the most",
+    icon: "🏆",
+    podium: makePodium(discordEligible, (d) => d.botDetails?.commands.where ?? 0, (d, rank) =>
+      discordEntry(d, rank, `${d.botDetails?.commands.where ?? 0}× ;where`, "Where are the prizes?!"),
+    ),
+  });
+  pushCat({
+    id: "discord-oracle",
+    wing: "discord",
+    title: "MOST INDECISIVE",
+    subtitle: "Outsourced life choices to ;ask & ;no",
+    icon: "🔮",
+    podium: makePodium(
+      discordEligible,
+      (d) => (d.botDetails?.commands.ask ?? 0) + (d.botDetails?.commands.no ?? 0),
+      (d, rank) =>
+        discordEntry(
+          d,
+          rank,
+          `${(d.botDetails?.commands.ask ?? 0) + (d.botDetails?.commands.no ?? 0)}× oracle`,
+          `${d.botDetails?.commands.ask ?? 0} ;ask · ${d.botDetails?.commands.no ?? 0} ;no`,
+        ),
+    ),
+  });
+  pushCat({
+    id: "discord-stalker",
+    wing: "discord",
+    title: "TOP STALKER",
+    subtitle: "Most ;stalk lookups on the TLE bot",
+    icon: "👀",
+    podium: makePodium(discordEligible, (d) => d.botDetails?.commands.stalk ?? 0, (d, rank) =>
+      discordEntry(d, rank, `${d.botDetails?.commands.stalk ?? 0}× ;stalk`, d.botDetails?.selfStalks ? `${d.botDetails.selfStalks}× self-stalks` : "Keeping tabs"),
+    ),
+  });
+  pushCat({
+    id: "discord-board-hawk",
+    wing: "discord",
+    title: "LEADERBOARD HAWK",
+    subtitle: "Most ;dgg / ;wgg / ;mgg / ;*fair checks",
+    icon: "📊",
+    podium: makePodium(discordEligible, (d) => (d.botDetails ? leaderboardChecksCount(d.botDetails) : 0), (d, rank) =>
+      discordEntry(d, rank, `${d.botDetails ? leaderboardChecksCount(d.botDetails) : 0} checks`, "Refreshing the boards"),
+    ),
+  });
+  pushCat({
+    id: "discord-pxl-fan",
+    wing: "discord",
+    title: "PXL'S #1 FAN",
+    subtitle: "Most ChristmasFarewell & ;pxl interactions",
+    icon: "🎄",
+    podium: makePodium(discordEligible, (d) => d.botDetails?.categories.farewell ?? 0, (d, rank) =>
+      discordEntry(
+        d,
+        rank,
+        `${d.botDetails?.categories.farewell ?? 0} cmds`,
+        d.botDetails?.pxlStayBribes ? `${d.botDetails.pxlStayBribes}× ;stay bribes` : "Signed the card",
+      ),
+    ),
+  });
+  pushCat({
+    id: "discord-slacker-police",
+    wing: "discord",
+    title: "SLACKER POLICE",
+    subtitle: "Ran ;slackers to keep everyone honest",
+    icon: "🚨",
+    podium: makePodium(discordEligible, (d) => d.botDetails?.commands.slackers ?? 0, (d, rank) =>
+      discordEntry(d, rank, `${d.botDetails?.commands.slackers ?? 0}× ;slackers`, "Training patrol"),
+    ),
+  });
+
+  // Build rich Club Bot + #pets summary across all Discord rows
+  const botAndPets = buildClubBotAndPetsSummary(
+    discordRows.map((d) => {
+      const linked = memberByDiscord.get(d.discordId);
+      const isHidden = Boolean(linked?.hidden);
+      return {
+        discordId: d.discordId,
+        username: d.username,
+        handle: isHidden ? null : (linked?.cfHandle ?? null),
+        isHidden,
+        details: d.botDetails ?? null,
+      };
+    }),
+  );
 
   // Wing 4: Mentorship & Impact
   const impactScore = new Map<string, { lectures: number; trainees: number }>();
@@ -1418,11 +1547,12 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
     topLanguages: [...langMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([lang, count]) => ({ lang, count })),
     topEmojis: [...emojiMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([emoji, count]) => ({ emoji, count })),
     topChannels: [...channelMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({ name, count })),
-    legacyBotTopCommands: [...legacyCmdMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([cmd, count]) => ({ cmd, count })),
+    legacyBotTopCommands: [...legacyCmdMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([cmd, count]) => ({ cmd, count })),
     topTeams,
     batchWars,
     champions,
     verdictTotals,
+    botAndPets,
     builtAt: new Date().toISOString(),
   };
 

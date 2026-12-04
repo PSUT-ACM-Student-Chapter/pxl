@@ -68,6 +68,12 @@ export function PersonalWrappedClient({
     });
     if (p.discord) {
       list.push({ id: "discord", title: "DISCORD_X_ARENA.LOG", mood: "happy" });
+      if (p.discord.botInsights && p.discord.botInsights.topCommands.length > 0) {
+        list.push({ id: "bot-lore", title: "TLE_BOT_LORE.EXE", mood: "happy" });
+      }
+      if (p.discord.botInsights && p.discord.botInsights.pets.posts > 0) {
+        list.push({ id: "pets", title: "PETS_TAX_REPORT.PAW", mood: "wow" });
+      }
     }
     if (p.arena.lecturesTaught > 0 || p.arena.traineesCoached > 0 || p.arena.lecturesDone > 0 || p.arena.coachStudyMin > 0) {
       list.push({ id: "impact", title: "COMMUNITY_IMPACT.DAT", mood: "happy" });
@@ -784,6 +790,144 @@ export function PersonalWrappedClient({
           </div>
         );
 
+      case "bot-lore": {
+        const bi = p.discord?.botInsights;
+        if (!p.discord || !bi) return null;
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-pixel text-[9px] text-acm-dark">CHAPTER · TLE BOT ARCHIVES</div>
+                <h2 className="mt-1 font-pixel text-base text-title sm:text-lg">
+                  {p.discord.legacyBotCommands.toLocaleString()} BOT COMMANDS FIRED
+                </h2>
+                <p className="mt-1 text-sm text-ink/80">
+                  Your GitGud psychology, fun command habits &amp; PXL Christmas Farewell lore.
+                </p>
+              </div>
+              <WrappedPxl costume={bi.farewell.total > 0 ? "christmas" : "retro"} mood="happy" size={72} />
+            </div>
+
+            {bi.signatureCommand && (
+              <div className="border-2 border-line bg-grape/15 p-3.5">
+                <div className="font-pixel text-[8px] text-grape">✦ YOUR SIGNATURE COMMAND</div>
+                <p className="mt-1 font-term text-xl text-ink">
+                  <strong className="font-pixel text-xs text-title">{bi.signatureCommand.cmd}</strong> — used{" "}
+                  <strong>{bi.signatureCommand.count}×</strong> ({bi.signatureCommand.lift}× more than the server average!)
+                </p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <BigStat
+                label="GITGUD FOLLOW-THROUGH"
+                value={bi.followThroughPct !== null ? `${bi.followThroughPct}%` : "—"}
+                sub={`${bi.gotgudCount} ;gotgud · ${bi.nogudCount} ;nogud`}
+              />
+              <BigStat
+                label="AVG ;GITGUD DELTA"
+                value={bi.avgGitgudDelta !== null ? `${bi.avgGitgudDelta >= 0 ? "+" : ""}${bi.avgGitgudDelta}` : "—"}
+                sub={
+                  bi.avgGitgudDelta !== null
+                    ? bi.avgGitgudDelta >= 200
+                      ? "certified ego lifter"
+                      : bi.avgGitgudDelta <= 0
+                        ? "comfort zone camper"
+                        : "sweet-spot grinder"
+                    : "no explicit deltas"
+                }
+              />
+              <BigStat
+                label="BOARD CHECKS"
+                value={bi.leaderboardChecks.toLocaleString()}
+                sub=";dgg / ;wgg / ;mgg / ;*fair"
+              />
+              <BigStat label="ORACLE CALLS" value={`${bi.oracleCount}×`} sub=";ask & ;no life decisions" />
+              <BigStat label="PRIZE HUNTER" value={`${bi.prizeHunterCount}×`} sub="asked ;where for prizes" />
+              <BigStat
+                label="MOST STALKED"
+                value={bi.topStalked ? bi.topStalked.target : "—"}
+                sub={
+                  bi.topStalked
+                    ? bi.topStalked.isSelf
+                      ? `self-stalked ${bi.topStalked.count}×!`
+                      : `stalked ${bi.topStalked.count}×`
+                    : "no ;stalk calls"
+                }
+              />
+            </div>
+
+            {bi.topCommands.length > 0 && (
+              <div className="border-2 border-line bg-console p-3.5 text-glow">
+                <div className="mb-2 font-pixel text-[8px] text-phosphor">📼 YOUR TOP TLE COMMANDS</div>
+                <div className="flex flex-wrap gap-2">
+                  {bi.topCommands.map((c) => (
+                    <span key={c.cmd} className="border border-phosphor/60 bg-ink/40 px-2.5 py-1 font-term text-lg text-phosphor">
+                      {c.cmd} <strong>×{c.count}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {bi.farewell.total > 0 && (
+              <div className="flex flex-wrap items-center gap-3 border-2 border-line bg-phosphor/20 p-3.5">
+                <WrappedPxl costume="christmas" mood="happy" size={48} />
+                <div className="min-w-48 flex-1">
+                  <div className="font-pixel text-[8px] text-title">🎄 PXL CHRISTMAS FAREWELL CHAPTER</div>
+                  <p className="mt-1 font-term text-lg text-ink">
+                    &gt; {bi.farewell.signed ? "Signed PXL's going-away card! " : ""}
+                    {bi.farewell.gifts > 0 ? `Gave ${bi.farewell.gifts} parting ;gift${bi.farewell.gifts === 1 ? "" : "s"}. ` : ""}
+                    {bi.farewell.stayBribes > 0 ? `Bribed PXL to ;stay ${bi.farewell.stayBribes}×. ` : ""}
+                    {bi.farewell.checks > 0 ? `Tracked PXL / ;whereispxl ${bi.farewell.checks}×.` : ""}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case "pets": {
+        const pets = p.discord?.botInsights?.pets;
+        if (!p.discord || !pets || pets.posts === 0) return null;
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-pixel text-[9px] text-signal">CHAPTER · #PETS CHANNEL 🐾</div>
+                <h2 className="mt-1 font-pixel text-base text-title sm:text-lg">
+                  OFFICIAL PET TAX REPORT
+                </h2>
+                <p className="mt-1 text-sm text-ink/80">
+                  Keeping the server&apos;s serotonin levels in O(1) peak condition.
+                </p>
+              </div>
+              <WrappedPxl costume="spring" mood="wow" size={72} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <BigStat label="PET TAX PAID" value={`${pets.posts} posts`} sub={`${pets.media} photos & videos`} />
+              <BigStat label="TOTAL AWWS" value={pets.reactions.toLocaleString()} sub="reactions received" />
+              <BigStat label="TOP REACTION" value={pets.topEmoji ?? "❤️"} sub="most loved emoji" />
+            </div>
+
+            {pets.topPost && (
+              <div className="border-2 border-line bg-amber/20 p-4">
+                <div className="font-pixel text-[8px] text-title">🏆 YOUR MOST-LOVED PET POST</div>
+                <p className="mt-1.5 font-term text-xl text-ink">
+                  &gt; <strong>{pets.topPost.reactions} reactions</strong> {pets.topPost.topEmoji ?? "❤️"} ·{" "}
+                  {pets.topPost.at.slice(0, 10)} ({pets.topPost.attachmentCount} media) —{" "}
+                  <a href={pets.topPost.url} target="_blank" rel="noreferrer" className="font-bold text-acm-dark underline">
+                    Jump to post ↗
+                  </a>
+                </p>
+              </div>
+            )}
+          </div>
+        );
+      }
+
       case "impact":
         return (
           <div className="space-y-5">
@@ -1058,6 +1202,20 @@ export function PersonalWrappedClient({
             ? `We saw those ${p.discord.legacyBotNogudCount}× ;nogud commands on the old TLE bot. Don't worry, PXL keeps secrets (mostly).`
             : "Codeforces gives you rating, PSUT Discord gives you the best study squad on campus.",
         };
+      case "bot-lore":
+        return {
+          tone: "acm",
+          quote:
+            p.discord?.botInsights?.pxlBotQuote ??
+            "From semicolon muscle memory to PXL Arena — your keyboard never cooled down.",
+        };
+      case "pets":
+        return {
+          tone: "amber",
+          quote:
+            p.discord?.botInsights?.pxlPetsQuote ??
+            "Pet tax paid in full! My CRT screen is officially melting from cuteness.",
+        };
       case "impact":
         return {
           tone: "grape",
@@ -1191,7 +1349,7 @@ function BigStat({ label, value, sub }: { label: string; value: string; sub: str
   return (
     <div className="border-2 border-line bg-surface p-3">
       <div className="font-pixel text-[7px] text-acm-dark">{label}</div>
-      <div className="mt-1 font-pixel text-base text-title sm:text-lg">{value}</div>
+      <div className="mt-1 truncate font-pixel text-base text-title sm:text-lg" title={value}>{value}</div>
       <div className="mt-0.5 truncate text-[11px] text-ink/70">{sub}</div>
     </div>
   );

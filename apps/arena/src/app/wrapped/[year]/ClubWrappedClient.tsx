@@ -306,9 +306,26 @@ export function ClubWrappedClient({
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <MiniTile icon="💬" label="Chatters" value={t.discordChatters.toLocaleString()} />
                   <MiniTile icon="✨" label="Reactions" value={t.discordReactions.toLocaleString()} />
-                  <MiniTile icon="🖼" label="Memes / Imgs" value={t.discordAttachments.toLocaleString()} />
+                  <MiniTile
+                    icon={club.botAndPets && club.botAndPets.pets.totalMedia > 0 ? "🐾" : "🖼"}
+                    label={club.botAndPets && club.botAndPets.pets.totalMedia > 0 ? "Pet Tax Paid" : "Memes / Imgs"}
+                    value={
+                      club.botAndPets && club.botAndPets.pets.totalMedia > 0
+                        ? `${club.botAndPets.pets.totalMedia.toLocaleString()} pets`
+                        : t.discordAttachments.toLocaleString()
+                    }
+                  />
                   <MiniTile icon="📼" label="TLE Bot Cmds" value={t.legacyBotCommands.toLocaleString()} />
                 </div>
+                {club.botAndPets && club.botAndPets.gitgudEconomy.gitguds > 0 && (
+                  <div className="border-2 border-line bg-console p-3 font-term text-lg text-phosphor">
+                    &gt; Bot GitGud Economy: <strong>{club.botAndPets.gitgudEconomy.gitguds}</strong> ;gitguds ·{" "}
+                    <strong>{club.botAndPets.gitgudEconomy.gotguds}</strong> ;gotguds ·{" "}
+                    <strong>{club.botAndPets.gitgudEconomy.noguds}</strong> ;noguds
+                    {club.botAndPets.gitgudEconomy.followThroughPct !== null &&
+                      ` (${club.botAndPets.gitgudEconomy.followThroughPct}% follow-through)`}
+                  </div>
+                )}
                 {club.topEmojis.length > 0 && (
                   <div className="flex flex-wrap gap-2 text-xs">
                     {club.topEmojis.slice(0, 6).map((e) => (
@@ -321,9 +338,11 @@ export function ClubWrappedClient({
                 <PxlQuoteBubble
                   tone="grape"
                   quote={
-                    t.legacyBotCommands > 0
-                      ? `From ${t.legacyBotCommands.toLocaleString()} legacy TLE commands to PXL Arena — this server never stops cooking (or complaining about Problem C).`
-                      : "The real rating gain was the Discord friends we made along the way."
+                    club.botAndPets && club.botAndPets.pets.totalPosts > 0
+                      ? `${t.legacyBotCommands.toLocaleString()} TLE bot commands, ${club.botAndPets.pets.totalMedia.toLocaleString()} pet photos, and ${club.botAndPets.pets.totalReactions.toLocaleString()} awws — peak PSUT Discord culture.`
+                      : t.legacyBotCommands > 0
+                        ? `From ${t.legacyBotCommands.toLocaleString()} legacy TLE commands to PXL Arena — this server never stops cooking (or complaining about Problem C).`
+                        : "The real rating gain was the Discord friends we made along the way."
                   }
                 />
               </>
@@ -689,10 +708,14 @@ export function ClubWrappedClient({
 
           {t.legacyBotCommands > 0 && (
             <Window title="LEGACY_TLE_ERA.ARCHIVE">
-              <div className="space-y-3 text-xs">
-                <p className="text-sm text-ink/85">
-                  Before PXL Arena took over, PSUT fired <strong>{t.legacyBotCommands.toLocaleString()}</strong> commands in the old TLE bot era! 📼
-                </p>
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm text-ink/85">
+                    PSUT fired <strong>{t.legacyBotCommands.toLocaleString()}</strong> commands on the TLE bot! 📼
+                  </p>
+                  <WrappedPxl costume="retro" mood="happy" size={48} />
+                </div>
+
                 {club.legacyBotTopCommands.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {club.legacyBotTopCommands.map((c) => (
@@ -702,10 +725,112 @@ export function ClubWrappedClient({
                     ))}
                   </div>
                 )}
+
+                {club.botAndPets && club.botAndPets.gitgudEconomy.gitguds > 0 && (
+                  <div className="border-2 border-line bg-surface p-3 space-y-1">
+                    <div className="font-pixel text-[8px] text-title">⚡ BOT GITGUD ECONOMY</div>
+                    <p className="font-term text-lg text-ink">
+                      &gt; <strong>{club.botAndPets.gitgudEconomy.gitguds.toLocaleString()}</strong> ;gitguds ·{" "}
+                      <strong className="text-acm-dark">{club.botAndPets.gitgudEconomy.gotguds.toLocaleString()}</strong> ;gotguds ·{" "}
+                      <strong className="text-signal">{club.botAndPets.gitgudEconomy.noguds.toLocaleString()}</strong> ;noguds
+                      {club.botAndPets.gitgudEconomy.followThroughPct !== null &&
+                        ` (${club.botAndPets.gitgudEconomy.followThroughPct}% follow-through)`}
+                    </p>
+                    {club.botAndPets.mostStalked && (
+                      <p className="font-term text-base text-ink/75">
+                        &gt; 👀 Most stalked in the server: <strong>{club.botAndPets.mostStalked.target}</strong> ({club.botAndPets.mostStalked.count}× ;stalk)
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {club.botAndPets && club.botAndPets.farewellLore.total > 0 && (
+                  <div className="flex flex-wrap items-center gap-3 border-2 border-line bg-phosphor/20 p-3">
+                    <WrappedPxl costume="christmas" mood="happy" size={44} />
+                    <div className="min-w-40 flex-1">
+                      <div className="font-pixel text-[8px] text-title">🎄 PXL CHRISTMAS FAREWELL LORE</div>
+                      <p className="mt-0.5 font-term text-lg text-ink">
+                        &gt; <strong>{club.botAndPets.farewellLore.farewells}</strong> card signatures ·{" "}
+                        <strong>{club.botAndPets.farewellLore.gifts}</strong> gifts ·{" "}
+                        <strong>{club.botAndPets.farewellLore.stayBribes}</strong> ;stay bribes ·{" "}
+                        <strong>{club.botAndPets.farewellLore.whereispxl}</strong> ;whereispxl checks
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             </Window>
           )}
         </div>
+      )}
+
+      {/* 5b. Pets Channel Hall of Fame */}
+      {club.botAndPets && club.botAndPets.pets.totalPosts > 0 && (
+        <Window title="PETS_HALL_OF_FAME.PAW">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-ink/10 pb-3">
+              <div>
+                <div className="font-pixel text-[9px] text-signal">🐾 #PETS CHANNEL · OFFICIAL SEROTONIN REPORT</div>
+                <h2 className="mt-1 font-pixel text-sm text-title sm:text-base">
+                  {club.botAndPets.pets.totalMedia.toLocaleString()} PET PHOTOS &amp; VIDEOS SHARED
+                </h2>
+              </div>
+              <WrappedPxl costume="spring" mood="wow" size={58} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <MiniTile icon="🐾" label="Pet Posts" value={club.botAndPets.pets.totalPosts.toLocaleString()} />
+              <MiniTile icon="📸" label="Photos / Vids" value={club.botAndPets.pets.totalMedia.toLocaleString()} />
+              <MiniTile icon="❤️" label="Total Awws" value={club.botAndPets.pets.totalReactions.toLocaleString()} />
+              <MiniTile
+                icon="📅"
+                label="Peak Month"
+                value={club.botAndPets.pets.peakMonth !== null ? MONTHS[club.botAndPets.pets.peakMonth] : "—"}
+              />
+            </div>
+
+            {club.botAndPets.pets.topPosts.length > 0 && (
+              <div>
+                <div className="mb-2 font-pixel text-[8px] text-title">🏆 TOP MOST-LOVED PET POSTS OF {club.year}</div>
+                <div className="grid gap-3 md:grid-cols-3">
+                  {club.botAndPets.pets.topPosts.map((post, i) => (
+                    <div key={post.messageId} className="border-2 border-line bg-surface p-3.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-pixel text-[9px] text-title">{["🥇 #1", "🥈 #2", "🥉 #3"][i] ?? `#${i + 1}`}</span>
+                        <span className="border border-line bg-amber/30 px-2 py-0.5 font-pixel text-[8px] text-title">
+                          {post.reactions} {post.topEmoji ?? "❤️"}
+                        </span>
+                      </div>
+                      <div className="mt-2 font-bold text-title">{post.authorName}</div>
+                      <div className="mt-0.5 font-term text-base text-ink/75">
+                        {post.at.slice(0, 10)} · {post.attachmentCount} media
+                      </div>
+                      <a href={post.url} target="_blank" rel="noreferrer" className="mt-2 inline-block font-pixel text-[8px] text-acm-dark underline">
+                        VIEW IN DISCORD ↗
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {club.botAndPets.pets.topEmojis.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-pixel text-[8px] text-ink/70">TOP #PETS REACTIONS:</span>
+                {club.botAndPets.pets.topEmojis.map((e) => (
+                  <span key={e.emoji} className="border-2 border-line bg-amber/20 px-2 py-0.5">
+                    {e.emoji} <strong>×{e.count.toLocaleString()}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <PxlQuoteBubble
+              tone="amber"
+              quote={`Confirmed by science: every #pets drop increases PSUT's next Codeforces round performance by at least +15 rating (source: PXL).`}
+            />
+          </div>
+        </Window>
       )}
 
       {/* 6. Recommendations for Next Year */}
