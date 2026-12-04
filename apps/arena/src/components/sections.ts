@@ -87,6 +87,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
       { id: "people", label: "PEOPLE", hint: "members, allowlist, types", icon: "☺", color: "bg-sky" },
       { id: "training", label: "TRAINING", hint: "semesters, tracks, trainers", icon: "✎", color: "bg-phosphor" },
       { id: "feedback", label: "FEEDBACK", hint: "add-on ideas and bug reports", icon: "?", color: "bg-amber", badge: "feedback" },
+      { id: "wrapped", label: "PXL REWIND", hint: "annual wrapped, CF roster & champions", icon: "✨", color: "bg-grape text-white" },
     ],
   },
   {

@@ -22,6 +22,7 @@ import { Overview } from "./sections/Overview";
 import { FeaturesSection, InspectorSection, RolesSection } from "./sections/Policy";
 import { TestAccounts } from "./sections/TestAccounts";
 import { Training } from "./sections/Training";
+import { Wrapped } from "./sections/Wrapped";
 
 export const metadata: Metadata = { title: "Admin · PXL Arena" };
 // Preparing the IDE runner installs compilers in a sandbox (a minute or two).
@@ -117,6 +118,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             )
           ) : section === "training" ? (
             <Training />
+          ) : section === "wrapped" ? (
+            <Wrapped year={Number(str(sp.year)) || undefined} />
           ) : section === "feedback" ? (
             <Feedback
               admin={policy.isSuper}
