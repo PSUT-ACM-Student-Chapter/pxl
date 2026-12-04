@@ -6,11 +6,23 @@ import { Pxl } from "@/components/Pxl";
 import { hasReviewed } from "@/lib/anon";
 import { acceptingReviews, LEVEL_LABELS } from "@/lib/criteria";
 import { hasPass } from "@/lib/live-code";
+import { checkPublicFeature } from "@/lib/policy";
 import { JoinForm } from "@/app/JoinForm";
 import { Window } from "@/components/Window";
 import { ReviewForm } from "./ReviewForm";
 
 export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
+  const gate = await checkPublicFeature("reviews.submissions");
+  if (!gate.visible) {
+    return (
+      <div className="flex flex-col items-center gap-6 text-center">
+        <Pxl mood="think" size={140} />
+        <Window title="PAUSED.TXT" className="max-w-md">
+          <p>{gate.message || "Lecture reviews are temporarily paused by the committee. Check back soon!"}</p>
+        </Window>
+      </div>
+    );
+  }
   const { code } = await params;
   const [row] = await db
     .select({ lecture: lectures, trainer: trainers.name })
@@ -32,9 +44,8 @@ export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
     );
   }
 
-  if (await hasReviewed(lecture.id)) return <AlreadyReviewed title={lecture.title} />;
-
   // A shared link alone isn't enough: you need the live code from the room.
+  // Check the cookie pass before hitting the DB for hasReviewed.
   if (!(await hasPass(lecture.id))) {
     return (
       <div className="flex flex-col items-center gap-6">
@@ -48,6 +59,8 @@ export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {
       </div>
     );
   }
+
+  if (await hasReviewed(lecture.id)) return <AlreadyReviewed title={lecture.title} />;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">

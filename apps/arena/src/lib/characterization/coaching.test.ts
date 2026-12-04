@@ -1,4 +1,4 @@
-// Coaching's rules that live in the database (see SPEC.md): the roster now,
+// Coaching's rules that live in the database: the roster now,
 // matching and the pair as they're built. Like refactor.test.ts, these need a
 // migrated local PGlite and the react-server condition, so `npm test` leaves
 // them out (one file at a time: the local PGlite server mixes up queries from
@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { coachAssignments, coachBlocks, coachCharts, coaches, coachSessions, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, problems, problemTries, ratingChanges, semesters, solves, traineeNotes, users } from "@/db";
+import { coachAssignments, coachBlocks, coachCharts, coaches, coachSessions, coachFeedback, coachHints, coachRules, coachSubmissions, coachGoals, coachings, coachNotes, coachOffers, coachPool, coachStars, contests, db, kv, notifications, problems, problemTries, ratingChanges, reminderRules, semesters, solves, traineeNotes, users } from "@/db";
 import type { User } from "../auth";
 import * as coaching from "../coaching";
 import * as dash from "../coach-charts";
@@ -18,7 +18,8 @@ import * as sessions from "../coach-sessions";
 import { pressButton } from "../discord-play";
 import * as plan from "../coach-topics";
 import { markHelp } from "../progress";
-import { dayKey } from "../scoring";
+import { runReminderAutomations } from "../reminders";
+import { addDaysKey, dayKey } from "../scoring";
 import { backfillCoachSubmissions, importMember, refreshMember } from "../sync";
 
 const tag = `coach${Date.now()}`;
@@ -511,7 +512,11 @@ describe("the pair's workspace", () => {
     // A start no save would set, so a reset always shows.
     const marked = new Date("2030-01-01T00:00:00Z");
     const mark = () => db.update(coachRules).set({ onSince: marked }).where(eq(coachRules.coachingId, pair));
-    assert.deepEqual((await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]), [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]], "off, with the defaults");
+    assert.deepEqual(
+      (await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]),
+      [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]],
+      "off, with the defaults",
+    );
     assert.ok("error" in (await save(kid, true)), "the trainee can't");
     assert.ok("error" in (await save(boss, true)), "a manager can't");
     assert.ok("error" in (await save(old, true, oldPair)), "not on an ended pair");
@@ -519,7 +524,7 @@ describe("the pair's workspace", () => {
     assert.ok((await stretch()).onSince, "on from now");
     await mark();
     assert.ok("ok" in (await save(coach, true)));
-    assert.deepEqual(await stretch(), { rule: "stretch", count: 1, offset: 100, days: 7, onSince: marked }, "saved unchanged: keeps its start");
+    assert.deepEqual(await stretch(), { rule: "stretch", count: 1, offset: 100, days: 7, targets: null, onSince: marked }, "saved unchanged: keeps its start");
     assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
     const changed = await stretch();
     assert.deepEqual([changed.count, changed.offset, changed.days], [2, 200, 10]);
@@ -529,6 +534,8 @@ describe("the pair's workspace", () => {
     assert.ok("ok" in (await save(coach, true, pair, { count: 2, offset: 200, days: 10 })));
     assert.ok((await stretch()).onSince, "switched on again: counts only from now");
     assert.equal((await coaching.rules(pair)).find((r) => r.rule === "minimum")!.onSince, null, "the other rule is untouched");
+    assert.ok("ok" in (await coaching.saveRule(coach, pair, "minimum", { on: true, count: 1, offset: 0, days: 7, targets: { div2: "C", global: "B" } })));
+    assert.deepEqual((await coaching.rules(pair)).find((r) => r.rule === "minimum")!.targets, { div2: "C", global: "B" });
     await db.delete(coachRules).where(eq(coachRules.coachingId, pair));
   });
 
@@ -631,6 +638,100 @@ describe("the pair's workspace", () => {
     assert.match((await coaching.assignMany(coach, pair, Array.from({ length: 31 }, (_, i) => `${1000 + i}A`).join(" "), null) as { error: string }).error, /30/);
     await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, ["99995-A", "99995-B", "104115-K"]));
     await db.delete(problems).where(eq(problems.contestId, 99995));
+  });
+
+  test("links: an unknown Codeforces link keeps its key and ticks off; the trainee marks any other link done", async () => {
+    const add = (problem: string, name = "", dueAt: Date | null = null) => coaching.assign(coach, pair, { problem, name, note: "", dueAt });
+    const item = async (key: string) => (await coaching.problemSet(pair, kid.id)).find((a) => a.problemKey === key);
+    const before = (await coaching.pairSummaries([pair], new Date())).get(pair)!;
+    const overdue = async () => (await coaching.traineeTable(new Date())).find((r) => r.id === pair)!.overdue;
+    const overdueBefore = await overdue();
+
+    const url = "https://atcoder.jp/contests/dp/tasks/dp_a";
+    assert.ok("error" in (await coaching.assign(kid, pair, { problem: url, name: "", note: "", dueAt: null })), "still only the current coach");
+    assert.deepEqual(await add(url, "Frogs", new Date("2020-01-01")), { ok: "Assigned atcoder.jp · dp_a." });
+    assert.deepEqual([(await item(url))?.name, (await item(url))?.rating, (await item(url))?.solvedAt], ["Frogs", null, null]);
+    assert.ok("error" in (await add(url)), "duplicate");
+    assert.ok("ok" in (await coaching.editAssignment(coach, (await item(url))!.id, { problem: url, name: "Frog 1", note: "", dueAt: new Date("2020-01-01") })), "itself is no duplicate");
+    assert.equal((await item(url))?.name, "Frog 1");
+    const sum = async () => (await coaching.pairSummaries([pair], new Date())).get(pair)!;
+    const id = (await item(url))!.id;
+    assert.deepEqual([(await sum()).total, (await sum()).overdue, await overdue()], [before.total + 1, before.overdue + 1, overdueBefore + 1], "counts like a problem");
+    assert.ok("error" in (await notebook.addFeedback(coach, pair, { assignmentId: id, body: "Nice" })), "no feedback before it's done");
+
+    for (const u of [coach, boss, old, nosy]) assert.ok("error" in (await coaching.markLink(u, id, true)), "only the trainee");
+    assert.ok("ok" in (await coaching.markLink(kid, id, true)));
+    const first = (await item(url))!.solvedAt;
+    assert.ok(first instanceof Date, "done, as a Date");
+    await coaching.markLink(kid, id, true);
+    assert.deepEqual((await item(url))!.solvedAt, first, "a second click keeps the first time");
+    assert.deepEqual([(await sum()).done, (await sum()).overdue, await overdue()], [before.done + 1, before.overdue, overdueBefore]);
+    assert.ok("ok" in (await notebook.addFeedback(coach, pair, { assignmentId: id, body: "Nice" })));
+    for (const u of [coach, boss, old, nosy]) assert.ok("error" in (await coaching.markLink(u, id, false)), "only the trainee undoes it");
+    assert.ok("ok" in (await coaching.markLink(kid, id, false)));
+    assert.equal((await item(url))!.solvedAt, null);
+
+    // A done mark survives an edit of the rest, but not a new link: the new item isn't done.
+    await coaching.markLink(kid, id, true);
+    const edit = (problem: string) => coaching.editAssignment(coach, id, { problem, name: "Frog 1", note: "new note", dueAt: null });
+    assert.ok("ok" in (await edit(url)));
+    assert.ok((await item(url))!.solvedAt, "same link, still done");
+    assert.ok("ok" in (await edit("https://codeforces.com/contest/99975/problem/A")));
+    assert.equal((await item("99975-A"))!.solvedAt, null, "a problem isn't done without a solve");
+    assert.ok("error" in (await coaching.markLink(kid, id, true)), "problems can't be marked");
+    assert.equal((await item("99975-A"))!.solvedAt, null);
+    assert.ok("ok" in (await edit(url)));
+    assert.equal((await item(url))!.solvedAt, null, "nor is the old link when it comes back");
+
+    await coaching.markLink(kid, id, true);
+    assert.ok("ok" in (await coaching.unassign(coach, id)));
+    assert.ok("error" in (await coaching.markLink(kid, id, false)), "not once it's removed");
+
+    assert.ok("error" in (await add("99977D")), "a bare ID must still be a known problem");
+    assert.deepEqual(await add("https://codeforces.com/contest/99977/problem/D"), { ok: "Assigned 99977D." });
+    assert.equal((await sum()).total, before.total + 1);
+    await solve(kid, "99977-D", new Date());
+    assert.ok((await item("99977-D"))?.solvedAt, "a solve ticks it off");
+
+    const r = await coaching.assignMany(coach, pair, "CSES | https://cses.fi/problemset/task/1640\nhello", null);
+    assert.ok("ok" in r && /Added CSES\./.test(r.ok) && /hello \(not a problem link or ID\)/.test(r.ok), JSON.stringify(r));
+
+    await db.delete(coachAssignments).where(inArray(coachAssignments.problemKey, [url, "99977-D", "https://cses.fi/problemset/task/1640"]));
+    await db.delete(solves).where(and(eq(solves.userId, kid.id), eq(solves.problemKey, "99977-D")));
+  });
+
+  test("links: marking one done counts in its topic, stops block reminders and ends its study session", async () => {
+    const url = "https://cses.fi/problemset/task/1068";
+    const [block] = await db.insert(coachBlocks).values({ coachingId: pair, name: "Links", startsOn: dayKey(new Date()), endsOn: addDaysKey(dayKey(new Date()), 13) }).returning();
+    assert.ok("ok" in (await plan.saveTopic(coach, pair, { title: "Link topic", link: "", note: "", blockId: block.id })));
+    const topic = async () => (await plan.topics(pair)).find((t) => t.title === "Link topic")!;
+    const topicId = (await topic()).id;
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: url, name: "", note: "", dueAt: null, blockId: block.id, topicId })));
+    const { id } = (await coaching.problemSet(pair, kid.id)).find((a) => a.problemKey === url)!;
+    const [rule] = await db.insert(reminderRules).values({ kind: "coach_block_unsolved", scopeId: pair, threshold: 28 }).returning();
+    const reminded = async () => {
+      await db.delete(notifications).where(and(eq(notifications.userId, kid.id), eq(notifications.category, "reminders")));
+      await runReminderAutomations();
+      return (await db.select().from(notifications).where(and(eq(notifications.userId, kid.id), eq(notifications.category, "reminders")))).length;
+    };
+
+    assert.deepEqual([(await topic()).done, (await topic()).total], [0, 1]);
+    assert.equal(await reminded(), 1, "still to do");
+    assert.ok("ok" in (await sessions.startSession(kid, "assignment", id)));
+    const running = () => db.select().from(coachSessions).where(and(eq(coachSessions.assignmentId, id), isNull(coachSessions.endedAt)));
+    await sessions.sessionChecks();
+    assert.equal((await running()).length, 1);
+
+    assert.ok("ok" in (await coaching.markLink(kid, id, true)));
+    assert.deepEqual([(await topic()).done, (await topic()).total], [1, 1]);
+    assert.equal(await reminded(), 0, "nothing left in the block");
+    await sessions.sessionChecks();
+    assert.equal((await running()).length, 0, "as a solve does");
+
+    await db.delete(reminderRules).where(eq(reminderRules.id, rule.id));
+    await db.delete(coachAssignments).where(eq(coachAssignments.id, id));
+    await plan.deleteTopic(coach, topicId);
+    await db.delete(coachBlocks).where(eq(coachBlocks.id, block.id));
   });
 
   test("group problems: assigned one at a time or in a pasted list, keeping the group code", async () => {

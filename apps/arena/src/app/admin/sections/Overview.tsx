@@ -1,45 +1,81 @@
 import Link from "next/link";
-import { ClubHealthCharts } from "@/components/ClubHealthCharts";
 import { Window } from "@/components/Window";
-import { clubAnalytics, overviewStats, recentAdminLog } from "@/lib/admin";
+import { overviewStats, recentAdminLog } from "@/lib/admin";
+import { pct } from "@/lib/analytics-math";
 import { lastSyncedLabel } from "@/lib/boards";
-import { newFeedbackCount } from "@/lib/feedback";
 import { serverNow } from "@/lib/clock";
 import { currentSemester, headsOf } from "@/lib/semesters";
 import { trackOverview } from "@/lib/tracks";
 import { LogList } from "./Log";
 
-/** Numbers at a glance, things that need attention, and the latest admin actions. Links only to sections `allowed` (developers see fewer). */
-export async function Overview({ allowed }: { allowed: (section: string) => boolean }) {
+function diffLabel(curr: number, prev: number) {
+  const d = curr - prev;
+  return d >= 0 ? `+${d}` : String(d);
+}
+
+/** Executive summary: key numbers with week-over-week deltas, things that need attention, and recent admin actions. */
+export async function Overview({ allowed, openFeedback: newFeedback }: { allowed: (section: string) => boolean; openFeedback: number }) {
   const semester = await currentSemester();
-  const [s, analytics, synced, log, newFeedback, heads, trackList, now] = await Promise.all([
+  const [s, synced, log, heads, trackList, now] = await Promise.all([
     overviewStats(),
-    clubAnalytics(),
     lastSyncedLabel(),
     recentAdminLog({ limit: 8 }),
-    newFeedbackCount(),
     headsOf(semester.id),
     trackOverview(semester.id),
     serverNow(),
   ]);
   const untrained = trackList.filter((t) => t.trainers.length === 0).map((t) => t.name);
   const semesterDays = Math.floor((now - semester.startsAt.getTime()) / 86400_000);
+  const stickiness = pct(s.activeThisWeek, s.mau);
 
-  const tiles: { label: string; value: number; hint: string; href?: string }[] = [
-    { label: "MEMBERS", value: s.members, hint: `${s.verified} with a verified handle`, href: "/admin?section=members" },
-    { label: "ACTIVE THIS WEEK", value: s.activeThisWeek, hint: `${s.solvesThisWeek} problems solved` },
-    { label: "JOINED THIS WEEK", value: s.joinedThisWeek, hint: "new accounts since Sunday" },
-    { label: "ALLOWLISTED", value: s.allowlisted, hint: s.allowlistExpired ? `${s.allowlistExpired} expired` : "non-PSUT sign-ins", href: "/admin?section=access" },
-    { label: "OPEN DUELS", value: s.openDuels, hint: "pending or running", href: "/admin?section=games" },
-    { label: "OPEN MINI DIVS", value: s.openMinidivs, hint: "in the lobby or running", href: "/admin?section=games" },
+  const tiles: { label: string; value: number | string; hint: string; delta?: { text: string; up: boolean }; href?: string }[] = [
+    {
+      label: "MEMBERS",
+      value: s.members,
+      hint: `${s.verified} verified (${pct(s.verified, s.members)}%)`,
+      href: "/admin?section=people&tab=members",
+    },
+    {
+      label: "ACTIVE THIS WEEK",
+      value: s.activeThisWeek,
+      hint: `${s.mau} active in 30d (${stickiness}% WAU/MAU)`,
+      delta: { text: `${diffLabel(s.activeThisWeek, s.activeLastWeek)} vs last wk`, up: s.activeThisWeek >= s.activeLastWeek },
+      href: "/admin?section=overview&tab=growth",
+    },
+    {
+      label: "SOLVES THIS WEEK",
+      value: s.solvesThisWeek,
+      hint: "accepted problems since Sunday",
+      delta: { text: `${diffLabel(s.solvesThisWeek, s.solvesLastWeek)} vs last wk`, up: s.solvesThisWeek >= s.solvesLastWeek },
+      href: "/admin?section=overview&tab=growth",
+    },
+    {
+      label: "JOINED THIS WEEK",
+      value: s.joinedThisWeek,
+      hint: "new accounts since Sunday",
+      delta: { text: `${diffLabel(s.joinedThisWeek, s.joinedLastWeek)} vs last wk`, up: s.joinedThisWeek >= s.joinedLastWeek },
+      href: "/admin?section=overview&tab=growth",
+    },
+    {
+      label: "ALLOWLISTED",
+      value: s.allowlisted,
+      hint: s.allowlistExpired ? `${s.allowlistExpired} expired` : "non-PSUT sign-ins",
+      href: "/admin?section=people&tab=access",
+    },
+    {
+      label: "OPEN GAMES",
+      value: s.openDuels + s.openMinidivs,
+      hint: `${s.openDuels} duel${s.openDuels === 1 ? "" : "s"} · ${s.openMinidivs} mini div${s.openMinidivs === 1 ? "" : "s"}`,
+      href: "/admin?section=club&tab=games",
+    },
   ];
 
   // Things an admin may want to act on.
   const attention = [
     newFeedback > 0 && { text: `${newFeedback} new help report${newFeedback === 1 ? "" : "s"} (ideas and bugs)`, href: "/admin?section=feedback&status=new" },
-    s.allowlistExpired > 0 && { text: `${s.allowlistExpired} allowlist entr${s.allowlistExpired === 1 ? "y has" : "ies have"} expired`, href: "/admin?section=access" },
-    s.unlinked > 0 && { text: `${s.unlinked} member${s.unlinked === 1 ? " hasn't" : "s haven't"} linked a Codeforces handle`, href: "/admin?section=members&status=unlinked" },
-    s.banned > 0 && { text: `${s.banned} banned member${s.banned === 1 ? "" : "s"}`, href: "/admin?section=members&status=banned" },
+    s.allowlistExpired > 0 && { text: `${s.allowlistExpired} allowlist entr${s.allowlistExpired === 1 ? "y has" : "ies have"} expired`, href: "/admin?section=people&tab=access" },
+    s.unlinked > 0 && { text: `${s.unlinked} member${s.unlinked === 1 ? " hasn't" : "s haven't"} linked a Codeforces handle`, href: "/admin?section=people&tab=members&status=unlinked" },
+    s.banned > 0 && { text: `${s.banned} banned member${s.banned === 1 ? "" : "s"}`, href: "/admin?section=people&tab=members&status=banned" },
     // Training: the things a new committee most often forgets each semester (HANDOVER.md).
     heads.length === 0 && { text: `No head of training for ${semester.name} yet`, href: "/admin?section=training" },
     untrained.length > 0 && { text: `No trainers yet for ${untrained.join(", ")} (${semester.name})`, href: "/admin?section=training" },
@@ -55,7 +91,12 @@ export async function Overview({ allowed }: { allowed: (section: string) => bool
           const body = (
             <>
               <span className="block font-pixel text-[8px] tracking-widest text-ink/70">{t.label}</span>
-              <span className="mt-1 block font-pixel text-xl text-title">{t.value}</span>
+              <span className="mt-1 flex flex-wrap items-baseline gap-x-2">
+                <span className="font-pixel text-xl text-title">{t.value}</span>
+                {t.delta && (
+                  <span className={`font-term text-sm ${t.delta.up ? "text-acm-dark" : "text-signal"}`}>{t.delta.text}</span>
+                )}
+              </span>
               <span className="block font-term text-base leading-tight text-ink/75">{t.hint}</span>
             </>
           );
@@ -74,7 +115,14 @@ export async function Overview({ allowed }: { allowed: (section: string) => bool
         })}
       </ul>
 
-      <ClubHealthCharts data={analytics} />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-panel px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+        <p className="font-term text-xl">
+          &gt; want signups, activation funnel, retention, rating momentum &amp; feature adoption?
+        </p>
+        <Link href="/admin?section=overview&tab=growth" className="btn">
+          GROWTH &amp; ANALYTICS ▶
+        </Link>
+      </div>
 
       <div className="grid gap-6 md:grid-cols-2 [&>*]:min-w-0">
         <Window title="NEEDS_ATTENTION">
@@ -98,7 +146,7 @@ export async function Overview({ allowed }: { allowed: (section: string) => bool
         </Window>
         <Window title="RECENT_ADMIN_ACTIONS">
           <LogList entries={log} compact />
-          <Link href="/admin?section=log" className="chip mt-3">
+          <Link href="/admin?section=system&tab=log" className="chip mt-3">
             FULL ACTIVITY LOG ▶
           </Link>
         </Window>

@@ -1,5 +1,6 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { after } from "next/server";
 import { db, liveEvents, users } from "@/db";
 import * as cf from "./cf";
 import { bustTag, cached } from "./cache";
@@ -27,17 +28,44 @@ function toInfo(c: cf.CfContest): ContestInfo {
   return { id: c.id, name: c.name, phase: c.phase, start: (c.startTimeSeconds ?? 0) * 1000, durationSec: c.durationSeconds };
 }
 
+function contestsMaxAge(state: ContestsState | null, now: number) {
+  const soon = state?.upcoming.some((c) => c.start - now < 10 * 60_000) ?? false;
+  return state && (state.live.length || soon) ? 60_000 : 5 * 60_000;
+}
+
 /** Live / upcoming / just-finished rounds, cached so pages don't hit Codeforces. */
-export async function contestsState(): Promise<ContestsState> {
-  const raw = await getKv("live:contests");
-  const cached = raw ? (JSON.parse(raw) as ContestsState) : null;
+export async function contestsState(opts?: { backgroundRefresh?: boolean }): Promise<ContestsState> {
   const now = Date.now();
-  const soon = cached?.upcoming.some((c) => c.start - now < 10 * 60_000) ?? false;
-  const maxAge = cached && (cached.live.length || soon) ? 60_000 : 5 * 60_000;
-  if (cached && now - cached.checkedAt < maxAge) return cached;
+  if (opts?.backgroundRefresh) {
+    const existing = await loadContestsState();
+    if (existing) {
+      if (now - existing.checkedAt >= contestsMaxAge(existing, now)) {
+        try {
+          after(async () => {
+            if (!(await tryLock("live:contests-refresh", 30_000))) return;
+            try {
+              await contestsState();
+            } catch (e) {
+              console.error("[live] background contest refresh failed", e);
+            } finally {
+              await unlock("live:contests-refresh");
+            }
+          });
+        } catch {
+          // Outside a Next.js request context — serve cached as-is.
+        }
+      }
+      return existing;
+    }
+  }
+
+  const raw = await getKv("live:contests");
+  const existing = raw ? (JSON.parse(raw) as ContestsState) : null;
+  if (existing && now - existing.checkedAt < contestsMaxAge(existing, now)) return existing;
 
   try {
-    const list = await cf.contestList();
+    const hidden = await hiddenRoundIds();
+    const list = (await cf.contestList()).filter((c) => !cf.isUnrated(c.name) && !hidden.has(c.id));
     const live = list.filter((c) => LIVE_PHASES.has(c.phase)).map(toInfo);
     const upcoming = list
       .filter((c) => c.phase === "BEFORE" && c.startTimeSeconds && c.startTimeSeconds * 1000 - now < 14 * 86400_000)
@@ -53,9 +81,35 @@ export async function contestsState(): Promise<ContestsState> {
     bustTag("live-contests");
     return state;
   } catch (e) {
-    if (cached) return cached;
+    if (existing) return existing;
     throw e;
   }
+}
+
+// Rounds an admin hid from the Live tab (an unrated round the name check missed, e.g. a 7-day one).
+export type HiddenRound = { id: number; name: string };
+
+export async function hiddenRounds(): Promise<HiddenRound[]> {
+  return JSON.parse((await getKv("live:hidden")) ?? "[]") as HiddenRound[];
+}
+
+export async function hiddenRoundIds() {
+  return new Set((await hiddenRounds()).map((r) => r.id));
+}
+
+/** Hide a round everywhere (like an unrated one), or show it again. Refetches the round lists. */
+export async function setRoundHidden(round: HiddenRound, hide: boolean) {
+  const rest = (await hiddenRounds()).filter((r) => r.id !== round.id);
+  await setKv("live:hidden", JSON.stringify(hide ? [...rest, round] : rest));
+  // Mark the saved lists stale instead of clearing them, so they still serve if Codeforces is down.
+  const raw = await getKv("live:contests");
+  if (raw) {
+    const state = JSON.parse(raw) as ContestsState;
+    const keep = (list: ContestInfo[]) => list.filter((c) => !hide || c.id !== round.id);
+    await setKv("live:contests", JSON.stringify({ checkedAt: 0, live: keep(state.live), upcoming: keep(state.upcoming), recent: keep(state.recent) }));
+  }
+  bustTag("live-contests");
+  await contestsState().catch(() => {});
 }
 
 const loadContestsState = cached(

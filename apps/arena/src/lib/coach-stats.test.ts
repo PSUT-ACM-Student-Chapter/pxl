@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, goalProgress, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest, isLink, parseAssignment } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -91,6 +91,35 @@ test("assignmentUrl: group problems open under their group, others like cf.probl
   assert.equal(assignmentUrl({ problemKey: "1950-C2", groupCode: null }), "https://codeforces.com/problemset/problem/1950/C2");
 });
 
+test("parseAssignment: problems as parseProblem reads them, any other http(s) link as itself, never plain text", () => {
+  const p = parseAssignment("https://codeforces.com/contest/2292/problem/D");
+  assert.deepEqual([p?.key, p?.typedId, p?.label], ["2292-D", false, "2292D"], "a Codeforces link keeps its problem key");
+  assert.equal(parseAssignment("codeforces.com/contest/2292/problem/D")?.typedId, false);
+  for (const id of ["2292D", " 2292 d ", "2292/D", "Name | 2292-D"]) assert.deepEqual([parseAssignment(id)?.key, parseAssignment(id)?.typedId], ["2292-D", true], id);
+  const named = parseAssignment("Frogs | https://atcoder.jp/contests/dp/tasks/dp_a");
+  assert.deepEqual([named?.key, named?.name, named?.label], ["https://atcoder.jp/contests/dp/tasks/dp_a", "Frogs", "Frogs"]);
+  assert.deepEqual([parseAssignment("https://cses.fi/problemset/task/1640")?.name, parseAssignment("https://cses.fi/problemset/task/1640")?.fallbackName], [null, "cses.fi · 1640"]);
+  assert.equal(parseAssignment("https://codeforces.com/contest/1950")?.key, "https://codeforces.com/contest/1950", "a contest page is only a link");
+  for (const bad of ["hello", "A1950", "", "Name |", "javascript:alert(1)", "ftp://example.com/a", "https://", "https://example.com/a b", `https://example.com/${"a".repeat(300)}`]) assert.equal(parseAssignment(bad), null, bad.slice(0, 40));
+});
+
+test("a plain link opens as itself; problem keys aren't links", () => {
+  const url = "https://atcoder.jp/contests/abc-300/tasks/a";
+  assert.equal(isLink(url), true);
+  assert.equal(isLink("1950-A"), false);
+  assert.equal(assignmentUrl({ problemKey: url, groupCode: null }), url);
+});
+
+test("parseProblemList: plain links keep their commas, and still separate from what's around them", () => {
+  const keys = (text: string) => parseProblemList(text).map((x) => x.problem?.key ?? null);
+  assert.deepEqual(keys("https://example.com/a,b;c"), ["https://example.com/a,b;c"]);
+  assert.deepEqual(keys("1950A https://example.com/a,b, 1950B"), ["1950-A", "https://example.com/a,b", "1950-B"]);
+  assert.deepEqual(keys("https://example.com/a,https://example.com/b https://example.com/a"), ["https://example.com/a", "https://example.com/b"], "no repeats");
+  assert.deepEqual(keys("https://codeforces.com/contest/1950/problem/A,1950B"), ["1950-A", "1950-B"], "as before");
+  assert.deepEqual(keys("1950A,1950 B;nope"), ["1950-A", "1950-B", null]);
+  assert.deepEqual(keys("Read this, then solve | https://example.com/a,b"), ["https://example.com/a,b"]);
+});
+
 test("parseProblemList: a group link mixed with an ID and a gym link", () => {
   const list = parseProblemList("1950A, https://codeforces.com/group/MWSDmqGsZm/contest/512345/problem/A\nhttps://codeforces.com/gym/104114/problem/K");
   assert.deepEqual(list.map((x) => [x.problem?.key, x.problem?.group]), [["1950-A", null], ["512345-A", "MWSDmqGsZm"], ["104114-K", null]]);
@@ -135,6 +164,11 @@ test("goalProgress: rating from the rating when it was set, solves since then, c
   assert.deepEqual(goalProgress(solves, { ...none, solvesSince: 5 }), { done: false, from: 0, now: 5, target: 20, fraction: 0.25 });
   assert.equal(goalProgress(solves, { ...none, solvesSince: 25 }).done, true);
 
+  const tle = { kind: "tle" as const, target: 62, doneAt: null };
+  assert.deepEqual(goalProgress(tle, { ...none, tleSolved: 31 }), { done: false, from: 0, now: 31, target: 62, fraction: 0.5 });
+  assert.deepEqual(goalProgress(tle, { ...none, tleSolved: 62 }), { done: true, from: 0, now: 62, target: 62, fraction: 1 });
+  assert.equal(goalProgress({ kind: "tle", target: 20, doneAt: null }, { ...none, tleSolved: 25 }).done, true);
+
   assert.equal(goalProgress({ kind: "custom", target: null, doneAt: null }, none).done, false);
   assert.deepEqual(goalProgress({ kind: "custom", target: null, doneAt: new Date() }, none), { done: true, from: 0, now: 1, target: 1, fraction: 1 });
 });
@@ -160,11 +194,14 @@ test("activity: Amman weeks and months, days since the last solve", () => {
   assert.deepEqual(a.months.at(-2), { month: "2026-10", count: 1, avg: null }, "unrated solves count but have no rating");
   assert.equal(a.daysSinceLast, 4);
   assert.equal(a.perDay.get("2026-11-08"), 1);
+  assert.deepEqual(a.ratingPerDay.get("2026-11-08"), { count: 1, maxRating: 1200 });
+  assert.deepEqual(a.ratingPerDay.get("2026-10-15"), { count: 1, maxRating: null });
   assert.equal(a.buckets.get(1400), 1);
   assert.equal(a.unrated, 1);
 
   const none = activity([], now);
   assert.equal(none.daysSinceLast, null);
+  assert.equal(none.ratingPerDay.size, 0);
 });
 
 test("blockState: upcoming before its first day, active through its last day, past after", () => {
@@ -405,6 +442,131 @@ test("decidingProblems and ruleDeadline: what the RULES tab lists for a contest"
   assert.deepEqual(keys("minimum", 0), ["3-A", "3-D"], "tried, at or below the bar, and tried ones still unrated");
   assert.deepEqual(keys("minimum", 100), ["3-A", "3-B", "3-D"]);
   assert.deepEqual(ruleDeadline({ count: 1, offset: 0, days: 7 }, c), after(7));
+});
+
+test("classifyContestType: all Codeforces divisions, educational, div 1+2, global, and other", () => {
+  assert.equal(classifyContestType("Educational Codeforces Round 181 (Rated for Div. 2)"), "edu");
+  assert.equal(classifyContestType("Codeforces Global Round 27"), "global");
+  assert.equal(classifyContestType("Codeforces Round 999 (Div. 1 + Div. 2)"), "div12");
+  assert.equal(classifyContestType("Codeforces Round 999 (Div. 1 + 2)"), "div12");
+  assert.equal(classifyContestType("Codeforces Round 1087 (Div. 1)"), "div1");
+  assert.equal(classifyContestType("Codeforces Round 1087 (Div. 2)"), "div2");
+  assert.equal(classifyContestType("Codeforces Round 1138 (Div. 3)"), "div3");
+  assert.equal(classifyContestType("Codeforces Round 1140 (Div. 4)"), "div4");
+  assert.equal(classifyContestType("Kotlin Heroes: Episode 11"), null);
+});
+
+test("matchesLetterTarget: upTo (A..target) and atLeast (target..H), includes easy split X1, skips hard split X2/X3", () => {
+  assert.equal(matchesLetterTarget("2000-A", "C", "upTo"), true);
+  assert.equal(matchesLetterTarget("2000-C", "C", "upTo"), true);
+  assert.equal(matchesLetterTarget("2000-C1", "C", "upTo"), true, "easy split version counts");
+  assert.equal(matchesLetterTarget("2000-C2", "C", "upTo"), false, "hard split version skipped");
+  assert.equal(matchesLetterTarget("2000-B2", "C", "upTo"), false, "hard split version skipped even before target");
+  assert.equal(matchesLetterTarget("2000-D", "C", "upTo"), false, "past target letter");
+  assert.equal(matchesLetterTarget("2000-C", "D", "atLeast"), false, "before target letter");
+  assert.equal(matchesLetterTarget("2000-D1", "D", "atLeast"), true, "at target easy split");
+  assert.equal(matchesLetterTarget("2000-D2", "D", "atLeast"), false, "hard split skipped in atLeast too");
+  assert.equal(matchesLetterTarget("2000-E", "D", "atLeast"), true, "past target letter");
+});
+
+test("ruleResult and decidingProblems, By Letter mode: minimum (A..target) and stretch (target..H) without waiting for ratings", () => {
+  const minRule = { rule: "minimum" as const, count: 1, offset: 0, days: 7, targets: { div2: "C" as const, global: "B" as const } };
+  const stretchRule = { rule: "stretch" as const, count: 1, offset: 0, days: 7, targets: { div2: "D" as const } };
+  const mk = (name: string, probs: { key: string; solvedAt?: Date | null }[]): ContestTaken => ({
+    contestId: 2000,
+    name,
+    startsAt: new Date(ended.getTime() - 7200_000),
+    endsAt: ended,
+    problems: probs.map((p) => ({ key: p.key, rating: null, tried: false, solvedAt: p.solvedAt ?? null })),
+  });
+  const div2 = mk("Codeforces Round 1000 (Div. 2)", [
+    { key: "2000-A", solvedAt: after(-0.05) },
+    { key: "2000-B", solvedAt: after(1) },
+    { key: "2000-C1", solvedAt: after(2) },
+    { key: "2000-C2", solvedAt: null },
+    { key: "2000-D", solvedAt: after(3) },
+    { key: "2000-E", solvedAt: null },
+  ]);
+  assert.deepEqual(decidingProblems(minRule, div2, 1400).map((p) => p.key), ["2000-A", "2000-B", "2000-C1"]);
+  assert.equal(ruleResult(minRule, div2, 1400, after(2)), "pass", "minimum passes right away without ratings, ignoring C2 and D");
+  assert.deepEqual(decidingProblems(stretchRule, div2, 1400).map((p) => p.key), ["2000-D", "2000-E"]);
+  assert.equal(ruleResult(stretchRule, div2, 1400, after(3)), "pass", "stretch passes when at least count problem(s) at D+ solved");
+  const missingC1 = mk("Codeforces Round 1000 (Div. 2)", [
+    { key: "2000-A", solvedAt: after(-0.05) },
+    { key: "2000-B", solvedAt: after(1) },
+    { key: "2000-C1", solvedAt: null },
+    { key: "2000-D", solvedAt: null },
+  ]);
+  assert.equal(ruleResult(minRule, missingC1, 1400, after(3)), "open");
+  assert.equal(ruleResult(minRule, missingC1, 1400, after(7)), "fail");
+  assert.equal(ruleResult(stretchRule, missingC1, 1400, after(7)), "fail");
+  const div3 = mk("Codeforces Round 1001 (Div. 3)", [{ key: "2001-A", solvedAt: null }]);
+  assert.equal(ruleResult(minRule, div3, 1400, after(10)), "none", "unconfigured division is not judged");
+});
+
+test("ruleConformance, conformanceByDivision, and upsolveByLetter: accurate stats and breakdowns", () => {
+  const mk = (
+    contestId: number,
+    name: string,
+    contestType: EvaluatedRuleContest["contestType"],
+    targetLetter: EvaluatedRuleContest["targetLetter"],
+    endsAt: Date,
+    result: EvaluatedRuleContest["result"],
+    problems: EvaluatedRuleContest["problems"],
+  ): EvaluatedRuleContest => ({
+    contestId,
+    name,
+    contestType,
+    targetLetter,
+    endsAt,
+    deadline: new Date(endsAt.getTime() + 7 * 86400_000),
+    result,
+    problems,
+  });
+
+  const c1End = new Date("2026-04-01T18:00:00Z");
+  const c2End = new Date("2026-04-05T18:00:00Z");
+  const c3End = new Date("2026-04-10T18:00:00Z");
+  const d = (base: Date, days: number) => new Date(base.getTime() + days * 86400_000);
+
+  const list: EvaluatedRuleContest[] = [
+    // Newest first, like ruleResults returns
+    mk(3, "CF Round 3 (Div. 2)", "div2", "C", c3End, "open", [
+      { key: "3-A", rating: 800, solvedAt: d(c3End, -0.05), inTime: true },
+      { key: "3-B", rating: 1100, solvedAt: null, inTime: false },
+    ]),
+    mk(2, "CF Round 2 (Div. 2)", "div2", "C", c2End, "pass", [
+      { key: "2-A", rating: 800, solvedAt: d(c2End, -0.05), inTime: true },
+      { key: "2-B", rating: 1100, solvedAt: d(c2End, 2), inTime: true },
+    ]),
+    mk(1, "CF Global Round 1", "global", "B", c1End, "fail", [
+      { key: "1-A", rating: 800, solvedAt: d(c1End, -0.05), inTime: true },
+      { key: "1-B", rating: 1300, solvedAt: d(c1End, 9), inTime: false },
+    ]),
+  ];
+
+  const conf = ruleConformance(list);
+  assert.equal(conf.passed, 1);
+  assert.equal(conf.failed, 1);
+  assert.equal(conf.open, 1);
+  assert.equal(conf.settled, 2);
+  assert.equal(conf.rate, 0.5);
+  assert.equal(conf.streak, 1, "open contest at end doesn't break streak");
+  assert.equal(conf.avgTurnaroundDays, 2);
+  assert.deepEqual(conf.timeline.map((t) => [t.contestId, t.result]), [[1, "fail"], [2, "pass"], [3, "open"]], "oldest first");
+
+  const divs = conformanceByDivision(list, { div2: "C", global: "B" });
+  assert.deepEqual(
+    divs.map((x) => [x.type, x.passed, x.failed, x.open, x.rate]),
+    [["div2", 1, 0, 1, 1], ["global", 0, 1, 0, 0]],
+  );
+
+  const letters = upsolveByLetter(list);
+  assert.deepEqual(letters.totals, { inContest: 3, upsolvedOnTime: 1, upsolvedLate: 1, unsolved: 1, total: 6 });
+  assert.deepEqual(
+    letters.rows.map((r) => [r.letter, r.inContest, r.upsolvedOnTime, r.upsolvedLate, r.unsolved]),
+    [["A", 3, 0, 0, 0], ["B", 0, 1, 1, 1]],
+  );
 });
 
 test("traineeFlags: a week without a solve, none in 14 days, anything overdue, any rule failure", () => {

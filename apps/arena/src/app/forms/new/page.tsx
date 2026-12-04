@@ -1,5 +1,6 @@
+import { baseUrl } from "@/lib/base-url";
 import { FORM_TEMPLATES, slugifyFormTitle, type FormTemplate } from "@/lib/form-schema";
-import { listFormTemplates, requireFormManager } from "@/lib/forms";
+import { listFormBlockTemplates, listFormTemplates, requireFormManager } from "@/lib/forms";
 import { FormBuilder } from "../_components/FormBuilder";
 
 export const metadata = {
@@ -13,7 +14,11 @@ export default async function NewFormPage({
 }) {
   await requireFormManager();
   const sp = await searchParams;
-  const savedRows = await listFormTemplates();
+  const [savedRows, savedBlockTemplates, appOrigin] = await Promise.all([
+    listFormTemplates(),
+    listFormBlockTemplates(),
+    baseUrl(),
+  ]);
 
   const savedTemplates: FormTemplate[] = savedRows.map((t) => ({
     id: t.id,
@@ -31,24 +36,28 @@ export default async function NewFormPage({
   const chosen = (sp.template && all.find((t) => t.id === sp.template)) || FORM_TEMPLATES[0];
 
   return (
-    <FormBuilder
-      isNew
-      savedTemplates={savedTemplates}
-      initialTemplateId={chosen.id}
-      initial={{
-        slug: chosen.title ? slugifyFormTitle(chosen.title) : "",
-        title: chosen.title,
-        description: chosen.description,
-        category: chosen.category,
-        status: "draft",
-        access: chosen.access,
-        listed: true,
-        allowMultiple: false,
-        maxResponses: null,
-        closesAt: "",
-        confirmationMessage: chosen.confirmationMessage,
-        schema: chosen.schema,
-      }}
-    />
+    <div data-tour="forms-builder">
+      <FormBuilder
+        isNew
+        appOrigin={appOrigin}
+        savedTemplates={savedTemplates}
+        savedBlockTemplates={savedBlockTemplates}
+        initialTemplateId={chosen.id}
+        initial={{
+          slug: chosen.title ? slugifyFormTitle(chosen.title) : "",
+          title: chosen.title,
+          description: chosen.description,
+          category: chosen.category,
+          status: "draft",
+          access: chosen.access,
+          listed: true,
+          allowMultiple: false,
+          maxResponses: null,
+          closesAt: "",
+          confirmationMessage: chosen.confirmationMessage,
+          schema: chosen.schema,
+        }}
+      />
+    </div>
   );
 }

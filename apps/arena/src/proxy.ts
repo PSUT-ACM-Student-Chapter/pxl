@@ -17,6 +17,7 @@ export function proxy(request: NextRequest) {
     "img-src 'self' data: blob:",
     "font-src 'self'",
     "connect-src 'self'",
+    "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     // Sign-in leaves for Google from a link, not a form; forms only post here.
@@ -36,7 +37,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: "/((?!api|_next/static|_next/image|favicon.ico|icon|apple-icon|robots\\.txt|sitemap\\.xml).*)",
+      source: "/((?!api|_next/static|_next/image|favicon.ico|icon|apple-icon|sw\\.js|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },

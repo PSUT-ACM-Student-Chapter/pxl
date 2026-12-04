@@ -175,6 +175,7 @@ export const FAMILIES: Family[] = [
   { id: "new-year-solve", name: "FIRST SOLVE OF THE YEAR", icon: "🎆", category: "events", tiers: [{ target: 1, desc: "Solve a problem on New Year's Eve or New Year's Day" }] },
   { id: "no-joke", name: "NO JOKE", icon: "🃏", category: "events", hidden: true, tiers: [{ target: 1, desc: "Solve a problem on April Fools' Day" }] },
   { id: "holiday-hopper", name: "HOLIDAY HOPPER", icon: "✦", category: "events", tiers: t3(3, 7, 12, (n) => `Solve during ${n} different holidays`) },
+  { id: "pxl-rewind", name: "PXL REWIND", icon: "📼", category: "events", tiers: t3(1, 2, 3, (n) => `Unlock your annual PXL Rewind ${n === 1 ? "once" : `${n} years`}`) },
 
   // Secret
   { id: "lucky-7", name: "LUCKY 7", icon: "7", category: "secret", hidden: true, tiers: [{ target: 777, desc: "Reach 777 solves" }] },

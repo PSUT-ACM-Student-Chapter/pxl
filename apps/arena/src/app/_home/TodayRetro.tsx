@@ -55,6 +55,7 @@ export function TodayRetro({
   globalLayout,
   userLayout,
   isAdmin,
+  todoBlock,
   updatesBlock,
   liveFeedBlock,
 }: {
@@ -64,6 +65,7 @@ export function TodayRetro({
   globalLayout: HomeLayoutConfig;
   userLayout: { order: string[]; hidden: string[] } | null;
   isAdmin: boolean;
+  todoBlock?: HomeBlockEntry;
   updatesBlock: HomeBlockEntry;
   liveFeedBlock: HomeBlockEntry;
 }) {
@@ -153,23 +155,21 @@ export function TodayRetro({
       title: `TRAINING · ${t.training.semester.toUpperCase()}`,
       content: <TrainingBox t={t} handle={handle} />,
     },
+    ...(todoBlock ? { todo: todoBlock } : {}),
     updates: updatesBlock,
     "live-feed": liveFeedBlock,
   };
 
   return (
     <section aria-labelledby="today-title" className="space-y-5" data-tour="today">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 id="today-title" className="font-pixel text-lg leading-relaxed text-title sm:text-xl">
             TODAY, {handle.toUpperCase()}
           </h1>
-          <p className="font-term text-xl text-acm-dark">
-            &gt; {t.streak ? `${t.streak}-day streak. keep it alive.` : "start a streak: solve anything today."} level {t.level.level}, {t.gp} GP all time.
-          </p>
-          {greeting && <p className="font-term text-xl text-title">PXL: {greeting}</p>}
+          {greeting && <p className="text-sm text-ink/75">PXL: {greeting}</p>}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <TourButton />
           <Link href={next.href} className="btn btn-danger">
             {next.label}

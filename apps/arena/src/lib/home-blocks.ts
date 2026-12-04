@@ -10,6 +10,7 @@ export const HOME_BLOCKS = [
   { id: "duels", label: "Duels", hint: "active and pending 1v1 challenges", span: "card" },
   { id: "next-round", label: "Next Round", hint: "next Codeforces, AtCoder or Mini Div round", span: "card" },
   { id: "training", label: "Training & Lectures", hint: "your semester track, lectures and recommendations", span: "card" },
+  { id: "todo", label: "To-do List", hint: "your study blocks, upcoming exams and open tasks", span: "card" },
   { id: "updates", label: "Latest Updates", hint: "your recent coaching, training, duel and club notifications", span: "full" },
   { id: "live-feed", label: "Live Feed", hint: "recent PSUT solves and badge unlocks", span: "full" },
 ] as const;
@@ -30,7 +31,8 @@ export const HOME_BLOCK_META = Object.fromEntries(HOME_BLOCKS.map((b) => [b.id, 
 
 export const DEFAULT_HOME_LAYOUT: HomeLayoutConfig = {
   order: [...HOME_BLOCK_IDS],
-  hidden: [],
+  // Hide secondary/opt-in blocks by default (To-do List & Live Feed are opt-in via Customize; Updates is in the header bell).
+  hidden: ["todo", "updates", "live-feed"],
 };
 
 const VALID_IDS = new Set<string>(HOME_BLOCK_IDS);
@@ -89,10 +91,22 @@ export function normalizeHomeLayout(raw: unknown, fallback: HomeLayoutConfig = D
     return { order: [...fallback.order], hidden: [...fallback.hidden] };
   }
   const obj = raw as { order?: unknown; hidden?: unknown };
-  return {
-    order: normalizeHomeOrder(obj.order, fallback.order),
-    hidden: obj.hidden === undefined ? [...fallback.hidden] : normalizeHiddenBlocks(obj.hidden),
-  };
+  const order = normalizeHomeOrder(obj.order, fallback.order);
+  if (obj.hidden === undefined) {
+    return { order, hidden: [...fallback.hidden] };
+  }
+  const hidden = normalizeHiddenBlocks(obj.hidden);
+  // Newly added blocks absent from a previously saved `order` inherit their hidden-by-default state
+  // from `fallback.hidden`, so adding an opt-in card never unhides it on existing custom layouts.
+  const known = new Set(Array.isArray(obj.order) ? obj.order.filter(isHomeBlockId) : []);
+  const hiddenSet = new Set(hidden);
+  for (const id of fallback.hidden) {
+    if (!known.has(id) && !hiddenSet.has(id)) {
+      hidden.push(id);
+      hiddenSet.add(id);
+    }
+  }
+  return { order, hidden };
 }
 
 /** Strict validator for writes: order must contain every block id once; hidden must be valid unique ids. */
