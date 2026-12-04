@@ -1,8 +1,7 @@
 # PXL Arena production release (arena.psutacm.com):
-# - Runs 4 times daily at :17 past 01:00, 07:00, 13:00, 19:00 UTC (04:17, 10:17, 16:17, 22:17 Amman;
-#   off :00 to avoid GitHub Actions' top-of-the-hour cron queue delays), promoting the exact healthy
-#   commit live on dev-arena (verified to be on main and not behind arena-prod) only if apps/arena
-#   changed since the last release (and ARENA_PROD_PAUSED != 'true').
+# - Runs daily at 12:00 UTC (15:00 Amman), promoting the exact healthy commit live on dev-arena
+#   (verified to be on main and not behind arena-prod) only if apps/arena changed since the last
+#   release (and ARENA_PROD_PAUSED != 'true').
 # - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
 #   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
 # - Waits for Coolify's deployment to finish (polling /api/v1/deployments/<uuid>, falling back to
@@ -15,7 +14,7 @@ name: arena prod release
 
 on:
   schedule:
-    - cron: "17 1,7,13,19 * * *"
+    - cron: "0 12 * * *"
   workflow_dispatch:
     inputs:
       force:
