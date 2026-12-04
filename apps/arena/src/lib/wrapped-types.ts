@@ -1,3 +1,5 @@
+import type { ClubBotAndPetsSummary, PersonalBotAndPetsInsights } from "./wrapped-bot-parse";
+
 // Pure TypeScript types for PXL Rewind (Annual Wrapped).
 // Shared by DB schema, server builders, client slides, and OG card routes.
 
@@ -145,6 +147,8 @@ export type DiscordYearSummary = {
   legacyBotCommands: number;
   legacyBotTopCommands: { cmd: string; count: number }[];
   legacyBotNogudCount: number;
+  /** Rich TLE Bot command & #pets channel analysis (optional for older cached snapshots). */
+  botInsights?: PersonalBotAndPetsInsights | null;
 };
 
 export type ArenaYearSummary = {
@@ -306,5 +310,7 @@ export type ClubWrappedPayload = {
   batchWars: ClubBatchRow[];
   champions: ClubChampionCategory[];
   verdictTotals: { ok: number; wa: number; tle: number; mle: number; re: number; ce: number };
+  /** Rich TLE Bot economy, ChristmasFarewell lore & #pets Hall of Fame. */
+  botAndPets?: ClubBotAndPetsSummary | null;
   builtAt: string;
 };

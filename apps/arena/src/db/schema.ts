@@ -22,6 +22,7 @@ import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-eng
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
 import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
+import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
 import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
 
 /**
@@ -2061,6 +2062,8 @@ export const wrappedEditions = pgTable("wrapped_editions", {
   legacyBotChannelIds: text("legacy_bot_channel_ids").array().notNull().default([]),
   legacyBotId: text("legacy_bot_id"),
   legacyBotPrefix: text("legacy_bot_prefix").notNull().default(";"),
+  // Optional #pets channel ID for pet tax & reaction analytics.
+  petsChannelId: text("pets_channel_id"),
   discordSyncedAt: timestamp("discord_synced_at", { withTimezone: true }),
   // Cached PSUT Club Wrapped aggregate payload (rebuilt after syncs).
   clubSnapshot: jsonb("club_snapshot").$type<ClubWrappedPayload>(),
@@ -2130,6 +2133,8 @@ export const wrappedDiscordStats = pgTable(
     legacyBotCommands: integer("legacy_bot_commands").notNull().default(0),
     legacyBotTopCommands: jsonb("legacy_bot_top_commands").$type<{ cmd: string; count: number }[]>().notNull().default([]),
     legacyBotNogudCount: integer("legacy_bot_nogud_count").notNull().default(0),
+    // Detailed TLE bot command breakdown, ChristmasFarewell lore & #pets channel stats
+    botDetails: jsonb("bot_details").$type<DiscordBotAndPetsDetails | null>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

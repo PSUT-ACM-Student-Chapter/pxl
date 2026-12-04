@@ -24,6 +24,7 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
     legacyBotChannelIds: [] as string[],
     legacyBotId: null,
     legacyBotPrefix: ";",
+    petsChannelId: null,
     clubSnapshot: null,
     clubBuiltAt: null,
     discordSyncedAt: null,
@@ -199,6 +200,7 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
             selectedLegacy={edition.legacyBotChannelIds ?? []}
             legacyBotId={edition.legacyBotId}
             legacyBotPrefix={edition.legacyBotPrefix ?? ";"}
+            petsChannelId={edition.petsChannelId ?? null}
           />
         </div>
       </Window>
