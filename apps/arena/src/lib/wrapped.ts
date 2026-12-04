@@ -1,0 +1,1432 @@
+import "server-only";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import {
+  coachAssignments,
+  coachings,
+  coachSessions,
+  codeFiles,
+  codeRuns,
+  dailySolves,
+  db,
+  duels,
+  hiitChecks,
+  hiitDays,
+  minidivPlayers,
+  minidivs,
+  problemTries,
+  purchases,
+  quests,
+  ratingChanges,
+  solves,
+  tournamentPlayers,
+  tournaments,
+  trackItems,
+  trackLectureDone,
+  userBadges,
+  users,
+  weeklyResults,
+  wrappedCfRoster,
+  wrappedDiscordStats,
+  wrappedEditions,
+  wrappedSnapshots,
+} from "@/db";
+import { bustTag, cached } from "./cache";
+import { dayKey, longestStreak, longestWeekendRun, TIME_ZONE } from "./scoring";
+import { buildPersonalInsights, classifyArchetype, classifyClock, classifyTalkToSolve } from "./wrapped-archetypes";
+import { ensureHandleCfSummary } from "./wrapped-cf";
+import { rankNameFor, yearBounds } from "./wrapped-cf-stats";
+import type {
+  ArenaYearSummary,
+  CfYearSummary,
+  ClubBatchRow,
+  ClubChampionCategory,
+  ClubChampionEntry,
+  ClubWrappedPayload,
+  DiscordYearSummary,
+  PersonalWrappedPayload,
+  WrappedEditionStatus,
+} from "./wrapped-types";
+
+const ammanHourFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TIME_ZONE,
+  hour: "2-digit",
+  hourCycle: "h23",
+});
+
+const ammanWeekdayFmt = new Intl.DateTimeFormat("en-US", {
+  timeZone: TIME_ZONE,
+  weekday: "short",
+});
+
+const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+// ---------------------------------------------------------------------------
+// Editions & Visibility (strictly hidden from non-admins while in "draft")
+// ---------------------------------------------------------------------------
+
+export async function getWrappedEdition(year: number) {
+  const [row] = await db.select().from(wrappedEditions).where(eq(wrappedEditions.year, year)).limit(1);
+  return row ?? null;
+}
+
+export async function listWrappedEditions() {
+  return db.select().from(wrappedEditions).orderBy(desc(wrappedEditions.year));
+}
+
+/** Cached lookup of the newest LIVE wrapped year (null when none is live — keeps nav fast!). */
+export const latestLiveWrappedYear = cached(
+  async (): Promise<number | null> => {
+    const [row] = await db
+      .select({ year: wrappedEditions.year })
+      .from(wrappedEditions)
+      .where(eq(wrappedEditions.status, "live"))
+      .orderBy(desc(wrappedEditions.year))
+      .limit(1);
+    return row?.year ?? null;
+  },
+  ["wrapped-live-year"],
+  { revalidate: 60, tags: ["wrapped"] },
+);
+
+export function canViewEdition(
+  edition: { status: WrappedEditionStatus } | null,
+  viewer: { isAdmin?: boolean; isDeveloper?: boolean } | null,
+): boolean {
+  if (!edition) return false;
+  if (edition.status === "live" || edition.status === "archived") return true;
+  return Boolean(viewer?.isAdmin || viewer?.isDeveloper);
+}
+
+export async function upsertWrappedEdition(
+  year: number,
+  patch: Partial<{
+    status: WrappedEditionStatus;
+    discordGuildId: string | null;
+    discordScanAll: boolean;
+    discordChannelIds: string[];
+    legacyBotChannelIds: string[];
+    legacyBotId: string | null;
+    legacyBotPrefix: string;
+  }> = {},
+) {
+  await db
+    .insert(wrappedEditions)
+    .values({
+      year,
+      status: patch.status ?? "draft",
+      discordGuildId: patch.discordGuildId ?? null,
+      discordScanAll: patch.discordScanAll ?? false,
+      discordChannelIds: patch.discordChannelIds ?? [],
+      legacyBotChannelIds: patch.legacyBotChannelIds ?? [],
+      legacyBotId: patch.legacyBotId ?? null,
+      legacyBotPrefix: patch.legacyBotPrefix ?? ";",
+    })
+    .onConflictDoUpdate({
+      target: wrappedEditions.year,
+      set: {
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.discordGuildId !== undefined ? { discordGuildId: patch.discordGuildId } : {}),
+        ...(patch.discordScanAll !== undefined ? { discordScanAll: patch.discordScanAll } : {}),
+        ...(patch.discordChannelIds !== undefined ? { discordChannelIds: patch.discordChannelIds } : {}),
+        ...(patch.legacyBotChannelIds !== undefined ? { legacyBotChannelIds: patch.legacyBotChannelIds } : {}),
+        ...(patch.legacyBotId !== undefined ? { legacyBotId: patch.legacyBotId } : {}),
+        ...(patch.legacyBotPrefix !== undefined ? { legacyBotPrefix: patch.legacyBotPrefix } : {}),
+      },
+    });
+  bustTag("wrapped");
+}
+
+// ---------------------------------------------------------------------------
+// Fallback CF summary from Arena's own DB tables (when CF API is unreachable)
+// ---------------------------------------------------------------------------
+
+async function dbFallbackCfSummary(
+  userId: string,
+  handle: string,
+  year: number,
+  userInfo: { cfRating: number | null; cfMaxRating: number | null; cfRank: string | null; cfAvatar: string | null },
+): Promise<CfYearSummary> {
+  const { startMs, endMs } = yearBounds(year);
+  const start = new Date(startMs);
+  const end = new Date(endMs);
+
+  const [solveRows, rcRows, triesRows] = await Promise.all([
+    db
+      .select()
+      .from(solves)
+      .where(and(eq(solves.userId, userId), gte(solves.solvedAt, start), lt(solves.solvedAt, end))),
+    db
+      .select()
+      .from(ratingChanges)
+      .where(and(eq(ratingChanges.userId, userId), gte(ratingChanges.at, start), lt(ratingChanges.at, end))),
+    db.select().from(problemTries).where(eq(problemTries.userId, userId)),
+  ]);
+
+  const triesByKey = new Map(triesRows.map((t) => [t.problemKey, t]));
+  const monthlySolves = Array<number>(12).fill(0);
+  const hourCounts = Array<number>(24).fill(0);
+  const weekdayCounts = Array<number>(7).fill(0);
+  const dayCounts = new Map<string, number>();
+  const tagCounts = new Map<string, number>();
+  const ratingBuckets: Record<string, number> = {};
+
+  solveRows.sort((a, b) => a.solvedAt.getTime() - b.solvedAt.getTime());
+
+  let hardestSolve: CfYearSummary["hardestSolve"] = null;
+  let mostPersistent: CfYearSummary["mostPersistent"] = null;
+  let firstTrySolves = 0;
+  let ratedSum = 0;
+  let ratedCount = 0;
+  let totalWrong = 0;
+
+  for (const s of solveRows) {
+    const dk = dayKey(s.solvedAt);
+    const m = Math.max(0, Math.min(11, Number(dk.slice(5, 7)) - 1));
+    monthlySolves[m]++;
+    hourCounts[Number(ammanHourFmt.format(s.solvedAt)) % 24]++;
+    weekdayCounts[WEEKDAY_INDEX[ammanWeekdayFmt.format(s.solvedAt)] ?? 0]++;
+    dayCounts.set(dk, (dayCounts.get(dk) ?? 0) + 1);
+
+    const safeName = s.private ? "Private Group Problem" : s.problemName;
+    if (s.problemRating) {
+      ratedSum += s.problemRating;
+      ratedCount++;
+      const bucket = String(Math.floor(s.problemRating / 200) * 200);
+      ratingBuckets[bucket] = (ratingBuckets[bucket] ?? 0) + 1;
+      if (!hardestSolve || (hardestSolve.rating ?? 0) < s.problemRating) {
+        hardestSolve = { key: s.problemKey, name: safeName, rating: s.problemRating, solvedAt: s.solvedAt.toISOString(), tags: s.tags };
+      }
+    }
+    for (const t of s.tags ?? []) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+
+    const tr = triesByKey.get(s.problemKey);
+    const wrong = tr?.wrong ?? 0;
+    totalWrong += wrong;
+    if (wrong === 0) firstTrySolves++;
+    if (wrong >= 2 && (!mostPersistent || wrong > mostPersistent.wrongAttempts)) {
+      const spanDays = tr ? Math.max(0, Math.round((s.solvedAt.getTime() - tr.firstAt.getTime()) / 86_400_000)) : 0;
+      mostPersistent = { key: s.problemKey, name: safeName, rating: s.problemRating, wrongAttempts: wrong, spanDays, solvedAt: s.solvedAt.toISOString() };
+    }
+  }
+
+  const solveDays = new Set(dayCounts.keys());
+  let busiestDay: CfYearSummary["busiestDay"] = null;
+  for (const [day, count] of dayCounts) {
+    if (!busiestDay || count > busiestDay.solves) busiestDay = { day, solves: count, submissions: count };
+  }
+
+  rcRows.sort((a, b) => a.at.getTime() - b.at.getTime());
+  const ratingTimeline = rcRows.map((r) => ({
+    contestId: r.contestId,
+    contestName: r.contestName,
+    rank: r.rank,
+    oldRating: r.oldRating,
+    newRating: r.newRating,
+    delta: r.newRating - r.oldRating,
+    at: r.at.toISOString(),
+  }));
+
+  const ratingStart = ratingTimeline[0]?.oldRating ?? null;
+  const ratingEnd = ratingTimeline.length ? ratingTimeline[ratingTimeline.length - 1].newRating : null;
+  const ratingPeak = ratingTimeline.length ? Math.max(...ratingTimeline.map((p) => p.newRating)) : null;
+  const ratingDelta = ratingStart != null && ratingEnd != null ? ratingEnd - ratingStart : null;
+  const biggestGain = ratingTimeline.filter((p) => p.delta > 0).sort((a, b) => b.delta - a.delta)[0] ?? null;
+  const biggestDrop = ratingTimeline.filter((p) => p.delta < 0).sort((a, b) => a.delta - b.delta)[0] ?? null;
+  const bestRankRow = ratingTimeline.length ? [...ratingTimeline].sort((a, b) => a.rank - b.rank)[0] : null;
+
+  const rankUps: CfYearSummary["rankUps"] = [];
+  if (ratingStart != null) {
+    let bestName = rankNameFor(ratingStart);
+    let maxSoFar = ratingStart;
+    for (const pt of ratingTimeline) {
+      if (pt.newRating > maxSoFar) {
+        const nextName = rankNameFor(pt.newRating);
+        if (nextName !== bestName) {
+          rankUps.push({ from: bestName, to: nextName, contestName: pt.contestName, rating: pt.newRating });
+          bestName = nextName;
+        }
+        maxSoFar = pt.newRating;
+      }
+    }
+  }
+
+  const first = solveRows[0];
+  const last = solveRows.length ? solveRows[solveRows.length - 1] : null;
+
+  return {
+    handle,
+    year,
+    rating: userInfo.cfRating ?? ratingEnd,
+    maxRating: userInfo.cfMaxRating ?? ratingPeak,
+    rank: userInfo.cfRank ?? (ratingEnd ? rankNameFor(ratingEnd) : null),
+    avatar: userInfo.cfAvatar,
+    totalSubmissions: solveRows.length + totalWrong,
+    acceptedSubmissions: solveRows.length,
+    uniqueSolves: solveRows.length,
+    activeDays: solveDays.size,
+    longestStreak: longestStreak(solveDays),
+    longestWeekendStreak: longestWeekendRun(solveDays),
+    monthlySolves,
+    hourCounts,
+    weekdayCounts,
+    busiestDay,
+    firstSolve: first ? { key: first.problemKey, name: first.private ? "Private Group Problem" : first.problemName, rating: first.problemRating, solvedAt: first.solvedAt.toISOString() } : null,
+    lastSolve: last ? { key: last.problemKey, name: last.private ? "Private Group Problem" : last.problemName, rating: last.problemRating, solvedAt: last.solvedAt.toISOString() } : null,
+    hardestSolve,
+    avgSolvedRating: ratedCount ? Math.round(ratedSum / ratedCount) : null,
+    ratingBuckets,
+    topTags: [...tagCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([tag, count]) => ({ tag, count })),
+    verdicts: { ok: solveRows.length, wa: totalWrong, tle: 0, mle: 0, re: 0, ce: 0, other: 0 },
+    firstTrySolves,
+    firstTryRate: solveRows.length ? Math.round((firstTrySolves / solveRows.length) * 100) : 0,
+    mostPersistent,
+    longestGrudge: null,
+    heartbreak: null,
+    topLanguages: [],
+    modes: { contestant: 0, virtual: 0, practice: solveRows.length, outOfComp: 0 },
+    fastestContestSolve: null,
+    latestClutchSolve: null,
+    teams: [],
+    topTeammates: [],
+    ratedContests: ratingTimeline.length,
+    ratingStart,
+    ratingEnd,
+    ratingPeak,
+    ratingDelta,
+    biggestGain,
+    biggestDrop,
+    bestRank: bestRankRow ? { contestName: bestRankRow.contestName, rank: bestRankRow.rank } : null,
+    rankUps,
+    ratingTimeline,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Personal Wrapped Builder (cached in wrapped_snapshots)
+// ---------------------------------------------------------------------------
+
+async function loadArenaYearSummary(userId: string, year: number): Promise<ArenaYearSummary> {
+  const { startMs, endMs } = yearBounds(year);
+  const start = new Date(startMs);
+  const end = new Date(endMs);
+  const yearStartDay = `${year}-01-01`;
+  const yearEndDay = `${year + 1}-01-01`;
+
+  const [
+    userRow,
+    questRows,
+    dailyRows,
+    hiitRows,
+    duelRows,
+    tournPlayerRows,
+    tournWinRows,
+    minidivPlayerRows,
+    minidivHostRows,
+    ideRunRows,
+    ideFileCount,
+    lecturesDoneCount,
+    lecturesTaughtCount,
+    coachAsTrainee,
+    coachAsCoach,
+    badgesCount,
+    weeklyRows,
+    purchaseRows,
+    soloRows,
+  ] = await Promise.all([
+    db.select({ duelRating: users.duelRating }).from(users).where(eq(users.id, userId)).limit(1),
+    db.select().from(quests).where(and(eq(quests.userId, userId), gte(quests.createdAt, start), lt(quests.createdAt, end))),
+    db
+      .select({ day: dailySolves.day, tier: dailySolves.tier, seconds: dailySolves.seconds })
+      .from(dailySolves)
+      .where(and(eq(dailySolves.userId, userId), gte(dailySolves.day, yearStartDay), lt(dailySolves.day, yearEndDay))),
+    db
+      .select({ editionId: hiitDays.editionId })
+      .from(hiitChecks)
+      .innerJoin(hiitDays, eq(hiitDays.id, hiitChecks.hiitDayId))
+      .where(and(eq(hiitChecks.userId, userId), gte(hiitChecks.checkedAt, start), lt(hiitChecks.checkedAt, end))),
+    db
+      .select()
+      .from(duels)
+      .where(
+        and(
+          eq(duels.status, "finished"),
+          or(eq(duels.challengerId, userId), eq(duels.opponentId, userId)),
+          gte(duels.finishedAt, start),
+          lt(duels.finishedAt, end),
+        ),
+      ),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(tournamentPlayers)
+      .where(and(eq(tournamentPlayers.userId, userId), gte(tournamentPlayers.registeredAt, start), lt(tournamentPlayers.registeredAt, end))),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(tournaments)
+      .where(and(eq(tournaments.winnerId, userId), gte(tournaments.createdAt, start), lt(tournaments.createdAt, end))),
+    db
+      .select({ minidivId: minidivPlayers.minidivId })
+      .from(minidivPlayers)
+      .where(and(eq(minidivPlayers.userId, userId), gte(minidivPlayers.joinedAt, start), lt(minidivPlayers.joinedAt, end))),
+    db
+      .select({ id: minidivs.id, winnerId: minidivs.winnerId })
+      .from(minidivs)
+      .where(and(or(eq(minidivs.hostId, userId), eq(minidivs.winnerId, userId)), gte(minidivs.createdAt, start), lt(minidivs.createdAt, end))),
+    db
+      .select({ language: codeRuns.language, ok: codeRuns.ok, ms: codeRuns.ms })
+      .from(codeRuns)
+      .where(and(eq(codeRuns.userId, userId), gte(codeRuns.at, start), lt(codeRuns.at, end))),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(codeFiles)
+      .where(and(eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt), gte(codeFiles.createdAt, start), lt(codeFiles.createdAt, end))),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(trackLectureDone)
+      .where(and(eq(trackLectureDone.userId, userId), gte(trackLectureDone.doneAt, start), lt(trackLectureDone.doneAt, end))),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(trackItems)
+      .where(and(eq(trackItems.authorId, userId), eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end))),
+    db.select({ id: coachings.id, coachId: coachings.coachId }).from(coachings).where(eq(coachings.traineeId, userId)),
+    db.select({ id: coachings.id, traineeId: coachings.traineeId }).from(coachings).where(eq(coachings.coachId, userId)),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(userBadges)
+      .where(and(eq(userBadges.userId, userId), gte(userBadges.earnedAt, start), lt(userBadges.earnedAt, end))),
+    db
+      .select({ scope: weeklyResults.scope, rank: weeklyResults.rank })
+      .from(weeklyResults)
+      .where(and(eq(weeklyResults.userId, userId), gte(weeklyResults.weekStart, start), lt(weeklyResults.weekStart, end))),
+    db
+      .select({ price: purchases.price })
+      .from(purchases)
+      .where(and(eq(purchases.userId, userId), gte(purchases.at, start), lt(purchases.at, end))),
+    db
+      .select({ help: solves.help })
+      .from(solves)
+      .where(and(eq(solves.userId, userId), isNotNull(solves.help), gte(solves.solvedAt, start), lt(solves.solvedAt, end))),
+  ]);
+
+  // Quests
+  let gpEarned = 0;
+  let questsSolved = 0;
+  let questsRerolls = 0;
+  let questsAbandoned = 0;
+  let bestQuestCombo = 0;
+  let fastestQuestSec: number | null = null;
+  for (const q of questRows) {
+    questsRerolls += q.rerolls;
+    if (q.status === "solved") {
+      questsSolved++;
+      gpEarned += q.gp ?? 0;
+      bestQuestCombo = Math.max(bestQuestCombo, (q.comboBefore ?? 0) + 1);
+      if (q.solvedAt && q.rolledAt) {
+        const sec = Math.max(1, Math.round((q.solvedAt.getTime() - q.rolledAt.getTime()) / 1000));
+        if (fastestQuestSec === null || sec < fastestQuestSec) fastestQuestSec = sec;
+      }
+    } else if (q.status === "abandoned") {
+      questsAbandoned++;
+    }
+  }
+
+  // Daily First Bloods (check if user had min(seconds) on any day/tier they solved)
+  let dailyFirstBloods = 0;
+  if (dailyRows.length > 0) {
+    const fb = await db.execute<{ c: number }>(sql`
+      select count(*)::int as c
+      from ${dailySolves} d
+      where d.user_id = ${userId}
+        and d.day >= ${yearStartDay}
+        and d.day < ${yearEndDay}
+        and d.seconds = (
+          select min(d2.seconds) from ${dailySolves} d2 where d2.day = d.day and d2.tier = d.tier
+        )
+    `);
+    dailyFirstBloods = Number([...fb][0]?.c ?? 0);
+  }
+
+  // Duels & Top Rival
+  let duelWins = 0;
+  let duelLosses = 0;
+  let duelDraws = 0;
+  const rivalMap = new Map<string, { played: number; wins: number; losses: number }>();
+  for (const d of duelRows) {
+    const oppId = d.challengerId === userId ? d.opponentId : d.challengerId;
+    const entry = rivalMap.get(oppId) ?? { played: 0, wins: 0, losses: 0 };
+    entry.played++;
+    if (d.winnerId === userId) {
+      duelWins++;
+      entry.wins++;
+    } else if (d.winnerId === oppId) {
+      duelLosses++;
+      entry.losses++;
+    } else {
+      duelDraws++;
+    }
+    rivalMap.set(oppId, entry);
+  }
+
+  let topRival: ArenaYearSummary["topRival"] = null;
+  if (rivalMap.size > 0) {
+    const [bestOppId, stats] = [...rivalMap.entries()].sort((a, b) => b[1].played - a[1].played)[0];
+    const [opp] = await db.select({ cfHandle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, bestOppId)).limit(1);
+    if (opp?.cfHandle) {
+      topRival = { handle: opp.cfHandle, name: opp.name, ...stats };
+    }
+  }
+
+  // PXL IDE
+  let ideOkRuns = 0;
+  let ideCpuMs = 0;
+  const ideLangMap = new Map<string, number>();
+  for (const r of ideRunRows) {
+    if (r.ok) ideOkRuns++;
+    ideCpuMs += r.ms;
+    ideLangMap.set(r.language, (ideLangMap.get(r.language) ?? 0) + 1);
+  }
+  const ideTopLang = [...ideLangMap.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+
+  // Coaching stats (study minutes, assignments, trainees' rating gain)
+  let coachStudyMin = 0;
+  let coachAssignmentsDone = 0;
+  let coachHandle: string | null = null;
+  if (coachAsTrainee.length > 0) {
+    const cIds = coachAsTrainee.map((c) => c.id);
+    const [sessions, assigns] = await Promise.all([
+      db
+        .select({ startedAt: coachSessions.startedAt, endedAt: coachSessions.endedAt })
+        .from(coachSessions)
+        .where(and(inArray(coachSessions.coachingId, cIds), isNotNull(coachSessions.endedAt), gte(coachSessions.startedAt, start), lt(coachSessions.startedAt, end))),
+      db
+        .select({ c: sql<number>`count(*)::int` })
+        .from(coachAssignments)
+        .where(and(inArray(coachAssignments.coachingId, cIds), isNull(coachAssignments.removedAt), gte(coachAssignments.assignedAt, start), lt(coachAssignments.assignedAt, end))),
+    ]);
+    for (const s of sessions) {
+      if (s.endedAt) coachStudyMin += Math.min(360, Math.max(1, Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 60_000)));
+    }
+    coachAssignmentsDone = assigns[0]?.c ?? 0;
+    const activeCoachId = coachAsTrainee.find((c) => c.coachId)?.coachId;
+    if (activeCoachId) {
+      const [cUser] = await db.select({ cfHandle: users.cfHandle }).from(users).where(eq(users.id, activeCoachId)).limit(1);
+      coachHandle = cUser?.cfHandle ?? null;
+    }
+  }
+
+  let traineesRatingGain = 0;
+  const traineeIds = [...new Set(coachAsCoach.map((c) => c.traineeId).filter(Boolean) as string[])];
+  if (traineeIds.length > 0) {
+    const trRc = await db
+      .select({ userId: ratingChanges.userId, oldRating: ratingChanges.oldRating, newRating: ratingChanges.newRating, at: ratingChanges.at })
+      .from(ratingChanges)
+      .where(and(inArray(ratingChanges.userId, traineeIds), gte(ratingChanges.at, start), lt(ratingChanges.at, end)));
+    const byT = new Map<string, typeof trRc>();
+    for (const r of trRc) byT.set(r.userId, [...(byT.get(r.userId) ?? []), r]);
+    for (const list of byT.values()) {
+      list.sort((a, b) => a.at.getTime() - b.at.getTime());
+      const gain = list[list.length - 1].newRating - list[0].oldRating;
+      if (gain > 0) traineesRatingGain += gain;
+    }
+  }
+
+  const soloCount = soloRows.filter((s) => s.help === false).length;
+  const soloRate = soloRows.length >= 5 ? Math.round((soloCount / soloRows.length) * 100) : null;
+
+  const isArenaActive =
+    questsSolved > 0 ||
+    dailyRows.length > 0 ||
+    hiitRows.length > 0 ||
+    duelRows.length > 0 ||
+    ideRunRows.length > 0 ||
+    (lecturesDoneCount[0]?.c ?? 0) > 0 ||
+    (lecturesTaughtCount[0]?.c ?? 0) > 0 ||
+    coachStudyMin > 0 ||
+    traineeIds.length > 0;
+
+  return {
+    isArenaActive,
+    gpEarned,
+    questsSolved,
+    questsRerolls,
+    questsAbandoned,
+    bestQuestCombo,
+    fastestQuestSec,
+    dailySolves: dailyRows.length,
+    dailyFirstBloods,
+    hiitDaysSolved: hiitRows.length,
+    hiitEditionsJoined: new Set(hiitRows.map((h) => h.editionId)).size,
+    duelsPlayed: duelRows.length,
+    duelWins,
+    duelLosses,
+    duelDraws,
+    duelRating: userRow[0]?.duelRating ?? 1200,
+    topRival,
+    tournamentsPlayed: tournPlayerRows[0]?.c ?? 0,
+    tournamentWins: tournWinRows[0]?.c ?? 0,
+    minidivsPlayed: minidivPlayerRows.length,
+    minidivsHosted: minidivHostRows.filter((m) => m.winnerId !== userId || m.id).length,
+    minidivsWon: minidivHostRows.filter((m) => m.winnerId === userId).length,
+    ideRuns: ideRunRows.length,
+    ideOkRuns,
+    ideCpuMs,
+    ideFiles: ideFileCount[0]?.c ?? 0,
+    ideTopLang,
+    lecturesDone: lecturesDoneCount[0]?.c ?? 0,
+    lecturesTaught: lecturesTaughtCount[0]?.c ?? 0,
+    coachStudyMin,
+    coachAssignmentsDone,
+    traineesCoached: traineeIds.length,
+    traineesRatingGain,
+    coachHandle,
+    badgesUnlocked: badgesCount[0]?.c ?? 0,
+    weeklyCrowns: weeklyRows.filter((w) => w.scope === "gg-week" && w.rank === 1).length,
+    monthlyCrowns: weeklyRows.filter((w) => w.scope === "gg-month" && w.rank === 1).length,
+    shopItemsBought: purchaseRows.length,
+    shopGpSpent: purchaseRows.reduce((s, p) => s + p.price, 0),
+    soloRate,
+  };
+}
+
+export async function loadDiscordSummaryForUser(year: number, discordId: string | null): Promise<DiscordYearSummary | null> {
+  if (!discordId) return null;
+  const [row] = await db
+    .select()
+    .from(wrappedDiscordStats)
+    .where(and(eq(wrappedDiscordStats.year, year), eq(wrappedDiscordStats.discordId, discordId)))
+    .limit(1);
+  if (!row || (row.messageCount === 0 && row.legacyBotCommands === 0)) return null;
+
+  // Enrich reply partners with Arena handles if they've linked Discord.
+  const partnerIds = (row.replyPartners ?? []).map((p) => p.discordId);
+  const handleByDiscord = new Map<string, string>();
+  if (partnerIds.length > 0) {
+    const linked = await db
+      .select({ discordId: users.discordId, cfHandle: users.cfHandle })
+      .from(users)
+      .where(and(inArray(users.discordId, partnerIds), isNotNull(users.cfHandle), eq(users.hidden, false)));
+    for (const u of linked) {
+      if (u.discordId && u.cfHandle) handleByDiscord.set(u.discordId, u.cfHandle);
+    }
+  }
+
+  const chEntries = Object.entries(row.channelCounts ?? {}).sort((a, b) => b[1] - a[1]);
+  const topCh = chEntries[0]
+    ? { name: chEntries[0][0], count: chEntries[0][1], pct: Math.round((chEntries[0][1] / Math.max(1, row.messageCount)) * 100) }
+    : null;
+
+  return {
+    discordId: row.discordId,
+    username: row.username,
+    messageCount: row.messageCount,
+    attachmentCount: row.attachmentCount,
+    reactionsReceived: row.reactionsReceived,
+    repliesReceived: row.repliesReceived,
+    activeDays: row.activeDays,
+    longestStreak: row.longestStreak,
+    topEmoji: row.topEmoji,
+    topEmojiCount: row.topEmojiCount,
+    channelCounts: row.channelCounts ?? {},
+    topChannel: topCh,
+    hourCounts: row.hourCounts?.length === 24 ? row.hourCounts : Array<number>(24).fill(0),
+    weekdayCounts: row.weekdayCounts?.length === 7 ? row.weekdayCounts : Array<number>(7).fill(0),
+    busiestDay: row.busiestDay ? { day: row.busiestDay, count: row.busiestDayCount } : null,
+    replyPartners: (row.replyPartners ?? []).map((p) => ({ ...p, handle: handleByDiscord.get(p.discordId) ?? null })),
+    topMessageUrl: row.topMessageUrl,
+    topMessageReactions: row.topMessageReactions,
+    topMessageChannel: row.topMessageChannel,
+    helpChannelMessages: row.helpChannelMessages,
+    legacyBotCommands: row.legacyBotCommands,
+    legacyBotTopCommands: row.legacyBotTopCommands ?? [],
+    legacyBotNogudCount: row.legacyBotNogudCount,
+  };
+}
+
+/**
+ * Get or build a member's Personal Wrapped for `year`.
+ * Fast path: returns cached `wrapped_snapshots` row in 1 PK lookup unless `forceRebuild` is true.
+ */
+export async function getOrBuildPersonalWrapped(
+  year: number,
+  userId: string,
+  opts: { forceRebuild?: boolean; allowOnDemandCf?: boolean } = {},
+): Promise<{ snapshot: typeof wrappedSnapshots.$inferSelect; payload: PersonalWrappedPayload } | null> {
+  if (!opts.forceRebuild) {
+    const [existing] = await db
+      .select()
+      .from(wrappedSnapshots)
+      .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId)))
+      .limit(1);
+    if (existing) {
+      return { snapshot: existing, payload: existing.payload };
+    }
+  }
+
+  const [u] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  if (!u || !u.cfHandle) return null;
+
+  // Prefer deep CF summary (teams, verdicts, heartbreak, persistent problem, languages);
+  // fetch on demand once if missing, falling back to Arena DB tables if CF is offline.
+  let cfSummary: CfYearSummary | null = null;
+  if (opts.allowOnDemandCf !== false) {
+    cfSummary = await ensureHandleCfSummary(year, u.cfHandle, { isExtra: false, batch: u.batch });
+  } else {
+    const [r] = await db
+      .select({ summary: wrappedCfRoster.summary })
+      .from(wrappedCfRoster)
+      .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, u.cfHandleLower!)))
+      .limit(1);
+    cfSummary = r?.summary ?? null;
+  }
+  if (!cfSummary) {
+    cfSummary = await dbFallbackCfSummary(u.id, u.cfHandle, year, u);
+  }
+
+  const [arena, discord, edition] = await Promise.all([
+    loadArenaYearSummary(u.id, year),
+    loadDiscordSummaryForUser(year, u.discordId),
+    getWrappedEdition(year),
+  ]);
+
+  // Check if this member is a #1 PXL Champion in any category of this edition!
+  const championTitles: string[] = [];
+  if (edition?.clubSnapshot?.champions) {
+    const hl = u.cfHandle.toLowerCase();
+    for (const cat of edition.clubSnapshot.champions) {
+      const first = cat.podium[0];
+      if (first?.handle && first.handle.toLowerCase() === hl) {
+        championTitles.push(`${cat.icon} ${cat.title}`);
+      }
+    }
+  }
+
+  const archetype = classifyArchetype(cfSummary, arena, discord);
+  const talkToSolve = classifyTalkToSolve(cfSummary, discord);
+  const clockArchetype = classifyClock(cfSummary.hourCounts);
+  const insights = buildPersonalInsights(cfSummary, arena, discord);
+
+  const payload: PersonalWrappedPayload = {
+    year,
+    userId: u.id,
+    handle: u.cfHandle,
+    name: u.name,
+    kind: u.kind,
+    batch: u.batch,
+    equipped: u.equipped ?? {},
+    cf: cfSummary,
+    arena,
+    discord,
+    archetype,
+    talkToSolve,
+    clockArchetype,
+    insights,
+    championTitles,
+    builtAt: new Date().toISOString(),
+  };
+
+  const [saved] = await db
+    .insert(wrappedSnapshots)
+    .values({
+      year,
+      userId: u.id,
+      payload,
+      isPublic: !u.hidden,
+      builtAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [wrappedSnapshots.year, wrappedSnapshots.userId],
+      set: { payload, builtAt: new Date() },
+    })
+    .returning();
+
+  return { snapshot: saved, payload };
+}
+
+export async function markWrappedViewed(year: number, userId: string) {
+  await db
+    .update(wrappedSnapshots)
+    .set({ viewedAt: new Date() })
+    .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId), isNull(wrappedSnapshots.viewedAt)));
+}
+
+export async function updateWrappedPreferences(
+  year: number,
+  userId: string,
+  patch: { isPublic?: boolean; goalPledge?: string | null },
+) {
+  await db
+    .update(wrappedSnapshots)
+    .set({
+      ...(patch.isPublic !== undefined ? { isPublic: patch.isPublic } : {}),
+      ...(patch.goalPledge !== undefined ? { goalPledge: patch.goalPledge } : {}),
+    })
+    .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId)));
+}
+
+// ---------------------------------------------------------------------------
+// Club Wrapped & PXL Champions Builder (ALL Arena + Extra CF + ALL Discord)
+// ---------------------------------------------------------------------------
+
+function makePodium<T>(
+  items: T[],
+  scoreOf: (item: T) => number,
+  toEntry: (item: T, rank: 1 | 2 | 3) => ClubChampionEntry,
+): ClubChampionEntry[] {
+  return [...items]
+    .filter((x) => scoreOf(x) > 0)
+    .sort((a, b) => scoreOf(b) - scoreOf(a))
+    .slice(0, 3)
+    .map((item, idx) => toEntry(item, (idx + 1) as 1 | 2 | 3));
+}
+
+export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload> {
+  const { startMs, endMs } = yearBounds(year);
+  const start = new Date(startMs);
+  const end = new Date(endMs);
+  const yearStartDay = `${year}-01-01`;
+  const yearEndDay = `${year + 1}-01-01`;
+
+  // Load all verified non-test Arena members, all synced CF roster rows, and all Discord rows in parallel.
+  const [
+    memberRows,
+    rosterRows,
+    discordRows,
+    duelCountRow,
+    questRows,
+    dailyFbRows,
+    hiitAggRows,
+    ideAggRows,
+    lectureAggRows,
+    coachSessionRows,
+    coachPairRows,
+  ] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        cfHandle: users.cfHandle,
+        cfHandleLower: users.cfHandleLower,
+        cfRating: users.cfRating,
+        batch: users.batch,
+        hidden: users.hidden,
+        discordId: users.discordId,
+        duelWins: users.duelWins,
+        duelRating: users.duelRating,
+      })
+      .from(users)
+      .where(and(isNotNull(users.cfHandleLower), eq(users.banned, false), isNull(users.testExpiresAt))),
+    db.select().from(wrappedCfRoster).where(eq(wrappedCfRoster.year, year)),
+    db.select().from(wrappedDiscordStats).where(eq(wrappedDiscordStats.year, year)),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(duels)
+      .where(and(eq(duels.status, "finished"), gte(duels.finishedAt, start), lt(duels.finishedAt, end))),
+    db
+      .select({
+        userId: quests.userId,
+        gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int`,
+        solved: sql<number>`count(*)::int`,
+      })
+      .from(quests)
+      .where(and(eq(quests.status, "solved"), gte(quests.solvedAt, start), lt(quests.solvedAt, end)))
+      .groupBy(quests.userId),
+    db.execute<{ user_id: string; c: number }>(sql`
+      select d.user_id, count(*)::int as c
+      from ${dailySolves} d
+      where d.day >= ${yearStartDay} and d.day < ${yearEndDay}
+        and d.seconds = (select min(d2.seconds) from ${dailySolves} d2 where d2.day = d.day and d2.tier = d.tier)
+      group by d.user_id
+    `),
+    db
+      .select({ userId: hiitChecks.userId, c: sql<number>`count(*)::int` })
+      .from(hiitChecks)
+      .where(and(gte(hiitChecks.checkedAt, start), lt(hiitChecks.checkedAt, end)))
+      .groupBy(hiitChecks.userId),
+    db
+      .select({
+        userId: codeRuns.userId,
+        runs: sql<number>`count(*)::int`,
+        ms: sql<number>`coalesce(sum(${codeRuns.ms}), 0)::bigint`,
+      })
+      .from(codeRuns)
+      .where(and(gte(codeRuns.at, start), lt(codeRuns.at, end)))
+      .groupBy(codeRuns.userId),
+    db
+      .select({ authorId: trackItems.authorId, c: sql<number>`count(*)::int` })
+      .from(trackItems)
+      .where(and(eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), isNotNull(trackItems.authorId), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end)))
+      .groupBy(trackItems.authorId),
+    db
+      .select({ startedAt: coachSessions.startedAt, endedAt: coachSessions.endedAt })
+      .from(coachSessions)
+      .where(and(isNotNull(coachSessions.endedAt), gte(coachSessions.startedAt, start), lt(coachSessions.startedAt, end))),
+    db.select({ coachId: coachings.coachId, c: sql<number>`count(*)::int` }).from(coachings).where(isNotNull(coachings.coachId)).groupBy(coachings.coachId),
+  ]);
+
+  // Also get duel wins specifically inside `year` for accurate 2026 Duel Champion
+  const duelWinRows = await db
+    .select({ winnerId: duels.winnerId, c: sql<number>`count(*)::int` })
+    .from(duels)
+    .where(and(eq(duels.status, "finished"), isNotNull(duels.winnerId), gte(duels.finishedAt, start), lt(duels.finishedAt, end)))
+    .groupBy(duels.winnerId);
+
+  const memberByHandle = new Map(memberRows.map((m) => [m.cfHandleLower!, m]));
+  const memberById = new Map(memberRows.map((m) => [m.id, m]));
+  const memberByDiscord = new Map(memberRows.filter((m) => m.discordId).map((m) => [m.discordId!, m]));
+
+  // Deduplicated coder list: every synced CF roster row + any Arena member not yet in roster (from solves fallback)
+  type CoderAgg = {
+    handle: string;
+    name: string;
+    rating: number | null;
+    batch: number | null;
+    isPublicMember: boolean; // eligible for named public Champions podium
+    isArenaMember: boolean;
+    summary: CfYearSummary;
+  };
+
+  const coders = new Map<string, CoderAgg>();
+  for (const r of rosterRows) {
+    if (!r.summary) continue;
+    const m = memberByHandle.get(r.handleLower);
+    coders.set(r.handleLower, {
+      handle: m?.cfHandle ?? r.handle,
+      name: m?.name ?? r.handle,
+      rating: r.summary.rating ?? m?.cfRating ?? null,
+      batch: m?.batch ?? r.batch ?? null,
+      isPublicMember: m ? !m.hidden : true, // extra PSUT roster handles are opted-in by admin
+      isArenaMember: Boolean(m),
+      summary: r.summary,
+    });
+  }
+
+  // Include Arena members who weren't deep-synced yet using a fast grouped solves query so totals are never missing them.
+  const missingMembers = memberRows.filter((m) => !coders.has(m.cfHandleLower!));
+  if (missingMembers.length > 0) {
+    const missingIds = missingMembers.map((m) => m.id);
+    const fallbackSolves = await db
+      .select({
+        userId: solves.userId,
+        c: sql<number>`count(*)::int`,
+      })
+      .from(solves)
+      .where(and(inArray(solves.userId, missingIds), gte(solves.solvedAt, start), lt(solves.solvedAt, end)))
+      .groupBy(solves.userId);
+    const solveCountMap = new Map(fallbackSolves.map((s) => [s.userId, s.c]));
+    for (const m of missingMembers) {
+      const cnt = solveCountMap.get(m.id) ?? 0;
+      if (cnt === 0) continue;
+      const stub = await dbFallbackCfSummary(m.id, m.cfHandle!, year, { cfRating: m.cfRating, cfMaxRating: m.cfRating, cfRank: null, cfAvatar: null });
+      coders.set(m.cfHandleLower!, {
+        handle: m.cfHandle!,
+        name: m.name,
+        rating: m.cfRating,
+        batch: m.batch,
+        isPublicMember: !m.hidden,
+        isArenaMember: true,
+        summary: stub,
+      });
+    }
+  }
+
+  // Aggregate CF totals across ALL coders
+  let totalSolves = 0;
+  let totalSubmissions = 0;
+  let netRatingDelta = 0;
+  let ratedContestsEntered = 0;
+  const solveHourCounts = Array<number>(24).fill(0);
+  const monthlySolves = Array<number>(12).fill(0);
+  const tagMap = new Map<string, number>();
+  const langMap = new Map<string, number>();
+  const teamMap = new Map<string, { teamName: string; members: Set<string>; contests: number; solves: number }>();
+  const batchMap = new Map<number, { coders: number; solves: number; netRating: number }>();
+  const cfDayMap = new Map<string, number>();
+  const verdictTotals = { ok: 0, wa: 0, tle: 0, mle: 0, re: 0, ce: 0 };
+
+  let arenaMembersCount = 0;
+  let rosterHandlesCount = 0;
+
+  for (const c of coders.values()) {
+    if (c.isArenaMember) arenaMembersCount++;
+    else rosterHandlesCount++;
+
+    const s = c.summary;
+    totalSolves += s.uniqueSolves;
+    totalSubmissions += s.totalSubmissions;
+    if (s.ratingDelta) netRatingDelta += s.ratingDelta;
+    ratedContestsEntered += s.ratedContests;
+
+    verdictTotals.ok += s.verdicts.ok;
+    verdictTotals.wa += s.verdicts.wa;
+    verdictTotals.tle += s.verdicts.tle;
+    verdictTotals.mle += s.verdicts.mle;
+    verdictTotals.re += s.verdicts.re;
+    verdictTotals.ce += s.verdicts.ce;
+
+    for (let i = 0; i < 24; i++) solveHourCounts[i] += s.hourCounts[i] ?? 0;
+    for (let i = 0; i < 12; i++) monthlySolves[i] += s.monthlySolves[i] ?? 0;
+    for (const t of s.topTags) tagMap.set(t.tag, (tagMap.get(t.tag) ?? 0) + t.count);
+    for (const l of s.topLanguages) langMap.set(l.lang, (langMap.get(l.lang) ?? 0) + l.count);
+    if (s.busiestDay) cfDayMap.set(s.busiestDay.day, (cfDayMap.get(s.busiestDay.day) ?? 0) + s.busiestDay.solves);
+
+    for (const tm of s.teams) {
+      const tk = tm.teamName.toLowerCase();
+      const existing = teamMap.get(tk) ?? { teamName: tm.teamName, members: new Set<string>(), contests: 0, solves: 0 };
+      existing.members.add(c.handle);
+      for (const mate of tm.teammates) existing.members.add(mate);
+      existing.contests = Math.max(existing.contests, tm.contests);
+      existing.solves = Math.max(existing.solves, tm.solves);
+      teamMap.set(tk, existing);
+    }
+
+    if (c.batch && s.uniqueSolves > 0) {
+      const b = batchMap.get(c.batch) ?? { coders: 0, solves: 0, netRating: 0 };
+      b.coders++;
+      b.solves += s.uniqueSolves;
+      b.netRating += s.ratingDelta ?? 0;
+      batchMap.set(c.batch, b);
+    }
+  }
+
+  // Aggregate Discord totals across ALL server chatters (linked + unlinked!)
+  let discordMessages = 0;
+  let discordReactions = 0;
+  let discordAttachments = 0;
+  let legacyBotCommands = 0;
+  const discordHourCounts = Array<number>(24).fill(0);
+  const emojiMap = new Map<string, number>();
+  const channelMap = new Map<string, number>();
+  const discordDayMap = new Map<string, number>();
+  const legacyCmdMap = new Map<string, number>();
+
+  for (const d of discordRows) {
+    discordMessages += d.messageCount;
+    discordReactions += d.reactionsReceived;
+    discordAttachments += d.attachmentCount;
+    legacyBotCommands += d.legacyBotCommands;
+    for (let i = 0; i < 24; i++) discordHourCounts[i] += d.hourCounts?.[i] ?? 0;
+    if (d.topEmoji && d.topEmojiCount > 0) emojiMap.set(d.topEmoji, (emojiMap.get(d.topEmoji) ?? 0) + d.topEmojiCount);
+    for (const [ch, cnt] of Object.entries(d.channelCounts ?? {})) channelMap.set(ch, (channelMap.get(ch) ?? 0) + cnt);
+    for (const [day, cnt] of Object.entries(d.dayCounts ?? {})) discordDayMap.set(day, (discordDayMap.get(day) ?? 0) + cnt);
+    for (const lc of d.legacyBotTopCommands ?? []) legacyCmdMap.set(lc.cmd, (legacyCmdMap.get(lc.cmd) ?? 0) + lc.count);
+  }
+
+  let busiestCfDay: ClubWrappedPayload["busiestCfDay"] = null;
+  for (const [day, count] of cfDayMap) {
+    if (!busiestCfDay || count > busiestCfDay.solves) busiestCfDay = { day, solves: count };
+  }
+  let busiestDiscordDay: ClubWrappedPayload["busiestDiscordDay"] = null;
+  for (const [day, count] of discordDayMap) {
+    if (!busiestDiscordDay || count > busiestDiscordDay.messages) busiestDiscordDay = { day, messages: count };
+  }
+
+  const topTeams = [...teamMap.values()]
+    .map((t) => ({ teamName: t.teamName, members: [...t.members].sort(), contests: t.contests, solves: t.solves }))
+    .sort((a, b) => b.contests - a.contests || b.solves - a.solves)
+    .slice(0, 6);
+
+  const batchWars: ClubBatchRow[] = [...batchMap.entries()]
+    .map(([batch, b]) => ({
+      batch,
+      coders: b.coders,
+      solves: b.solves,
+      avgSolves: Math.round(b.solves / Math.max(1, b.coders)),
+      netRating: b.netRating,
+    }))
+    .sort((a, b) => b.solves - a.solves);
+
+  // -------------------------------------------------------------------------
+  // PXL CHAMPIONS OF THE YEAR (4 Wings, Top 3 Podiums each!)
+  // -------------------------------------------------------------------------
+  const publicCoders = [...coders.values()].filter((c) => c.isPublicMember);
+  const champions: ClubChampionCategory[] = [];
+
+  const pushCat = (cat: ClubChampionCategory) => {
+    if (cat.podium.length > 0) champions.push(cat);
+  };
+
+  // Wing 1: Codeforces & Solving
+  pushCat({
+    id: "cf-volume",
+    wing: "cf",
+    title: "THE MACHINE",
+    subtitle: "Most unique problems solved",
+    icon: "⚡",
+    podium: makePodium(publicCoders, (c) => c.summary.uniqueSolves, (c, rank) => ({
+      rank,
+      handle: c.handle,
+      name: c.name,
+      rating: c.rating,
+      value: `${c.summary.uniqueSolves} ACs`,
+      detail: `${c.summary.activeDays} active days`,
+    })),
+  });
+
+  pushCat({
+    id: "cf-glowup",
+    wing: "cf",
+    title: "BIGGEST GLOW-UP",
+    subtitle: "Highest net CF rating gain",
+    icon: "▲",
+    podium: makePodium(publicCoders, (c) => c.summary.ratingDelta ?? 0, (c, rank) => ({
+      rank,
+      handle: c.handle,
+      name: c.name,
+      rating: c.rating,
+      value: `+${c.summary.ratingDelta}`,
+      detail: `${c.summary.ratingStart} → ${c.summary.ratingEnd}`,
+    })),
+  });
+
+  pushCat({
+    id: "cf-hardest",
+    wing: "cf",
+    title: "DRAGON SLAYER",
+    subtitle: "Hardest problem crushed",
+    icon: "🐉",
+    podium: makePodium(publicCoders, (c) => c.summary.hardestSolve?.rating ?? 0, (c, rank) => ({
+      rank,
+      handle: c.handle,
+      name: c.name,
+      rating: c.rating,
+      value: `${c.summary.hardestSolve!.rating}`,
+      detail: c.summary.hardestSolve!.name,
+    })),
+  });
+
+  pushCat({
+    id: "cf-persistent",
+    wing: "cf",
+    title: "IRON WILL",
+    subtitle: "Most WAs before finally getting AC",
+    icon: "🛡",
+    podium: makePodium(publicCoders, (c) => c.summary.mostPersistent?.wrongAttempts ?? 0, (c, rank) => ({
+      rank,
+      handle: c.handle,
+      name: c.name,
+      rating: c.rating,
+      value: `${c.summary.mostPersistent!.wrongAttempts} tries`,
+      detail: c.summary.mostPersistent!.name,
+    })),
+  });
+
+  pushCat({
+    id: "cf-sniper",
+    wing: "cf",
+    title: "FIRST-TRY SNIPER",
+    subtitle: "Highest 1st-try AC % (min 40 solves)",
+    icon: "🎯",
+    podium: makePodium(
+      publicCoders.filter((c) => c.summary.uniqueSolves >= 40),
+      (c) => c.summary.firstTryRate,
+      (c, rank) => ({
+        rank,
+        handle: c.handle,
+        name: c.name,
+        rating: c.rating,
+        value: `${c.summary.firstTryRate}%`,
+        detail: `${c.summary.firstTrySolves}/${c.summary.uniqueSolves} on try #1`,
+      }),
+    ),
+  });
+
+  pushCat({
+    id: "cf-streak",
+    wing: "cf",
+    title: "UNBREAKABLE",
+    subtitle: "Longest consecutive solve streak",
+    icon: "🔥",
+    podium: makePodium(publicCoders, (c) => c.summary.longestStreak, (c, rank) => ({
+      rank,
+      handle: c.handle,
+      name: c.name,
+      rating: c.rating,
+      value: `${c.summary.longestStreak} days`,
+      detail: `${c.summary.activeDays} total active days`,
+    })),
+  });
+
+  // Wing 2: PXL Arena
+  const publicMember = (id: string) => {
+    const m = memberById.get(id);
+    return m && !m.hidden && m.cfHandle ? m : null;
+  };
+
+  pushCat({
+    id: "arena-gp",
+    wing: "arena",
+    title: "GP ROYALTY",
+    subtitle: "Most GIT GUD points earned",
+    icon: "★",
+    podium: makePodium(
+      questRows.filter((q) => publicMember(q.userId)),
+      (q) => q.gp,
+      (q, rank) => {
+        const m = publicMember(q.userId)!;
+        return { rank, handle: m.cfHandle!, name: m.name, rating: m.cfRating, value: `${q.gp} GP`, detail: `${q.solved} quests solved` };
+      },
+    ),
+  });
+
+  pushCat({
+    id: "arena-duels",
+    wing: "arena",
+    title: "ARENA GLADIATOR",
+    subtitle: "Most 1v1 Duel wins",
+    icon: "⚔",
+    podium: makePodium(
+      duelWinRows.filter((d) => d.winnerId && publicMember(d.winnerId)),
+      (d) => d.c,
+      (d, rank) => {
+        const m = publicMember(d.winnerId!)!;
+        return { rank, handle: m.cfHandle!, name: m.name, rating: m.cfRating, value: `${d.c} wins`, detail: `${m.duelRating} Duel Elo` };
+      },
+    ),
+  });
+
+  pushCat({
+    id: "arena-fb",
+    wing: "arena",
+    title: "MIDNIGHT SNIPER",
+    subtitle: "Most Daily Gud First Bloods",
+    icon: "🩸",
+    podium: makePodium(
+      [...dailyFbRows].filter((r) => publicMember(r.user_id)),
+      (r) => Number(r.c),
+      (r, rank) => {
+        const m = publicMember(r.user_id)!;
+        return { rank, handle: m.cfHandle!, name: m.name, rating: m.cfRating, value: `${r.c} FBs`, detail: "First to AC after midnight" };
+      },
+    ),
+  });
+
+  pushCat({
+    id: "arena-hiit",
+    wing: "arena",
+    title: "MOON DODGER",
+    subtitle: "Most HIIT daily problems solved",
+    icon: "🌙",
+    podium: makePodium(
+      hiitAggRows.filter((h) => publicMember(h.userId)),
+      (h) => h.c,
+      (h, rank) => {
+        const m = publicMember(h.userId)!;
+        return { rank, handle: m.cfHandle!, name: m.name, rating: m.cfRating, value: `${h.c} days`, detail: "HIIT consistency" };
+      },
+    ),
+  });
+
+  pushCat({
+    id: "arena-ide",
+    wing: "arena",
+    title: "COMPILER ABUSER",
+    subtitle: "Most PXL IDE code runs",
+    icon: "💻",
+    podium: makePodium(
+      ideAggRows.filter((r) => publicMember(r.userId)),
+      (r) => r.runs,
+      (r, rank) => {
+        const m = publicMember(r.userId)!;
+        return { rank, handle: m.cfHandle!, name: m.name, rating: m.cfRating, value: `${r.runs} runs`, detail: `${(Number(r.ms) / 1000).toFixed(1)}s CPU time` };
+      },
+    ),
+  });
+
+  // Wing 3: Discord Community
+  const discordEligible = discordRows.filter((d) => {
+    const m = memberByDiscord.get(d.discordId);
+    return !m || !m.hidden;
+  });
+
+  const discordEntry = (d: (typeof discordRows)[number], rank: 1 | 2 | 3, value: string, detail: string, url?: string | null): ClubChampionEntry => {
+    const m = memberByDiscord.get(d.discordId);
+    return {
+      rank,
+      handle: m?.cfHandle ?? null,
+      name: m?.name ?? d.username,
+      rating: m?.cfRating ?? null,
+      value,
+      detail,
+      url: url ?? null,
+    };
+  };
+
+  pushCat({
+    id: "discord-voice",
+    wing: "discord",
+    title: "VOICE OF PSUT",
+    subtitle: "Most messages in PSUT Discord",
+    icon: "💬",
+    podium: makePodium(discordEligible, (d) => d.messageCount, (d, rank) =>
+      discordEntry(d, rank, `${d.messageCount.toLocaleString()} msgs`, `${d.activeDays} active days`),
+    ),
+  });
+
+  pushCat({
+    id: "discord-helper",
+    wing: "discord",
+    title: "THE 24/7 TA",
+    subtitle: "Most helpful in #cp-help & training",
+    icon: "🛟",
+    podium: makePodium(discordEligible, (d) => d.helpChannelMessages, (d, rank) =>
+      discordEntry(d, rank, `${d.helpChannelMessages} help msgs`, "Unblocking PSUT coders"),
+    ),
+  });
+
+  pushCat({
+    id: "discord-hype",
+    wing: "discord",
+    title: "HYPE MAGNET",
+    subtitle: "Most reactions earned",
+    icon: "✨",
+    podium: makePodium(discordEligible, (d) => d.reactionsReceived, (d, rank) =>
+      discordEntry(d, rank, `${d.reactionsReceived} reacts`, d.topEmoji ? `Fav emoji: ${d.topEmoji}` : "Crowd favorite"),
+    ),
+  });
+
+  pushCat({
+    id: "discord-banger",
+    wing: "discord",
+    title: "BANGER OF THE YEAR",
+    subtitle: "Single most-reacted message",
+    icon: "💥",
+    podium: makePodium(discordEligible, (d) => d.topMessageReactions, (d, rank) =>
+      discordEntry(d, rank, `${d.topMessageReactions} reacts`, d.topMessageChannel ? `in #${d.topMessageChannel}` : "Jump to message", d.topMessageUrl),
+    ),
+  });
+
+  pushCat({
+    id: "discord-tle",
+    wing: "discord",
+    title: "LEGACY BOT LEGEND",
+    subtitle: "Most commands in the old TLE bot era",
+    icon: "📼",
+    podium: makePodium(discordEligible, (d) => d.legacyBotCommands, (d, rank) =>
+      discordEntry(d, rank, `${d.legacyBotCommands} cmds`, d.legacyBotNogudCount ? `${d.legacyBotNogudCount}× ;nogud` : "True OG"),
+    ),
+  });
+
+  // Wing 4: Mentorship & Impact
+  const impactScore = new Map<string, { lectures: number; trainees: number }>();
+  for (const l of lectureAggRows) {
+    if (!l.authorId || !publicMember(l.authorId)) continue;
+    const e = impactScore.get(l.authorId) ?? { lectures: 0, trainees: 0 };
+    e.lectures += l.c;
+    impactScore.set(l.authorId, e);
+  }
+  for (const c of coachPairRows) {
+    if (!c.coachId || !publicMember(c.coachId)) continue;
+    const e = impactScore.get(c.coachId) ?? { lectures: 0, trainees: 0 };
+    e.trainees += c.c;
+    impactScore.set(c.coachId, e);
+  }
+
+  pushCat({
+    id: "impact-sensei",
+    wing: "impact",
+    title: "SENSEI OF THE YEAR",
+    subtitle: "Lectures taught & trainees coached",
+    icon: "🎓",
+    podium: makePodium([...impactScore.entries()], ([, v]) => v.lectures * 2 + v.trainees * 3, ([uid, v], rank) => {
+      const m = publicMember(uid)!;
+      const parts = [];
+      if (v.lectures) parts.push(`${v.lectures} lecture${v.lectures === 1 ? "" : "s"}`);
+      if (v.trainees) parts.push(`${v.trainees} trainee${v.trainees === 1 ? "" : "s"}`);
+      return { rank, handle: m.cfHandle!, name: m.name, rating: m.cfRating, value: parts.join(" · "), detail: "Lifting the chapter" };
+    }),
+  });
+
+  // Total coaching study hours & IDE seconds
+  let totalCoachMin = 0;
+  for (const s of coachSessionRows) {
+    if (s.endedAt) totalCoachMin += Math.min(360, Math.max(1, Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 60_000)));
+  }
+
+  const totalIdeRuns = ideAggRows.reduce((s, r) => s + r.runs, 0);
+  const totalIdeCpuSec = Math.round(ideAggRows.reduce((s, r) => s + Number(r.ms), 0) / 1000);
+  const totalQuestsSolved = questRows.reduce((s, q) => s + q.solved, 0);
+  const totalDailyFirstBloods = [...dailyFbRows].reduce((s, r) => s + Number(r.c), 0);
+  const totalHiitSolves = hiitAggRows.reduce((s, h) => s + h.c, 0);
+  const totalLecturesTaught = lectureAggRows.reduce((s, l) => s + l.c, 0);
+
+  const payload: ClubWrappedPayload = {
+    year,
+    totals: {
+      totalCoders: coders.size,
+      arenaMembers: arenaMembersCount,
+      rosterHandles: rosterHandlesCount,
+      totalSolves,
+      totalSubmissions,
+      netRatingDelta,
+      ratedContestsEntered,
+      uniqueTeams: teamMap.size,
+      totalDuels: duelCountRow[0]?.c ?? 0,
+      totalQuestsSolved,
+      totalDailyFirstBloods,
+      totalHiitSolves,
+      totalIdeRuns,
+      totalIdeCpuSec,
+      totalLecturesTaught,
+      totalCoachHours: Math.round(totalCoachMin / 60),
+      discordMessages,
+      discordChatters: discordRows.filter((d) => d.messageCount > 0 || d.legacyBotCommands > 0).length,
+      discordReactions,
+      discordAttachments,
+      legacyBotCommands,
+    },
+    solveHourCounts,
+    discordHourCounts,
+    monthlySolves,
+    busiestCfDay,
+    busiestDiscordDay,
+    topTags: [...tagMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([tag, count]) => ({ tag, count })),
+    topLanguages: [...langMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([lang, count]) => ({ lang, count })),
+    topEmojis: [...emojiMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([emoji, count]) => ({ emoji, count })),
+    topChannels: [...channelMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({ name, count })),
+    legacyBotTopCommands: [...legacyCmdMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([cmd, count]) => ({ cmd, count })),
+    topTeams,
+    batchWars,
+    champions,
+    verdictTotals,
+    builtAt: new Date().toISOString(),
+  };
+
+  await db
+    .insert(wrappedEditions)
+    .values({ year, status: "draft", clubSnapshot: payload, clubBuiltAt: new Date() })
+    .onConflictDoUpdate({
+      target: wrappedEditions.year,
+      set: { clubSnapshot: payload, clubBuiltAt: new Date() },
+    });
+
+  bustTag("wrapped");
+  return payload;
+}
+
+/** Look up a handle in the extra CF roster for the Claim-Your-Card growth funnel. */
+export async function getClaimTeaser(year: number, rawHandle: string) {
+  const handleLower = rawHandle.trim().toLowerCase();
+  const [member] = await db
+    .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
+    .from(users)
+    .where(and(eq(users.cfHandleLower, handleLower), eq(users.banned, false), isNull(users.testExpiresAt)))
+    .limit(1);
+
+  if (member?.cfHandle) {
+    return { kind: "member" as const, handle: member.cfHandle, hidden: member.hidden };
+  }
+
+  const [roster] = await db
+    .select()
+    .from(wrappedCfRoster)
+    .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, handleLower)))
+    .limit(1);
+
+  if (!roster || !roster.summary) return null;
+  return {
+    kind: "roster" as const,
+    handle: roster.handle,
+    batch: roster.batch,
+    label: roster.label,
+    summary: roster.summary,
+  };
+}
