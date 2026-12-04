@@ -69,27 +69,31 @@ export async function importWrappedRosterHandles(
   const memberSet = new Set(memberRows.map((m) => m.cfHandleLower!));
 
   let alreadyMembers = 0;
-  for (const p of parsed) {
+  const rows = parsed.map((p) => {
     const isMember = memberSet.has(p.handleLower);
     if (isMember) alreadyMembers++;
+    return {
+      year,
+      handle: p.handle,
+      handleLower: p.handleLower,
+      isExtra: !isMember,
+      batch: p.batch,
+      label: p.label,
+      addedBy,
+    };
+  });
+
+  for (let i = 0; i < rows.length; i += 100) {
     await db
       .insert(wrappedCfRoster)
-      .values({
-        year,
-        handle: p.handle,
-        handleLower: p.handleLower,
-        isExtra: !isMember,
-        batch: p.batch,
-        label: p.label,
-        addedBy,
-      })
+      .values(rows.slice(i, i + 100))
       .onConflictDoUpdate({
         target: [wrappedCfRoster.year, wrappedCfRoster.handleLower],
         set: {
-          handle: p.handle,
-          isExtra: !isMember,
-          ...(p.batch != null ? { batch: p.batch } : {}),
-          ...(p.label != null ? { label: p.label } : {}),
+          handle: sql`excluded.handle`,
+          isExtra: sql`excluded.is_extra`,
+          batch: sql`coalesce(excluded.batch, ${wrappedCfRoster.batch})`,
+          label: sql`coalesce(excluded.label, ${wrappedCfRoster.label})`,
         },
       });
   }
@@ -109,29 +113,29 @@ export async function seedArenaMembersIntoRoster(year: number): Promise<number> 
     .from(users)
     .where(and(isNotNull(users.cfHandle), isNotNull(users.cfHandleLower), eq(users.banned, false), isNull(users.testExpiresAt)));
 
-  let seeded = 0;
-  for (const m of members) {
+  const rows = members.map((m) => ({
+    year,
+    handle: m.cfHandle!,
+    handleLower: m.cfHandleLower!,
+    isExtra: false,
+    batch: m.batch,
+    label: m.kind,
+  }));
+
+  for (let i = 0; i < rows.length; i += 100) {
     await db
       .insert(wrappedCfRoster)
-      .values({
-        year,
-        handle: m.cfHandle!,
-        handleLower: m.cfHandleLower!,
-        isExtra: false,
-        batch: m.batch,
-        label: m.kind,
-      })
+      .values(rows.slice(i, i + 100))
       .onConflictDoUpdate({
         target: [wrappedCfRoster.year, wrappedCfRoster.handleLower],
         set: {
-          handle: m.cfHandle!,
+          handle: sql`excluded.handle`,
           isExtra: false,
-          ...(m.batch != null ? { batch: m.batch } : {}),
+          batch: sql`coalesce(excluded.batch, ${wrappedCfRoster.batch})`,
         },
       });
-    seeded++;
   }
-  return seeded;
+  return rows.length;
 }
 
 export async function removeRosterHandle(year: number, handleLower: string) {
@@ -199,12 +203,8 @@ export async function syncWrappedCfBatch(
       try {
         let info = infoMap.get(row.handleLower);
         if (!info) {
-          try {
-            const single = await cf.userInfo([row.handle]);
-            info = single[0];
-          } catch (e) {
-            throw e;
-          }
+          const single = await cf.userInfo([row.handle]);
+          info = single[0];
         }
         const canonical = info?.handle ?? row.handle;
         const [subs, ratings] = [await cf.userStatus(canonical), await cf.userRating(canonical).catch(() => [])];
