@@ -247,10 +247,16 @@ export function ClubBuildAndLaunchForm({ year, isLive }: { year: number; isLive:
           <SubmitButton className="btn bg-acm text-white" pendingText="BUILDING CLUB WRAPPED…">REBUILD CLUB WRAPPED &amp; CHAMPIONS</SubmitButton>
         </form>
 
-        <form action={annAction} className="inline-flex items-center gap-2">
+        <form
+          action={annAction}
+          onSubmit={(e) => {
+            if (!isLive) e.preventDefault();
+          }}
+          className="inline-flex items-center gap-2"
+        >
           <input type="hidden" name="year" value={year} />
-          <label className="inline-flex items-center gap-1.5 text-xs">
-            <input type="checkbox" name="ping" value="1" /> Ping @Arena
+          <label className={`inline-flex items-center gap-1.5 text-xs ${!isLive ? "opacity-50" : ""}`}>
+            <input type="checkbox" name="ping" value="1" disabled={!isLive} /> Ping @Arena
           </label>
           {isLive ? (
             <SubmitButton className="btn bg-phosphor text-ink" pendingText="POSTING…">
