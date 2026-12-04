@@ -3,6 +3,7 @@ import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { dailySolves, db, duels, quests, solves, users } from "@/db";
 import { gitGudBoard } from "./boards";
 import { dailyView } from "./daily";
+import { coachRow, coachingMenu, openCoaches, poolEntry } from "./coaching";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
 import { hidesRating } from "./gitgud";
@@ -51,8 +52,8 @@ async function firstSteps(userId: string) {
 
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
-export async function todayFor(userId: string) {
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList] = await Promise.all([
+export async function todayFor(userId: string, rating: number | null = null) {
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, coaching] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
@@ -64,7 +65,19 @@ export async function todayFor(userId: string) {
     firstSteps(userId),
     hiitSpotlight(userId),
     allTracks(),
+    coachingMenu(userId),
   ]);
+  const streak = currentStreak(days);
+  const isActive = streak >= 3 || week.n >= 3;
+  let nudge: { kind: "volunteer" | "get-coach"; openCoaches: number } | null = null;
+  if (isActive && !coaching.hasCoach && coaching.trainees.length === 0 && coaching.pending === 0) {
+    const [pool, row, open] = await Promise.all([poolEntry(userId), coachRow(userId), openCoaches(userId)]);
+    const isCoach = Boolean(row && !row.leftAt);
+    if (!pool && !isCoach) {
+      if (rating != null && rating >= 1600) nudge = { kind: "volunteer", openCoaches: open.length };
+      else if (open.length > 0) nudge = { kind: "get-coach", openCoaches: open.length };
+    }
+  }
   // Training this semester: the member's tracks (as student or trainer), next lecture, and personalized recommendations.
   const semester = await currentSemester();
   const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
@@ -79,11 +92,12 @@ export async function todayFor(userId: string) {
     week: { gp: week.gp, solved: week.n, rank: rank >= 0 ? rank + 1 : null, players: weekBoard.length },
     gp,
     level: levelFor(gp),
-    streak: currentStreak(days),
+    streak,
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
     firstSteps: { ...steps, track: mine.length > 0 },
     hiit,
+    coaching: { ...coaching, nudge },
     training: {
       semester: semester.name,
       head: roles.head,

@@ -14,7 +14,7 @@ export type Viewer = {
   adminSections: readonly string[];
   adminLabel: string | null;
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
-  coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
+  coaching: { hasCoach: boolean; trainees: string[]; manager: boolean; pending?: number };
   formsManager?: boolean;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
@@ -35,7 +35,7 @@ const enc = encodeURIComponent;
 
 /** The top bar's sections: what you came to do, each item saying in plain words what it is. */
 export function navGroups(v: Viewer): NavGroup[] {
-  const groups: NavGroup[] = [
+  return [
     {
       label: "practice",
       icon: "▶",
@@ -61,13 +61,14 @@ export function navGroups(v: Viewer): NavGroup[] {
     {
       label: "learn",
       icon: "📚",
-      match: ["/training"],
+      match: ["/training", ...(v.signedIn ? ["/coach"] : [])],
       items: [
         // Your own tracks and panels this semester first, then everything.
         ...(v.training?.studies ?? []).map((t) => ({ href: `/training/${t.slug}`, label: `My track: ${t.name}`, hint: v.training!.semester })),
         ...(v.training?.trains ?? []).map((t) => ({ href: `/training/${t.slug}/manage`, label: `Trainer panel: ${t.name}`, hint: "post lectures, manage students" })),
         ...(v.training?.head ? [{ href: "/training/announce", label: "Site announcement", hint: "head of training: a banner on every page" }] : []),
         { href: "/training", label: "Training tracks", hint: "lectures, slides and problems for every level" },
+        ...(v.signedIn ? coachItems(v) : []),
         { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
       ],
     },
@@ -97,17 +98,25 @@ export function navGroups(v: Viewer): NavGroup[] {
       ],
     },
   ];
-  // COACH: everyone signed in (getting a coach starts here), after LEARN.
-  if (v.signedIn) groups.splice(2, 0, { label: "coach", icon: "🧑‍🏫", items: coachItems(v), match: ["/coach"] });
-  return groups;
 }
 
 function coachItems(v: Viewer): NavItem[] {
   const c = v.coaching;
+  const pending = c.pending ?? 0;
+  const traineeItems: NavItem[] =
+    c.trainees.length > 2
+      ? [{ href: "/coach?tab=coach", label: `My trainees (${c.trainees.length})`, hint: "manage your trainees' plans" }]
+      : c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" }));
   return [
-    { href: "/coach", label: "Coaching", hint: c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a coach, or coach someone", match: "exact" },
+    {
+      href: "/coach",
+      label: "Coaching",
+      hint: pending ? "you have an offer or semester check-in waiting" : c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a 1-on-1 coach, or coach someone",
+      badge: pending || undefined,
+      match: "exact",
+    },
     ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My plan", hint: "your problems, topics and goals from your coach" }] : []),
-    ...c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" })),
+    ...traineeItems,
     ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
   ];
 }

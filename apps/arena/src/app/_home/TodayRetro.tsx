@@ -7,6 +7,7 @@ import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until 
 import { weekdayTimeFmt } from "@/components/format";
 import { type HomeBlockId, type HomeLayoutConfig, normalizeHomeLayout } from "@/lib/home-blocks";
 import { type HomeBlockEntry, HomeBlocks } from "./HomeBlocks";
+import { CoachNudge } from "./CoachNudge";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
 function nextUp(t: Today) {
@@ -150,7 +151,7 @@ export function TodayRetro({
     },
     training: {
       title: `TRAINING · ${t.training.semester.toUpperCase()}`,
-      content: <TrainingBox t={t} />,
+      content: <TrainingBox t={t} handle={handle} />,
     },
     updates: updatesBlock,
     "live-feed": liveFeedBlock,
@@ -175,6 +176,12 @@ export function TodayRetro({
           </Link>
         </div>
       </div>
+      <CoachNudge
+        pending={t.coaching.pending}
+        nudge={t.coaching.nudge}
+        streak={t.streak}
+        weekSolved={t.week.solved}
+      />
       {!(t.firstSteps.daily && t.firstSteps.gitgud) && <GettingStarted t={t} />}
       <HomeBlocks
         blocks={blocks}
@@ -189,7 +196,7 @@ export function TodayRetro({
 
 
 /** Your training level this semester: 1-click level picker if unset, plus recommended lecture, problem & resource. */
-function TrainingBox({ t }: { t: Today }) {
+function TrainingBox({ t, handle }: { t: Today; handle: string }) {
   const { tracks, availableTracks, recommendations } = t.training;
 
   if (!tracks.length) {
@@ -291,6 +298,9 @@ function TrainingBox({ t }: { t: Today }) {
 
       <div className="flex flex-wrap gap-2 pt-1">
         <Link href={`/training/${primary.slug}`} className="chip">OPEN TRACK ▶</Link>
+        <Link href={t.coaching.hasCoach ? `/coach/${encodeURIComponent(handle)}` : "/coach"} className="chip">
+          {t.coaching.hasCoach ? "🧑‍🏫 MY PLAN ▶" : "🧑‍🏫 COACHING ▶"}
+        </Link>
         <Link href="/hiit" className="chip">🌙 HIIT ▶</Link>
       </div>
     </div>

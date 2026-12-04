@@ -41,7 +41,7 @@ export default async function Home() {
   const isVerifiedMember = Boolean(user?.cfHandle);
 
   const [today, recentNotifs, unreadNotifs, members, publicHiit, trackList] = await Promise.all([
-    isVerifiedMember ? todayFor(user!.id) : null,
+    isVerifiedMember ? todayFor(user!.id, user!.cfRating) : null,
     user ? listNotifications(user.id, { limit: 5 }) : [],
     user ? unreadNotificationCount(user.id) : 0,
     isVerifiedMember ? 0 : memberCount(),

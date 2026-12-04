@@ -109,7 +109,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     adminLabel: user?.isAdmin ? "committee tools" : user?.isDeveloper ? "developer tools" : null,
     training,
     // Managers: admins and the head of training (isManager), known from trainingMenu without asking again.
-    coaching: { hasCoach: false, trainees: [], ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
+    coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: Boolean(user?.isAdmin || training?.head) },
     formsManager: Boolean(user?.isAdmin || user?.isCommittee || training?.head),
     gifts,
     live: live.map((c) => c.name),
@@ -147,7 +147,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <header className="site-header sticky top-0 z-30 border-b-[3px] border-line bg-navy text-paper">
-          {/* A little wider than the page: logo, then the five sections with room between them, you at the right. */}
+          {/* A little wider than the page: logo, then the four sections with room between them, you at the right. */}
           <div className="mx-auto flex max-w-7xl items-center gap-x-5 gap-y-2 px-4 py-2.5 xl:gap-x-8">
             <Link href="/" className="flex shrink-0 items-center gap-3" aria-label="PXL Arena home">
               <span className="grid h-9 w-9 rotate-45 place-items-center border-[3px] border-line bg-acm">
@@ -330,7 +330,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
-            user ? { href: "/coach", label: "Coach", icon: "🧑‍🏫", match: section("coach") } : { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
+            { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
             { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 },
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}
