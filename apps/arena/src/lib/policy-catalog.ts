@@ -55,6 +55,7 @@ export const ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
   kinds: "admin.kinds",
   feedback: "admin.feedback",
   training: "training.manage_all",
+  wrapped: "club.announcements",
   club: "club.announcements",
   badges: "club.badges",
   announce: "club.announcements",

@@ -17,6 +17,7 @@ import { weekStart } from "./scoring";
 import { addTask, getSort, setTaskStatus, todoList } from "./todo";
 import { DISCORD_BUDGET, findBlock, fitLines, LIMITS, oneLine, openInOrder } from "./todo-rules";
 import { wrapup } from "./wrapup";
+import { getOrBuildPersonalWrapped, latestLiveWrappedYear, loadDiscordSummaryForUser } from "./wrapped";
 
 // The PXL bot, phase 2: slash commands. Discord sends each command to
 // /api/discord/interactions (set as the app's "Interactions Endpoint URL");
@@ -111,6 +112,14 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
+  {
+    name: "wrapped",
+    description: "Your annual PXL Rewind trading card (Arena + Codeforces + Discord)",
+    options: [
+      { type: USER, name: "member", description: "Someone else (leave empty for you)", required: false },
+      { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
+    ],
+  },
   { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption, divOption, letterOption] },
   { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption, divOption, letterOption] },
   {
@@ -267,6 +276,99 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
 
   if (name === "todo") return todoCommand(self.id, subcommand(i));
+
+  if (name === "wrapped") {
+    const year = await latestLiveWrappedYear();
+    if (!year) {
+      return { content: "✨ **PXL Rewind** isn't live yet — stay tuned for the launch!" };
+    }
+
+    const handleOpt = opt(i, "handle")?.trim();
+    const targetDiscordId = opt(i, "member") ?? self.id;
+    let member: { id: string; cfHandle: string | null; hidden: boolean } | null = null;
+
+    if (handleOpt) {
+      const [m] = await db
+        .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
+        .from(users)
+        .where(eq(users.cfHandleLower, handleOpt.toLowerCase()))
+        .limit(1);
+      member = m ?? null;
+    } else {
+      const m = await memberByDiscord(targetDiscordId);
+      member = m ? { id: m.id, cfHandle: m.cfHandle, hidden: m.hidden } : null;
+    }
+
+    // Linked Arena member → show their Trading Card image + full Rewind button!
+    if (member?.cfHandle) {
+      const built = await getOrBuildPersonalWrapped(year, member.id, { allowOnDemandCf: true });
+      const isSelf = !opt(i, "member") && !handleOpt;
+      if (built && (built.snapshot.isPublic || isSelf)) {
+        const p = built.payload;
+        const v = Math.floor(Date.now() / 300_000);
+        const champLine = p.championTitles.length ? `\n👑 **${year} PXL CHAMPION:** ${p.championTitles.join(" · ")}` : "";
+        return {
+          embeds: [
+            {
+              title: `✨ ${p.handle} · PXL Rewind ${year}`,
+              url: `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`,
+              color: COLOR.acm,
+              description: `**${p.archetype.icon} ${p.archetype.title}** — *${p.archetype.tagline}*${champLine}`,
+              image: { url: `${SITE}/api/wrapped/${year}/card?handle=${encodeURIComponent(p.handle)}&format=og&v=${v}` },
+              footer: { text: `PSUT ACM · PXL Rewind ${year}` },
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [
+                linkButton(`Open ${p.handle}'s ${year} Rewind`, `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`, "✨"),
+                linkButton(`PSUT Club Wrapped ${year}`, `${SITE}/wrapped/${year}`, "🏆"),
+              ],
+            },
+          ],
+        };
+      }
+      if (built && !built.snapshot.isPublic) {
+        return { content: `🔒 **${md(member.cfHandle)}**'s ${year} PXL Rewind is set to private.` };
+      }
+    }
+
+    // Unlinked Discord member (Growth Hook!) → show Discord teaser + /link CTA!
+    if (!handleOpt) {
+      const dStats = await loadDiscordSummaryForUser(year, targetDiscordId);
+      if (dStats) {
+        const parts = [
+          `**${dStats.messageCount.toLocaleString()}** messages sent`,
+          dStats.reactionsReceived ? `**${dStats.reactionsReceived.toLocaleString()}** reactions earned${dStats.topEmoji ? ` (top: ${dStats.topEmoji})` : ""}` : null,
+          dStats.topChannel ? `Home channel: **#${md(dStats.topChannel.name)}**` : null,
+          dStats.legacyBotCommands ? `**${dStats.legacyBotCommands}** legacy TLE bot commands 📼` : null,
+        ].filter(Boolean);
+
+        return {
+          embeds: [
+            {
+              title: `✨ ${md(dStats.username)}'s ${year} Discord Teaser`,
+              color: COLOR.acm,
+              description: `${parts.join("\n")}\n\nWant your full **${year} PXL Rewind**, Codeforces stats, **16-bit Trading Card**, and \`REWIND '${String(year).slice(-2)}\` badge? Sign in to PXL Arena and run \`/link\`!`,
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [linkButton(`Explore PSUT Club Wrapped ${year}`, `${SITE}/wrapped/${year}`, "🏆")],
+            },
+          ],
+        };
+      }
+    }
+
+    return {
+      content: handleOpt
+        ? `No Arena member found for **${md(handleOpt)}**. Check if they're in PSUT's ${year} roster here: ${SITE}/wrapped/${year}/claim/${encodeURIComponent(handleOpt)}`
+        : `Link your Arena account with \`/link\` to unlock your **${year} PXL Rewind** & Trading Card!\n${SITE}/wrapped/${year}`,
+    };
+  }
 
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
