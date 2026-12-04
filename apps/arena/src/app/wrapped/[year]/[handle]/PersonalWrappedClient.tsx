@@ -596,7 +596,7 @@ export function PersonalWrappedClient({
                 value={`${(p.cf.ratingDelta ?? 0) >= 0 ? "+" : ""}${p.cf.ratingDelta ?? 0}`}
                 sub={`${p.cf.ratingStart ?? "—"} → ${p.cf.ratingEnd ?? "—"}`}
               />
-              <BigStat label="2026 PEAK" value={String(p.cf.ratingPeak ?? "—")} sub={p.cf.rank ?? ""} />
+              <BigStat label={`${p.year} PEAK`} value={String(p.cf.ratingPeak ?? "—")} sub={p.cf.rank ?? ""} />
               <BigStat
                 label="BEST RANK"
                 value={p.cf.bestRank ? `#${p.cf.bestRank.rank}` : "—"}

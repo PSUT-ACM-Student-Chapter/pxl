@@ -35,6 +35,14 @@ const WEEKDAY_INDEX: Record<string, number> = {
   Sat: 6,
 };
 
+export function ammanHour(d: Date): number {
+  return Number(ammanHourFmt.format(d)) % 24;
+}
+
+export function ammanWeekday(d: Date): number {
+  return WEEKDAY_INDEX[ammanWeekdayFmt.format(d)] ?? 0;
+}
+
 export function yearBounds(year: number): { startMs: number; endMs: number } {
   const start = ammanMidnight(`${year}-01-01`).getTime();
   const end = ammanMidnight(`${year + 1}-01-01`).getTime();

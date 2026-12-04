@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { canViewEdition, getWrappedEdition } from "@/lib/wrapped";
 import { WrappedPxl } from "../_components/WrappedPxl";
 import { lookupWrappedHandleAction } from "./actions";
@@ -24,18 +26,22 @@ export async function generateMetadata({ params }: { params: Promise<{ year: str
 }
 
 export default async function ClubWrappedPage({ params }: { params: Promise<{ year: string }> }) {
+  const gate = await checkFeature("wrapped");
+  if (!gate.visible) return <FeatureUnavailable title="PXL Rewind" decision={gate} />;
+
   const { year: yearStr } = await params;
   const year = Number(yearStr);
   if (!Number.isInteger(year) || year < 2020 || year > 2040) notFound();
 
-  const [edition, viewer] = await Promise.all([getWrappedEdition(year), currentUser()]);
-  if (!canViewEdition(edition, viewer)) notFound();
+  const [edition, viewer, policy] = await Promise.all([getWrappedEdition(year), currentUser(), currentPolicy()]);
+  if (!canViewEdition(edition, viewer, policy.can("club.wrapped"))) notFound();
 
   const isDraft = edition!.status === "draft";
   const club = edition!.clubSnapshot;
 
   return (
     <div className="space-y-8">
+      <FeatureReadOnlyBanner title="PXL Rewind" decision={gate} />
       {isDraft && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-amber px-4 py-2.5 text-xs font-bold text-ink">
           <span>🔒 DRAFT PREVIEW — PXL Rewind {year} is hidden from regular members until you switch it to LIVE.</span>

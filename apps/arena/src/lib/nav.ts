@@ -109,7 +109,7 @@ export function navGroups(v: Viewer): NavGroup[] {
   ];
 
   const communityItems: NavItem[] = [
-    ...(v.wrappedYear
+    ...(v.wrappedYear && featOn(v, "wrapped")
       ? [{ href: "/wrapped", label: `✨ Rewind ${v.wrappedYear}`, hint: `Your ${v.wrappedYear} Personal Rewind, PSUT Champions & trading card`, dot: true }]
       : []),
     ...(featOn(v, "leaderboard")

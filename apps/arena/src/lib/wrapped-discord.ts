@@ -1,10 +1,10 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db, wrappedDiscordStats, wrappedEditions } from "@/db";
 import { api, botGuilds, discordConfigured, getDiscordConfig } from "./discord";
 import { getKv, setKv, tryLock, unlock } from "./kv";
-import { dayKey, longestStreak, TIME_ZONE } from "./scoring";
-import { yearBounds } from "./wrapped-cf-stats";
+import { dayKey, longestStreak } from "./scoring";
+import { ammanHour, ammanWeekday, yearBounds } from "./wrapped-cf-stats";
 import type { DiscordReplyPartner } from "./wrapped-types";
 
 // Metadata-only Discord REST scanner for PXL Rewind.
@@ -12,27 +12,6 @@ import type { DiscordReplyPartner } from "./wrapped-types";
 // announcement channels, and VC text chats) plus optional legacy TLE bot channels.
 // NEVER stores message content — only aggregated counters, emoji tallies, reply
 // partners, and deep-link URLs.
-
-const ammanHourFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: TIME_ZONE,
-  hour: "2-digit",
-  hourCycle: "h23",
-});
-
-const ammanWeekdayFmt = new Intl.DateTimeFormat("en-US", {
-  timeZone: TIME_ZONE,
-  weekday: "short",
-});
-
-const WEEKDAY_INDEX: Record<string, number> = {
-  Sun: 0,
-  Mon: 1,
-  Tue: 2,
-  Wed: 3,
-  Thu: 4,
-  Fri: 5,
-  Sat: 6,
-};
 
 const DISCORD_EPOCH = BigInt(1420070400000);
 const SHIFT_22 = BigInt(22);
@@ -236,6 +215,8 @@ export async function syncWrappedDiscordBatch(
 
     if (opts.reset) {
       await db.delete(wrappedDiscordStats).where(eq(wrappedDiscordStats.year, year));
+      await setKv(stateKey, JSON.stringify({ cursors: {} }));
+      await db.update(wrappedEditions).set({ discordSyncedAt: null }).where(eq(wrappedEditions.year, year));
     } else {
       const raw = await getKv(stateKey);
       if (raw) {
@@ -281,6 +262,9 @@ export async function syncWrappedDiscordBatch(
 
     let pagesUsed = 0;
     let scannedMessages = 0;
+    const dirtyIds = new Set<string>();
+    const countedLegacyMsgIds = new Set<string>();
+    let sawHumanContent = false;
 
     for (const channelId of allChannelIds) {
       if (state.cursors[channelId] === "done") continue;
@@ -308,41 +292,46 @@ export async function syncWrappedDiscordBatch(
         }
 
         let reachedBeforeYear = false;
-        for (const m of msgs) {
+        // Scan chronologically (oldest -> newest within each page) so human commands are seen before bot replies.
+        for (let idx = msgs.length - 1; idx >= 0; idx--) {
+          const m = msgs[idx];
           const ts = Date.parse(m.timestamp);
           if (Number.isNaN(ts)) continue;
           if (ts < startMs) {
             reachedBeforeYear = true;
-            break;
+            continue;
           }
           if (ts >= endMs) continue;
 
           scannedMessages++;
 
-          // If this message is FROM the legacy bot replying to a human, credit the human even without MESSAGE_CONTENT!
+          // If this message is FROM the legacy bot replying to a human, credit the human only when
+          // Message Content Intent is unavailable (never double-count embed replies when content is active).
           if (m.author.bot) {
             if (isLegacyChannel && (!legacyBotId || m.author.id === legacyBotId)) {
+              const refId = m.referenced_message?.id;
               const targetUser = m.referenced_message?.author ?? m.interaction_metadata?.user;
-              if (targetUser && !("bot" in targetUser && targetUser.bot)) {
+              if (targetUser && !("bot" in targetUser && targetUser.bot) && !m.content && !sawHumanContent && (!refId || !countedLegacyMsgIds.has(refId))) {
                 const gn = "global_name" in targetUser && typeof targetUser.global_name === "string" ? targetUser.global_name : null;
                 const targetName = gn ?? targetUser.username ?? targetUser.id;
                 const acc = getOrCreateAcc(accMap, targetUser.id, targetName);
-                // Only add if we didn't already count via prefix content
-                if (!m.content) {
-                  acc.legacyBotCommands++;
-                }
+                acc.legacyBotCommands++;
+                dirtyIds.add(targetUser.id);
               }
             }
             continue;
           }
 
+          if (m.content && m.content.trim().length > 0) sawHumanContent = true;
+
           const displayName = m.author.global_name || m.author.username || m.author.id;
           const acc = getOrCreateAcc(accMap, m.author.id, displayName);
+          dirtyIds.add(m.author.id);
 
           const d = new Date(ts);
           const dk = dayKey(d);
-          const hour = Number(ammanHourFmt.format(d)) % 24;
-          const wd = WEEKDAY_INDEX[ammanWeekdayFmt.format(d)] ?? 0;
+          const hour = ammanHour(d);
+          const wd = ammanWeekday(d);
 
           acc.messageCount++;
           acc.attachmentCount += m.attachments?.length ?? 0;
@@ -382,6 +371,7 @@ export async function syncWrappedDiscordBatch(
             const tp = targetAcc.partnerCounts.get(m.author.id) ?? { username: displayName, count: 0 };
             tp.count++;
             targetAcc.partnerCounts.set(m.author.id, tp);
+            dirtyIds.add(refAuthor.id);
           }
 
           for (const mention of m.mentions ?? []) {
@@ -397,6 +387,7 @@ export async function syncWrappedDiscordBatch(
           if (isLegacyChannel) {
             const cmd = parseLegacyCommand(m.content, prefix);
             if (cmd) {
+              countedLegacyMsgIds.add(m.id);
               acc.legacyBotCommands++;
               acc.legacyCmdMap.set(cmd, (acc.legacyCmdMap.get(cmd) ?? 0) + 1);
               if (cmd.endsWith("nogud")) acc.legacyBotNogudCount++;
@@ -413,9 +404,10 @@ export async function syncWrappedDiscordBatch(
       }
     }
 
-    // Persist aggregated per-user rows
-    let usersUpdated = 0;
-    for (const acc of accMap.values()) {
+    // Batch-upsert only users touched in this batch (avoids O(batches × allUsers) DB writes).
+    const now = new Date();
+    const rowsToUpsert = [...dirtyIds].map((id) => {
+      const acc = accMap.get(id)!;
       const days = new Set(Object.keys(acc.dayCounts));
       let busiestDay: string | null = null;
       let busiestDayCount = 0;
@@ -445,67 +437,72 @@ export async function syncWrappedDiscordBatch(
         .slice(0, 5)
         .map(([cmd, count]) => ({ cmd, count }));
 
+      return {
+        year,
+        discordId: acc.discordId,
+        username: acc.username,
+        messageCount: acc.messageCount,
+        attachmentCount: acc.attachmentCount,
+        reactionsReceived: acc.reactionsReceived,
+        repliesReceived: acc.repliesReceived,
+        activeDays: days.size,
+        longestStreak: longestStreak(days),
+        helpChannelMessages: acc.helpChannelMessages,
+        topEmoji,
+        topEmojiCount,
+        channelCounts: acc.channelCounts,
+        hourCounts: acc.hourCounts,
+        weekdayCounts: acc.weekdayCounts,
+        dayCounts: acc.dayCounts,
+        replyPartners,
+        topMessageUrl: acc.topMessageUrl,
+        topMessageReactions: acc.topMessageReactions,
+        topMessageChannel: acc.topMessageChannel,
+        busiestDay,
+        busiestDayCount,
+        legacyBotCommands: acc.legacyBotCommands,
+        legacyBotTopCommands,
+        legacyBotNogudCount: acc.legacyBotNogudCount,
+        updatedAt: now,
+      };
+    });
+
+    for (let i = 0; i < rowsToUpsert.length; i += 50) {
       await db
         .insert(wrappedDiscordStats)
-        .values({
-          year,
-          discordId: acc.discordId,
-          username: acc.username,
-          messageCount: acc.messageCount,
-          attachmentCount: acc.attachmentCount,
-          reactionsReceived: acc.reactionsReceived,
-          repliesReceived: acc.repliesReceived,
-          activeDays: days.size,
-          longestStreak: longestStreak(days),
-          helpChannelMessages: acc.helpChannelMessages,
-          topEmoji,
-          topEmojiCount,
-          channelCounts: acc.channelCounts,
-          hourCounts: acc.hourCounts,
-          weekdayCounts: acc.weekdayCounts,
-          dayCounts: acc.dayCounts,
-          replyPartners,
-          topMessageUrl: acc.topMessageUrl,
-          topMessageReactions: acc.topMessageReactions,
-          topMessageChannel: acc.topMessageChannel,
-          busiestDay,
-          busiestDayCount,
-          legacyBotCommands: acc.legacyBotCommands,
-          legacyBotTopCommands,
-          legacyBotNogudCount: acc.legacyBotNogudCount,
-          updatedAt: new Date(),
-        })
+        .values(rowsToUpsert.slice(i, i + 50))
         .onConflictDoUpdate({
           target: [wrappedDiscordStats.year, wrappedDiscordStats.discordId],
           set: {
-            username: acc.username,
-            messageCount: acc.messageCount,
-            attachmentCount: acc.attachmentCount,
-            reactionsReceived: acc.reactionsReceived,
-            repliesReceived: acc.repliesReceived,
-            activeDays: days.size,
-            longestStreak: longestStreak(days),
-            helpChannelMessages: acc.helpChannelMessages,
-            topEmoji,
-            topEmojiCount,
-            channelCounts: acc.channelCounts,
-            hourCounts: acc.hourCounts,
-            weekdayCounts: acc.weekdayCounts,
-            dayCounts: acc.dayCounts,
-            replyPartners,
-            topMessageUrl: acc.topMessageUrl,
-            topMessageReactions: acc.topMessageReactions,
-            topMessageChannel: acc.topMessageChannel,
-            busiestDay,
-            busiestDayCount,
-            legacyBotCommands: acc.legacyBotCommands,
-            legacyBotTopCommands,
-            legacyBotNogudCount: acc.legacyBotNogudCount,
-            updatedAt: new Date(),
+            username: sql`excluded.username`,
+            messageCount: sql`excluded.message_count`,
+            attachmentCount: sql`excluded.attachment_count`,
+            reactionsReceived: sql`excluded.reactions_received`,
+            repliesReceived: sql`excluded.replies_received`,
+            activeDays: sql`excluded.active_days`,
+            longestStreak: sql`excluded.longest_streak`,
+            helpChannelMessages: sql`excluded.help_channel_messages`,
+            topEmoji: sql`excluded.top_emoji`,
+            topEmojiCount: sql`excluded.top_emoji_count`,
+            channelCounts: sql`excluded.channel_counts`,
+            hourCounts: sql`excluded.hour_counts`,
+            weekdayCounts: sql`excluded.weekday_counts`,
+            dayCounts: sql`excluded.day_counts`,
+            replyPartners: sql`excluded.reply_partners`,
+            topMessageUrl: sql`excluded.top_message_url`,
+            topMessageReactions: sql`excluded.top_message_reactions`,
+            topMessageChannel: sql`excluded.top_message_channel`,
+            busiestDay: sql`excluded.busiest_day`,
+            busiestDayCount: sql`excluded.busiest_day_count`,
+            legacyBotCommands: sql`excluded.legacy_bot_commands`,
+            legacyBotTopCommands: sql`excluded.legacy_bot_top_commands`,
+            legacyBotNogudCount: sql`excluded.legacy_bot_nogud_count`,
+            updatedAt: sql`excluded.updated_at`,
           },
         });
-      usersUpdated++;
     }
+
+    const usersUpdated = rowsToUpsert.length;
 
     await setKv(stateKey, JSON.stringify(state));
 

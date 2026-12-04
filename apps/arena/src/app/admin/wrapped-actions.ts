@@ -2,8 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { logAdmin } from "@/lib/admin";
-import { isTestUser, requireAdmin } from "@/lib/auth";
+import { isTestUser } from "@/lib/auth";
 import { getDiscordConfig, postToDiscord, SITE } from "@/lib/discord";
+import { requireCapability } from "@/lib/policy";
 import { recordTestReaction } from "@/lib/test-accounts";
 import {
   importWrappedRosterHandles,
@@ -27,7 +28,7 @@ function parseYear(raw: FormDataEntryValue | null): number {
 const VALID_STATUSES = new Set<WrappedEditionStatus>(["draft", "live", "archived"]);
 
 export async function saveWrappedEditionAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const statusRaw = String(fd.get("status") ?? "draft") as WrappedEditionStatus;
   const status: WrappedEditionStatus = VALID_STATUSES.has(statusRaw) ? statusRaw : "draft";
@@ -53,7 +54,7 @@ export async function saveWrappedEditionAction(_prev: WrappedAdminState, fd: For
 }
 
 export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const discordGuildId = String(fd.get("discordGuildId") ?? "").trim() || null;
   const discordScanAll = fd.get("discordScanAll") === "1";
@@ -88,7 +89,7 @@ export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, f
 }
 
 export async function importRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const raw = String(fd.get("handles") ?? "");
   if (!raw.trim()) return { error: "Paste at least one Codeforces handle." };
@@ -98,56 +99,75 @@ export async function importRosterAction(_prev: WrappedAdminState, fd: FormData)
     return { ok: `[TEST] Imported handles for ${year}.` };
   }
 
-  await upsertWrappedEdition(year);
-  const res = await importWrappedRosterHandles(year, raw, me.id);
-  await logAdmin(me, "wrapped.roster-import", String(year), `added=${res.added}, invalid=${res.skippedInvalid.length}`);
-  revalidatePath("/admin");
+  try {
+    await upsertWrappedEdition(year);
+    const res = await importWrappedRosterHandles(year, raw, me.id);
+    await logAdmin(me, "wrapped.roster-import", String(year), `added=${res.added}, invalid=${res.skippedInvalid.length}`);
+    revalidatePath("/admin");
 
-  const parts = [`Added/updated ${res.added} handle(s)`];
-  if (res.alreadyMembers) parts.push(`${res.alreadyMembers} matched existing Arena members (auto-deduped)`);
-  if (res.skippedInvalid.length) parts.push(`skipped invalid: ${res.skippedInvalid.slice(0, 5).join(", ")}`);
-  return { ok: parts.join(" · ") };
+    if (res.added === 0 && res.skippedInvalid.length > 0) {
+      return { error: `No valid Codeforces handles found (skipped: ${res.skippedInvalid.slice(0, 5).join(", ")}).` };
+    }
+    const parts = [`Added/updated ${res.added} handle(s)`];
+    if (res.alreadyMembers) parts.push(`${res.alreadyMembers} matched existing Arena members (auto-deduped)`);
+    if (res.skippedInvalid.length) parts.push(`skipped invalid: ${res.skippedInvalid.slice(0, 5).join(", ")}`);
+    return { ok: parts.join(" · ") };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to import Codeforces handles." };
+  }
 }
 
 export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   if (isTestUser(me)) return { ok: `[TEST] Seeded Arena members into ${year} roster.` };
 
-  await upsertWrappedEdition(year);
-  const count = await seedArenaMembersIntoRoster(year);
-  await logAdmin(me, "wrapped.seed-members", String(year), `seeded=${count}`);
-  revalidatePath("/admin");
-  return { ok: `Queued ${count} verified Arena member(s) for deep ${year} Codeforces sync (teams, verdicts, persistence, heartbreak).` };
+  try {
+    await upsertWrappedEdition(year);
+    const count = await seedArenaMembersIntoRoster(year);
+    await logAdmin(me, "wrapped.seed-members", String(year), `seeded=${count}`);
+    revalidatePath("/admin");
+    return { ok: `Queued ${count} verified Arena member(s) for deep ${year} Codeforces sync (teams, verdicts, persistence, heartbreak).` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to queue Arena members." };
+  }
 }
 
 export async function syncCfBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const limit = Math.min(15, Math.max(1, Number(fd.get("limit")) || 8));
   if (isTestUser(me)) return { ok: `[TEST] Synced batch of ${limit} CF handles.` };
 
-  const res = await syncWrappedCfBatch(year, { limit });
-  revalidatePath("/admin");
-  if (res.locked) return { error: res.errors[0] ?? "Sync already in progress." };
-  const msg = `Synced ${res.synced} handle(s)${res.failed ? `, ${res.failed} failed` : ""}. ${res.remaining} of ${res.total} remaining.`;
-  if (res.errors.length) return { error: `${msg} Errors: ${res.errors.slice(0, 3).join("; ")}` };
-  return { ok: msg };
+  try {
+    const res = await syncWrappedCfBatch(year, { limit });
+    revalidatePath("/admin");
+    if (res.locked) return { error: res.errors[0] ?? "Sync already in progress." };
+    const msg = `Synced ${res.synced} handle(s)${res.failed ? `, ${res.failed} failed` : ""}. ${res.remaining} of ${res.total} remaining.`;
+    if (res.errors.length) return { error: `${msg} Errors: ${res.errors.slice(0, 3).join("; ")}` };
+    return { ok: msg };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Codeforces sync failed." };
+  }
 }
 
 export async function resetCfErrorsAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const all = fd.get("all") === "1";
   if (isTestUser(me)) return { ok: `[TEST] Reset CF sync queue.` };
 
-  await resetWrappedCfSync(year, !all);
-  revalidatePath("/admin");
-  return { ok: all ? `Reset all ${year} CF handles to re-sync.` : `Reset failed ${year} CF handles for retry.` };
+  try {
+    await resetWrappedCfSync(year, !all);
+    revalidatePath("/admin");
+    return { ok: all ? `Reset all ${year} CF handles to re-sync.` : `Reset failed ${year} CF handles for retry.` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to reset CF sync queue." };
+  }
 }
 
 export async function removeRosterAction(fd: FormData) {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const handleLower = String(fd.get("handleLower") ?? "");
   if (!handleLower || isTestUser(me)) return;
@@ -156,37 +176,45 @@ export async function removeRosterAction(fd: FormData) {
 }
 
 export async function syncDiscordBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const reset = fd.get("reset") === "1";
   if (isTestUser(me)) return { ok: `[TEST] Synced Discord batch for ${year}.` };
 
-  const res = await syncWrappedDiscordBatch(year, { maxPages: 25, reset });
-  revalidatePath("/admin");
-  if (res.error) return { error: res.error };
-  return {
-    ok: res.done
-      ? `Discord sync complete! Scanned ${res.scannedMessages.toLocaleString()} messages across ${res.channelsCompleted}/${res.channelsTotal} channels (${res.usersUpdated} chatters tracked).`
-      : `Scanned ${res.scannedMessages.toLocaleString()} messages (${res.channelsCompleted}/${res.channelsTotal} channels done). Click "SYNC DISCORD BATCH" again to continue.`,
-  };
+  try {
+    const res = await syncWrappedDiscordBatch(year, { maxPages: 25, reset });
+    revalidatePath("/admin");
+    if (res.error) return { error: res.error };
+    return {
+      ok: res.done
+        ? `Discord sync complete! Scanned ${res.scannedMessages.toLocaleString()} messages across ${res.channelsCompleted}/${res.channelsTotal} channels (${res.usersUpdated} chatters updated).`
+        : `Scanned ${res.scannedMessages.toLocaleString()} messages (${res.channelsCompleted}/${res.channelsTotal} channels done). Click "SYNC DISCORD BATCH" again to continue.`,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Discord sync failed." };
+  }
 }
 
 export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   if (isTestUser(me)) return { ok: `[TEST] Rebuilt Club Wrapped for ${year}.` };
 
-  const club = await buildClubWrapped(year);
-  await logAdmin(me, "wrapped.rebuild-club", String(year), `coders=${club.totals.totalCoders}, solves=${club.totals.totalSolves}, msgs=${club.totals.discordMessages}`);
-  revalidatePath("/admin");
-  revalidatePath(`/wrapped/${year}`);
-  return {
-    ok: `Rebuilt PSUT Club Wrapped ${year}: ${club.totals.totalCoders} coders, ${club.totals.totalSolves.toLocaleString()} solves, ${club.totals.discordMessages.toLocaleString()} Discord msgs, ${club.champions.length} Champion categories!`,
-  };
+  try {
+    const club = await buildClubWrapped(year);
+    await logAdmin(me, "wrapped.rebuild-club", String(year), `coders=${club.totals.totalCoders}, solves=${club.totals.totalSolves}, msgs=${club.totals.discordMessages}`);
+    revalidatePath("/admin");
+    revalidatePath(`/wrapped/${year}`);
+    return {
+      ok: `Rebuilt PSUT Club Wrapped ${year}: ${club.totals.totalCoders} coders, ${club.totals.totalSolves.toLocaleString()} solves, ${club.totals.discordMessages.toLocaleString()} Discord msgs, ${club.champions.length} Champion categories!`,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to rebuild Club Wrapped." };
+  }
 }
 
 export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const ping = fd.get("ping") === "1";
   const edition = await getWrappedEdition(year);
@@ -199,30 +227,34 @@ export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: 
     return { ok: `[TEST] Announced PXL Rewind ${year} in Discord.` };
   }
 
-  const cfg = await getDiscordConfig();
-  if (!cfg.announceChannelId) {
-    return { error: "No #arena-announcements channel configured in /admin?section=discord." };
+  try {
+    const cfg = await getDiscordConfig();
+    if (!cfg.announceChannelId) {
+      return { error: "No #arena-announcements channel configured in /admin?section=discord." };
+    }
+
+    const totals = edition.clubSnapshot?.totals;
+    const statsLine = totals
+      ? `**${totals.totalCoders}** PSUT coders · **${totals.totalSolves.toLocaleString()}** problems solved · **${totals.discordMessages.toLocaleString()}** Discord messages!`
+      : `See PSUT's year in code, duels, ICPC teams, and Discord!`;
+
+    await postToDiscord(
+      "announce",
+      {
+        embeds: [
+          {
+            title: `✨ PXL REWIND ${year} IS LIVE!`,
+            description: `${statsLine}\n\nOpen your personal 16-bit save file, unlock your **REWIND '${String(year).slice(-2)}** badge, check the **PXL Champions of ${year}**, or run \`/wrapped\` right here in Discord!\n\n👉 **${SITE}/wrapped/${year}**`,
+            color: 0x0085ca,
+          },
+        ],
+      },
+      ping ? "announcements" : undefined,
+    );
+
+    await logAdmin(me, "wrapped.announce", String(year), `ping=${ping}`);
+    return { ok: `Posted PXL Rewind ${year} launch announcement to #arena-announcements!` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to post Discord announcement." };
   }
-
-  const totals = edition.clubSnapshot?.totals;
-  const statsLine = totals
-    ? `**${totals.totalCoders}** PSUT coders · **${totals.totalSolves.toLocaleString()}** problems solved · **${totals.discordMessages.toLocaleString()}** Discord messages!`
-    : `See PSUT's year in code, duels, ICPC teams, and Discord!`;
-
-  await postToDiscord(
-    "announce",
-    {
-      embeds: [
-        {
-          title: `✨ PXL REWIND ${year} IS LIVE!`,
-          description: `${statsLine}\n\nOpen your personal 16-bit save file, unlock your **REWIND '${String(year).slice(-2)}** badge, check the **PXL Champions of ${year}**, or run \`/wrapped\` right here in Discord!\n\n👉 **${SITE}/wrapped/${year}**`,
-          color: 0x0085ca,
-        },
-      ],
-    },
-    ping ? "announcements" : undefined,
-  );
-
-  await logAdmin(me, "wrapped.announce", String(year), `ping=${ping}`);
-  return { ok: `Posted PXL Rewind ${year} launch announcement to #arena-announcements!` };
 }

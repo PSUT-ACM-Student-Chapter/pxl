@@ -191,7 +191,7 @@ export function DiscordWrappedConfigForm({
 
         <div className="border-t-2 border-ink/10 pt-3">
           <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink/75">
-            2. Legacy TLE / previous bot channel(s) (optional)
+            3. Legacy TLE / previous bot channel(s) (optional)
           </p>
           {channels.length > 0 && (
             <div className="mb-3 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto border-2 border-line bg-surface p-2 sm:grid-cols-2 md:grid-cols-3">
