@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { and, eq, isNull } from "drizzle-orm";
-import { db, users } from "@/db";
+import { db, users, wrappedSnapshots } from "@/db";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { SITE } from "@/lib/discord";
@@ -55,22 +55,34 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
   const isOwner = viewer?.id === member.id;
   const isPrivileged = Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 
+  const privateView = (
+    <Window title="PRIVATE_SAVE_FILE.LOCK">
+      <div className="space-y-3">
+        <p className="font-term text-xl text-ink/80">
+          &gt; {member.cfHandle}&apos;s {year} PXL Rewind is set to private.
+        </p>
+        <Link href={`/wrapped/${year}`} className="btn bg-acm text-white">
+          ← BACK TO PSUT CLUB WRAPPED {year}
+        </Link>
+      </div>
+    </Window>
+  );
+
+  // Avoid triggering a 15-query snapshot build when a non-owner probes a hidden member's URL.
+  if (member.hidden && !isOwner && !isPrivileged) {
+    const [existing] = await db
+      .select({ isPublic: wrappedSnapshots.isPublic })
+      .from(wrappedSnapshots)
+      .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, member.id)))
+      .limit(1);
+    if (!existing?.isPublic) return privateView;
+  }
+
   const built = await getOrBuildPersonalWrapped(year, member.id, { allowOnDemandCf: isOwner || isPrivileged });
   if (!built) notFound();
 
   if (!built.snapshot.isPublic && !isOwner && !isPrivileged) {
-    return (
-      <Window title="PRIVATE_SAVE_FILE.LOCK">
-        <div className="space-y-3">
-          <p className="font-term text-xl text-ink/80">
-            &gt; {member.cfHandle}&apos;s {year} PXL Rewind is set to private.
-          </p>
-          <Link href={`/wrapped/${year}`} className="btn bg-acm text-white">
-            ← BACK TO PSUT CLUB WRAPPED {year}
-          </Link>
-        </div>
-      </Window>
-    );
+    return privateView;
   }
 
   // Record first view by the owner (unlocks the REWIND '26 event badge!)

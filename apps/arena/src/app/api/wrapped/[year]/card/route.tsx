@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db, users, wrappedSnapshots } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { rankColor } from "@/lib/scoring";
@@ -36,7 +36,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
   const [member] = await db
     .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
     .from(users)
-    .where(eq(users.cfHandleLower, handle.toLowerCase()))
+    .where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
     .limit(1);
   if (!member) return new Response("Not found", { status: 404 });
 
@@ -290,7 +290,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
       width,
       height,
       headers: {
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": edition!.status !== "draft" && snap.isPublic ? "public, max-age=300" : "private, no-store",
         ...(download ? { "Content-Disposition": `attachment; filename="pxl-rewind-${year}-${p.handle}-${format}.png"` } : {}),
       },
     },

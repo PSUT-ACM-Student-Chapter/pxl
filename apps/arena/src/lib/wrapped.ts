@@ -4,17 +4,13 @@ import {
   coachAssignments,
   coachings,
   coachSessions,
-  codeFiles,
   codeRuns,
   dailySolves,
   db,
   duels,
   hiitChecks,
   hiitDays,
-  minidivPlayers,
-  minidivs,
   problemTries,
-  purchases,
   quests,
   ratingChanges,
   solves,
@@ -24,17 +20,16 @@ import {
   trackLectureDone,
   userBadges,
   users,
-  weeklyResults,
   wrappedCfRoster,
   wrappedDiscordStats,
   wrappedEditions,
   wrappedSnapshots,
 } from "@/db";
 import { bustTag, cached } from "./cache";
-import { dayKey, longestStreak, longestWeekendRun, TIME_ZONE } from "./scoring";
+import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
 import { buildPersonalInsights, classifyArchetype, classifyClock, classifyTalkToSolve } from "./wrapped-archetypes";
 import { ensureHandleCfSummary } from "./wrapped-cf";
-import { rankNameFor, yearBounds } from "./wrapped-cf-stats";
+import { ammanHour, ammanWeekday, rankNameFor, yearBounds } from "./wrapped-cf-stats";
 import type {
   ArenaYearSummary,
   CfYearSummary,
@@ -46,19 +41,6 @@ import type {
   PersonalWrappedPayload,
   WrappedEditionStatus,
 } from "./wrapped-types";
-
-const ammanHourFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: TIME_ZONE,
-  hour: "2-digit",
-  hourCycle: "h23",
-});
-
-const ammanWeekdayFmt = new Intl.DateTimeFormat("en-US", {
-  timeZone: TIME_ZONE,
-  weekday: "short",
-});
-
-const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 // ---------------------------------------------------------------------------
 // Editions & Visibility (strictly hidden from non-admins while in "draft")
@@ -147,28 +129,20 @@ export async function upsertWrappedEdition(
 // Fallback CF summary from Arena's own DB tables (when CF API is unreachable)
 // ---------------------------------------------------------------------------
 
-async function dbFallbackCfSummary(
-  userId: string,
+type FallbackSolveRow = typeof solves.$inferSelect;
+type FallbackRcRow = typeof ratingChanges.$inferSelect;
+type FallbackTryRow = typeof problemTries.$inferSelect;
+
+function summarizeFallbackRows(
   handle: string,
   year: number,
   userInfo: { cfRating: number | null; cfMaxRating: number | null; cfRank: string | null; cfAvatar: string | null },
-): Promise<CfYearSummary> {
-  const { startMs, endMs } = yearBounds(year);
-  const start = new Date(startMs);
-  const end = new Date(endMs);
-
-  const [solveRows, rcRows, triesRows] = await Promise.all([
-    db
-      .select()
-      .from(solves)
-      .where(and(eq(solves.userId, userId), gte(solves.solvedAt, start), lt(solves.solvedAt, end))),
-    db
-      .select()
-      .from(ratingChanges)
-      .where(and(eq(ratingChanges.userId, userId), gte(ratingChanges.at, start), lt(ratingChanges.at, end))),
-    db.select().from(problemTries).where(eq(problemTries.userId, userId)),
-  ]);
-
+  solveRowsInput: FallbackSolveRow[],
+  rcRowsInput: FallbackRcRow[],
+  triesRows: FallbackTryRow[],
+): CfYearSummary {
+  const solveRows = [...solveRowsInput];
+  const rcRows = [...rcRowsInput];
   const triesByKey = new Map(triesRows.map((t) => [t.problemKey, t]));
   const monthlySolves = Array<number>(12).fill(0);
   const hourCounts = Array<number>(24).fill(0);
@@ -190,8 +164,8 @@ async function dbFallbackCfSummary(
     const dk = dayKey(s.solvedAt);
     const m = Math.max(0, Math.min(11, Number(dk.slice(5, 7)) - 1));
     monthlySolves[m]++;
-    hourCounts[Number(ammanHourFmt.format(s.solvedAt)) % 24]++;
-    weekdayCounts[WEEKDAY_INDEX[ammanWeekdayFmt.format(s.solvedAt)] ?? 0]++;
+    hourCounts[ammanHour(s.solvedAt)]++;
+    weekdayCounts[ammanWeekday(s.solvedAt)]++;
     dayCounts.set(dk, (dayCounts.get(dk) ?? 0) + 1);
 
     const safeName = s.private ? "Private Group Problem" : s.problemName;
@@ -308,6 +282,31 @@ async function dbFallbackCfSummary(
   };
 }
 
+async function dbFallbackCfSummary(
+  userId: string,
+  handle: string,
+  year: number,
+  userInfo: { cfRating: number | null; cfMaxRating: number | null; cfRank: string | null; cfAvatar: string | null },
+): Promise<CfYearSummary> {
+  const { startMs, endMs } = yearBounds(year);
+  const start = new Date(startMs);
+  const end = new Date(endMs);
+
+  const [solveRows, rcRows, triesRows] = await Promise.all([
+    db
+      .select()
+      .from(solves)
+      .where(and(eq(solves.userId, userId), gte(solves.solvedAt, start), lt(solves.solvedAt, end))),
+    db
+      .select()
+      .from(ratingChanges)
+      .where(and(eq(ratingChanges.userId, userId), gte(ratingChanges.at, start), lt(ratingChanges.at, end))),
+    db.select().from(problemTries).where(eq(problemTries.userId, userId)),
+  ]);
+
+  return summarizeFallbackRows(handle, year, userInfo, solveRows, rcRows, triesRows);
+}
+
 // ---------------------------------------------------------------------------
 // Personal Wrapped Builder (cached in wrapped_snapshots)
 // ---------------------------------------------------------------------------
@@ -327,18 +326,12 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     duelRows,
     tournPlayerRows,
     tournWinRows,
-    minidivPlayerRows,
-    minidivHostRows,
     ideRunRows,
-    ideFileCount,
     lecturesDoneCount,
     lecturesTaughtCount,
     coachAsTrainee,
     coachAsCoach,
     badgesCount,
-    weeklyRows,
-    purchaseRows,
-    soloRows,
   ] = await Promise.all([
     db.select({ duelRating: users.duelRating }).from(users).where(eq(users.id, userId)).limit(1),
     db.select().from(quests).where(and(eq(quests.userId, userId), gte(quests.createdAt, start), lt(quests.createdAt, end))),
@@ -371,21 +364,9 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
       .from(tournaments)
       .where(and(eq(tournaments.winnerId, userId), gte(tournaments.createdAt, start), lt(tournaments.createdAt, end))),
     db
-      .select({ minidivId: minidivPlayers.minidivId })
-      .from(minidivPlayers)
-      .where(and(eq(minidivPlayers.userId, userId), gte(minidivPlayers.joinedAt, start), lt(minidivPlayers.joinedAt, end))),
-    db
-      .select({ id: minidivs.id, winnerId: minidivs.winnerId })
-      .from(minidivs)
-      .where(and(or(eq(minidivs.hostId, userId), eq(minidivs.winnerId, userId)), gte(minidivs.createdAt, start), lt(minidivs.createdAt, end))),
-    db
       .select({ language: codeRuns.language, ok: codeRuns.ok, ms: codeRuns.ms })
       .from(codeRuns)
       .where(and(eq(codeRuns.userId, userId), gte(codeRuns.at, start), lt(codeRuns.at, end))),
-    db
-      .select({ c: sql<number>`count(*)::int` })
-      .from(codeFiles)
-      .where(and(eq(codeFiles.userId, userId), isNull(codeFiles.deletedAt), gte(codeFiles.createdAt, start), lt(codeFiles.createdAt, end))),
     db
       .select({ c: sql<number>`count(*)::int` })
       .from(trackLectureDone)
@@ -394,24 +375,18 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
       .select({ c: sql<number>`count(*)::int` })
       .from(trackItems)
       .where(and(eq(trackItems.authorId, userId), eq(trackItems.kind, "lecture"), eq(trackItems.status, "published"), gte(trackItems.createdAt, start), lt(trackItems.createdAt, end))),
-    db.select({ id: coachings.id, coachId: coachings.coachId }).from(coachings).where(eq(coachings.traineeId, userId)),
-    db.select({ id: coachings.id, traineeId: coachings.traineeId }).from(coachings).where(eq(coachings.coachId, userId)),
+    db
+      .select({ id: coachings.id, coachId: coachings.coachId })
+      .from(coachings)
+      .where(and(eq(coachings.traineeId, userId), lt(coachings.startedAt, end), or(isNull(coachings.endedAt), gte(coachings.endedAt, start)))),
+    db
+      .select({ id: coachings.id, traineeId: coachings.traineeId })
+      .from(coachings)
+      .where(and(eq(coachings.coachId, userId), lt(coachings.startedAt, end), or(isNull(coachings.endedAt), gte(coachings.endedAt, start)))),
     db
       .select({ c: sql<number>`count(*)::int` })
       .from(userBadges)
       .where(and(eq(userBadges.userId, userId), gte(userBadges.earnedAt, start), lt(userBadges.earnedAt, end))),
-    db
-      .select({ scope: weeklyResults.scope, rank: weeklyResults.rank })
-      .from(weeklyResults)
-      .where(and(eq(weeklyResults.userId, userId), gte(weeklyResults.weekStart, start), lt(weeklyResults.weekStart, end))),
-    db
-      .select({ price: purchases.price })
-      .from(purchases)
-      .where(and(eq(purchases.userId, userId), gte(purchases.at, start), lt(purchases.at, end))),
-    db
-      .select({ help: solves.help })
-      .from(solves)
-      .where(and(eq(solves.userId, userId), isNotNull(solves.help), gte(solves.solvedAt, start), lt(solves.solvedAt, end))),
   ]);
 
   // Quests
@@ -536,9 +511,6 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     }
   }
 
-  const soloCount = soloRows.filter((s) => s.help === false).length;
-  const soloRate = soloRows.length >= 5 ? Math.round((soloCount / soloRows.length) * 100) : null;
-
   const isArenaActive =
     questsSolved > 0 ||
     dailyRows.length > 0 ||
@@ -570,13 +542,13 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     topRival,
     tournamentsPlayed: tournPlayerRows[0]?.c ?? 0,
     tournamentWins: tournWinRows[0]?.c ?? 0,
-    minidivsPlayed: minidivPlayerRows.length,
-    minidivsHosted: minidivHostRows.filter((m) => m.winnerId !== userId || m.id).length,
-    minidivsWon: minidivHostRows.filter((m) => m.winnerId === userId).length,
+    minidivsPlayed: 0,
+    minidivsHosted: 0,
+    minidivsWon: 0,
     ideRuns: ideRunRows.length,
     ideOkRuns,
     ideCpuMs,
-    ideFiles: ideFileCount[0]?.c ?? 0,
+    ideFiles: 0,
     ideTopLang,
     lecturesDone: lecturesDoneCount[0]?.c ?? 0,
     lecturesTaught: lecturesTaughtCount[0]?.c ?? 0,
@@ -586,11 +558,11 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     traineesRatingGain,
     coachHandle,
     badgesUnlocked: badgesCount[0]?.c ?? 0,
-    weeklyCrowns: weeklyRows.filter((w) => w.scope === "gg-week" && w.rank === 1).length,
-    monthlyCrowns: weeklyRows.filter((w) => w.scope === "gg-month" && w.rank === 1).length,
-    shopItemsBought: purchaseRows.length,
-    shopGpSpent: purchaseRows.reduce((s, p) => s + p.price, 0),
-    soloRate,
+    weeklyCrowns: 0,
+    monthlyCrowns: 0,
+    shopItemsBought: 0,
+    shopGpSpent: 0,
+    soloRate: null,
   };
 }
 
@@ -657,6 +629,8 @@ export async function getOrBuildPersonalWrapped(
   userId: string,
   opts: { forceRebuild?: boolean; allowOnDemandCf?: boolean } = {},
 ): Promise<{ snapshot: typeof wrappedSnapshots.$inferSelect; payload: PersonalWrappedPayload } | null> {
+  const edition = await getWrappedEdition(year);
+
   if (!opts.forceRebuild) {
     const [existing] = await db
       .select()
@@ -664,7 +638,11 @@ export async function getOrBuildPersonalWrapped(
       .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId)))
       .limit(1);
     if (existing) {
-      return { snapshot: existing, payload: existing.payload };
+      const staleAfterClub = Boolean(edition?.clubBuiltAt && existing.builtAt < edition.clubBuiltAt);
+      const staleAfterDiscord = Boolean(edition?.discordSyncedAt && existing.builtAt < edition.discordSyncedAt);
+      if (!staleAfterClub && !staleAfterDiscord) {
+        return { snapshot: existing, payload: existing.payload };
+      }
     }
   }
 
@@ -688,10 +666,9 @@ export async function getOrBuildPersonalWrapped(
     cfSummary = await dbFallbackCfSummary(u.id, u.cfHandle, year, u);
   }
 
-  const [arena, discord, edition] = await Promise.all([
+  const [arena, discord] = await Promise.all([
     loadArenaYearSummary(u.id, year),
     loadDiscordSummaryForUser(year, u.discordId),
-    getWrappedEdition(year),
   ]);
 
   // Check if this member is a #1 PXL Champion in any category of this edition!
@@ -753,6 +730,20 @@ export async function markWrappedViewed(year: number, userId: string) {
     .update(wrappedSnapshots)
     .set({ viewedAt: new Date() })
     .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId), isNull(wrappedSnapshots.viewedAt)));
+
+  // Immediately grant the PXL REWIND tiered badge (1 / 2 / 3 years viewed) so it appears on profile right away.
+  const [{ n }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(wrappedSnapshots)
+    .where(and(eq(wrappedSnapshots.userId, userId), isNotNull(wrappedSnapshots.viewedAt)));
+  const tiers = [1, 2, 3].flatMap((target, idx) => (n >= target ? [`pxl-rewind:${idx}`] : []));
+  if (tiers.length > 0) {
+    await db
+      .insert(userBadges)
+      .values(tiers.map((badgeId) => ({ userId, badgeId, announced: true, detail: null })))
+      .onConflictDoNothing();
+    bustTag("badges");
+  }
 }
 
 export async function updateWrappedPreferences(
@@ -760,12 +751,15 @@ export async function updateWrappedPreferences(
   userId: string,
   patch: { isPublic?: boolean; goalPledge?: string | null },
 ) {
+  const set = {
+    ...(patch.isPublic !== undefined ? { isPublic: patch.isPublic } : {}),
+    ...(patch.goalPledge !== undefined ? { goalPledge: patch.goalPledge } : {}),
+  };
+  if (Object.keys(set).length === 0) return;
+
   await db
     .update(wrappedSnapshots)
-    .set({
-      ...(patch.isPublic !== undefined ? { isPublic: patch.isPublic } : {}),
-      ...(patch.goalPledge !== undefined ? { goalPledge: patch.goalPledge } : {}),
-    })
+    .set(set)
     .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId)));
 }
 
@@ -798,6 +792,7 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
     rosterRows,
     discordRows,
     duelCountRow,
+    duelWinRows,
     questRows,
     dailyFbRows,
     hiitAggRows,
@@ -816,7 +811,6 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
         batch: users.batch,
         hidden: users.hidden,
         discordId: users.discordId,
-        duelWins: users.duelWins,
         duelRating: users.duelRating,
       })
       .from(users)
@@ -828,6 +822,11 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
       .from(duels)
       .where(and(eq(duels.status, "finished"), gte(duels.finishedAt, start), lt(duels.finishedAt, end))),
     db
+      .select({ winnerId: duels.winnerId, c: sql<number>`count(*)::int` })
+      .from(duels)
+      .where(and(eq(duels.status, "finished"), isNotNull(duels.winnerId), gte(duels.finishedAt, start), lt(duels.finishedAt, end)))
+      .groupBy(duels.winnerId),
+    db
       .select({
         userId: quests.userId,
         gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int`,
@@ -837,11 +836,14 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
       .where(and(eq(quests.status, "solved"), gte(quests.solvedAt, start), lt(quests.solvedAt, end)))
       .groupBy(quests.userId),
     db.execute<{ user_id: string; c: number }>(sql`
-      select d.user_id, count(*)::int as c
-      from ${dailySolves} d
-      where d.day >= ${yearStartDay} and d.day < ${yearEndDay}
-        and d.seconds = (select min(d2.seconds) from ${dailySolves} d2 where d2.day = d.day and d2.tier = d.tier)
-      group by d.user_id
+      select user_id, count(*)::int as c
+      from (
+        select d.user_id, d.seconds, min(d.seconds) over (partition by d.day, d.tier) as min_sec
+        from ${dailySolves} d
+        where d.day >= ${yearStartDay} and d.day < ${yearEndDay}
+      ) ranked
+      where seconds = min_sec
+      group by user_id
     `),
     db
       .select({ userId: hiitChecks.userId, c: sql<number>`count(*)::int` })
@@ -866,15 +868,12 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
       .select({ startedAt: coachSessions.startedAt, endedAt: coachSessions.endedAt })
       .from(coachSessions)
       .where(and(isNotNull(coachSessions.endedAt), gte(coachSessions.startedAt, start), lt(coachSessions.startedAt, end))),
-    db.select({ coachId: coachings.coachId, c: sql<number>`count(*)::int` }).from(coachings).where(isNotNull(coachings.coachId)).groupBy(coachings.coachId),
+    db
+      .select({ coachId: coachings.coachId, c: sql<number>`count(*)::int` })
+      .from(coachings)
+      .where(and(isNotNull(coachings.coachId), lt(coachings.startedAt, end), or(isNull(coachings.endedAt), gte(coachings.endedAt, start))))
+      .groupBy(coachings.coachId),
   ]);
-
-  // Also get duel wins specifically inside `year` for accurate 2026 Duel Champion
-  const duelWinRows = await db
-    .select({ winnerId: duels.winnerId, c: sql<number>`count(*)::int` })
-    .from(duels)
-    .where(and(eq(duels.status, "finished"), isNotNull(duels.winnerId), gte(duels.finishedAt, start), lt(duels.finishedAt, end)))
-    .groupBy(duels.winnerId);
 
   const memberByHandle = new Map(memberRows.map((m) => [m.cfHandleLower!, m]));
   const memberById = new Map(memberRows.map((m) => [m.id, m]));
@@ -906,23 +905,52 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
     });
   }
 
-  // Include Arena members who weren't deep-synced yet using a fast grouped solves query so totals are never missing them.
+  // Include Arena members who weren't deep-synced yet using 3 batched DB queries (avoiding 3×N N+1).
   const missingMembers = memberRows.filter((m) => !coders.has(m.cfHandleLower!));
   if (missingMembers.length > 0) {
     const missingIds = missingMembers.map((m) => m.id);
-    const fallbackSolves = await db
-      .select({
-        userId: solves.userId,
-        c: sql<number>`count(*)::int`,
-      })
-      .from(solves)
-      .where(and(inArray(solves.userId, missingIds), gte(solves.solvedAt, start), lt(solves.solvedAt, end)))
-      .groupBy(solves.userId);
-    const solveCountMap = new Map(fallbackSolves.map((s) => [s.userId, s.c]));
+    const [allMissingSolves, allMissingRcs, allMissingTries] = await Promise.all([
+      db
+        .select()
+        .from(solves)
+        .where(and(inArray(solves.userId, missingIds), gte(solves.solvedAt, start), lt(solves.solvedAt, end))),
+      db
+        .select()
+        .from(ratingChanges)
+        .where(and(inArray(ratingChanges.userId, missingIds), gte(ratingChanges.at, start), lt(ratingChanges.at, end))),
+      db.select().from(problemTries).where(inArray(problemTries.userId, missingIds)),
+    ]);
+
+    const solvesByUser = new Map<string, FallbackSolveRow[]>();
+    for (const s of allMissingSolves) {
+      const list = solvesByUser.get(s.userId);
+      if (list) list.push(s);
+      else solvesByUser.set(s.userId, [s]);
+    }
+    const rcsByUser = new Map<string, FallbackRcRow[]>();
+    for (const r of allMissingRcs) {
+      const list = rcsByUser.get(r.userId);
+      if (list) list.push(r);
+      else rcsByUser.set(r.userId, [r]);
+    }
+    const triesByUser = new Map<string, FallbackTryRow[]>();
+    for (const t of allMissingTries) {
+      const list = triesByUser.get(t.userId);
+      if (list) list.push(t);
+      else triesByUser.set(t.userId, [t]);
+    }
+
     for (const m of missingMembers) {
-      const cnt = solveCountMap.get(m.id) ?? 0;
-      if (cnt === 0) continue;
-      const stub = await dbFallbackCfSummary(m.id, m.cfHandle!, year, { cfRating: m.cfRating, cfMaxRating: m.cfRating, cfRank: null, cfAvatar: null });
+      const uSolves = solvesByUser.get(m.id);
+      if (!uSolves || uSolves.length === 0) continue;
+      const stub = summarizeFallbackRows(
+        m.cfHandle!,
+        year,
+        { cfRating: m.cfRating, cfMaxRating: m.cfRating, cfRank: null, cfAvatar: null },
+        uSolves,
+        rcsByUser.get(m.id) ?? [],
+        triesByUser.get(m.id) ?? [],
+      );
       coders.set(m.cfHandleLower!, {
         handle: m.cfHandle!,
         name: m.name,

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db, minidivs, users } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { board, type BoardId, profile, seasonGains } from "./boards";
@@ -291,7 +291,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       const [m] = await db
         .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
         .from(users)
-        .where(eq(users.cfHandleLower, handleOpt.toLowerCase()))
+        .where(and(eq(users.cfHandleLower, handleOpt.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
         .limit(1);
       member = m ?? null;
     } else {
@@ -301,20 +301,24 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 
     // Linked Arena member → show their Trading Card image + full Rewind button!
     if (member?.cfHandle) {
-      const built = await getOrBuildPersonalWrapped(year, member.id, { allowOnDemandCf: true });
       const isSelf = !opt(i, "member") && !handleOpt;
+      const built = await getOrBuildPersonalWrapped(year, member.id, { allowOnDemandCf: isSelf });
       if (built && (built.snapshot.isPublic || isSelf)) {
         const p = built.payload;
+        const isPublicCard = built.snapshot.isPublic;
         const v = Math.floor(Date.now() / 300_000);
         const champLine = p.championTitles.length ? `\n👑 **${year} PXL CHAMPION:** ${p.championTitles.join(" · ")}` : "";
         return {
+          ...(isPublicCard ? {} : { flags: EPHEMERAL }),
           embeds: [
             {
               title: `✨ ${p.handle} · PXL Rewind ${year}`,
               url: `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`,
               color: COLOR.acm,
-              description: `**${p.archetype.icon} ${p.archetype.title}** — *${p.archetype.tagline}*${champLine}`,
-              image: { url: `${SITE}/api/wrapped/${year}/card?handle=${encodeURIComponent(p.handle)}&format=og&v=${v}` },
+              description: `**${p.archetype.icon} ${p.archetype.title}** — *${p.archetype.tagline}*${champLine}${isPublicCard ? "" : "\n\n*🔒 Only you can see this — switch your Rewind to Shareable to show your Trading Card in Discord.*"}`,
+              ...(isPublicCard
+                ? { image: { url: `${SITE}/api/wrapped/${year}/card?handle=${encodeURIComponent(p.handle)}&format=og&v=${v}` } }
+                : {}),
               footer: { text: `PSUT ACM · PXL Rewind ${year}` },
             },
           ],
@@ -330,7 +334,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
         };
       }
       if (built && !built.snapshot.isPublic) {
-        return { content: `🔒 **${md(member.cfHandle)}**'s ${year} PXL Rewind is set to private.` };
+        return { flags: EPHEMERAL, content: `🔒 **${md(member.cfHandle)}**'s ${year} PXL Rewind is set to private.` };
       }
     }
 

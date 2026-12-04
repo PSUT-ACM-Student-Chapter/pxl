@@ -5,7 +5,7 @@ import { Window } from "@/components/Window";
 import { dateTimeFmt } from "@/components/format";
 import { getDiscordConfig } from "@/lib/discord";
 import { listWrappedDiscordChannels, listWrappedDiscordGuilds } from "@/lib/wrapped-discord";
-import { getWrappedEdition, listWrappedEditions, upsertWrappedEdition } from "@/lib/wrapped";
+import { getWrappedEdition, listWrappedEditions } from "@/lib/wrapped";
 import { removeRosterAction } from "../wrapped-actions";
 import { CfRosterImportForm, ClubBuildAndLaunchForm, DiscordWrappedConfigForm, EditionStatusForm } from "./WrappedClient";
 
@@ -14,11 +14,21 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
   const defaultYear = new Date().getFullYear();
   const year = requestedYear && requestedYear >= 2020 && requestedYear <= 2040 ? requestedYear : defaultYear;
 
-  let edition = await getWrappedEdition(year);
-  if (!edition) {
-    await upsertWrappedEdition(year, { status: "draft", discordScanAll: true });
-    edition = (await getWrappedEdition(year))!;
-  }
+  const existingEdition = await getWrappedEdition(year);
+  const edition = existingEdition ?? {
+    year,
+    status: "draft" as const,
+    discordGuildId: null,
+    discordScanAll: true,
+    discordChannelIds: [] as string[],
+    legacyBotChannelIds: [] as string[],
+    legacyBotId: null,
+    legacyBotPrefix: ";",
+    clubSnapshot: null,
+    clubBuiltAt: null,
+    discordSyncedAt: null,
+    createdAt: new Date(),
+  };
 
   const [allEditions, rosterStats, rosterSample, discordSummary, snapshotCount, discordCfg, guilds, channels] = await Promise.all([
     listWrappedEditions(),

@@ -91,6 +91,12 @@ export async function GET(_req: Request, { params }: { params: Promise<{ year: s
         </div>
       </div>
     ),
-    { width: 1200, height: 630, headers: { "Cache-Control": "public, max-age=300" } },
+    {
+      width: 1200,
+      height: 630,
+      headers: {
+        "Cache-Control": edition!.status !== "draft" ? "public, max-age=300" : "private, no-store",
+      },
+    },
   );
 }

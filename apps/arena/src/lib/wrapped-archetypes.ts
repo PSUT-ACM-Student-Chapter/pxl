@@ -401,7 +401,7 @@ export function buildPersonalInsights(
 
 export const GOAL_PLEDGES = [
   "Reach the next Codeforces rank",
-  "Solve 150+ problems in 2027",
+  "Solve 150+ problems next year",
   "Win 10 Arena 1v1 Duels",
   "Keep a 30-day solve streak",
   "Compete in PCPC / ICPC with a PSUT team",

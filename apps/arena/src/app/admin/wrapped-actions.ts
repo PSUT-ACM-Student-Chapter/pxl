@@ -180,14 +180,18 @@ export async function syncDiscordBatchAction(_prev: WrappedAdminState, fd: FormD
   const reset = fd.get("reset") === "1";
   if (isTestUser(me)) return { ok: `[TEST] Synced Discord batch for ${year}.` };
 
-  const res = await syncWrappedDiscordBatch(year, { maxPages: 25, reset });
-  revalidatePath("/admin");
-  if (res.error) return { error: res.error };
-  return {
-    ok: res.done
-      ? `Discord sync complete! Scanned ${res.scannedMessages.toLocaleString()} messages across ${res.channelsCompleted}/${res.channelsTotal} channels (${res.usersUpdated} chatters tracked).`
-      : `Scanned ${res.scannedMessages.toLocaleString()} messages (${res.channelsCompleted}/${res.channelsTotal} channels done). Click "SYNC DISCORD BATCH" again to continue.`,
-  };
+  try {
+    const res = await syncWrappedDiscordBatch(year, { maxPages: 25, reset });
+    revalidatePath("/admin");
+    if (res.error) return { error: res.error };
+    return {
+      ok: res.done
+        ? `Discord sync complete! Scanned ${res.scannedMessages.toLocaleString()} messages across ${res.channelsCompleted}/${res.channelsTotal} channels (${res.usersUpdated} chatters updated).`
+        : `Scanned ${res.scannedMessages.toLocaleString()} messages (${res.channelsCompleted}/${res.channelsTotal} channels done). Click "SYNC DISCORD BATCH" again to continue.`,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Discord sync failed." };
+  }
 }
 
 export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -195,13 +199,17 @@ export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: For
   const year = parseYear(fd.get("year"));
   if (isTestUser(me)) return { ok: `[TEST] Rebuilt Club Wrapped for ${year}.` };
 
-  const club = await buildClubWrapped(year);
-  await logAdmin(me, "wrapped.rebuild-club", String(year), `coders=${club.totals.totalCoders}, solves=${club.totals.totalSolves}, msgs=${club.totals.discordMessages}`);
-  revalidatePath("/admin");
-  revalidatePath(`/wrapped/${year}`);
-  return {
-    ok: `Rebuilt PSUT Club Wrapped ${year}: ${club.totals.totalCoders} coders, ${club.totals.totalSolves.toLocaleString()} solves, ${club.totals.discordMessages.toLocaleString()} Discord msgs, ${club.champions.length} Champion categories!`,
-  };
+  try {
+    const club = await buildClubWrapped(year);
+    await logAdmin(me, "wrapped.rebuild-club", String(year), `coders=${club.totals.totalCoders}, solves=${club.totals.totalSolves}, msgs=${club.totals.discordMessages}`);
+    revalidatePath("/admin");
+    revalidatePath(`/wrapped/${year}`);
+    return {
+      ok: `Rebuilt PSUT Club Wrapped ${year}: ${club.totals.totalCoders} coders, ${club.totals.totalSolves.toLocaleString()} solves, ${club.totals.discordMessages.toLocaleString()} Discord msgs, ${club.champions.length} Champion categories!`,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to rebuild Club Wrapped." };
+  }
 }
 
 export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -218,30 +226,34 @@ export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: 
     return { ok: `[TEST] Announced PXL Rewind ${year} in Discord.` };
   }
 
-  const cfg = await getDiscordConfig();
-  if (!cfg.announceChannelId) {
-    return { error: "No #arena-announcements channel configured in /admin?section=discord." };
+  try {
+    const cfg = await getDiscordConfig();
+    if (!cfg.announceChannelId) {
+      return { error: "No #arena-announcements channel configured in /admin?section=discord." };
+    }
+
+    const totals = edition.clubSnapshot?.totals;
+    const statsLine = totals
+      ? `**${totals.totalCoders}** PSUT coders · **${totals.totalSolves.toLocaleString()}** problems solved · **${totals.discordMessages.toLocaleString()}** Discord messages!`
+      : `See PSUT's year in code, duels, ICPC teams, and Discord!`;
+
+    await postToDiscord(
+      "announce",
+      {
+        embeds: [
+          {
+            title: `✨ PXL REWIND ${year} IS LIVE!`,
+            description: `${statsLine}\n\nOpen your personal 16-bit save file, unlock your **REWIND '${String(year).slice(-2)}** badge, check the **PXL Champions of ${year}**, or run \`/wrapped\` right here in Discord!\n\n👉 **${SITE}/wrapped/${year}**`,
+            color: 0x0085ca,
+          },
+        ],
+      },
+      ping ? "announcements" : undefined,
+    );
+
+    await logAdmin(me, "wrapped.announce", String(year), `ping=${ping}`);
+    return { ok: `Posted PXL Rewind ${year} launch announcement to #arena-announcements!` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to post Discord announcement." };
   }
-
-  const totals = edition.clubSnapshot?.totals;
-  const statsLine = totals
-    ? `**${totals.totalCoders}** PSUT coders · **${totals.totalSolves.toLocaleString()}** problems solved · **${totals.discordMessages.toLocaleString()}** Discord messages!`
-    : `See PSUT's year in code, duels, ICPC teams, and Discord!`;
-
-  await postToDiscord(
-    "announce",
-    {
-      embeds: [
-        {
-          title: `✨ PXL REWIND ${year} IS LIVE!`,
-          description: `${statsLine}\n\nOpen your personal 16-bit save file, unlock your **REWIND '${String(year).slice(-2)}** badge, check the **PXL Champions of ${year}**, or run \`/wrapped\` right here in Discord!\n\n👉 **${SITE}/wrapped/${year}**`,
-          color: 0x0085ca,
-        },
-      ],
-    },
-    ping ? "announcements" : undefined,
-  );
-
-  await logAdmin(me, "wrapped.announce", String(year), `ping=${ping}`);
-  return { ok: `Posted PXL Rewind ${year} launch announcement to #arena-announcements!` };
 }
