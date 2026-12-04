@@ -109,30 +109,37 @@ export async function upsertWrappedEdition(
     legacyBotPrefix: string;
   }> = {},
 ) {
-  await db
-    .insert(wrappedEditions)
-    .values({
-      year,
-      status: patch.status ?? "draft",
-      discordGuildId: patch.discordGuildId ?? null,
-      discordScanAll: patch.discordScanAll ?? false,
-      discordChannelIds: patch.discordChannelIds ?? [],
-      legacyBotChannelIds: patch.legacyBotChannelIds ?? [],
-      legacyBotId: patch.legacyBotId ?? null,
-      legacyBotPrefix: patch.legacyBotPrefix ?? ";",
-    })
-    .onConflictDoUpdate({
-      target: wrappedEditions.year,
-      set: {
-        ...(patch.status !== undefined ? { status: patch.status } : {}),
-        ...(patch.discordGuildId !== undefined ? { discordGuildId: patch.discordGuildId } : {}),
-        ...(patch.discordScanAll !== undefined ? { discordScanAll: patch.discordScanAll } : {}),
-        ...(patch.discordChannelIds !== undefined ? { discordChannelIds: patch.discordChannelIds } : {}),
-        ...(patch.legacyBotChannelIds !== undefined ? { legacyBotChannelIds: patch.legacyBotChannelIds } : {}),
-        ...(patch.legacyBotId !== undefined ? { legacyBotId: patch.legacyBotId } : {}),
-        ...(patch.legacyBotPrefix !== undefined ? { legacyBotPrefix: patch.legacyBotPrefix } : {}),
-      },
-    });
+  const values = {
+    year,
+    status: patch.status ?? "draft",
+    discordGuildId: patch.discordGuildId ?? null,
+    discordScanAll: patch.discordScanAll ?? false,
+    discordChannelIds: patch.discordChannelIds ?? [],
+    legacyBotChannelIds: patch.legacyBotChannelIds ?? [],
+    legacyBotId: patch.legacyBotId ?? null,
+    legacyBotPrefix: patch.legacyBotPrefix ?? ";",
+  };
+  const set = {
+    ...(patch.status !== undefined ? { status: patch.status } : {}),
+    ...(patch.discordGuildId !== undefined ? { discordGuildId: patch.discordGuildId } : {}),
+    ...(patch.discordScanAll !== undefined ? { discordScanAll: patch.discordScanAll } : {}),
+    ...(patch.discordChannelIds !== undefined ? { discordChannelIds: patch.discordChannelIds } : {}),
+    ...(patch.legacyBotChannelIds !== undefined ? { legacyBotChannelIds: patch.legacyBotChannelIds } : {}),
+    ...(patch.legacyBotId !== undefined ? { legacyBotId: patch.legacyBotId } : {}),
+    ...(patch.legacyBotPrefix !== undefined ? { legacyBotPrefix: patch.legacyBotPrefix } : {}),
+  };
+
+  if (Object.keys(set).length === 0) {
+    await db.insert(wrappedEditions).values(values).onConflictDoNothing();
+  } else {
+    await db
+      .insert(wrappedEditions)
+      .values(values)
+      .onConflictDoUpdate({
+        target: wrappedEditions.year,
+        set,
+      });
+  }
   bustTag("wrapped");
 }
 

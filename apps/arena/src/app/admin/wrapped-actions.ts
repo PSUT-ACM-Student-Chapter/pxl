@@ -98,15 +98,22 @@ export async function importRosterAction(_prev: WrappedAdminState, fd: FormData)
     return { ok: `[TEST] Imported handles for ${year}.` };
   }
 
-  await upsertWrappedEdition(year);
-  const res = await importWrappedRosterHandles(year, raw, me.id);
-  await logAdmin(me, "wrapped.roster-import", String(year), `added=${res.added}, invalid=${res.skippedInvalid.length}`);
-  revalidatePath("/admin");
+  try {
+    await upsertWrappedEdition(year);
+    const res = await importWrappedRosterHandles(year, raw, me.id);
+    await logAdmin(me, "wrapped.roster-import", String(year), `added=${res.added}, invalid=${res.skippedInvalid.length}`);
+    revalidatePath("/admin");
 
-  const parts = [`Added/updated ${res.added} handle(s)`];
-  if (res.alreadyMembers) parts.push(`${res.alreadyMembers} matched existing Arena members (auto-deduped)`);
-  if (res.skippedInvalid.length) parts.push(`skipped invalid: ${res.skippedInvalid.slice(0, 5).join(", ")}`);
-  return { ok: parts.join(" · ") };
+    if (res.added === 0 && res.skippedInvalid.length > 0) {
+      return { error: `No valid Codeforces handles found (skipped: ${res.skippedInvalid.slice(0, 5).join(", ")}).` };
+    }
+    const parts = [`Added/updated ${res.added} handle(s)`];
+    if (res.alreadyMembers) parts.push(`${res.alreadyMembers} matched existing Arena members (auto-deduped)`);
+    if (res.skippedInvalid.length) parts.push(`skipped invalid: ${res.skippedInvalid.slice(0, 5).join(", ")}`);
+    return { ok: parts.join(" · ") };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to import Codeforces handles." };
+  }
 }
 
 export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -114,11 +121,15 @@ export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: Form
   const year = parseYear(fd.get("year"));
   if (isTestUser(me)) return { ok: `[TEST] Seeded Arena members into ${year} roster.` };
 
-  await upsertWrappedEdition(year);
-  const count = await seedArenaMembersIntoRoster(year);
-  await logAdmin(me, "wrapped.seed-members", String(year), `seeded=${count}`);
-  revalidatePath("/admin");
-  return { ok: `Queued ${count} verified Arena member(s) for deep ${year} Codeforces sync (teams, verdicts, persistence, heartbreak).` };
+  try {
+    await upsertWrappedEdition(year);
+    const count = await seedArenaMembersIntoRoster(year);
+    await logAdmin(me, "wrapped.seed-members", String(year), `seeded=${count}`);
+    revalidatePath("/admin");
+    return { ok: `Queued ${count} verified Arena member(s) for deep ${year} Codeforces sync (teams, verdicts, persistence, heartbreak).` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to queue Arena members." };
+  }
 }
 
 export async function syncCfBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -127,12 +138,16 @@ export async function syncCfBatchAction(_prev: WrappedAdminState, fd: FormData):
   const limit = Math.min(15, Math.max(1, Number(fd.get("limit")) || 8));
   if (isTestUser(me)) return { ok: `[TEST] Synced batch of ${limit} CF handles.` };
 
-  const res = await syncWrappedCfBatch(year, { limit });
-  revalidatePath("/admin");
-  if (res.locked) return { error: res.errors[0] ?? "Sync already in progress." };
-  const msg = `Synced ${res.synced} handle(s)${res.failed ? `, ${res.failed} failed` : ""}. ${res.remaining} of ${res.total} remaining.`;
-  if (res.errors.length) return { error: `${msg} Errors: ${res.errors.slice(0, 3).join("; ")}` };
-  return { ok: msg };
+  try {
+    const res = await syncWrappedCfBatch(year, { limit });
+    revalidatePath("/admin");
+    if (res.locked) return { error: res.errors[0] ?? "Sync already in progress." };
+    const msg = `Synced ${res.synced} handle(s)${res.failed ? `, ${res.failed} failed` : ""}. ${res.remaining} of ${res.total} remaining.`;
+    if (res.errors.length) return { error: `${msg} Errors: ${res.errors.slice(0, 3).join("; ")}` };
+    return { ok: msg };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Codeforces sync failed." };
+  }
 }
 
 export async function resetCfErrorsAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -141,9 +156,13 @@ export async function resetCfErrorsAction(_prev: WrappedAdminState, fd: FormData
   const all = fd.get("all") === "1";
   if (isTestUser(me)) return { ok: `[TEST] Reset CF sync queue.` };
 
-  await resetWrappedCfSync(year, !all);
-  revalidatePath("/admin");
-  return { ok: all ? `Reset all ${year} CF handles to re-sync.` : `Reset failed ${year} CF handles for retry.` };
+  try {
+    await resetWrappedCfSync(year, !all);
+    revalidatePath("/admin");
+    return { ok: all ? `Reset all ${year} CF handles to re-sync.` : `Reset failed ${year} CF handles for retry.` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to reset CF sync queue." };
+  }
 }
 
 export async function removeRosterAction(fd: FormData) {
