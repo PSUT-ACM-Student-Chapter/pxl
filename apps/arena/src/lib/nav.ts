@@ -17,7 +17,7 @@ export type Viewer = {
   /** Feature nav visibility resolved by the policy engine (omitted keys default to visible). */
   features?: Partial<Record<ArenaFeatureKey, boolean>>;
   training: { semester: string; studies: { slug: string; name: string }[]; trains: { slug: string; name: string }[]; head: boolean } | null;
-  coaching: { hasCoach: boolean; trainees: string[]; manager: boolean };
+  coaching: { hasCoach: boolean; trainees: string[]; manager: boolean; pending?: number };
   formsManager?: boolean;
   contestModeManager?: boolean;
   activeContestModes?: number;
@@ -135,14 +135,21 @@ export function navGroups(v: Viewer): NavGroup[] {
 
 function coachItems(v: Viewer): NavItem[] {
   const c = v.coaching;
+  const pending = c.pending ?? 0;
+  const traineeItems: NavItem[] =
+    c.trainees.length > 2
+      ? [{ href: "/coach?tab=coach", label: `My trainees (${c.trainees.length})`, hint: "manage your trainees' plans" }]
+      : c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" }));
   return [
-    { href: "/coach", label: "Coaching", hint: c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a coach, or coach someone", match: "exact" },
+    {
+      href: "/coach",
+      label: "Coaching",
+      hint: pending ? "you have an offer or semester check-in waiting" : c.hasCoach || c.trainees.length ? "your coach and your trainees" : "get a 1-on-1 coach, or coach someone",
+      badge: pending || undefined,
+      match: "exact",
+    },
     ...(c.hasCoach && v.handle ? [{ href: `/coach/${enc(v.handle)}`, label: "My coaching plan", hint: "problems, topics and goals from your coach" }] : []),
-    ...(c.trainees.length > 0 && c.trainees.length <= 2
-      ? c.trainees.map((h) => ({ href: `/coach/${enc(h)}`, label: `Trainee: ${h}`, hint: "manage their plan" }))
-      : c.trainees.length > 2
-        ? [{ href: "/coach?tab=coach", label: `My trainees (${c.trainees.length})`, hint: "open your coaching dashboard" }]
-        : []),
+    ...traineeItems,
     ...(c.manager ? [{ href: "/coach/manage", label: "Coaching manager", hint: "approve coaches, pair members, red flags" }] : []),
   ];
 }

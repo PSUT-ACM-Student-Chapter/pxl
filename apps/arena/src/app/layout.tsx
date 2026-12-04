@@ -172,7 +172,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     adminLabel: adminPanelLabel(policy),
     features: featureNav,
     training,
-    coaching: { hasCoach: false, trainees: [], ...coaching, manager: policy.can("coaching.manage") },
+    coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
     formsManager: policy.can("forms.manage"),
     contestModeManager,
     activeContestModes: contestModeManager ? activeContestModes : 0,
@@ -436,7 +436,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
-            { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
+            { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
             { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}

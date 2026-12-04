@@ -494,10 +494,18 @@ export async function myTrainees(coachId: string) {
     .orderBy(asc(coachings.startedAt));
 }
 
-/** For the menus and search: whether they have a coach, and their trainees' handles (whether they run coaching comes from trainingMenu). */
+/** For the menus and search: whether they have a coach, their trainees' handles, and pending offers/renewals needing attention. */
 export const coachingMenu = cache(async function coachingMenu(userId: string) {
   const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
-  return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])) };
+  const [offers, renewals] = await Promise.all([
+    coach ? [] : offersFor(userId),
+    coach || trainees.length > 0 ? renewalQuestions(userId) : [],
+  ]);
+  return {
+    hasCoach: Boolean(coach),
+    trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])),
+    pending: offers.length + renewals.length,
+  };
 });
 
 /** A public member by Codeforces handle (any case). */

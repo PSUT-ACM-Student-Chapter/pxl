@@ -75,6 +75,7 @@ export default async function Home() {
       ? todayFor(user!.id, {
           skipDuels: hiddenSet.has("duels"),
           skipTraining: hiddenSet.has("training"),
+          rating: user!.cfRating,
         })
       : null,
     isVerifiedMember ? 0 : memberCount(),
