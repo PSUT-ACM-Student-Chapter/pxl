@@ -38,19 +38,23 @@ export async function saveWrappedEditionAction(_prev: WrappedAdminState, fd: For
     return { ok: `[TEST] Saved ${year} edition as ${status}.` };
   }
 
-  await upsertWrappedEdition(year, { status });
-  await logAdmin(me, "wrapped.edition", String(year), `status=${status}`);
-  revalidatePath("/admin");
-  revalidatePath(`/wrapped/${year}`);
-  revalidatePath("/wrapped");
-  return {
-    ok:
-      status === "live"
-        ? `PXL Rewind ${year} is now LIVE for everyone!`
-        : status === "archived"
-          ? `PXL Rewind ${year} is ARCHIVED (public read-only).`
-          : `PXL Rewind ${year} is in DRAFT (hidden from regular members; admins & devs can preview).`,
-  };
+  try {
+    await upsertWrappedEdition(year, { status });
+    await logAdmin(me, "wrapped.edition", String(year), `status=${status}`);
+    revalidatePath("/admin");
+    revalidatePath(`/wrapped/${year}`);
+    revalidatePath("/wrapped");
+    return {
+      ok:
+        status === "live"
+          ? `PXL Rewind ${year} is now LIVE for everyone!`
+          : status === "archived"
+            ? `PXL Rewind ${year} is ARCHIVED (public read-only).`
+            : `PXL Rewind ${year} is in DRAFT (hidden from regular members; admins & devs can preview).`,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to save edition status." };
+  }
 }
 
 export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -73,19 +77,23 @@ export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, f
     return { ok: `[TEST] Saved Discord server config for ${year}.` };
   }
 
-  await upsertWrappedEdition(year, { discordGuildId, discordScanAll, discordChannelIds, legacyBotChannelIds, legacyBotId, legacyBotPrefix });
-  await logAdmin(
-    me,
-    "wrapped.discord-config",
-    String(year),
-    `guild=${discordGuildId ?? "default"}, scanAll=${discordScanAll}, channels=${discordChannelIds.length}, legacy=${legacyBotChannelIds.length}`,
-  );
-  revalidatePath("/admin");
-  return {
-    ok: discordScanAll
-      ? `Saved Discord server (${discordGuildId ?? "default"}) — set to SCAN ENTIRE SERVER (${legacyBotChannelIds.length} legacy TLE channel(s), prefix "${legacyBotPrefix}").`
-      : `Saved Discord server (${discordGuildId ?? "default"}): ${discordChannelIds.length} public channel(s) and ${legacyBotChannelIds.length} legacy bot channel(s).`,
-  };
+  try {
+    await upsertWrappedEdition(year, { discordGuildId, discordScanAll, discordChannelIds, legacyBotChannelIds, legacyBotId, legacyBotPrefix });
+    await logAdmin(
+      me,
+      "wrapped.discord-config",
+      String(year),
+      `guild=${discordGuildId ?? "default"}, scanAll=${discordScanAll}, channels=${discordChannelIds.length}, legacy=${legacyBotChannelIds.length}`,
+    );
+    revalidatePath("/admin");
+    return {
+      ok: discordScanAll
+        ? `Saved Discord server (${discordGuildId ?? "default"}) — set to SCAN ENTIRE SERVER (${legacyBotChannelIds.length} legacy TLE channel(s), prefix "${legacyBotPrefix}").`
+        : `Saved Discord server (${discordGuildId ?? "default"}): ${discordChannelIds.length} public channel(s) and ${legacyBotChannelIds.length} legacy bot channel(s).`,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Failed to save Discord configuration." };
+  }
 }
 
 export async function importRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
@@ -217,28 +225,29 @@ export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: 
   const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const ping = fd.get("ping") === "1";
-  const edition = await getWrappedEdition(year);
-  if (!edition || edition.status !== "live") {
-    return { error: `Set ${year} edition to LIVE before announcing in Discord.` };
-  }
-
-  if (isTestUser(me)) {
-    await recordTestReaction(me, "discord", "wrapped.announce", `Announced PXL Rewind ${year}`, { year, ping });
-    return { ok: `[TEST] Announced PXL Rewind ${year} in Discord.` };
-  }
 
   try {
+    const edition = await getWrappedEdition(year);
+    if (!edition || edition.status !== "live") {
+      return { error: `Set ${year} edition to LIVE before announcing in Discord.` };
+    }
+
+    if (isTestUser(me)) {
+      await recordTestReaction(me, "discord", "wrapped.announce", `Announced PXL Rewind ${year}`, { year, ping });
+      return { ok: `[TEST] Announced PXL Rewind ${year} in Discord.` };
+    }
+
     const cfg = await getDiscordConfig();
     if (!cfg.announceChannelId) {
-      return { error: "No #arena-announcements channel configured in /admin?section=discord." };
+      return { error: "No #arena-announcements channel configured in /admin?section=comms&tab=discord." };
     }
 
     const totals = edition.clubSnapshot?.totals;
     const statsLine = totals
-      ? `**${totals.totalCoders}** PSUT coders · **${totals.totalSolves.toLocaleString()}** problems solved · **${totals.discordMessages.toLocaleString()}** Discord messages!`
+      ? `**${totals.totalCoders ?? 0}** PSUT coders · **${(totals.totalSolves ?? 0).toLocaleString()}** problems solved · **${(totals.discordMessages ?? 0).toLocaleString()}** Discord messages!`
       : `See PSUT's year in code, duels, ICPC teams, and Discord!`;
 
-    await postToDiscord(
+    const posted = await postToDiscord(
       "announce",
       {
         embeds: [
@@ -251,6 +260,9 @@ export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: 
       },
       ping ? "announcements" : undefined,
     );
+    if (!posted) {
+      return { error: "Failed to post to Discord — check DISCORD_BOT_TOKEN and #arena-announcements in /admin?section=comms&tab=discord." };
+    }
 
     await logAdmin(me, "wrapped.announce", String(year), `ping=${ping}`);
     return { ok: `Posted PXL Rewind ${year} launch announcement to #arena-announcements!` };
