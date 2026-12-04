@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
+import { computeFormAnalytics } from "@/lib/form-analytics";
 import { FORM_CATEGORIES } from "@/lib/form-schema";
 import {
   formAcceptingState,
@@ -58,8 +59,19 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     accountHandle: r.userHandle,
     accountName: r.userName ?? r.respondentName,
     accountEmail: r.userEmail ?? r.respondentEmail,
+    userRating: r.userRating,
+    userCreatedAtIso: r.userCreatedAt ? r.userCreatedAt.toISOString() : null,
+    userBatch: r.userBatch,
+    userLastSolvedIso: r.userLastSolvedAt ? r.userLastSolvedAt.toISOString() : null,
+    userDiscordLinked: Boolean(r.userDiscordLinked),
+    userKind: r.userKind,
     answers: r.answers,
   }));
+
+  const analytics = computeFormAnalytics(form.schema, serialized, {
+    category: form.category,
+    nowMs,
+  });
 
   const submittedUserIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
   const serializedEngagements = engagements.map((e) => ({
@@ -127,6 +139,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
         slug={form.slug}
         schema={form.schema}
         responses={serialized}
+        analytics={analytics}
         engagements={serializedEngagements}
         teamSeekers={teamSeekers}
         stats={{
