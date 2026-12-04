@@ -2,6 +2,7 @@ import { ImageResponse } from "next/og";
 import { and, eq, isNull } from "drizzle-orm";
 import { db, users, wrappedSnapshots } from "@/db";
 import { currentUser } from "@/lib/auth";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { rankColor } from "@/lib/scoring";
 import { canViewEdition, getWrappedEdition } from "@/lib/wrapped";
 
@@ -16,6 +17,9 @@ const ACCENT_HEX: Record<string, string> = {
 };
 
 export async function GET(req: Request, { params }: { params: Promise<{ year: string }> }) {
+  const gate = await checkFeature("wrapped");
+  if (!gate.visible) return new Response("Not found", { status: 404 });
+
   const { year: yearStr } = await params;
   const year = Number(yearStr);
   if (!Number.isInteger(year) || year < 2020 || year > 2040) {
@@ -28,8 +32,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
   const download = url.searchParams.get("download") === "1";
   if (!handle) return new Response("Missing handle", { status: 400 });
 
-  const [edition, viewer] = await Promise.all([getWrappedEdition(year), currentUser()]);
-  if (!canViewEdition(edition, viewer)) {
+  const [edition, viewer, policy] = await Promise.all([getWrappedEdition(year), currentUser(), currentPolicy()]);
+  const canManage = policy.can("club.wrapped");
+  if (!canViewEdition(edition, viewer, canManage)) {
     return new Response("Not found", { status: 404 });
   }
 
@@ -48,7 +53,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
   if (!snap) return new Response("Not found", { status: 404 });
 
   const isOwner = viewer?.id === member.id;
-  const isPrivileged = Boolean(viewer?.isAdmin || viewer?.isDeveloper);
+  const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
   if (!snap.isPublic && !isOwner && !isPrivileged) {
     return new Response("Private", { status: 403 });
   }

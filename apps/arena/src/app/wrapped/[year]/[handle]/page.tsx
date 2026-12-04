@@ -3,9 +3,11 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { and, eq, isNull } from "drizzle-orm";
 import { db, users, wrappedSnapshots } from "@/db";
+import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { SITE } from "@/lib/discord";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { canViewEdition, getOrBuildPersonalWrapped, getWrappedEdition, markWrappedViewed } from "@/lib/wrapped";
 import { PersonalWrappedClient } from "./PersonalWrappedClient";
 
@@ -26,12 +28,16 @@ export async function generateMetadata({ params }: { params: Promise<{ year: str
 }
 
 export default async function PersonalWrappedPage({ params }: { params: Promise<{ year: string; handle: string }> }) {
+  const gate = await checkFeature("wrapped");
+  if (!gate.visible) return <FeatureUnavailable title="PXL Rewind" decision={gate} />;
+
   const { year: yearStr, handle: rawHandle } = await params;
   const year = Number(yearStr);
   if (!Number.isInteger(year) || year < 2020 || year > 2040) notFound();
 
-  const [edition, viewer] = await Promise.all([getWrappedEdition(year), currentUser()]);
-  if (!canViewEdition(edition, viewer)) notFound();
+  const [edition, viewer, policy] = await Promise.all([getWrappedEdition(year), currentUser(), currentPolicy()]);
+  const canManage = policy.can("club.wrapped");
+  if (!canViewEdition(edition, viewer, canManage)) notFound();
 
   const decoded = decodeURIComponent(rawHandle).trim();
 
@@ -53,7 +59,7 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
   }
 
   const isOwner = viewer?.id === member.id;
-  const isPrivileged = Boolean(viewer?.isAdmin || viewer?.isDeveloper);
+  const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 
   const privateView = (
     <Window title="PRIVATE_SAVE_FILE.LOCK">
@@ -86,7 +92,7 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
   }
 
   // Record first view by the owner (unlocks the REWIND '26 event badge!)
-  if (isOwner && !built.snapshot.viewedAt) {
+  if (isOwner && !built.snapshot.viewedAt && gate.writable) {
     await markWrappedViewed(year, member.id);
   }
 
@@ -94,6 +100,7 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
 
   return (
     <div className="space-y-4">
+      <FeatureReadOnlyBanner title="PXL Rewind" decision={gate} />
       {edition!.status === "draft" && (
         <div className="border-2 border-line bg-amber px-4 py-2 text-xs font-bold text-ink">
           🔒 DRAFT PREVIEW — Only admins &amp; developers can see this until you launch {year} in /admin?section=wrapped.

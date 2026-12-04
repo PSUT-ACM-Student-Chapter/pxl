@@ -278,6 +278,13 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "todo") return todoCommand(self.id, subcommand(i));
 
   if (name === "wrapped") {
+    const caller = await memberByDiscord(self.id);
+    const callerPolicy = await policyForUser(caller ?? null);
+    const gate = callerPolicy.feature("wrapped");
+    if (!gate.visible) {
+      return { flags: EPHEMERAL, content: gate.message ?? "✨ **PXL Rewind** is currently unavailable." };
+    }
+
     const year = await latestLiveWrappedYear();
     if (!year) {
       return { content: "✨ **PXL Rewind** isn't live yet — stay tuned for the launch!" };

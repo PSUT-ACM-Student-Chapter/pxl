@@ -2,8 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { logAdmin } from "@/lib/admin";
-import { isTestUser, requireAdmin } from "@/lib/auth";
+import { isTestUser } from "@/lib/auth";
 import { getDiscordConfig, postToDiscord, SITE } from "@/lib/discord";
+import { requireCapability } from "@/lib/policy";
 import { recordTestReaction } from "@/lib/test-accounts";
 import {
   importWrappedRosterHandles,
@@ -27,7 +28,7 @@ function parseYear(raw: FormDataEntryValue | null): number {
 const VALID_STATUSES = new Set<WrappedEditionStatus>(["draft", "live", "archived"]);
 
 export async function saveWrappedEditionAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const statusRaw = String(fd.get("status") ?? "draft") as WrappedEditionStatus;
   const status: WrappedEditionStatus = VALID_STATUSES.has(statusRaw) ? statusRaw : "draft";
@@ -53,7 +54,7 @@ export async function saveWrappedEditionAction(_prev: WrappedAdminState, fd: For
 }
 
 export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const discordGuildId = String(fd.get("discordGuildId") ?? "").trim() || null;
   const discordScanAll = fd.get("discordScanAll") === "1";
@@ -88,7 +89,7 @@ export async function saveWrappedDiscordConfigAction(_prev: WrappedAdminState, f
 }
 
 export async function importRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const raw = String(fd.get("handles") ?? "");
   if (!raw.trim()) return { error: "Paste at least one Codeforces handle." };
@@ -117,7 +118,7 @@ export async function importRosterAction(_prev: WrappedAdminState, fd: FormData)
 }
 
 export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   if (isTestUser(me)) return { ok: `[TEST] Seeded Arena members into ${year} roster.` };
 
@@ -133,7 +134,7 @@ export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: Form
 }
 
 export async function syncCfBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const limit = Math.min(15, Math.max(1, Number(fd.get("limit")) || 8));
   if (isTestUser(me)) return { ok: `[TEST] Synced batch of ${limit} CF handles.` };
@@ -151,7 +152,7 @@ export async function syncCfBatchAction(_prev: WrappedAdminState, fd: FormData):
 }
 
 export async function resetCfErrorsAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const all = fd.get("all") === "1";
   if (isTestUser(me)) return { ok: `[TEST] Reset CF sync queue.` };
@@ -166,7 +167,7 @@ export async function resetCfErrorsAction(_prev: WrappedAdminState, fd: FormData
 }
 
 export async function removeRosterAction(fd: FormData) {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const handleLower = String(fd.get("handleLower") ?? "");
   if (!handleLower || isTestUser(me)) return;
@@ -175,7 +176,7 @@ export async function removeRosterAction(fd: FormData) {
 }
 
 export async function syncDiscordBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const reset = fd.get("reset") === "1";
   if (isTestUser(me)) return { ok: `[TEST] Synced Discord batch for ${year}.` };
@@ -195,7 +196,7 @@ export async function syncDiscordBatchAction(_prev: WrappedAdminState, fd: FormD
 }
 
 export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   if (isTestUser(me)) return { ok: `[TEST] Rebuilt Club Wrapped for ${year}.` };
 
@@ -213,7 +214,7 @@ export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: For
 }
 
 export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
-  const me = await requireAdmin();
+  const { user: me } = await requireCapability("club.wrapped");
   const year = parseYear(fd.get("year"));
   const ping = fd.get("ping") === "1";
   const edition = await getWrappedEdition(year);

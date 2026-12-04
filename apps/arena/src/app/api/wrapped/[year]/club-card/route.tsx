@@ -1,18 +1,22 @@
 import { ImageResponse } from "next/og";
 import { currentUser } from "@/lib/auth";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { canViewEdition, getWrappedEdition } from "@/lib/wrapped";
 
 export const runtime = "nodejs";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ year: string }> }) {
+  const gate = await checkFeature("wrapped");
+  if (!gate.visible) return new Response("Not found", { status: 404 });
+
   const { year: yearStr } = await params;
   const year = Number(yearStr);
   if (!Number.isInteger(year) || year < 2020 || year > 2040) {
     return new Response("Invalid year", { status: 400 });
   }
 
-  const [edition, viewer] = await Promise.all([getWrappedEdition(year), currentUser()]);
-  if (!canViewEdition(edition, viewer)) {
+  const [edition, viewer, policy] = await Promise.all([getWrappedEdition(year), currentUser(), currentPolicy()]);
+  if (!canViewEdition(edition, viewer, policy.can("club.wrapped"))) {
     return new Response("Not found", { status: 404 });
   }
 

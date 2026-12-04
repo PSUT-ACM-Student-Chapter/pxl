@@ -1,18 +1,23 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
 import { canViewEdition, getClaimTeaser, getWrappedEdition } from "@/lib/wrapped";
 import { WrappedPxl } from "../../../_components/WrappedPxl";
 
 export default async function ClaimWrappedPage({ params }: { params: Promise<{ year: string; handle: string }> }) {
+  const gate = await checkFeature("wrapped");
+  if (!gate.visible) return <FeatureUnavailable title="PXL Rewind" decision={gate} />;
+
   const { year: yearStr, handle: rawHandle } = await params;
   const year = Number(yearStr);
   if (!Number.isInteger(year) || year < 2020 || year > 2040) notFound();
 
-  const [edition, viewer] = await Promise.all([getWrappedEdition(year), currentUser()]);
-  if (!canViewEdition(edition, viewer)) notFound();
+  const [edition, viewer, policy] = await Promise.all([getWrappedEdition(year), currentUser(), currentPolicy()]);
+  if (!canViewEdition(edition, viewer, policy.can("club.wrapped"))) notFound();
 
   const decoded = decodeURIComponent(rawHandle).trim();
   const found = await getClaimTeaser(year, decoded);

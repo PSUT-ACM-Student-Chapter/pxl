@@ -73,10 +73,11 @@ export const latestLiveWrappedYear = cached(
 export function canViewEdition(
   edition: { status: WrappedEditionStatus } | null,
   viewer: { isAdmin?: boolean; isDeveloper?: boolean } | null,
+  canManage = false,
 ): boolean {
   if (!edition) return false;
   if (edition.status === "live" || edition.status === "archived") return true;
-  return Boolean(viewer?.isAdmin || viewer?.isDeveloper);
+  return canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 }
 
 export async function upsertWrappedEdition(
