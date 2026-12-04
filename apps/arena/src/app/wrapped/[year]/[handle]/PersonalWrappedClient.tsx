@@ -9,10 +9,11 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { rankInk } from "@/lib/scoring";
 import { GOAL_PLEDGES, verdictRoast } from "@/lib/wrapped-archetypes";
+import { availableShareKinds, buildDiscordCopyText, type WrappedShareKind } from "@/lib/wrapped-share";
 import type { PersonalWrappedPayload } from "@/lib/wrapped-types";
 import { ArenaRecommendationsGrid, buildPersonalRecommendations, PxlQuoteBubble } from "../../_components/WrappedExtras";
 import { PXL_COSTUMES, type PxlCostume, WrappedPxl } from "../../_components/WrappedPxl";
-import { refreshMyWrappedAction, saveGoalPledgeAction, toggleWrappedPublicAction } from "../actions";
+import { refreshMyWrappedAction, saveGoalPledgeAction, shareWrappedToDiscordAction, toggleWrappedPublicAction } from "../actions";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -116,10 +117,15 @@ export function PersonalWrappedClient({
   const [isFirstRun, setIsFirstRun] = useState(true);
   const [guessedTag, setGuessedTag] = useState<string | null>(null);
   const [cardCostume, setCardCostume] = useState<PxlCostume>(defaultCostume);
+  const shareKinds = useMemo(() => availableShareKinds(p), [p]);
+  const [shareKind, setShareKind] = useState<WrappedShareKind>("overview");
+  const siteBaseUrl = useMemo(() => shareUrl.replace(/\/wrapped\/.*$/, "") || "https://arena.psutacm.com", [shareUrl]);
+  const discordCopyText = useMemo(() => buildDiscordCopyText(p, shareKind, siteBaseUrl), [p, shareKind, siteBaseUrl]);
 
   const [pledgeState, pledgeAction] = useActionState(saveGoalPledgeAction, undefined);
   const [publicState, publicAction] = useActionState(toggleWrappedPublicAction, undefined);
   const [refreshState, refreshAction] = useActionState(refreshMyWrappedAction, undefined);
+  const [discordShareState, discordShareAction] = useActionState(shareWrappedToDiscordAction, undefined);
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -1045,6 +1051,48 @@ export function PersonalWrappedClient({
                   ⬇ DOWNLOAD CARD (16:9)
                 </a>
                 <CopyButton text={shareUrl} label="COPY SHARE LINK" />
+              </div>
+
+              {/* Share to Discord: Full Overview OR Any Specific Metric */}
+              <div className="mt-4 border-2 border-paper/25 bg-navy/70 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-pixel text-[8px] text-phosphor">📣 SHARE TO DISCORD (OVERVIEW OR SPECIFIC METRIC)</span>
+                  <span className="text-[11px] text-glow/80">
+                    {shareKinds.find((k) => k.id === shareKind)?.hint}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {shareKinds.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setShareKind(opt.id)}
+                      className={`cursor-pointer border-2 px-2.5 py-1 text-[11px] transition-colors ${
+                        shareKind === opt.id
+                          ? "border-phosphor bg-phosphor font-bold text-ink"
+                          : "border-paper/25 bg-console/80 text-paper hover:border-glow"
+                      }`}
+                    >
+                      {opt.icon} {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isOwner && isPublic && (
+                    <form action={discordShareAction} className="inline-flex items-center gap-2">
+                      <input type="hidden" name="year" value={p.year} />
+                      <input type="hidden" name="kind" value={shareKind} />
+                      <SubmitButton className="btn bg-grape text-white" pendingText="POSTING TO #ARENA…">
+                        📣 POST {shareKind === "overview" ? "OVERVIEW" : "METRIC"} TO #ARENA
+                      </SubmitButton>
+                    </form>
+                  )}
+                  <CopyButton text={discordCopyText} label="COPY DISCORD POST" />
+                  {isOwner && !isPublic && (
+                    <span className="text-[11px] text-amber">Switch card to Shareable below to post to #arena.</span>
+                  )}
+                </div>
+                {isOwner && <FormResult state={discordShareState} />}
               </div>
             </div>
 
