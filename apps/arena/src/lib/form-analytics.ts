@@ -586,7 +586,12 @@ function computeBatches(
 }
 
 function computeReadiness(responses: AnalyticsResponseInput[], nowMs: number): ReadinessSummary {
-  const signedIn = responses.filter((r) => Boolean(r.accountEmail || r.accountHandle || r.userCreatedAtIso));
+  const signedIn = responses.filter((r) => {
+    if (r.userCreatedAtIso !== undefined) {
+      return Boolean(r.userCreatedAtIso || r.accountHandle);
+    }
+    return Boolean(r.accountEmail || r.accountHandle);
+  });
   const signedInCount = signedIn.length;
 
   if (signedInCount === 0) {
