@@ -144,21 +144,70 @@ export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: Form
   }
 }
 
-export async function syncCfBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
+export type CfBatchStepResult = {
+  ok?: string;
+  error?: string;
+  locked?: boolean;
+  synced: number;
+  failed: number;
+  remaining: number;
+  total: number;
+  errors: string[];
+};
+
+export async function syncCfBatchAction(
+  yearInput: number,
+  opts?: { limit?: number; resetAll?: boolean },
+): Promise<CfBatchStepResult> {
   const { user: me } = await requireCapability("club.wrapped");
-  const year = parseYear(fd.get("year"));
-  const limit = Math.min(15, Math.max(1, Number(fd.get("limit")) || 8));
-  if (isTestUser(me)) return { ok: `[TEST] Synced batch of ${limit} CF handles.` };
+  const year = parseYear(String(yearInput));
+  const limit = Math.min(15, Math.max(1, Number(opts?.limit) || 8));
+  if (isTestUser(me)) {
+    return {
+      ok: `[TEST] Synced CF handles for ${year}.`,
+      synced: 0,
+      failed: 0,
+      remaining: 0,
+      total: 0,
+      errors: [],
+    };
+  }
 
   try {
+    if (opts?.resetAll) {
+      await resetWrappedCfSync(year, false);
+    }
     const res = await syncWrappedCfBatch(year, { limit });
-    revalidatePath("/admin");
-    if (res.locked) return { error: res.errors[0] ?? "Sync already in progress." };
+    if (res.remaining === 0 || res.locked) revalidatePath("/admin");
+    if (res.locked) {
+      return {
+        error: res.errors[0] ?? "Sync already in progress.",
+        locked: true,
+        synced: res.synced,
+        failed: res.failed,
+        remaining: res.remaining,
+        total: res.total,
+        errors: res.errors,
+      };
+    }
     const msg = `Synced ${res.synced} handle(s)${res.failed ? `, ${res.failed} failed` : ""}. ${res.remaining} of ${res.total} remaining.`;
-    if (res.errors.length) return { error: `${msg} Errors: ${res.errors.slice(0, 3).join("; ")}` };
-    return { ok: msg };
+    return {
+      ok: msg,
+      synced: res.synced,
+      failed: res.failed,
+      remaining: res.remaining,
+      total: res.total,
+      errors: res.errors,
+    };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : "Codeforces sync failed." };
+    return {
+      error: err instanceof Error ? err.message : "Codeforces sync failed.",
+      synced: 0,
+      failed: 0,
+      remaining: 0,
+      total: 0,
+      errors: [err instanceof Error ? err.message : "Codeforces sync failed."],
+    };
   }
 }
 
@@ -186,23 +235,68 @@ export async function removeRosterAction(fd: FormData) {
   revalidatePath("/admin");
 }
 
-export async function syncDiscordBatchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
+export type DiscordBatchStepResult = {
+  ok?: string;
+  error?: string;
+  done: boolean;
+  locked?: boolean;
+  scannedMessages: number;
+  channelsCompleted: number;
+  channelsTotal: number;
+  usersUpdated: number;
+};
+
+export async function syncDiscordBatchAction(
+  yearInput: number,
+  opts?: { reset?: boolean },
+): Promise<DiscordBatchStepResult> {
   const { user: me } = await requireCapability("club.wrapped");
-  const year = parseYear(fd.get("year"));
-  const reset = fd.get("reset") === "1";
-  if (isTestUser(me)) return { ok: `[TEST] Synced Discord batch for ${year}.` };
+  const year = parseYear(String(yearInput));
+  const reset = Boolean(opts?.reset);
+  if (isTestUser(me)) {
+    return {
+      ok: `[TEST] Synced Discord for ${year}.`,
+      done: true,
+      scannedMessages: 0,
+      channelsCompleted: 0,
+      channelsTotal: 0,
+      usersUpdated: 0,
+    };
+  }
 
   try {
     const res = await syncWrappedDiscordBatch(year, { maxPages: 25, reset });
-    revalidatePath("/admin");
-    if (res.error) return { error: res.error };
+    if (res.done || res.error) revalidatePath("/admin");
+    if (res.error) {
+      return {
+        error: res.error,
+        done: res.done,
+        locked: res.locked,
+        scannedMessages: res.scannedMessages,
+        channelsCompleted: res.channelsCompleted,
+        channelsTotal: res.channelsTotal,
+        usersUpdated: res.usersUpdated,
+      };
+    }
     return {
       ok: res.done
         ? `Discord sync complete! Scanned ${res.scannedMessages.toLocaleString()} messages across ${res.channelsCompleted}/${res.channelsTotal} channels (${res.usersUpdated} chatters updated).`
-        : `Scanned ${res.scannedMessages.toLocaleString()} messages (${res.channelsCompleted}/${res.channelsTotal} channels done). Click "SYNC DISCORD BATCH" again to continue.`,
+        : `Scanned ${res.scannedMessages.toLocaleString()} messages (${res.channelsCompleted}/${res.channelsTotal} channels done)…`,
+      done: res.done,
+      scannedMessages: res.scannedMessages,
+      channelsCompleted: res.channelsCompleted,
+      channelsTotal: res.channelsTotal,
+      usersUpdated: res.usersUpdated,
     };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : "Discord sync failed." };
+    return {
+      error: err instanceof Error ? err.message : "Discord sync failed.",
+      done: true,
+      scannedMessages: 0,
+      channelsCompleted: 0,
+      channelsTotal: 0,
+      usersUpdated: 0,
+    };
   }
 }
 

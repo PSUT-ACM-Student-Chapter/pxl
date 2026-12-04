@@ -1,6 +1,7 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import type { GuildChannelOption, GuildOption } from "@/lib/wrapped-discord";
@@ -39,10 +40,159 @@ export function EditionStatusForm({ year, status }: { year: number; status: Wrap
 }
 
 export function CfRosterImportForm({ year }: { year: number }) {
+  const router = useRouter();
   const [importState, importAction] = useActionState(importRosterAction, undefined);
   const [seedState, seedAction] = useActionState(seedMembersRosterAction, undefined);
-  const [syncState, syncAction] = useActionState(syncCfBatchAction, undefined);
   const [resetState, resetAction] = useActionState(resetCfErrorsAction, undefined);
+
+  const [cfSyncUi, setCfSyncUi] = useState<{
+    running: boolean;
+    stopping: boolean;
+    resetting: boolean;
+    synced: number;
+    failed: number;
+    remaining: number;
+    total: number;
+    result?: { ok?: string; error?: string };
+  }>({
+    running: false,
+    stopping: false,
+    resetting: false,
+    synced: 0,
+    failed: 0,
+    remaining: 0,
+    total: 0,
+  });
+  const cancelRef = useRef(false);
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRef.current = true;
+    };
+  }, []);
+
+  async function runCfSync(resetAll: boolean) {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    cancelRef.current = false;
+
+    const targetYear = year;
+    let totalSynced = 0;
+    let totalFailed = 0;
+    let remaining = 0;
+    let total = 0;
+    const allErrors: string[] = [];
+    let isFirst = true;
+
+    setCfSyncUi({
+      running: true,
+      stopping: false,
+      resetting: resetAll,
+      synced: 0,
+      failed: 0,
+      remaining: 0,
+      total: 0,
+      result: undefined,
+    });
+
+    try {
+      while (!cancelRef.current) {
+        const res = await syncCfBatchAction(targetYear, { limit: 8, resetAll: isFirst && resetAll });
+        isFirst = false;
+        totalSynced += res.synced;
+        totalFailed += res.failed;
+        remaining = res.remaining;
+        if (res.total > 0) total = res.total;
+        if (res.errors.length) allErrors.push(...res.errors);
+
+        if (!mountedRef.current) return;
+
+        if (res.error) {
+          setCfSyncUi({
+            running: false,
+            stopping: false,
+            resetting: false,
+            synced: totalSynced,
+            failed: totalFailed,
+            remaining,
+            total,
+            result: { error: res.error },
+          });
+          if (totalSynced > 0 || totalFailed > 0) router.refresh();
+          return;
+        }
+
+        if (res.remaining === 0 || (res.synced === 0 && res.failed === 0)) {
+          const summary =
+            total > 0
+              ? `CF sync complete! Synced ${totalSynced} handle(s)${totalFailed ? `, ${totalFailed} failed` : ""} (${total} total in roster).`
+              : (res.ok ?? "CF sync complete!");
+          setCfSyncUi({
+            running: false,
+            stopping: false,
+            resetting: false,
+            synced: totalSynced,
+            failed: totalFailed,
+            remaining: 0,
+            total,
+            result:
+              allErrors.length > 0
+                ? { error: `${summary} Errors: ${allErrors.slice(0, 3).join("; ")}` }
+                : { ok: summary },
+          });
+          return;
+        }
+
+        setCfSyncUi({
+          running: true,
+          stopping: cancelRef.current,
+          resetting: false,
+          synced: totalSynced,
+          failed: totalFailed,
+          remaining,
+          total,
+          result: undefined,
+        });
+      }
+
+      if (!mountedRef.current) return;
+      setCfSyncUi({
+        running: false,
+        stopping: false,
+        resetting: false,
+        synced: totalSynced,
+        failed: totalFailed,
+        remaining,
+        total,
+        result: {
+          ok: `Paused CF sync (${totalSynced} synced${totalFailed ? `, ${totalFailed} failed` : ""}, ${remaining} remaining). Click "SYNC ALL CF HANDLES" to resume.`,
+        },
+      });
+      if (totalSynced > 0 || totalFailed > 0) router.refresh();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setCfSyncUi({
+        running: false,
+        stopping: false,
+        resetting: false,
+        synced: totalSynced,
+        failed: totalFailed,
+        remaining,
+        total,
+        result: { error: err instanceof Error ? err.message : "Codeforces sync failed." },
+      });
+      if (totalSynced > 0 || totalFailed > 0) router.refresh();
+    } finally {
+      runningRef.current = false;
+    }
+  }
+
+  const cfDoneCount = cfSyncUi.total > 0 ? Math.max(0, cfSyncUi.total - cfSyncUi.remaining) : cfSyncUi.synced + cfSyncUi.failed;
+  const cfPct = cfSyncUi.total > 0 ? Math.round((cfDoneCount / cfSyncUi.total) * 100) : 5;
 
   return (
     <div className="space-y-4">
@@ -68,18 +218,65 @@ export function CfRosterImportForm({ year }: { year: number }) {
           <input type="hidden" name="year" value={year} />
           <SubmitButton pendingText="QUEUING…">QUEUE ALL ARENA MEMBERS</SubmitButton>
         </form>
-        <form action={syncAction} className="inline-flex items-center gap-2">
-          <input type="hidden" name="year" value={year} />
-          <input type="hidden" name="limit" value="8" />
-          <SubmitButton className="btn bg-phosphor text-ink" pendingText="SYNCING 8 HANDLES (~35s)…">SYNC NEXT 8 CF HANDLES</SubmitButton>
-        </form>
+        <button
+          type="button"
+          disabled={cfSyncUi.running}
+          onClick={() => void runCfSync(false)}
+          className="btn bg-phosphor text-ink disabled:opacity-60"
+        >
+          {cfSyncUi.running && !cfSyncUi.resetting
+            ? cfSyncUi.total > 0
+              ? `SYNCING CF (${cfDoneCount}/${cfSyncUi.total})…`
+              : "SYNCING CF…"
+            : "SYNC ALL CF HANDLES"}
+        </button>
+        <button
+          type="button"
+          disabled={cfSyncUi.running}
+          onClick={() => void runCfSync(true)}
+          className="btn disabled:opacity-60"
+        >
+          {cfSyncUi.running && cfSyncUi.resetting ? "RESTARTING…" : "RESYNC ALL"}
+        </button>
+        {cfSyncUi.running && (
+          <button
+            type="button"
+            disabled={cfSyncUi.stopping}
+            onClick={() => {
+              cancelRef.current = true;
+              setCfSyncUi((prev) => ({ ...prev, stopping: true }));
+            }}
+            className="btn border-signal text-signal disabled:opacity-60"
+          >
+            {cfSyncUi.stopping ? "STOPPING AFTER BATCH…" : "STOP"}
+          </button>
+        )}
         <form action={resetAction}>
           <input type="hidden" name="year" value={year} />
           <SubmitButton pendingText="RESETTING…">RETRY FAILED</SubmitButton>
         </form>
       </div>
+      {cfSyncUi.running && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap justify-between gap-2 text-xs">
+            <span>
+              {cfSyncUi.stopping
+                ? "Finishing current batch of 8 handles before pausing…"
+                : `Syncing Codeforces handles… ${cfSyncUi.synced} synced${cfSyncUi.failed ? `, ${cfSyncUi.failed} failed` : ""}${cfSyncUi.remaining ? `, ${cfSyncUi.remaining} remaining` : ""}`}
+            </span>
+            {cfSyncUi.total > 0 && (
+              <span className="font-pixel text-[9px]">
+                {cfPct}% ({cfDoneCount}/{cfSyncUi.total})
+              </span>
+            )}
+          </div>
+          <div className="h-3 w-full border-2 border-line bg-surface">
+            <div className="h-full bg-phosphor transition-all" style={{ width: `${cfPct}%` }} />
+          </div>
+        </div>
+      )}
       <FormResult state={seedState} />
-      <FormResult state={syncState} />
+      <FormResult state={cfSyncUi.result} />
       <FormResult state={resetState} />
     </div>
   );
@@ -112,8 +309,151 @@ export function DiscordWrappedConfigForm({
   legacyBotPrefix: string;
   petsChannelId: string | null;
 }) {
+  const router = useRouter();
   const [cfgState, cfgAction] = useActionState(saveWrappedDiscordConfigAction, undefined);
-  const [syncState, syncAction] = useActionState(syncDiscordBatchAction, undefined);
+  const [syncUi, setSyncUi] = useState<{
+    running: boolean;
+    stopping: boolean;
+    resetting: boolean;
+    batchCount: number;
+    totalScanned: number;
+    channelsCompleted: number;
+    channelsTotal: number;
+    result?: { ok?: string; error?: string };
+  }>({
+    running: false,
+    stopping: false,
+    resetting: false,
+    batchCount: 0,
+    totalScanned: 0,
+    channelsCompleted: 0,
+    channelsTotal: 0,
+  });
+  const cancelRef = useRef(false);
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRef.current = true;
+    };
+  }, []);
+
+  async function runDiscordSync(resetFirst: boolean) {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    cancelRef.current = false;
+
+    const targetYear = year;
+    let totalScanned = 0;
+    let batchCount = 0;
+    let channelsCompleted = 0;
+    let channelsTotal = 0;
+    let isFirst = true;
+
+    setSyncUi({
+      running: true,
+      stopping: false,
+      resetting: resetFirst,
+      batchCount: 0,
+      totalScanned: 0,
+      channelsCompleted: 0,
+      channelsTotal: 0,
+      result: undefined,
+    });
+
+    try {
+      while (!cancelRef.current) {
+        const res = await syncDiscordBatchAction(targetYear, { reset: isFirst && resetFirst });
+        isFirst = false;
+        batchCount++;
+        totalScanned += res.scannedMessages;
+        if (res.channelsTotal > 0) {
+          channelsCompleted = res.channelsCompleted;
+          channelsTotal = res.channelsTotal;
+        }
+
+        if (!mountedRef.current) return;
+
+        if (res.error) {
+          setSyncUi({
+            running: false,
+            stopping: false,
+            resetting: false,
+            batchCount,
+            totalScanned,
+            channelsCompleted,
+            channelsTotal,
+            result: { error: res.error },
+          });
+          if (totalScanned > 0) router.refresh();
+          return;
+        }
+
+        if (res.done) {
+          setSyncUi({
+            running: false,
+            stopping: false,
+            resetting: false,
+            batchCount,
+            totalScanned,
+            channelsCompleted,
+            channelsTotal,
+            result: {
+              ok:
+                channelsTotal > 0
+                  ? `Discord sync complete! Scanned ${totalScanned.toLocaleString()} messages across ${channelsCompleted}/${channelsTotal} channels in ${batchCount} batch${batchCount === 1 ? "" : "es"}.`
+                  : (res.ok ?? "Discord sync complete!"),
+            },
+          });
+          return;
+        }
+
+        setSyncUi({
+          running: true,
+          stopping: cancelRef.current,
+          resetting: false,
+          batchCount,
+          totalScanned,
+          channelsCompleted,
+          channelsTotal,
+          result: undefined,
+        });
+      }
+
+      if (!mountedRef.current) return;
+      setSyncUi({
+        running: false,
+        stopping: false,
+        resetting: false,
+        batchCount,
+        totalScanned,
+        channelsCompleted,
+        channelsTotal,
+        result: {
+          ok: `Paused after ${batchCount} batch${batchCount === 1 ? "" : "es"} (${totalScanned.toLocaleString()} messages scanned, ${channelsCompleted}/${channelsTotal} channels done). Click "SYNC DISCORD" to resume.`,
+        },
+      });
+      if (batchCount > 0) router.refresh();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setSyncUi({
+        running: false,
+        stopping: false,
+        resetting: false,
+        batchCount,
+        totalScanned,
+        channelsCompleted,
+        channelsTotal,
+        result: { error: err instanceof Error ? err.message : "Discord sync failed." },
+      });
+      if (totalScanned > 0) router.refresh();
+    } finally {
+      runningRef.current = false;
+    }
+  }
 
   const pubSet = new Set(selectedPublic);
   const legSet = new Set(selectedLegacy);
@@ -243,17 +583,65 @@ export function DiscordWrappedConfigForm({
       </form>
 
       <div className="flex flex-wrap items-center gap-2 border-t-2 border-ink/10 pt-3">
-        <form action={syncAction}>
-          <input type="hidden" name="year" value={year} />
-          <SubmitButton className="btn bg-phosphor text-ink" pendingText="SCANNING DISCORD…">SYNC DISCORD BATCH</SubmitButton>
-        </form>
-        <form action={syncAction}>
-          <input type="hidden" name="year" value={year} />
-          <input type="hidden" name="reset" value="1" />
-          <SubmitButton pendingText="RESTARTING…">FRESH RESCAN</SubmitButton>
-        </form>
+        <button
+          type="button"
+          disabled={syncUi.running}
+          onClick={() => void runDiscordSync(false)}
+          className="btn bg-phosphor text-ink disabled:opacity-60"
+        >
+          {syncUi.running && !syncUi.resetting
+            ? syncUi.channelsTotal > 0
+              ? `SYNCING DISCORD (${syncUi.channelsCompleted}/${syncUi.channelsTotal})…`
+              : "SYNCING DISCORD…"
+            : "SYNC DISCORD"}
+        </button>
+        <button
+          type="button"
+          disabled={syncUi.running}
+          onClick={() => void runDiscordSync(true)}
+          className="btn disabled:opacity-60"
+        >
+          {syncUi.running && syncUi.resetting ? "RESTARTING…" : "FRESH RESCAN"}
+        </button>
+        {syncUi.running && (
+          <button
+            type="button"
+            disabled={syncUi.stopping}
+            onClick={() => {
+              cancelRef.current = true;
+              setSyncUi((prev) => ({ ...prev, stopping: true }));
+            }}
+            className="btn border-signal text-signal disabled:opacity-60"
+          >
+            {syncUi.stopping ? "STOPPING AFTER BATCH…" : "STOP"}
+          </button>
+        )}
       </div>
-      <FormResult state={syncState} />
+      {syncUi.running && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap justify-between gap-2 text-xs">
+            <span>
+              {syncUi.stopping
+                ? "Finishing current batch before pausing…"
+                : `Scanning batch #${syncUi.batchCount + 1} · ${syncUi.totalScanned.toLocaleString()} messages scanned so far`}
+            </span>
+            {syncUi.channelsTotal > 0 && (
+              <span className="font-pixel text-[9px]">
+                {Math.round((syncUi.channelsCompleted / syncUi.channelsTotal) * 100)}% ({syncUi.channelsCompleted}/{syncUi.channelsTotal} channels)
+              </span>
+            )}
+          </div>
+          <div className="h-3 w-full border-2 border-line bg-surface">
+            <div
+              className="h-full bg-phosphor transition-all"
+              style={{
+                width: `${syncUi.channelsTotal > 0 ? Math.round((syncUi.channelsCompleted / syncUi.channelsTotal) * 100) : 5}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+      <FormResult state={syncUi.result} />
     </div>
   );
 }

@@ -989,7 +989,7 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
   const monthlySolves = Array<number>(12).fill(0);
   const tagMap = new Map<string, number>();
   const langMap = new Map<string, number>();
-  const teamMap = new Map<string, { teamName: string; members: Set<string>; contests: number; solves: number }>();
+  const teamMap = new Map<string, { teamName: string; members: Map<string, string>; contests: number; solves: number }>();
   const batchMap = new Map<number, { coders: number; solves: number; netRating: number }>();
   const cfDayMap = new Map<string, number>();
   const verdictTotals = { ok: 0, wa: 0, tle: 0, mle: 0, re: 0, ce: 0 };
@@ -1022,9 +1022,12 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
 
     for (const tm of s.teams) {
       const tk = tm.teamName.toLowerCase();
-      const existing = teamMap.get(tk) ?? { teamName: tm.teamName, members: new Set<string>(), contests: 0, solves: 0 };
-      existing.members.add(c.handle);
-      for (const mate of tm.teammates) existing.members.add(mate);
+      const existing = teamMap.get(tk) ?? { teamName: tm.teamName, members: new Map<string, string>(), contests: 0, solves: 0 };
+      existing.members.set(c.handle.toLowerCase(), c.handle);
+      for (const mate of tm.teammates) {
+        const mk = mate.toLowerCase();
+        if (!existing.members.has(mk)) existing.members.set(mk, mate);
+      }
       existing.contests = Math.max(existing.contests, tm.contests);
       existing.solves = Math.max(existing.solves, tm.solves);
       teamMap.set(tk, existing);
@@ -1072,9 +1075,13 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
   }
 
   const topTeams = [...teamMap.values()]
-    .map((t) => ({ teamName: t.teamName, members: [...t.members].sort(), contests: t.contests, solves: t.solves }))
-    .sort((a, b) => b.contests - a.contests || b.solves - a.solves)
-    .slice(0, 6);
+    .map((t) => ({
+      teamName: t.teamName,
+      members: [...t.members.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
+      contests: t.contests,
+      solves: t.solves,
+    }))
+    .sort((a, b) => b.contests - a.contests || b.solves - a.solves);
 
   const batchWars: ClubBatchRow[] = [...batchMap.entries()]
     .map(([batch, b]) => ({
