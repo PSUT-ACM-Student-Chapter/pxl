@@ -28,6 +28,8 @@ export type Viewer = {
   unreadNotifications?: number;
   dailyDot: boolean;
   hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
+  /** Non-null only when an admin has set an annual PXL Rewind edition to LIVE. */
+  wrappedYear?: number | null;
   reviewsUrl: string;
   ideUrl: string;
 };
@@ -107,6 +109,9 @@ export function navGroups(v: Viewer): NavGroup[] {
   ];
 
   const communityItems: NavItem[] = [
+    ...(v.wrappedYear
+      ? [{ href: "/wrapped", label: `✨ Rewind ${v.wrappedYear}`, hint: `Your ${v.wrappedYear} Personal Rewind, PSUT Champions & trading card`, dot: true }]
+      : []),
     ...(featOn(v, "leaderboard")
       ? [
           { href: "/leaderboard", label: "Scoreboards", hint: "points, rating, streaks, duels and weekly wrap-ups" },
@@ -123,7 +128,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
     ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"], items: competeItems }] : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo"], items: communityItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
   ];
   return groups;
 }
