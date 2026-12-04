@@ -373,8 +373,7 @@ export function summarizeCfYear(
       solves: t.solves.size,
       submissions: t.submissions,
     }))
-    .sort((a, b) => b.contests - a.contests || b.solves - a.solves)
-    .slice(0, 5);
+    .sort((a, b) => b.contests - a.contests || b.solves - a.solves);
 
   const topTeammates = [...teammateMap.values()]
     .map((t) => ({ handle: t.handle, contests: t.contests.size, solves: t.solves.size }))

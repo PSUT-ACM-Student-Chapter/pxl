@@ -46,8 +46,7 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
       .select()
       .from(wrappedCfRoster)
       .where(eq(wrappedCfRoster.year, year))
-      .orderBy(desc(wrappedCfRoster.createdAt))
-      .limit(30),
+      .orderBy(desc(wrappedCfRoster.createdAt)),
     db
       .select({
         chatters: sql<number>`count(*)::int`,
@@ -154,14 +153,14 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
             </div>
           )}
 
-          <CfRosterImportForm year={year} />
+          <CfRosterImportForm key={year} year={year} />
 
           {rosterSample.length > 0 && (
             <div className="border-t-2 border-ink/10 pt-3">
               <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink/75">
-                Latest roster handles ({rosterSample.length} of {rs.total})
+                Roster handles ({rosterSample.length} of {rs.total})
               </p>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-1">
                 {rosterSample.map((r) => (
                   <form key={r.handleLower} action={removeRosterAction} className="inline-flex items-center gap-1 border-2 border-line bg-surface pl-2 text-xs">
                     <input type="hidden" name="year" value={year} />
@@ -189,6 +188,7 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
             Connect an entire <strong>Discord server</strong> (scan all public channels &amp; VC text chats in 1 click, or pick specific ones) plus your legacy TLE bot channel. Stores <strong>metadata counters only</strong> — zero message text is ever saved.
           </p>
           <DiscordWrappedConfigForm
+            key={year}
             year={year}
             connectedGuildName={discordCfg.guildName}
             connectedGuildId={discordCfg.guildId}

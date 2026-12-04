@@ -647,21 +647,25 @@ export function ClubWrappedClient({
         {club.topTeams.length > 0 && (
           <Window title="ICPC_SQUADS.DAT">
             <div className="space-y-2.5">
-              <p className="text-xs text-ink/80">Most active PSUT Codeforces &amp; ICPC squads of {club.year}:</p>
-              {club.topTeams.map((tm, idx) => (
-                <div key={tm.teamName} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
-                  <div className="min-w-0">
-                    <div className="truncate font-pixel text-[9px] text-title">
-                      {idx < 3 ? `${MEDALS[idx]} ` : ""}{tm.teamName}
+              <p className="text-xs text-ink/80">
+                All {club.topTeams.length} PSUT Codeforces &amp; ICPC squads of {club.year}:
+              </p>
+              <div className="max-h-[440px] space-y-2.5 overflow-y-auto pr-1">
+                {club.topTeams.map((tm, idx) => (
+                  <div key={tm.teamName.toLowerCase()} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-pixel text-[9px] text-title">
+                        {idx < 3 ? `${MEDALS[idx]} ` : ""}{tm.teamName}
+                      </div>
+                      <div className="truncate text-[11px] text-ink/70">{tm.members.join(" · ")}</div>
                     </div>
-                    <div className="truncate text-[11px] text-ink/70">{tm.members.join(" · ")}</div>
+                    <div className="shrink-0 text-right">
+                      <div className="font-bold text-title">{tm.solves} ACs</div>
+                      <div className="text-[11px] text-ink/70">{tm.contests} contests</div>
+                    </div>
                   </div>
-                  <div className="shrink-0 text-right">
-                    <div className="font-bold text-title">{tm.solves} ACs</div>
-                    <div className="text-[11px] text-ink/70">{tm.contests} contests</div>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </Window>
         )}
