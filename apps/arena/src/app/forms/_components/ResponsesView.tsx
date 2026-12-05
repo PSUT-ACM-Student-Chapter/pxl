@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import type { NudgeCandidate } from "@/lib/form-nudge-engine";
 import {
   allQuestions,
   buildResponsesExport,
@@ -11,10 +12,12 @@ import {
   type FormSchema,
 } from "@/lib/form-schema";
 import { deleteResponseAction } from "../actions";
+import { ConnectNudgePanel, type SerializedFormNudge } from "./ConnectNudgePanel";
 import { ConfirmActionButton } from "./CopyShareButton";
 
 export type SerializedResponse = {
   id: string;
+  userId: string | null;
   submittedIso: string;
   submittedDay: string;
   submittedLabel: string;
@@ -33,6 +36,14 @@ export type ResponseDashboardStats = {
   latestLabel: string | null;
 };
 
+export type NudgeWorkspaceData = {
+  respondents: NudgeCandidate[];
+  directory: NudgeCandidate[];
+  publicResponseCount: number;
+  nudges: SerializedFormNudge[];
+  discordInviteUrl: string | null;
+};
+
 const BAR_COLORS = [
   "bg-acm",
   "bg-phosphor",
@@ -44,17 +55,24 @@ const BAR_COLORS = [
 ];
 
 export function ResponsesView({
+  formId,
+  formTitle,
   slug,
   schema,
   responses,
   stats,
+  nudgeData,
 }: {
+  formId: string;
+  formTitle: string;
   slug: string;
   schema: FormSchema;
   responses: SerializedResponse[];
   stats: ResponseDashboardStats;
+  nudgeData: NudgeWorkspaceData;
 }) {
-  const [tab, setTab] = useState<"summary" | "table" | "individual">("summary");
+  const [tab, setTab] = useState<"summary" | "table" | "individual" | "nudge">("summary");
+  const [nudgeFocusUserId, setNudgeFocusUserId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [indIdx, setIndIdx] = useState(0);
   const [sheetsCopied, setSheetsCopied] = useState(false);
@@ -216,7 +234,60 @@ export function ResponsesView({
         </div>
       </div>
 
-      {responses.length === 0 ? (
+      {/* View Tabs + Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap border-2 border-line bg-surface">
+          {(
+            [
+              ["summary", "▤ SUMMARY"],
+              ["table", "⊞ TABLE"],
+              ["individual", `≡ INDIVIDUAL (${responses.length})`],
+              [
+                "nudge",
+                `⚡ CONNECT & NUDGE${nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`,
+              ],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`px-3.5 py-2 font-pixel text-[9px] ${
+                tab === id ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {(tab === "table" || tab === "individual") && responses.length > 0 && (
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setIndIdx(0);
+            }}
+            placeholder="Filter by name, handle, or answer..."
+            className="field max-w-xs !py-1.5 text-xs"
+          />
+        )}
+      </div>
+
+      {tab === "nudge" ? (
+        <ConnectNudgePanel
+          formId={formId}
+          formTitle={formTitle}
+          schema={schema}
+          respondents={nudgeData.respondents}
+          directory={nudgeData.directory}
+          publicResponseCount={nudgeData.publicResponseCount}
+          nudges={nudgeData.nudges}
+          discordInviteUrl={nudgeData.discordInviteUrl}
+          initialFocusUserId={nudgeFocusUserId}
+        />
+      ) : responses.length === 0 ? (
         <div className="window">
           <div className="window-bar">
             <span aria-hidden>▤</span>
@@ -258,43 +329,6 @@ export function ResponsesView({
               </div>
             </div>
           )}
-
-          {/* View Tabs + Search */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex border-2 border-line bg-surface">
-              {(
-                [
-                  ["summary", "▤ SUMMARY"],
-                  ["table", "⊞ TABLE"],
-                  ["individual", `≡ INDIVIDUAL (${responses.length})`],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`px-3.5 py-2 font-pixel text-[9px] ${
-                    tab === id ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {tab !== "summary" && (
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setIndIdx(0);
-                }}
-                placeholder="Filter by name, handle, or answer..."
-                className="field max-w-xs !py-1.5 text-xs"
-              />
-            )}
-          </div>
 
           {/* SUMMARY VIEW */}
           {tab === "summary" && (
@@ -501,13 +535,27 @@ export function ResponsesView({
                         NEXT →
                       </button>
                     </div>
-                    <ConfirmActionButton
-                      action={deleteResponseAction}
-                      fields={{ responseId: currentInd.id, slug }}
-                      label="DELETE RESPONSE"
-                      confirmText="Delete this response permanently?"
-                      danger
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      {currentInd.userId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNudgeFocusUserId(currentInd.userId);
+                            setTab("nudge");
+                          }}
+                          className="chip !min-h-7 text-xs"
+                        >
+                          ⚡ FIND MATCHES / NUDGE
+                        </button>
+                      )}
+                      <ConfirmActionButton
+                        action={deleteResponseAction}
+                        fields={{ responseId: currentInd.id, slug }}
+                        label="DELETE RESPONSE"
+                        confirmText="Delete this response permanently?"
+                        danger
+                      />
+                    </div>
                   </div>
 
                   <div className="border-2 border-line bg-surface p-5 shadow-[3px_3px_0_0_var(--color-shadow)]">

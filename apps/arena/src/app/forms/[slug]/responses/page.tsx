@@ -2,8 +2,16 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
+import { inferBatchYear, type NudgeCandidate } from "@/lib/form-nudge-engine";
 import { FORM_CATEGORIES } from "@/lib/form-schema";
-import { formAcceptingState, getFormBySlug, listFormResponses, requireFormManager } from "@/lib/forms";
+import {
+  formAcceptingState,
+  getFormBySlug,
+  listFormNudgeContext,
+  listFormResponses,
+  requireFormManager,
+} from "@/lib/forms";
+import { getNotifyConfig } from "@/lib/notify";
 import { dayKey } from "@/lib/scoring";
 import { setFormStatusAction } from "../../actions";
 import { ConfirmActionButton, CopyShareButton } from "../../_components/CopyShareButton";
@@ -13,6 +21,8 @@ export const metadata = {
   title: "Form Responses · PXL Arena",
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export default async function FormResponsesPage({ params }: { params: Promise<{ slug: string }> }) {
   await requireFormManager();
   const { slug } = await params;
@@ -20,13 +30,17 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   if (!found) notFound();
 
   const { form, responseCount } = found;
-  const responses = await listFormResponses(form.id);
-  const nowMs = await serverNow();
+  const [responses, nudgeCtx, notifyCfg, nowMs] = await Promise.all([
+    listFormResponses(form.id),
+    listFormNudgeContext(form.id),
+    getNotifyConfig(),
+    serverNow(),
+  ]);
   const now = new Date(nowMs);
   const accepting = formAcceptingState(form, responseCount, now);
   const cat = FORM_CATEGORIES[form.category];
 
-  const dayAgo = nowMs - 24 * 60 * 60 * 1000;
+  const dayAgo = nowMs - DAY_MS;
   const last24hCount = responses.filter((r) => r.submittedAt.getTime() >= dayAgo).length;
 
   const statusMeta = accepting.open
@@ -41,6 +55,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
 
   const serialized = responses.map((r) => ({
     id: r.id,
+    userId: r.userId,
     submittedIso: r.submittedAt.toISOString(),
     submittedDay: dayKey(r.submittedAt),
     submittedLabel: dateTimeFmt.format(r.submittedAt),
@@ -48,6 +63,91 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     accountName: r.userName ?? r.respondentName,
     accountEmail: r.userEmail ?? r.respondentEmail,
     answers: r.answers,
+  }));
+
+  // Count how many nudges each user has already received in this form
+  const nudgeCountByUser = new Map<string, number>();
+  for (const n of nudgeCtx.nudges) {
+    nudgeCountByUser.set(n.recipientUserId, (nudgeCountByUser.get(n.recipientUserId) ?? 0) + 1);
+  }
+
+  const daysSince = (d: Date | null | undefined) =>
+    d ? Math.max(0, Math.floor((nowMs - d.getTime()) / DAY_MS)) : null;
+
+  // Build deduplicated signed-in respondent candidates (newest response wins if allowMultiple is on)
+  const seenRespondents = new Set<string>();
+  const respondentCandidates: NudgeCandidate[] = [];
+  let publicResponseCount = 0;
+
+  for (const r of responses) {
+    if (!r.userId) {
+      publicResponseCount++;
+      continue;
+    }
+    if (seenRespondents.has(r.userId)) continue;
+    seenRespondents.add(r.userId);
+    const email = r.userEmail ?? r.respondentEmail;
+    const resolvedBatch = inferBatchYear(r.userBatch, email, r.answers);
+    respondentCandidates.push({
+      userId: r.userId,
+      name: r.userName ?? r.respondentName ?? "Member",
+      handle: r.userHandle,
+      rating: r.userRating,
+      maxRating: r.userMaxRating,
+      rank: r.userRank,
+      batch: resolvedBatch.batch,
+      batchInferred: resolvedBatch.inferred,
+      email,
+      hasDiscord: Boolean(r.userDiscordId),
+      tracks: nudgeCtx.tracksByUser.get(r.userId) ?? [],
+      lastSolvedDaysAgo: daysSince(r.userLastSolvedAt),
+      isRespondent: true,
+      responseId: r.id,
+      submittedLabel: dateTimeFmt.format(r.submittedAt),
+      answers: r.answers,
+      nudgeCount: nudgeCountByUser.get(r.userId) ?? 0,
+    });
+  }
+
+  const directoryCandidates: NudgeCandidate[] = nudgeCtx.directory.map((u) => {
+    const resolvedBatch = inferBatchYear(u.batch, u.email);
+    return {
+      userId: u.id,
+      name: u.name,
+      handle: u.cfHandle,
+      rating: u.cfRating,
+      maxRating: u.cfMaxRating,
+      rank: u.cfRank,
+      batch: resolvedBatch.batch,
+      batchInferred: resolvedBatch.inferred,
+      email: u.email,
+      hasDiscord: Boolean(u.discordId),
+      tracks: nudgeCtx.tracksByUser.get(u.id) ?? [],
+      lastSolvedDaysAgo: daysSince(u.lastSolvedAt),
+      isRespondent: seenRespondents.has(u.id),
+      responseId: null,
+      submittedLabel: null,
+      answers: {},
+      nudgeCount: nudgeCountByUser.get(u.id) ?? 0,
+    };
+  });
+
+  const serializedNudges = nudgeCtx.nudges.map((n) => ({
+    id: n.id,
+    recipientUserId: n.recipientUserId,
+    recipientName: n.recipientName,
+    recipientHandle: n.recipientHandle,
+    source: n.source,
+    mode: n.mode,
+    groupId: n.groupId,
+    recommendedUserIds: n.recommendedUserIds,
+    recommendedSnapshot: n.recommendedSnapshot,
+    message: n.message,
+    shareEmail: n.shareEmail,
+    channels: n.channels,
+    senderName: n.senderName,
+    senderHandle: n.senderHandle,
+    createdLabel: dateTimeFmt.format(n.createdAt),
   }));
 
   return (
@@ -95,6 +195,8 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       </div>
 
       <ResponsesView
+        formId={form.id}
+        formTitle={form.title}
         slug={form.slug}
         schema={form.schema}
         responses={serialized}
@@ -105,6 +207,13 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
           deadlineLabel: form.closesAt ? dateTimeFmt.format(form.closesAt) : null,
           last24hCount,
           latestLabel: responses[0] ? dateTimeFmt.format(responses[0].submittedAt) : null,
+        }}
+        nudgeData={{
+          respondents: respondentCandidates,
+          directory: directoryCandidates,
+          publicResponseCount,
+          nudges: serializedNudges,
+          discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
         }}
       />
     </div>
