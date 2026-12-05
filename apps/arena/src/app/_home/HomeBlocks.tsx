@@ -160,17 +160,14 @@ export function HomeBlocks({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-term text-lg text-ink/75" aria-live="polite">
-          &gt;{" "}
+        <p className="text-xs text-ink/65" aria-live="polite">
           {pending
-            ? "saving layout…"
+            ? "Saving layout…"
             : notice
               ? notice
               : editing
-                ? "drag cards, use ◀ ▶ to reorder, or hide/show blocks below."
-                : customized
-                  ? "custom layout · drag any title bar to reorder."
-                  : "drag any title bar to reorder."}
+                ? "Drag cards, use ◀ ▶ to reorder, or hide/show blocks below."
+                : ""}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin && differsFromDefault && (

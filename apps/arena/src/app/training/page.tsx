@@ -5,6 +5,7 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
+import { coachingMenu } from "@/lib/coaching";
 import { rankInk } from "@/lib/scoring";
 import { allSemesters, canAnnounce, headsOf, semesterFor, semesterQuery } from "@/lib/semesters";
 import { allTracksProgress, globalSearchItems, manageableTracks, myTrackSlugs, nextLectures, trackOverview } from "@/lib/tracks";
@@ -43,7 +44,7 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
   const me = await requireUser();
   const semester = await semesterFor((await searchParams).semester);
   const now = await serverNow();
-  const [tracks, mine, manage, heads, semesters, announcer, next, progressMap, searchItems] = await Promise.all([
+  const [tracks, mine, manage, heads, semesters, announcer, next, progressMap, searchItems, coaching] = await Promise.all([
     trackOverview(semester.id),
     myTrackSlugs(me.id, semester.id),
     manageableTracks(me, semester),
@@ -53,6 +54,7 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
     nextLectures(semester.id, now),
     allTracksProgress(me.id, semester.id),
     globalSearchItems(semester.id),
+    coachingMenu(me.id),
   ]);
   const q = semesterQuery(semester);
   const myTracks = tracks.filter((t) => mine.includes(t.slug));
@@ -71,6 +73,41 @@ export default async function TrainingPage({ searchParams }: PageProps<"/trainin
           <Link href="/training/announce" className="btn btn-ghost">📣 SITE ANNOUNCEMENT</Link>
         )}
       </div>
+
+      <aside
+        aria-label="1-on-1 Coaching"
+        className={`flex flex-wrap items-center justify-between gap-3 border-2 border-line px-4 py-3 ${coaching.pending > 0 ? "bg-amber/40" : "bg-surface"}`}
+      >
+        <p className="min-w-0 flex-1 text-sm">
+          <span className="font-semibold">🧑‍🏫 1-on-1 Coaching:</span>{" "}
+          {coaching.pending > 0
+            ? `You have ${coaching.pending} ${coaching.pending === 1 ? "update" : "updates"} waiting (an offer or semester check-in).`
+            : coaching.hasCoach && me.cfHandle
+              ? "Your personal problem plan, topics, goals and notebook."
+              : coaching.trainees.length > 0
+                ? `Mentoring ${coaching.trainees.length} ${coaching.trainees.length === 1 ? "trainee" : "trainees"} this semester.`
+                : "Get a coach who picks your problems and tracks your progress — or volunteer to coach others."}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {coaching.hasCoach && me.cfHandle && coaching.pending === 0 && (
+            <Link href={`/coach/${encodeURIComponent(me.cfHandle)}`} className="btn">
+              MY PLAN ▶
+            </Link>
+          )}
+          <Link
+            href={coaching.trainees.length > 0 && !coaching.hasCoach && coaching.pending === 0 ? "/coach?tab=coach" : "/coach"}
+            className={coaching.hasCoach && me.cfHandle && coaching.pending === 0 ? "btn btn-ghost" : "btn"}
+          >
+            {coaching.pending > 0
+              ? "OPEN COACHING ▶"
+              : coaching.hasCoach && me.cfHandle
+                ? "COACHING"
+                : coaching.trainees.length > 0
+                  ? "MY TRAINEES ▶"
+                  : "EXPLORE COACHING ▶"}
+          </Link>
+        </div>
+      </aside>
 
       <TrainingSearch items={searchItems} />
 

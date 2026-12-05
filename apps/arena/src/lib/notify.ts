@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { cache } from "react";
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import {
   coaches,
   dailyProblems,
@@ -10,6 +10,7 @@ import {
   hiitEditions,
   kv,
   notificationBatches,
+  notificationEvents,
   notifications,
   semesterHeads,
   semesters,
@@ -35,9 +36,21 @@ import {
   sanitizeNotificationUrl,
 } from "./notify-rules";
 import { SENDER_RATE_LIMIT } from "./reminder-messages";
+import { sendWebPushToUsers } from "./web-push";
 
 const CONFIG_KEY = "notify:config";
+const EMAIL_ERROR_KEY = "email:last-error";
 const DISCORD_CONCURRENCY = 5;
+
+/** Why the last Resend email call failed (null when the last send succeeded or none failed). */
+export async function lastEmailError(): Promise<string | null> {
+  return (await getKv(EMAIL_ERROR_KEY)) || null;
+}
+
+/** Record (or clear) the last Resend email error for /admin → NOTIFICATIONS. */
+export async function recordEmailStatus(error: string | null) {
+  await setKv(EMAIL_ERROR_KEY, error ?? "").catch(() => {});
+}
 
 export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
   const base = defaultGlobalConfig();
@@ -100,6 +113,7 @@ export type NotifyResult = {
   email: number;
   failed: number;
   throttled?: number;
+  emailError?: string;
 };
 
 async function claimOnceBatch(keys: string[]): Promise<Set<string>> {
@@ -252,6 +266,16 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
     let emailCount = 0;
     let failedCount = 0;
 
+    // 1b. Mirror in-app notifications to subscribed Web Push devices concurrently (never blocks Discord/Email).
+    if (insertedByUser.size > 0) {
+      void sendWebPushToUsers([...insertedByUser.keys()], {
+        title: input.title,
+        body: input.body,
+        url: safeUrl ?? "/notifications",
+        tag: input.category,
+      });
+    }
+
     // 2. Send Discord DMs with bounded concurrency; fall back to Email whenever Discord fails.
     const discordText = input.discordText ?? defaultDiscordMessage(input.title, input.body, safeUrl);
     const dmTargets = eligible.filter((p) => p.plan.discord && p.user.discordId);
@@ -290,18 +314,28 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       forced: Boolean(input.forceEmail),
     }));
 
+    let emailError: string | undefined;
     if (emailQueue.length === 1) {
       const res = await sendEmail(emailQueue[0]);
       if (res.ok) {
         emailCount++;
         emailTargets[0].delivered.add("email");
+        await setKv(EMAIL_ERROR_KEY, "").catch(() => {});
       } else {
         failedCount++;
+        emailError = res.error ?? "Email delivery failed.";
+        await setKv(EMAIL_ERROR_KEY, emailError).catch(() => {});
       }
     } else if (emailQueue.length > 1) {
       const res = await sendEmailBatch(emailQueue);
       emailCount += res.sent;
       failedCount += res.failed;
+      if (res.error) {
+        emailError = res.error;
+        await setKv(EMAIL_ERROR_KEY, emailError).catch(() => {});
+      } else if (res.sent > 0) {
+        await setKv(EMAIL_ERROR_KEY, "").catch(() => {});
+      }
       const deliveredSet = new Set(res.deliveredUserIds);
       for (const p of emailTargets) {
         if (deliveredSet.has(p.user.id)) p.delivered.add("email");
@@ -339,6 +373,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       email: emailCount,
       failed: failedCount,
       throttled: throttledUsers.size,
+      ...(emailError ? { emailError } : {}),
     };
   } catch (e) {
     console.error("[notify] notifyMany failed", (e as Error).message);
@@ -399,11 +434,43 @@ export async function markNotificationRead(userId: string, id: string) {
     .where(and(eq(notifications.id, id), eq(notifications.userId, userId), isNull(notifications.readAt)));
 }
 
+/** Mark a notification as both read and clicked (preserves first timestamps). Returns true if updated. */
+export async function markNotificationClicked(userId: string, id: string): Promise<boolean> {
+  const now = new Date().toISOString();
+  const rows = await db
+    .update(notifications)
+    .set({
+      readAt: sql`coalesce(${notifications.readAt}, ${now}::timestamptz)`,
+      clickedAt: sql`coalesce(${notifications.clickedAt}, ${now}::timestamptz)`,
+    })
+    .where(and(eq(notifications.id, id), eq(notifications.userId, userId), or(isNull(notifications.readAt), isNull(notifications.clickedAt))))
+    .returning({ id: notifications.id });
+  return rows.length > 0;
+}
+
 export async function markAllNotificationsRead(userId: string) {
   await db
     .update(notifications)
     .set({ readAt: new Date() })
     .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)));
+}
+
+export type NotifyEventKind = "discord_nudge_click" | "discord_linked" | "prefs_updated";
+const VALID_SOURCES = new Set(["nudge", "bell", "inbox", "email", "me", "bot"] as const);
+export type NotifyEventSource = "nudge" | "bell" | "inbox" | "email" | "me" | "bot";
+
+export function sanitizeNotifySource(raw: string | null | undefined, fallback: NotifyEventSource = "me"): NotifyEventSource {
+  const s = (raw ?? "").trim().toLowerCase();
+  return VALID_SOURCES.has(s as NotifyEventSource) ? (s as NotifyEventSource) : fallback;
+}
+
+/** Record a notification/Discord funnel event for the Growth dashboard. Never throws. */
+export async function recordNotificationEvent(userId: string, kind: NotifyEventKind, source: NotifyEventSource) {
+  try {
+    await db.insert(notificationEvents).values({ userId, kind, source });
+  } catch (e) {
+    console.error("[notify] event log failed", (e as Error).message);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -532,6 +599,13 @@ export async function resolveAudienceIds(scope: string): Promise<string[]> {
       .select({ id: users.id })
       .from(users)
       .where(and(eq(users.banned, false), isNull(users.cfHandle)));
+    return rows.map((r) => r.id);
+  }
+  if (scope === "unlinked_discord") {
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.banned, false), isNull(users.testExpiresAt), isNull(users.discordId)));
     return rows.map((r) => r.id);
   }
   if (scope === "coaches") {

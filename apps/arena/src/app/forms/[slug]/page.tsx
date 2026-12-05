@@ -5,16 +5,31 @@ import { dateTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { cfRatingBadge } from "@/lib/form-nudge-engine";
-import { allQuestions, FORM_CATEGORIES, formatAnswerValue } from "@/lib/form-schema";
+import {
+  allQuestions,
+  deriveTeamFinderStatusFromMode,
+  extractStudentIdFromEmail,
+  FORM_CATEGORIES,
+  formatAnswerValue,
+  TEAM_FINDER_STATUS_KEY,
+} from "@/lib/form-schema";
 import {
   canManageForms,
+  findResponseMentioningStudentId,
   formAcceptingState,
   getFormBySlug,
   getUserLatestResponse,
+  listTeamSeekers,
   listUserFormNudges,
+  recordFormOpen,
 } from "@/lib/forms";
+import { googleConfigured } from "@/lib/google";
+import { googleAuthHref, loginHref } from "@/lib/safe-next";
+import { ArenaPromoCard } from "../_components/ArenaPromoCard";
 import { CopyShareButton } from "../_components/CopyShareButton";
+import { EventMetaStrip } from "../_components/EventMetaStrip";
 import { FormRunner } from "../_components/FormRunner";
+import { TeamFinderBoard } from "../_components/TeamFinderBoard";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -26,8 +41,14 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   };
 }
 
-export default async function FormViewPage({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params;
+export default async function FormViewPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ edit?: string }>;
+}) {
+  const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const [found, user] = await Promise.all([getFormBySlug(slug), currentUser()]);
   if (!found) notFound();
 
@@ -44,9 +65,38 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
   const [existingResponse, receivedNudges] = user
     ? await Promise.all([getUserLatestResponse(form.id, user.id), listUserFormNudges(form.id, user.id)])
     : [null, []];
+  const canEditExisting = Boolean(
+    existingResponse &&
+      form.schema.allowEdit &&
+      form.status === "open" &&
+      (!form.closesAt || form.closesAt > now),
+  );
+  const isEditing = Boolean(sp.edit === "1" && canEditExisting && existingResponse);
+  const existingTfStatus = existingResponse
+    ? existingResponse.answers[TEAM_FINDER_STATUS_KEY] === "solo" ||
+      existingResponse.answers[TEAM_FINDER_STATUS_KEY] === "need_1" ||
+      existingResponse.answers[TEAM_FINDER_STATUS_KEY] === "full"
+      ? existingResponse.answers[TEAM_FINDER_STATUS_KEY]
+      : deriveTeamFinderStatusFromMode(existingResponse.answers.q_mode)
+    : null;
+  const userLookingForTeam = existingTfStatus === "solo" || existingTfStatus === "need_1";
+  const canViewTeamFinder = Boolean(form.schema.teamFinder?.enabled && (isManager || userLookingForTeam));
+  const viewerStudentId = user ? extractStudentIdFromEmail(user.email) : null;
+  const shouldTrackOpen = Boolean(user && state.open && (!existingResponse || form.allowMultiple) && !isEditing);
+  const [engagement, teamSeekers, listedByTeammate] = await Promise.all([
+    shouldTrackOpen && user ? recordFormOpen(form.id, user.id, allQuestions(form.schema).length) : Promise.resolve(null),
+    canViewTeamFinder ? listTeamSeekers(form.id, { includeTeammateContacts: isManager }) : Promise.resolve([]),
+    !existingResponse && viewerStudentId && user
+      ? findResponseMentioningStudentId(form.id, form.schema, viewerStudentId, user.id)
+      : Promise.resolve(null),
+  ]);
   const spotsLeft = form.maxResponses != null ? Math.max(0, form.maxResponses - responseCount) : null;
   const deadlineLabel = form.closesAt ? dateTimeFmt.format(form.closesAt) : null;
+  const closesAtIso = form.closesAt ? form.closesAt.toISOString() : null;
   const cat = FORM_CATEGORIES[form.category];
+  const formPath = `/forms/${form.slug}`;
+  const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
+  const signInHref = !devLogin && googleConfigured() ? googleAuthHref(formPath) : loginHref(formPath);
 
   return (
     <div className="space-y-5">
@@ -59,7 +109,7 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
             <span className="text-ink/75">{responseCount} response{responseCount === 1 ? "" : "s"}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <CopyShareButton path={`/forms/${form.slug}`} />
+            <CopyShareButton path={formPath} />
             <Link href={`/forms/${form.slug}/edit`} className="chip text-xs">
               ✎ EDIT
             </Link>
@@ -188,48 +238,34 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
         </div>
       )}
 
-      {/* Case 2: Requires login */}
-      {form.access === "signed_in" && !user ? (
-        <div className="mx-auto max-w-2xl">
-          <Window title="SIGN IN REQUIRED">
-            <div className="space-y-4">
-              <div className="flex items-center gap-2">
-                <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
-              </div>
-              <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
-              {form.description && <p className="whitespace-pre-line text-sm text-ink/85">{form.description}</p>}
-              <p className="border-t-2 border-ink/10 pt-3 text-sm text-ink">
-                This form requires a PSUT Arena account so your registration is linked to your student email.
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <Link href="/login" className="btn">
-                  SIGN IN WITH PSUT GOOGLE
-                </Link>
-                <Link href="/forms" className="btn btn-ghost">
-                  ← BACK TO FORMS
-                </Link>
-              </div>
-            </div>
-          </Window>
-        </div>
-      ) : existingResponse && !form.allowMultiple ? (
-        /* Case 3: Signed-in student already submitted */
-        <div className="mx-auto max-w-2xl">
+      {/* Case 2: Signed-in student already submitted (unless editing) */}
+      {existingResponse && !form.allowMultiple && !isEditing ? (
+        <div className="mx-auto max-w-2xl space-y-5">
           <Window title="ALREADY SUBMITTED ✔">
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
-                <span className="bg-phosphor px-2 py-0.5 font-pixel text-[8px] text-ink">
+                <span className="bg-phosphor px-2 py-0.5 font-pixel text-[8px] text-navy">
                   SUBMITTED {dateTimeFmt.format(existingResponse.submittedAt).toUpperCase()}
                 </span>
               </div>
               <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
+              <EventMetaStrip eventDetails={form.schema.eventDetails} closesAt={form.closesAt} now={now} />
               <p className="whitespace-pre-line text-sm text-ink/85">
                 {form.confirmationMessage?.trim() || "You have already submitted a response for this form."}
               </p>
 
+              <ArenaPromoCard viewer={user ? { handle: user.cfHandle } : null} />
+
               <div className="space-y-2 border-t-2 border-ink/15 pt-4">
-                <p className="font-pixel text-[9px] text-title">YOUR RECORDED ANSWERS</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-pixel text-[9px] text-title">YOUR RECORDED ANSWERS</p>
+                  {canEditExisting && (
+                    <Link href={`${formPath}?edit=1`} className="btn !px-3 !py-1.5 !text-[9px]">
+                      ✎ EDIT MY RESPONSE
+                    </Link>
+                  )}
+                </div>
                 <dl className="divide-y divide-ink/10 border-2 border-line bg-surface">
                   {allQuestions(form.schema)
                     .filter((q) => existingResponse.answers[q.id] !== undefined)
@@ -244,21 +280,34 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
                 </dl>
               </div>
 
-              <div className="pt-2">
-                <Link href="/forms" className="btn btn-ghost">
-                  ← BACK TO FORMS
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                <CopyShareButton path={formPath} />
+                <Link href="/forms" className="chip text-xs">
+                  ← ALL FORMS
                 </Link>
               </div>
             </div>
           </Window>
+
+          {canViewTeamFinder && user && (
+            <TeamFinderBoard
+              seekers={teamSeekers}
+              teamSize={form.schema.teamFinder?.teamSize ?? 3}
+              pairingMode={form.schema.teamFinder?.pairingMode ?? "similar"}
+              autoSuggest={form.schema.teamFinder?.autoSuggest !== false}
+              viewerUserId={user.id}
+              managerView={isManager}
+            />
+          )}
         </div>
-      ) : !state.open ? (
-        /* Case 4: Closed / Expired / Full */
+      ) : !state.open && !isEditing ? (
+        /* Case 3: Closed / Expired / Full */
         <div className="mx-auto max-w-2xl">
           <Window title="FORM CLOSED">
             <div className="space-y-4">
               <span className={`inline-block px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
               <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
+              <EventMetaStrip eventDetails={form.schema.eventDetails} closesAt={form.closesAt} now={now} />
               {form.description && <p className="whitespace-pre-line text-sm text-ink/80">{form.description}</p>}
               <p className="border-t-2 border-ink/15 pt-3 text-sm font-semibold text-signal">
                 {state.reason === "full"
@@ -269,25 +318,95 @@ export default async function FormViewPage({ params }: { params: Promise<{ slug:
                       ? "This form is still a draft. Publish it to start collecting responses."
                       : "This form is no longer accepting responses."}
               </p>
-              <Link href="/forms" className="btn btn-ghost">
-                ← BACK TO FORMS
-              </Link>
+              <div className="flex flex-wrap items-center gap-3">
+                <Link href="/forms" className="btn btn-ghost">
+                  ← BACK TO FORMS
+                </Link>
+                {form.access === "signed_in" && !user && (
+                  <a href={signInHref} className="chip text-xs">
+                    ALREADY SUBMITTED? SIGN IN TO VIEW RECEIPT
+                  </a>
+                )}
+              </div>
+            </div>
+          </Window>
+        </div>
+      ) : form.access === "signed_in" && !user ? (
+        /* Case 4: Open form requiring login */
+        <div className="mx-auto max-w-2xl">
+          <Window title="SIGN IN REQUIRED">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
+                {spotsLeft != null && (
+                  <span className="bg-sky px-2 py-0.5 text-xs font-semibold text-ink">
+                    {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left
+                  </span>
+                )}
+              </div>
+              <h1 className="font-pixel text-base leading-relaxed text-title">{form.title}</h1>
+              <EventMetaStrip eventDetails={form.schema.eventDetails} closesAt={form.closesAt} now={now} />
+              {form.description && <p className="whitespace-pre-line text-sm text-ink/85">{form.description}</p>}
+              <p className="border-t-2 border-ink/10 pt-3 text-sm text-ink">
+                Sign in with your PSUT Google account to link your registration to your student email — you&apos;ll come
+                right back here to fill out the form.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <a href={signInHref} className="btn">
+                  ▶ SIGN IN WITH PSUT GOOGLE
+                </a>
+                <Link href="/forms" className="btn btn-ghost">
+                  ← BACK TO FORMS
+                </Link>
+              </div>
             </div>
           </Window>
         </div>
       ) : (
-        /* Case 5: Open & Ready to Fill! */
-        <FormRunner
-          slug={form.slug}
-          title={form.title}
-          description={form.description}
-          category={form.category}
-          schema={form.schema}
-          confirmationMessage={form.confirmationMessage}
-          deadlineLabel={deadlineLabel}
-          spotsLeft={spotsLeft}
-          viewer={user ? { name: user.name, email: user.email, handle: user.cfHandle } : null}
-        />
+        /* Case 5: Open & Ready to Fill (or Edit)! */
+        <div className="space-y-5">
+          {listedByTeammate && (
+            <div className="mx-auto max-w-2xl border-2 border-acm bg-phosphor/25 px-4 py-3 text-xs text-ink shadow-[2px_2px_0_0_var(--color-shadow)]">
+              <p className="font-pixel text-[9px] text-title">✔ YOU&apos;RE ALREADY REGISTERED ON A TEAM</p>
+              <p className="mt-1">
+                Your Student ID ({viewerStudentId}) was already submitted for this form by{" "}
+                <strong>{listedByTeammate.submittedBy}</strong>
+                {listedByTeammate.teamName ? (
+                  <>
+                    {" "}
+                    on team <strong>&ldquo;{listedByTeammate.teamName}&rdquo;</strong>
+                  </>
+                ) : null}
+                . You don&apos;t need to submit again.
+              </p>
+            </div>
+          )}
+          <FormRunner
+            slug={form.slug}
+            title={form.title}
+            description={form.description}
+            category={form.category}
+            schema={form.schema}
+            confirmationMessage={form.confirmationMessage}
+            closesAt={closesAtIso}
+            spotsLeft={spotsLeft}
+            initialDraft={isEditing && existingResponse ? existingResponse.answers : (engagement?.draftAnswers ?? null)}
+            editingResponseId={isEditing && existingResponse ? existingResponse.id : null}
+            viewer={user ? { name: user.name, email: user.email, handle: user.cfHandle } : null}
+          />
+          {canViewTeamFinder && user && (
+            <div className="mx-auto max-w-2xl">
+              <TeamFinderBoard
+                seekers={teamSeekers}
+                teamSize={form.schema.teamFinder?.teamSize ?? 3}
+                pairingMode={form.schema.teamFinder?.pairingMode ?? "similar"}
+                autoSuggest={form.schema.teamFinder?.autoSuggest !== false}
+                viewerUserId={user.id}
+                managerView={isManager}
+              />
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { rankIndex, rankName, roundMoves, signed } from "./rating-moves";
-import { SHEET_PROBLEMS, SHEET_RATINGS, TLE_SHEET } from "./tle-sheet";
+import { isSheetRating, SHEET_PROBLEMS, SHEET_RATINGS, TLE_SHEET, tleGoalTitle, tleRangeSummary, tleRangeTotal, tleRatingsInRange } from "./tle-sheet";
 
 test("ratings map to Codeforces ranks at the exact thresholds", () => {
   assert.equal(rankName(rankIndex(0)), "Newbie");
@@ -37,4 +37,37 @@ test("the CP-31 sheet: 31 distinct problems at each rating from 800 to 1900", ()
   for (const r of SHEET_RATINGS) assert.equal(TLE_SHEET[r].length, 31, `${r}`);
   assert.equal(new Set(SHEET_PROBLEMS.map((p) => p.key)).size, SHEET_PROBLEMS.length);
   for (const p of SHEET_PROBLEMS) assert.match(p.key, /^\d+-[A-Z]\d?$/);
+});
+
+test("TLE range helpers: ratings, totals, summary slicing, and default titles", () => {
+  assert.equal(isSheetRating(800), true);
+  assert.equal(isSheetRating(1900), true);
+  assert.equal(isSheetRating(700), false);
+  assert.equal(isSheetRating(2000), false);
+  assert.deepEqual(tleRatingsInRange(1000, 1200), [1000, 1100, 1200]);
+  assert.equal(tleRangeTotal(1000, 1000), 31);
+  assert.equal(tleRangeTotal(1000, 1200), 93);
+
+  const levels = [
+    { rating: 900, done: 31, total: 31 },
+    { rating: 1000, done: 31, total: 31 },
+    { rating: 1100, done: 14, total: 31 },
+    { rating: 1200, done: 0, total: 31 },
+    { rating: 1300, done: 2, total: 31 },
+  ];
+  assert.deepEqual(tleRangeSummary(levels, 1000, 1200), {
+    levels: [
+      { rating: 1000, done: 31, total: 31 },
+      { rating: 1100, done: 14, total: 31 },
+      { rating: 1200, done: 0, total: 31 },
+    ],
+    done: 45,
+    total: 93,
+  });
+
+  assert.equal(tleGoalTitle(1000, 1000), "TLE 1000");
+  assert.equal(tleGoalTitle(1000, 1200), "TLE 1000–1200");
+  assert.equal(tleGoalTitle(1000, 1200, 93), "TLE 1000–1200");
+  assert.equal(tleGoalTitle(1000, 1200, 30), "Solve 30 from TLE 1000–1200");
+  assert.equal(tleGoalTitle(1100, 1100, 15), "Solve 15 from TLE 1100");
 });

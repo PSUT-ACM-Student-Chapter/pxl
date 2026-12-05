@@ -7,6 +7,7 @@ import { z } from "zod";
 import { db, hiitChecks, hiitDays, hiitEditions } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { canManageHiit } from "@/lib/hiit";
 import { HIIT_STATUSES, hiitDayDate, isIsoDate } from "@/lib/hiit-rules";
 import { notifyMany, resolveAudienceIds } from "@/lib/notify";
@@ -20,6 +21,7 @@ export type HiitState = { error?: string; ok?: string } | undefined;
 const uuid = z.string().uuid();
 
 const refreshHiit = () => {
+  bustTag("hiit");
   revalidatePath("/hiit");
   revalidatePath("/hiit/manage");
   revalidatePath("/");

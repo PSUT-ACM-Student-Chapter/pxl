@@ -21,8 +21,10 @@ import {
   users,
 } from "@/db";
 import { currentUser, type User } from "./auth";
+import { cached } from "./cache";
 import { SITE } from "./discord";
 import { visibleMember } from "./filters";
+import { hasCapabilityByUserId } from "./policy";
 import { lectureXp, trackRank, type TrackKind } from "./track-input";
 
 // Training tracks (Beginner, Intermediate, Skillful): what members read on
@@ -58,26 +60,27 @@ const itemVisible = (groupId: string | null) =>
 const memberVisible = (groupId: string | null) =>
   groupId ? or(isNull(users.testExpiresAt), eq(users.testGroupId, groupId)) : isNull(users.testExpiresAt);
 
+const loadAllTracks = cached(
+  async () => {
+    const rows = await db.select().from(tracks).orderBy(asc(tracks.position), asc(tracks.name));
+    return rows.map((t) => ({ ...t, createdAt: t.createdAt.toISOString() }));
+  },
+  ["arena:tracks"],
+  { revalidate: 600, tags: ["tracks"] },
+);
+
 export async function allTracks() {
-  return db.select().from(tracks).orderBy(asc(tracks.position), asc(tracks.name));
+  const rows = await loadAllTracks();
+  return rows.map((t) => ({ ...t, createdAt: new Date(t.createdAt) }));
 }
 
-export async function getTrack(slug: string) {
-  const [t] = await db.select().from(tracks).where(eq(tracks.slug, slug));
-  return t ?? null;
-}
+export const getTrack = cache(async (slug: string) => {
+  const list = await allTracks();
+  return list.find((t) => t.slug === slug) ?? null;
+});
 
 type Editor = Pick<User, "id" | "isAdmin">;
 type Sem = { id: string; isCurrent: boolean };
-
-/** Head of training in this semester? */
-async function headIn(userId: string, semesterId: string) {
-  const [row] = await db
-    .select({ u: semesterHeads.userId })
-    .from(semesterHeads)
-    .where(and(eq(semesterHeads.semesterId, semesterId), eq(semesterHeads.userId, userId)));
-  return Boolean(row);
-}
 
 /**
  * Track slugs this user may edit in a semester: every track for admins and
@@ -85,7 +88,7 @@ async function headIn(userId: string, semesterId: string) {
  * edit only while their semester is current; the archive is admins-only.
  */
 export async function manageableTracks(user: Editor, semester: Sem) {
-  if (user.isAdmin || (semester.isCurrent && (await headIn(user.id, semester.id)))) return (await allTracks()).map((t) => t.slug);
+  if (user.isAdmin || (semester.isCurrent && (await hasCapabilityByUserId(user, "training.manage_all")))) return (await allTracks()).map((t) => t.slug);
   if (!semester.isCurrent) return [];
   const rows = await db
     .select({ slug: trackTrainers.trackSlug })
@@ -931,8 +934,8 @@ export async function templatesForTrainer(userId: string, isAdmin: boolean): Pro
 }
 
 /** The header's training menu for a member: their tracks and panels this semester, and whether they're head of training. */
-export async function trainingMenu(userId: string) {
+export const trainingMenu = cache(async function trainingMenu(userId: string) {
   const semester = await currentSemester().catch(() => null);
   if (!semester) return null;
   return { semester: semester.name, ...(await trainingRoles(userId, semester.id)) };
-}
+});

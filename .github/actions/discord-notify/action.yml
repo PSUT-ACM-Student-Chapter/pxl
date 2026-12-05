@@ -1,0 +1,96 @@
+name: Notify Discord
+description: Sends a formatted Discord embed via webhook without failing the workflow if Discord is unavailable.
+
+inputs:
+  webhook:
+    description: Discord webhook URL (skips silently if empty)
+    required: false
+    default: ""
+  status:
+    description: "Status level: success, failure, warning, or info"
+    required: true
+  title:
+    description: Embed title
+    required: true
+  description:
+    description: Optional markdown description
+    required: false
+    default: ""
+  app_url:
+    description: Optional live site URL to include
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Post Discord notification
+      shell: bash
+      env:
+        WEBHOOK: ${{ inputs.webhook }}
+        STATUS: ${{ inputs.status }}
+        TITLE: ${{ inputs.title }}
+        DESCRIPTION: ${{ inputs.description }}
+        APP_URL: ${{ inputs.app_url }}
+        REPO: ${{ github.repository }}
+        REF_NAME: ${{ github.ref_name }}
+        SHA: ${{ github.sha }}
+        ACTOR: ${{ github.actor }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+      run: |
+        set -euo pipefail
+
+        if [ -z "$WEBHOOK" ]; then
+          echo "::notice::Discord webhook secret not set — skipping notification."
+          exit 0
+        fi
+
+        case "$STATUS" in
+          success) COLOR=3066993 ;;   # green
+          failure) COLOR=15158332 ;;  # red
+          warning) COLOR=15105570 ;;  # amber
+          *)       COLOR=3447003 ;;   # blue
+        esac
+
+        SHORT_SHA="${SHA:0:7}"
+        TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+        PAYLOAD="$(jq -n \
+          --arg title "$TITLE" \
+          --arg desc "$DESCRIPTION" \
+          --argjson color "$COLOR" \
+          --arg repo "$REPO" \
+          --arg branch "$REF_NAME" \
+          --arg short_sha "$SHORT_SHA" \
+          --arg commit_url "$COMMIT_URL" \
+          --arg actor "$ACTOR" \
+          --arg run_url "$RUN_URL" \
+          --arg app_url "$APP_URL" \
+          --arg ts "$TIMESTAMP" \
+          '{
+            embeds: [
+              ({
+                title: $title,
+                url: $run_url,
+                color: $color,
+                timestamp: $ts,
+                fields: (
+                  [
+                    { name: "Branch", value: ("`" + $branch + "`"), inline: true },
+                    { name: "Commit", value: ("[`" + $short_sha + "`](" + $commit_url + ")"), inline: true },
+                    { name: "Actor", value: $actor, inline: true }
+                  ]
+                  + (if $app_url != "" then [{ name: "Site", value: $app_url, inline: false }] else [] end)
+                ),
+                footer: { text: $repo }
+              } + (if $desc != "" then { description: ($desc | .[0:4000]) } else {} end))
+            ]
+          }')"
+
+        if ! curl --fail-with-body --max-time 15 -sS \
+          -H "Content-Type: application/json" \
+          -d "$PAYLOAD" \
+          "$WEBHOOK" >/dev/null; then
+          echo "::warning::Failed to deliver Discord notification (non-fatal)."
+        fi

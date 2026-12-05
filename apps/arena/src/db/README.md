@@ -3,7 +3,7 @@
 | File | What |
 | --- | --- |
 | `schema.ts` | Every table, enum and index (53 tables), defined with Drizzle. **The source of truth** for the database: change it, then generate a migration (see [`drizzle/`](../../drizzle/README.md)) |
-| `index.ts` | Creates the `db` client (postgres.js, `prepare: false`, pool size via `DATABASE_POOL_MAX`, default 5 prod / 1 dev) and re-exports the schema, so code imports both from `@/db`. When `APP_ENV=preview` (or `VERCEL_ENV=preview`), enforces `PREVIEW_DATABASE_URL` and never falls back to production |
+| `index.ts` | Creates the `db` client (postgres.js, `prepare: false`, pool size via `DATABASE_POOL_MAX`, default 5 prod / 1 dev) and re-exports the schema, so code imports both from `@/db`. When `APP_ENV=preview`, enforces `PREVIEW_DATABASE_URL` and never falls back to production |
 
 ## Tables
 

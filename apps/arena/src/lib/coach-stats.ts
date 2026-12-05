@@ -2,6 +2,7 @@
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
+import type { DayRatingSummary } from "./rating-heatmap";
 import { parseProblemUrl, splitLabelled } from "./track-input";
 
 /**
@@ -59,8 +60,30 @@ export function parseProblem(input: string) {
   return id ? problem(Number(id[1]), id[2].toUpperCase(), null) : null;
 }
 
-/** An assigned problem's page: group problems only open under their group, others as cf.problemUrl builds them. */
+/** Whether an assignment is a plain link: its `problemKey` is the URL, so no solve can match it and the trainee marks it done. */
+export const isLink = (problemKey: string) => /^https?:\/\//i.test(problemKey);
+
+/** The longest link a coach can assign (as stored, so it still fits the edit form). */
+export const MAX_LINK = 300;
+
+/**
+ * What a coach assigns: a problem (as `parseProblem` reads it) or any other
+ * http(s) link, whose URL is its key. `typedId` is a bare ID like "1950A": it
+ * must be a problem we know, or it's likely a typo. `label` names it in answers.
+ */
+export function parseAssignment(input: string) {
+  const { label: name, value } = splitLabelled(input);
+  const p = parseProblem(input);
+  // A problem that doesn't start with its contest ID was a link.
+  if (p) return { key: p.key, gym: p.gym, group: p.group, name: p.name, typedId: /^\d/.test(value), label: `${p.contestId}${p.index}`, fallbackName: p.key };
+  const link = isLink(value) && !/\s/.test(value) ? parseProblemUrl(value) : null;
+  if (!link || link.url.length > MAX_LINK) return null;
+  return { key: link.url, gym: false, group: null, name: name || null, typedId: false, label: name || link.fallbackTitle, fallbackName: link.fallbackTitle };
+}
+
+/** An assignment's page: a plain link's own URL, group problems under their group, others as cf.problemUrl builds them. */
 export function assignmentUrl(a: { problemKey: string; groupCode: string | null }) {
+  if (isLink(a.problemKey)) return a.problemKey;
   const [contestId, index] = a.problemKey.split("-");
   if (a.groupCode) return `https://codeforces.com/group/${a.groupCode}/contest/${contestId}/problem/${index}`;
   return Number(contestId) >= 100000 ? `https://codeforces.com/gym/${contestId}/problem/${index}` : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
@@ -75,29 +98,34 @@ export function submissionUrl(problemKey: string, submissionId: number | null, g
 }
 
 /**
- * Problems from a pasted list (up to the caller to cap it): one per line as
- * `"Name | link or ID"` or just a link or ID (the same format as lecture
- * links). Lines without `|` may also separate bare IDs or links by commas or
- * spaces ("1950 B" stays one). Unreadable pieces come back with a null
- * problem; repeats are dropped.
+ * Problems and links from a pasted list (up to the caller to cap it): one per
+ * line as `"Name | link or ID"` or just a link or ID (the same format as
+ * lecture links). Lines without `|` may also separate bare IDs or links by
+ * commas or spaces ("1950 B" stays one; a comma inside a plain link stays in
+ * it). Unreadable pieces come back with a null problem; repeats are dropped.
  */
 export function parseProblemList(text: string) {
-  const out: { input: string; problem: ReturnType<typeof parseProblem> }[] = [];
+  const out: { input: string; problem: ReturnType<typeof parseAssignment> }[] = [];
   const seen = new Set<string>();
-  const add = (input: string, problem: ReturnType<typeof parseProblem>) => {
+  const add = (input: string, problem: ReturnType<typeof parseAssignment>) => {
     if (problem && seen.has(problem.key)) return;
     if (problem) seen.add(problem.key);
     out.push({ input, problem });
   };
   for (const line of text.split("\n").map((x) => x.trim()).filter(Boolean)) {
     if (line.includes("|")) {
-      add(line, parseProblem(line));
+      add(line, parseAssignment(line));
       continue;
     }
-    for (const part of line.split(/[,;]+/).map((x) => x.trim()).filter(Boolean)) {
-      const whole = parseProblem(part);
+    // Cut where a comma can't be part of a link first, then at every comma outside plain links.
+    const parts = line
+      .split(/[,;]+(?=\s|https?:\/\/|$)|\s+(?=https?:\/\/)/i)
+      .map((x) => x.trim())
+      .flatMap((x) => (isLink(x) && !parseProblem(x.split(/[,;]/)[0]) ? x.split(/\s+/) : x.split(/[,;]+/)));
+    for (const part of parts.map((x) => x.trim()).filter(Boolean)) {
+      const whole = parseAssignment(part);
       if (whole) add(part, whole);
-      else for (const input of part.split(/\s+/)) add(input, parseProblem(input));
+      else for (const input of part.split(/\s+/)) add(input, parseAssignment(input));
     }
   }
   return out;
@@ -174,7 +202,7 @@ export function blockReport(
 
 export type AssignmentState = "done" | "open" | "overdue";
 
-/** Done once the trainee solved it (whenever that was), overdue once its due time passed. */
+/** Done once the trainee solved it (whenever that was) or marked its link done, overdue once its due time passed. */
 export function assignmentState(a: { dueAt: Date | null; solvedAt: Date | null }, now: Date): AssignmentState {
   if (a.solvedAt) return "done";
   return a.dueAt && a.dueAt <= now ? "overdue" : "open";
@@ -187,19 +215,22 @@ export function assignmentSummary(list: { dueAt: Date | null; solvedAt: Date | n
   return n;
 }
 
+export type GoalKind = "rating" | "solves" | "tle" | "custom";
+
 /**
  * How far a goal is: a rating goal measures from the rating when it was set
  * (today's if there's no history), a solves goal counts solves since it was
- * set, and a custom goal is done once the coach ticks it.
+ * set, a TLE goal counts solved CP-31 problems in its rating range, and a
+ * custom goal is done once the coach ticks it.
  */
 export function goalProgress(
-  goal: { kind: "rating" | "solves" | "custom"; target: number | null; doneAt: Date | null },
-  n: { ratingThen: number | null; ratingNow: number | null; solvesSince: number },
+  goal: { kind: GoalKind; target: number | null; doneAt: Date | null },
+  n: { ratingThen: number | null; ratingNow: number | null; solvesSince: number; tleSolved?: number },
 ) {
   if (goal.kind === "custom") return { done: Boolean(goal.doneAt), from: 0, now: goal.doneAt ? 1 : 0, target: 1, fraction: goal.doneAt ? 1 : 0 };
   const target = goal.target ?? 0;
   const from = goal.kind === "rating" ? (n.ratingThen ?? n.ratingNow ?? 0) : 0;
-  const now = goal.kind === "rating" ? (n.ratingNow ?? from) : n.solvesSince;
+  const now = goal.kind === "rating" ? (n.ratingNow ?? from) : goal.kind === "tle" ? (n.tleSolved ?? 0) : n.solvesSince;
   const done = now >= target;
   const fraction = done ? 1 : target > from ? Math.max(0, (now - from) / (target - from)) : 0;
   return { done, from, now, target, fraction };
@@ -223,12 +254,23 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     return { month: d.toISOString().slice(0, 7), count: 0, sum: 0, rated: 0 };
   });
   const perDay = new Map<string, number>();
+  const ratingPerDay = new Map<string, DayRatingSummary>();
   const buckets = new Map<number, number>();
   let unrated = 0;
   let last: Date | null = null;
   for (const s of list) {
     const day = dayKey(s.solvedAt);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    const rating = s.rating && s.rating > 0 ? s.rating : null;
+    const prev = ratingPerDay.get(day);
+    if (!prev) {
+      ratingPerDay.set(day, { count: 1, maxRating: rating });
+    } else {
+      prev.count += 1;
+      if (rating != null && (prev.maxRating == null || rating > prev.maxRating)) {
+        prev.maxRating = rating;
+      }
+    }
     if (s.rating) buckets.set(s.rating, (buckets.get(s.rating) ?? 0) + 1);
     else unrated++;
     if (!last || s.solvedAt > last) last = s.solvedAt;
@@ -248,6 +290,7 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
     daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
     perDay,
+    ratingPerDay,
     buckets,
     unrated,
   };
@@ -279,25 +322,112 @@ export function failingTest(verdict: string, passedTests: number) {
 }
 
 // ---------------------------------------------------------------------------
-// Training rules (SPEC-coaching-v2.md, phase 3)
+// Training rules (coaching v2, phase 3)
 // ---------------------------------------------------------------------------
+
+/** All Codeforces contest types a letter rule can target, in display order. */
+export const CONTEST_TYPES = [
+  { id: "div4", label: "Div. 4" },
+  { id: "div3", label: "Div. 3" },
+  { id: "div2", label: "Div. 2" },
+  { id: "edu", label: "Educational" },
+  { id: "div12", label: "Div. 1 + 2" },
+  { id: "global", label: "Global" },
+  { id: "div1", label: "Div. 1" },
+] as const;
+export type ContestTypeId = (typeof CONTEST_TYPES)[number]["id"];
+
+export const RULE_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"] as const;
+export type RuleLetter = (typeof RULE_LETTERS)[number];
+
+/** Target letter per contest type (e.g. `{ div2: "C", div3: "E", global: "C" }`). Unset types are not judged. */
+export type LetterTargets = Partial<Record<ContestTypeId, RuleLetter>>;
+
+/** Classify a Codeforces contest name into a contest type bucket, or null for other rounds (ICPC, Kotlin, etc.). */
+export function classifyContestType(name: string): ContestTypeId | null {
+  if (/educational/i.test(name)) return "edu";
+  if (/global round/i.test(name)) return "global";
+  if (/div\.\s*1\s*\+\s*(div\.\s*)?2/i.test(name)) return "div12";
+  if (/div\.\s*1/i.test(name)) return "div1";
+  if (/div\.\s*2/i.test(name)) return "div2";
+  if (/div\.\s*3/i.test(name)) return "div3";
+  if (/div\.\s*4/i.test(name)) return "div4";
+  return null;
+}
+
+/** Label for a contest type id. */
+export function contestTypeLabel(id: ContestTypeId): string {
+  return CONTEST_TYPES.find((t) => t.id === id)?.label ?? id;
+}
+
+/** Canonicalize letter targets in CONTEST_TYPES order, dropping empty/invalid values. */
+export function normalizeLetterTargets(raw: Record<string, unknown> | null | undefined): LetterTargets {
+  if (!raw || typeof raw !== "object") return {};
+  const validLetters = new Set<string>(RULE_LETTERS);
+  const out: LetterTargets = {};
+  for (const { id } of CONTEST_TYPES) {
+    const v = raw[id];
+    if (typeof v === "string" && validLetters.has(v)) out[id] = v as RuleLetter;
+  }
+  return out;
+}
+
+/** True when two letter target maps have the exact same division -> letter settings. */
+export function letterTargetsEqual(a: LetterTargets | null | undefined, b: LetterTargets | null | undefined): boolean {
+  const na = normalizeLetterTargets(a);
+  const nb = normalizeLetterTargets(b);
+  return CONTEST_TYPES.every(({ id }) => (na[id] ?? null) === (nb[id] ?? null));
+}
+
+/** Extract the problem index (e.g. "C1") from a problem key ("2000-C1"). */
+export function problemIndex(key: string): string {
+  const dash = key.indexOf("-");
+  return dash >= 0 ? key.slice(dash + 1) : key;
+}
+
+/**
+ * Whether a problem key matches a letter target:
+ * - `"upTo"` (Bare minimum): base letter A..target
+ * - `"atLeast"` (Stretch): base letter target..H
+ * Normal problems (A, B, C) and the easy split version (C1) count; hard split
+ * sub-versions (C2, C3...) are skipped.
+ */
+export function matchesLetterTarget(key: string, target: RuleLetter, mode: "upTo" | "atLeast" = "upTo"): boolean {
+  const idx = problemIndex(key);
+  if (!idx) return false;
+  const base = idx[0];
+  if (base < "A" || base > "H") return false;
+  if (mode === "upTo" ? base > target : base < target) return false;
+  const rest = idx.slice(1);
+  return rest === "" || rest === "1";
+}
+
+/** True when a rule is configured in By Letter mode (has at least one division target). */
+export function isLetterRule(rule: Pick<RuleNumbers, "targets">): boolean {
+  return Boolean(rule.targets && Object.keys(rule.targets).length > 0);
+}
 
 export const RULE_NAMES = ["stretch", "minimum"] as const;
 export type RuleName = (typeof RULE_NAMES)[number];
-/** A rule's numbers. Stretch: solve `count` problems rated ≥ peak + `offset` within `days`. Minimum: every tried one ≤ peak + `offset`. */
-export type RuleNumbers = { count: number; offset: number; days: number };
+/**
+ * A rule's settings. Each rule runs either By Rating (`targets` null) or By Letter (`targets` non-empty):
+ * - Stretch: solve `count` problems rated >= peak + `offset` (or at letter >= target) within `days`.
+ * - Bare minimum: solve every tried problem rated <= peak + `offset` (or every problem A..target) within `days`.
+ */
+export type RuleNumbers = { count: number; offset: number; days: number; targets?: LetterTargets | null };
 /** What a rule starts with before the coach changes it. */
 export const RULE_DEFAULTS: Record<RuleName, RuleNumbers> = {
-  stretch: { count: 1, offset: 100, days: 7 },
-  minimum: { count: 1, offset: 0, days: 7 },
+  stretch: { count: 1, offset: 100, days: 7, targets: null },
+  minimum: { count: 1, offset: 0, days: 7, targets: null },
 };
 export type RuleSettings = RuleNumbers & { rule: RuleName };
-// "none": not judged (Stretch on a contest with too few problems that hard).
+// "none": not judged (too few qualifying problems, or an unconfigured division in By Letter mode).
 export type RuleResult = "pass" | "fail" | "open" | "none";
 
 /** A contest the trainee took part in live, with each of its problems: rating, tried during it, first solved when. */
 export type ContestTaken = {
   contestId: number;
+  name?: string;
   startsAt: Date;
   endsAt: Date;
   problems: { key: string; rating: number | null; tried: boolean; solvedAt: Date | null }[];
@@ -314,7 +444,7 @@ export const LIVE = new Set(["CONTESTANT", "OUT_OF_COMPETITION"]);
 export function contestsTaken(
   data: {
     subs: { contestId: number; problemKey: string; participantType: string }[];
-    contests: { id: number; startsAt: Date; durationSec: number }[];
+    contests: { id: number; name?: string; startsAt: Date; durationSec: number }[];
     problems: { key: string; contestId: number; rating: number | null }[];
     solves: { problemKey: string; solvedAt: Date }[];
   },
@@ -329,6 +459,7 @@ export function contestsTaken(
     .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
     .map((c) => ({
       contestId: c.id,
+      ...(c.name !== undefined ? { name: c.name } : {}),
       startsAt: c.startsAt,
       endsAt: new Date(c.startsAt.getTime() + c.durationSec * 1000),
       problems: data.problems
@@ -346,21 +477,44 @@ export function peakBefore(history: { at: Date; newRating: number }[], startsAt:
   return Math.max(800, ...history.filter((h) => h.at < startsAt).map((h) => h.newRating));
 }
 
+/** The configured target letter for a contest under a By Letter rule, or null if this contest's division isn't targeted. */
+export function letterTargetFor(rule: Pick<RuleNumbers, "targets">, contestName: string | undefined): RuleLetter | null {
+  if (!contestName || !rule.targets) return null;
+  const type = classifyContestType(contestName);
+  return type ? (rule.targets[type] ?? null) : null;
+}
+
 /**
  * A rule's result for one contest: OPEN until `days` after it ended, then PASS
- * or FAIL. Problems without a rating don't count either way; solving during the
- * contest counts. Stretch passes as soon as it's met; Bare minimum only once
- * every problem tried has a rating (ratings come a day or so after the round,
- * and one could still bring a problem in). Stretch doesn't judge a contest
- * where fewer than `count` problems reach the bar once they're all rated (or
- * the window closed: a problem nobody solved may never get a rating): it
- * couldn't be met (a strong member in a Div. 3, say).
+ * or FAIL.
+ * - By Rating: problems without a rating don't count; Stretch passes as soon as
+ *   `count` problems >= bar are solved; Bare minimum waits until tried problems
+ *   have ratings.
+ * - By Letter: judged immediately without waiting for Codeforces ratings.
+ *   Bare minimum requires every problem A..target; Stretch requires `count`
+ *   problems at target..H (skipping hard split sub-versions like C2).
  */
 export function ruleResult(rule: RuleSettings, c: ContestTaken, peak: number, now: Date): RuleResult {
   const deadline = ruleDeadline(rule, c);
+  const inTime = (p: { solvedAt: Date | null }) => p.solvedAt !== null && p.solvedAt <= deadline;
+
+  if (isLetterRule(rule)) {
+    const target = letterTargetFor(rule, c.name);
+    if (!target) return "none";
+    const mode = rule.rule === "stretch" ? "atLeast" : "upTo";
+    const matching = c.problems.filter((p) => matchesLetterTarget(p.key, target, mode));
+    if (rule.rule === "stretch") {
+      if (matching.length < rule.count) return c.problems.length === 0 && now < deadline ? "open" : "none";
+      if (matching.filter(inTime).length >= rule.count) return "pass";
+      return now < deadline ? "open" : "fail";
+    }
+    if (matching.length === 0) return now < deadline ? "open" : "none";
+    if (matching.every(inTime)) return "pass";
+    return now < deadline ? "open" : "fail";
+  }
+
   const bar = peak + rule.offset;
   const rated = c.problems.flatMap((p) => (p.rating === null ? [] : [{ ...p, rating: p.rating }]));
-  const inTime = (p: { solvedAt: Date | null }) => p.solvedAt !== null && p.solvedAt <= deadline;
   const ok =
     rule.rule === "stretch"
       ? rated.filter((p) => p.rating >= bar && inTime(p)).length >= rule.count
@@ -378,17 +532,230 @@ export function ruleDeadline(rule: RuleNumbers, c: ContestTaken) {
 }
 
 /**
- * The problems that decide a rule for one contest: Stretch's are rated at or
- * above the bar (tried or not); Bare minimum's were tried during the contest
- * and rated at or below it, plus tried ones not rated yet.
+ * The problems that decide a rule for one contest:
+ * - By Letter: A..target (Bare minimum) or target..H (Stretch), normal + easy X1.
+ * - By Rating: rated >= bar (Stretch), or tried & rated <= bar / unrated (Bare minimum).
  */
 export function decidingProblems(rule: RuleSettings, c: ContestTaken, peak: number) {
+  if (isLetterRule(rule)) {
+    const target = letterTargetFor(rule, c.name);
+    if (!target) return [];
+    const mode = rule.rule === "stretch" ? "atLeast" : "upTo";
+    return c.problems.filter((p) => matchesLetterTarget(p.key, target, mode));
+  }
   const bar = peak + rule.offset;
   return c.problems.filter((p) => (rule.rule === "stretch" ? p.rating !== null && p.rating >= bar : p.tried && (p.rating === null || p.rating <= bar)));
 }
 
 // ---------------------------------------------------------------------------
-// The managers' TRAINEES table (SPEC-coaching-v2.md, phase 4)
+// Rule conformance & upsolve charts
+// ---------------------------------------------------------------------------
+
+/** Shape of one evaluated contest row (matches `ruleResults` output). */
+export type EvaluatedRuleContest = {
+  contestId: number;
+  name: string;
+  contestType: ContestTypeId | null;
+  targetLetter: RuleLetter | null;
+  endsAt: Date;
+  deadline: Date;
+  result: RuleResult;
+  problems: { key: string; rating: number | null; solvedAt: Date | null; inTime: boolean }[];
+};
+
+export type ConformanceSummary = {
+  passed: number;
+  failed: number;
+  open: number;
+  /** Settled contests (`passed + failed`). */
+  settled: number;
+  /** `passed / settled` (0..1), or null when nothing is settled yet. */
+  rate: number | null;
+  /** Consecutive PASSes from the most recent settled contest backwards. */
+  streak: number;
+  /** Average days after contest end to finish PASSed contests (0 = solved in contest), or null when none passed. */
+  avgTurnaroundDays: number | null;
+  /** Judged contests (excluding `"none"`), oldest first, for the timeline strip. */
+  timeline: {
+    contestId: number;
+    name: string;
+    contestType: ContestTypeId | null;
+    targetLetter: RuleLetter | null;
+    result: Exclude<RuleResult, "none">;
+    solvedInTime: number;
+    required: number;
+  }[];
+};
+
+/**
+ * Conformance summary for a list of evaluated contests (any order):
+ * pass rate over settled contests, current pass streak, average turnaround,
+ * and oldest-first timeline.
+ */
+export function ruleConformance(contests: EvaluatedRuleContest[]): ConformanceSummary {
+  const judged = [...contests]
+    .filter((c): c is EvaluatedRuleContest & { result: Exclude<RuleResult, "none"> } => c.result !== "none")
+    .sort((a, b) => a.endsAt.getTime() - b.endsAt.getTime());
+
+  let passed = 0;
+  let failed = 0;
+  let open = 0;
+  const turnarounds: number[] = [];
+
+  for (const c of judged) {
+    if (c.result === "pass") {
+      passed++;
+      const solvedTimes = c.problems.filter((p) => p.inTime && p.solvedAt).map((p) => p.solvedAt!.getTime());
+      if (solvedTimes.length > 0) {
+        const lastSolve = Math.max(...solvedTimes);
+        const lagMs = Math.max(0, lastSolve - c.endsAt.getTime());
+        turnarounds.push(lagMs / DAY);
+      }
+    } else if (c.result === "fail") {
+      failed++;
+    } else {
+      open++;
+    }
+  }
+
+  let streak = 0;
+  for (let i = judged.length - 1; i >= 0; i--) {
+    const r = judged[i].result;
+    if (r === "open") continue;
+    if (r === "pass") streak++;
+    else break;
+  }
+
+  const settled = passed + failed;
+  const avgTurnaroundDays = turnarounds.length ? turnarounds.reduce((a, b) => a + b, 0) / turnarounds.length : null;
+
+  return {
+    passed,
+    failed,
+    open,
+    settled,
+    rate: settled > 0 ? passed / settled : null,
+    streak,
+    avgTurnaroundDays,
+    timeline: judged.map((c) => ({
+      contestId: c.contestId,
+      name: c.name,
+      contestType: c.contestType,
+      targetLetter: c.targetLetter,
+      result: c.result,
+      solvedInTime: c.problems.filter((p) => p.inTime).length,
+      required: c.problems.length,
+    })),
+  };
+}
+
+export type DivisionConformance = {
+  type: ContestTypeId;
+  label: string;
+  targetLetter: RuleLetter | null;
+  passed: number;
+  failed: number;
+  open: number;
+  settled: number;
+  rate: number | null;
+  problemsCleared: number;
+  problemsTotal: number;
+};
+
+/** Per-division conformance breakdown, in CONTEST_TYPES order (only divisions with at least one judged contest). */
+export function conformanceByDivision(contests: EvaluatedRuleContest[], targets?: LetterTargets | null): DivisionConformance[] {
+  const byType = new Map<ContestTypeId, EvaluatedRuleContest[]>();
+  for (const c of contests) {
+    if (c.result === "none" || !c.contestType) continue;
+    const list = byType.get(c.contestType) ?? [];
+    list.push(c);
+    byType.set(c.contestType, list);
+  }
+  const out: DivisionConformance[] = [];
+  for (const { id, label } of CONTEST_TYPES) {
+    const list = byType.get(id);
+    if (!list?.length) continue;
+    let passed = 0;
+    let failed = 0;
+    let open = 0;
+    let problemsCleared = 0;
+    let problemsTotal = 0;
+    for (const c of list) {
+      if (c.result === "pass") passed++;
+      else if (c.result === "fail") failed++;
+      else open++;
+      problemsCleared += c.problems.filter((p) => p.inTime).length;
+      problemsTotal += c.problems.length;
+    }
+    const settled = passed + failed;
+    out.push({
+      type: id,
+      label,
+      targetLetter: targets?.[id] ?? list[0]?.targetLetter ?? null,
+      passed,
+      failed,
+      open,
+      settled,
+      rate: settled > 0 ? passed / settled : null,
+      problemsCleared,
+      problemsTotal,
+    });
+  }
+  return out;
+}
+
+export type UpsolveBucket = {
+  inContest: number;
+  upsolvedOnTime: number;
+  upsolvedLate: number;
+  unsolved: number;
+  total: number;
+};
+
+export type LetterUpsolveRow = UpsolveBucket & { letter: RuleLetter };
+
+function emptyBucket(): UpsolveBucket {
+  return { inContest: 0, upsolvedOnTime: 0, upsolvedLate: 0, unsolved: 0, total: 0 };
+}
+
+function addProblemToBucket(b: UpsolveBucket, p: { solvedAt: Date | null; inTime: boolean }, endsAt: Date) {
+  b.total++;
+  if (!p.solvedAt) b.unsolved++;
+  else if (p.solvedAt <= endsAt) b.inContest++;
+  else if (p.inTime) b.upsolvedOnTime++;
+  else b.upsolvedLate++;
+}
+
+/**
+ * Live vs. upsolved breakdown by problem letter (A..H) across judged contests.
+ * Separates live solves from on-time upsolves, late upsolves, and unsolved problems.
+ */
+export function upsolveByLetter(contests: EvaluatedRuleContest[]): { rows: LetterUpsolveRow[]; totals: UpsolveBucket } {
+  const byLetter = new Map<RuleLetter, UpsolveBucket>();
+  const totals = emptyBucket();
+  const valid = new Set<string>(RULE_LETTERS);
+  for (const c of contests) {
+    if (c.result === "none") continue;
+    for (const p of c.problems) {
+      const base = problemIndex(p.key)[0];
+      if (!base || !valid.has(base)) continue;
+      const letter = base as RuleLetter;
+      const bucket = byLetter.get(letter) ?? emptyBucket();
+      addProblemToBucket(bucket, p, c.endsAt);
+      byLetter.set(letter, bucket);
+      addProblemToBucket(totals, p, c.endsAt);
+    }
+  }
+  const rows: LetterUpsolveRow[] = [];
+  for (const letter of RULE_LETTERS) {
+    const b = byLetter.get(letter);
+    if (b && b.total > 0) rows.push({ letter, ...b });
+  }
+  return { rows, totals };
+}
+
+// ---------------------------------------------------------------------------
+// The managers' TRAINEES table (coaching v2, phase 4)
 // ---------------------------------------------------------------------------
 
 /** One active pair's row: days since the last solve (null: never), solves in 14 days, overdue assignments, rule FAILs in 30 days, the active block's done/total. */
@@ -421,7 +788,7 @@ export function sortTrainees<R extends TraineeRow>(rows: R[], sort: string) {
 }
 
 // ---------------------------------------------------------------------------
-// The tracker's NEXT tab (SPEC-coaching-v2.md, phase 5)
+// The tracker's NEXT tab (coaching v2, phase 5)
 // ---------------------------------------------------------------------------
 
 type Planned = { id: string; blockId: string | null; dueAt: Date | null; solvedAt: Date | null; assignedAt: Date };
@@ -463,7 +830,7 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
 }
 
 // ---------------------------------------------------------------------------
-// Hints (SPEC-coaching-v2.md, phase 6)
+// Hints (coaching v2, phase 6)
 // ---------------------------------------------------------------------------
 
 /** The most hints on one assignment. */
@@ -484,7 +851,7 @@ export function hintState(startedAt: Date | null, hints: { afterMin: number }[],
 }
 
 // ---------------------------------------------------------------------------
-// Time frames (SPEC-coaching-v2.md, phase 8)
+// Time frames (coaching v2, phase 8)
 // ---------------------------------------------------------------------------
 
 export const FRAMES = ["7d", "30d", "90d", "pair", "block", "custom"] as const;
@@ -536,7 +903,7 @@ export function frameNumbers(
 }
 
 // ---------------------------------------------------------------------------
-// Saved charts on DASHBOARD (SPEC-coaching-v2.md, phase 8)
+// Saved charts on DASHBOARD (coaching v2, phase 8)
 // ---------------------------------------------------------------------------
 
 /** What a chart counts: submissions, solves, rejected tries, the average solved rating, the share of solves that needed help (%). */
@@ -591,7 +958,7 @@ export function chartRows(count: ChartCount, by: ChartBy, data: { submissions: C
 }
 
 // ---------------------------------------------------------------------------
-// Study sessions (SPEC-coach-polish.md, phase 5)
+// Study sessions (coaching polish, phase 5)
 // ---------------------------------------------------------------------------
 
 /** A session asks "still there?" every 4 hours, and waits 1 hour for the answer. */

@@ -7,15 +7,16 @@ import { z } from "zod";
 import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, isManager, joinPool, leavePool, markLink, MAX_MANAGER_CAPACITY, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveHints, sendOffer, startAssignment, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
-import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, MAX_HINTS, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
+import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
 import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { notifyAdmins, notifyUser } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
 import { dayKey } from "@/lib/scoring";
+import { tleGoalTitle } from "@/lib/tle-sheet";
 import { ammanDateTime } from "@/lib/track-input";
 import { cleanText } from "@/lib/user-text";
 
@@ -290,6 +291,15 @@ export async function startAssignmentAction(form: FormData) {
   refresh();
 }
 
+/** The trainee marks a plain link done or not done. */
+export async function markLinkAction(form: FormData) {
+  const me = await requireMember();
+  const parsed = z.object({ assignment: uuid, done: z.enum(["1", "0"]) }).safeParse({ assignment: form.get("assignment"), done: form.get("done") });
+  if (!parsed.success) return;
+  await markLink(me, parsed.data.assignment, parsed.data.done === "1");
+  refresh();
+}
+
 /** The trainee starts a study session on a problem or topic item (a running one stops). */
 export async function startSessionAction(form: FormData) {
   const me = await requireMember();
@@ -326,26 +336,53 @@ export async function openHintAction(form: FormData) {
 
 export async function addGoalAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
+  const optRating = z.union([z.literal("").transform(() => null), z.coerce.number().int()]);
   const parsed = z
     .object({
       pair: uuid,
-      kind: z.enum(["rating", "solves", "custom"]),
+      kind: z.enum(["rating", "solves", "tle", "custom"]),
       title: text.max(200, "Keep it under 200 characters."),
       target: z.union([z.literal(""), z.coerce.number().int().min(1, "Pick a target above 0.").max(4000, "Pick a target up to 4000.")]),
+      tleFrom: optRating,
+      tleTo: optRating,
       due: z.string().trim(),
       block,
     })
-    .safeParse({ pair: form.get("pair"), kind: form.get("kind"), title: form.get("title") ?? "", target: form.get("target") ?? "", due: form.get("due") ?? "", block: form.get("block") ?? "" });
+    .safeParse({
+      pair: form.get("pair"),
+      kind: form.get("kind"),
+      title: form.get("title") ?? "",
+      target: form.get("target") ?? "",
+      tleFrom: form.get("tleFrom") ?? "",
+      tleTo: form.get("tleTo") ?? "",
+      due: form.get("due") ?? "",
+      block: form.get("block") ?? "",
+    });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const r = await addGoal(me, parsed.data.pair, { ...parsed.data, target: parsed.data.target || null, dueAt, blockId: parsed.data.block });
+  const target = parsed.data.target || null;
+  const r = await addGoal(me, parsed.data.pair, {
+    kind: parsed.data.kind,
+    title: parsed.data.title,
+    target,
+    tleFrom: parsed.data.tleFrom,
+    tleTo: parsed.data.tleTo,
+    dueAt,
+    blockId: parsed.data.block,
+  });
   if ("ok" in r && form.get("notifyTrainee") === "on") {
-    const label = parsed.data.title || (parsed.data.kind === "rating" ? `Reach ${parsed.data.target} rating` : `Solve ${parsed.data.target} problems`);
+    const label =
+      parsed.data.title ||
+      (parsed.data.kind === "rating"
+        ? `Reach ${target} rating`
+        : parsed.data.kind === "tle" && parsed.data.tleFrom && parsed.data.tleTo
+          ? tleGoalTitle(parsed.data.tleFrom, parsed.data.tleTo, target)
+          : `Solve ${target} problems`);
     notifyTraineeOfPair(parsed.data.pair, me, {
       title: `${me.cfHandle} set a new coaching goal`,
       body: label,
-      tab: "goals",
+      tab: "targets",
       form,
     });
   }
@@ -638,22 +675,38 @@ export async function pairDirectlyAction(_prev: CoachState, form: FormData): Pro
   return r;
 }
 
-/** Switch a training rule on or off and set its numbers. */
+/** Switch a training rule on or off and set its rating or per-division letter targets. */
 export async function saveRuleAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const me = await requireMember();
   const parsed = z
     .object({
       pair: uuid,
       rule: z.enum(RULE_NAMES),
+      mode: z.enum(["rating", "letter"]).default("rating"),
       on: z.boolean(),
       count: z.coerce.number().int().min(1, "At least 1 problem.").max(10, "At most 10 problems."),
       offset: z.coerce.number().int().min(-500, "At most 500 below the peak.").max(500, "At most 500 above the peak."),
       days: z.coerce.number().int().min(1, "At least 1 day.").max(30, "At most 30 days."),
     })
-    .safeParse({ pair: form.get("pair"), rule: form.get("rule"), on: form.get("on") === "on", count: form.get("count"), offset: form.get("offset"), days: form.get("days") });
+    .safeParse({
+      pair: form.get("pair"),
+      rule: form.get("rule"),
+      mode: form.get("mode") || "rating",
+      on: form.get("on") === "on",
+      count: form.get("count") ?? 1,
+      offset: form.get("offset") ?? 0,
+      days: form.get("days"),
+    });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const { pair, rule, ...input } = parsed.data;
-  const r = await saveRule(me, pair, rule, input);
+  const { pair, rule, mode, ...input } = parsed.data;
+  const targets =
+    mode === "letter"
+      ? normalizeLetterTargets(Object.fromEntries(CONTEST_TYPES.map(({ id }) => [id, form.get(`target_${id}`)])))
+      : null;
+  if (mode === "letter" && input.on && Object.keys(targets ?? {}).length === 0) {
+    return { error: "Pick at least one division letter target." };
+  }
+  const r = await saveRule(me, pair, rule, { ...input, targets });
   refresh();
   return r;
 }

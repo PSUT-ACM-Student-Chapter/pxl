@@ -3,12 +3,13 @@ import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { problemUrl } from "@/lib/cf";
 import type { feedbackFor, notebook } from "@/lib/coach-notebook";
+import { isLink } from "@/lib/coach-stats";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteFeedbackAction, deleteTraineeNoteAction } from "../actions";
 import { CheatSheetForm, NotebookForm } from "../forms";
 import { SheetExport } from "./sheet-export";
 
-// NOTEBOOK (SPEC-coaching-v2.md, phase 7): the member's notebook, and the coach's feedback.
+// NOTEBOOK (coaching v2, phase 7): the member's notebook, and the coach's feedback.
 
 type Note = NonNullable<Awaited<ReturnType<typeof notebook>>>[number];
 type Feedback = NonNullable<Awaited<ReturnType<typeof feedbackFor>>>[number];
@@ -52,7 +53,7 @@ export function Notebook({ list, edit, handle }: { list: Note[]; edit: boolean; 
                   <UserText className="whitespace-pre-wrap" text={n.body} />
                   {edit && (
                     <details>
-                      <summary className="cursor-pointer">Edit</summary>
+                      <summary className="chip cursor-pointer list-none">✎ EDIT</summary>
                       <div className="mt-2 space-y-2">
                         <NotebookForm note={n} />
                         <form action={deleteTraineeNoteAction}>
@@ -84,8 +85,8 @@ export function FeedbackList({ list, edit, bare = false }: { list: Feedback[]; e
               <p className="text-ink/70">
                 {!bare && f.problemKey && (
                   <>
-                    <a href={problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
-                      {f.problemKey.replace("-", "")} ↗
+                    <a href={isLink(f.problemKey) ? f.problemKey : problemUrl(f.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-ink hover:underline">
+                      {isLink(f.problemKey) ? "Link" : f.problemKey.replace("-", "")} ↗
                     </a>{" "}
                     ·{" "}
                   </>
