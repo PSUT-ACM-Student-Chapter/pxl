@@ -4,6 +4,7 @@ import { Window } from "@/components/Window";
 import { dateTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
+import { cfRatingBadge } from "@/lib/form-nudge-engine";
 import {
   allQuestions,
   deriveTeamFinderStatusFromMode,
@@ -19,6 +20,7 @@ import {
   getFormBySlug,
   getUserLatestResponse,
   listTeamSeekers,
+  listUserFormNudges,
   recordFormOpen,
 } from "@/lib/forms";
 import { googleConfigured } from "@/lib/google";
@@ -60,7 +62,9 @@ export default async function FormViewPage({
 
   const now = new Date(await serverNow());
   const state = formAcceptingState(form, responseCount, now);
-  const existingResponse = user ? await getUserLatestResponse(form.id, user.id) : null;
+  const [existingResponse, receivedNudges] = user
+    ? await Promise.all([getUserLatestResponse(form.id, user.id), listUserFormNudges(form.id, user.id)])
+    : [null, []];
   const canEditExisting = Boolean(
     existingResponse &&
       form.schema.allowEdit &&
@@ -113,6 +117,117 @@ export default async function FormViewPage({
               ▤ RESPONSES
             </Link>
           </div>
+        </div>
+      )}
+
+      {/* Recommended Connections received by this student */}
+      {receivedNudges.length > 0 && (
+        <div className="mx-auto max-w-2xl">
+          <Window title="🤝 RECOMMENDED CONNECTIONS FOR YOU">
+            <div className="space-y-4">
+              <p className="text-xs text-ink/75">
+                {receivedNudges.length === 1
+                  ? "The committee recommended someone for you to connect with for this form:"
+                  : `You have ${receivedNudges.length} connection recommendations for this form:`}
+              </p>
+              {receivedNudges.map((nudge) => (
+                <div
+                  key={nudge.id}
+                  className="space-y-3 border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${
+                          nudge.source === "auto"
+                            ? "bg-phosphor text-ink"
+                            : nudge.source === "mixed"
+                              ? "bg-amber text-ink"
+                              : "bg-sky text-ink"
+                        }`}
+                      >
+                        {nudge.source === "auto" ? "✨ SMART MATCH" : nudge.source === "mixed" ? "✨ MATCH" : "🤝 COMMITTEE PICK"}
+                      </span>
+                      <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px] uppercase text-ink">
+                        {nudge.mode === "mutual" ? "MUTUAL INTRO" : "RECOMMENDATION"}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-ink/65">{dateTimeFmt.format(nudge.createdAt)}</span>
+                  </div>
+
+                  {nudge.message && (
+                    <p className="whitespace-pre-line border-l-4 border-acm bg-panel/45 px-3 py-2 text-xs text-ink">
+                      {nudge.message}
+                    </p>
+                  )}
+
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {nudge.recommendedSnapshot.map((person) => {
+                      const badge = cfRatingBadge(person.rating);
+                      return (
+                        <div
+                          key={person.userId}
+                          className="space-y-1.5 border-2 border-ink/20 bg-panel/40 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="font-semibold text-title">
+                              {person.handle ? (
+                                <Link href={`/u/${person.handle}`} className="hover:text-acm">
+                                  {person.name}
+                                </Link>
+                              ) : (
+                                person.name
+                              )}
+                            </span>
+                            {person.handle && (
+                              <Link href={`/u/${person.handle}`} className="text-acm-dark hover:underline">
+                                @{person.handle} →
+                              </Link>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${badge.cls}`}>{badge.label}</span>
+                            {person.tracks.map((t) => (
+                              <span key={t} className="bg-grape/15 px-1.5 py-0.5 text-[11px] font-medium text-grape">
+                                {t}
+                              </span>
+                            ))}
+                            {person.batch != null && (
+                              <span className="bg-surface px-1.5 py-0.5 text-[11px] text-ink/80">
+                                Batch {person.batch}
+                              </span>
+                            )}
+                          </div>
+
+                          {person.reasons && person.reasons.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {person.reasons.map((reason) => (
+                                <span key={reason} className="bg-sky/40 px-1.5 py-0.5 text-[10px] text-title">
+                                  {reason}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {nudge.shareEmail && person.email && (
+                            <p className="pt-1">
+                              <a
+                                href={`mailto:${person.email}`}
+                                className="font-medium text-acm-dark underline hover:text-acm"
+                              >
+                                ✉ {person.email}
+                              </a>
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Window>
         </div>
       )}
 

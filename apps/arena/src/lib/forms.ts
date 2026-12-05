@@ -1,7 +1,19 @@
 import "server-only";
-import { and, count, desc, eq, gt, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
-import { db, formBlockTemplates, formEngagements, formResponses, forms, formTemplates, users } from "@/db";
+import {
+  db,
+  formBlockTemplates,
+  formEngagements,
+  formNudges,
+  formResponses,
+  forms,
+  formTemplates,
+  semesters,
+  tracks,
+  trackStudents,
+  users,
+} from "@/db";
 import { requireUser, type User } from "./auth";
 import {
   allQuestions,
@@ -28,6 +40,7 @@ import { policyForUser } from "./policy";
 export type FormRow = typeof forms.$inferSelect;
 export type FormResponseRow = typeof formResponses.$inferSelect;
 export type FormTemplateRow = typeof formTemplates.$inferSelect;
+export type FormNudgeRow = typeof formNudges.$inferSelect;
 export type FormBlockTemplateRow = typeof formBlockTemplates.$inferSelect;
 export type FormEngagementRow = typeof formEngagements.$inferSelect;
 
@@ -158,8 +171,11 @@ export async function listFormResponses(formId: string) {
       userName: users.name,
       userEmail: users.email,
       userRating: users.cfRating,
+      userMaxRating: users.cfMaxRating,
+      userRank: users.cfRank,
       userCreatedAt: users.createdAt,
       userBatch: users.batch,
+      userDiscordId: users.discordId,
       userLastSolvedAt: users.lastSolvedAt,
       userDiscordLinked: sql<boolean>`${users.discordId} is not null`,
       userKind: users.kind,
@@ -211,6 +227,123 @@ export async function listFormTemplates() {
 export async function getFormTemplateById(id: string) {
   const [row] = await db.select().from(formTemplates).where(eq(formTemplates.id, id));
   return row ?? null;
+}
+
+/** Map of userId -> current-semester training track names (ordered by track position). */
+export async function getCurrentSemesterTracksByUser(): Promise<Map<string, string[]>> {
+  const [sem] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true)).limit(1);
+  if (!sem) return new Map();
+
+  const rows = await db
+    .select({
+      userId: trackStudents.userId,
+      trackName: tracks.name,
+    })
+    .from(trackStudents)
+    .innerJoin(tracks, eq(tracks.slug, trackStudents.trackSlug))
+    .where(eq(trackStudents.semesterId, sem.id))
+    .orderBy(asc(tracks.position), asc(tracks.name));
+
+  const map = new Map<string, string[]>();
+  for (const r of rows) {
+    const arr = map.get(r.userId);
+    if (arr) {
+      if (!arr.includes(r.trackName)) arr.push(r.trackName);
+    } else {
+      map.set(r.userId, [r.trackName]);
+    }
+  }
+  return map;
+}
+
+/**
+ * Load Arena member directory, current-semester track enrollments, and past
+ * recommendation nudges for a form's Connect & Nudge workspace.
+ */
+export async function listFormNudgeContext(formId: string) {
+  const [tracksByUser, directory, nudgeRows] = await Promise.all([
+    getCurrentSemesterTracksByUser(),
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        cfHandle: users.cfHandle,
+        cfRating: users.cfRating,
+        cfMaxRating: users.cfMaxRating,
+        cfRank: users.cfRank,
+        batch: users.batch,
+        discordId: users.discordId,
+        lastSolvedAt: users.lastSolvedAt,
+      })
+      .from(users)
+      .where(and(eq(users.banned, false), isNull(users.testExpiresAt)))
+      .orderBy(sql`${users.cfRating} desc nulls last`, asc(users.name))
+      .limit(600),
+    db
+      .select({
+        id: formNudges.id,
+        recipientUserId: formNudges.recipientUserId,
+        source: formNudges.source,
+        mode: formNudges.mode,
+        groupId: formNudges.groupId,
+        recommendedUserIds: formNudges.recommendedUserIds,
+        recommendedSnapshot: formNudges.recommendedSnapshot,
+        message: formNudges.message,
+        shareEmail: formNudges.shareEmail,
+        channels: formNudges.channels,
+        sentBy: formNudges.sentBy,
+        createdAt: formNudges.createdAt,
+        recipientName: users.name,
+        recipientHandle: users.cfHandle,
+      })
+      .from(formNudges)
+      .innerJoin(users, eq(users.id, formNudges.recipientUserId))
+      .where(eq(formNudges.formId, formId))
+      .orderBy(desc(formNudges.createdAt))
+      .limit(200),
+  ]);
+
+  const senderIds = [...new Set(nudgeRows.map((n) => n.sentBy).filter((id): id is string => Boolean(id)))];
+  const senderMap = new Map<string, { name: string; handle: string | null }>();
+  if (senderIds.length > 0) {
+    const senders = await db
+      .select({ id: users.id, name: users.name, handle: users.cfHandle })
+      .from(users)
+      .where(inArray(users.id, senderIds));
+    for (const s of senders) senderMap.set(s.id, { name: s.name, handle: s.handle });
+  }
+
+  return {
+    tracksByUser,
+    directory,
+    nudges: nudgeRows.map((n) => {
+      const sender = n.sentBy ? senderMap.get(n.sentBy) : null;
+      return {
+        ...n,
+        senderName: sender?.name ?? null,
+        senderHandle: sender?.handle ?? null,
+      };
+    }),
+  };
+}
+
+/** Recommendation nudges received by a specific student for this form (shown on their receipt). */
+export async function listUserFormNudges(formId: string, userId: string) {
+  return db
+    .select({
+      id: formNudges.id,
+      source: formNudges.source,
+      mode: formNudges.mode,
+      recommendedSnapshot: formNudges.recommendedSnapshot,
+      message: formNudges.message,
+      shareEmail: formNudges.shareEmail,
+      createdAt: formNudges.createdAt,
+    })
+    .from(formNudges)
+    .where(and(eq(formNudges.formId, formId), eq(formNudges.recipientUserId, userId)))
+    .orderBy(desc(formNudges.createdAt))
+    .limit(20);
 }
 
 /** Saved reusable multi-field block templates created by form managers. */

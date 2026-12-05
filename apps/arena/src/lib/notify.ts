@@ -311,6 +311,7 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       body: input.body,
       url: safeUrl,
       discordInviteUrl: global.discordInviteUrl ?? null,
+      forced: Boolean(input.forceEmail),
     }));
 
     let emailError: string | undefined;

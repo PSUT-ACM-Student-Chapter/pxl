@@ -19,6 +19,7 @@ import {
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
+import type { FormNudgeRecommendedSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
 import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
@@ -1746,6 +1747,37 @@ export const formEngagements = pgTable(
   (t) => [
     uniqueIndex("form_engagements_form_user_idx").on(t.formId, t.userId),
     index("form_engagements_form_stage_idx").on(t.formId, t.stage, t.lastActiveAt),
+  ],
+);
+
+/**
+ * Recommendation & connection nudges sent by form managers to help respondents
+ * connect with teammates, study partners, mentors, or peers.
+ */
+export const formNudges = pgTable(
+  "form_nudges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    recipientUserId: uuid("recipient_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["auto", "manual", "mixed"] }).notNull().default("manual"),
+    mode: text("mode", { enum: ["mutual", "one_way"] }).notNull().default("one_way"),
+    groupId: uuid("group_id"),
+    recommendedUserIds: uuid("recommended_user_ids").array().notNull().default([]),
+    recommendedSnapshot: jsonb("recommended_snapshot").$type<FormNudgeRecommendedSnapshot[]>().notNull().default([]),
+    message: text("message").notNull(),
+    shareEmail: boolean("share_email").notNull().default(true),
+    channels: text("channels").array().notNull().default([]),
+    sentBy: uuid("sent_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("form_nudges_form_time_idx").on(t.formId, t.createdAt),
+    index("form_nudges_form_recipient_idx").on(t.formId, t.recipientUserId),
   ],
 );
 

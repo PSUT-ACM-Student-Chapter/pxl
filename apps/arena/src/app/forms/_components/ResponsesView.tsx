@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import type { NudgeCandidate } from "@/lib/form-nudge-engine";
 import {
   buildAnalyticsClipboardSummary,
   type FormRegistrationAnalytics,
@@ -16,6 +17,7 @@ import {
   type TeamSeeker,
 } from "@/lib/form-schema";
 import { deleteResponseAction } from "../actions";
+import { ConnectNudgePanel, type SerializedFormNudge } from "./ConnectNudgePanel";
 import { ConfirmActionButton } from "./CopyShareButton";
 import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
 import { EngagementPanel, type SerializedEngagement } from "./EngagementPanel";
@@ -23,6 +25,7 @@ import { TeamFinderBoard } from "./TeamFinderBoard";
 
 export type SerializedResponse = {
   id: string;
+  userId: string | null;
   submittedIso: string;
   submittedDay: string;
   submittedLabel: string;
@@ -45,6 +48,14 @@ export type ResponseDashboardStats = {
   deadlineLabel: string | null;
   last24hCount: number;
   latestLabel: string | null;
+};
+
+export type NudgeWorkspaceData = {
+  respondents: NudgeCandidate[];
+  directory: NudgeCandidate[];
+  publicResponseCount: number;
+  nudges: SerializedFormNudge[];
+  discordInviteUrl: string | null;
 };
 
 type PartyFilter = "all" | "conflicts" | `size:${number}`;
@@ -101,6 +112,7 @@ export function ResponsesView({
   engagements = [],
   teamSeekers = [],
   stats,
+  nudgeData,
 }: {
   formId: string;
   formTitle: string;
@@ -112,8 +124,10 @@ export function ResponsesView({
   engagements?: SerializedEngagement[];
   teamSeekers?: TeamSeeker[];
   stats: ResponseDashboardStats;
+  nudgeData: NudgeWorkspaceData;
 }) {
-  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "team_finder">("summary");
+  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "team_finder" | "nudge">("summary");
+  const [nudgeFocusUserId, setNudgeFocusUserId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
   const [indIdx, setIndIdx] = useState(0);
@@ -632,25 +646,61 @@ export function ResponsesView({
 
       {responses.length === 0 ? (
         <div className="space-y-5">
-          <div className="window">
-            <div className="window-bar">
-              <span aria-hidden>▤</span>
-              <span>RESPONSES</span>
-            </div>
-            <div className="p-8 text-center">
-              <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
-              <p className="mt-1 text-xs text-ink/65">
-                Share the form link with students — submissions, team counts, and charts will appear here live.
-              </p>
-            </div>
+          <div className="flex flex-wrap border-2 border-line bg-surface w-fit">
+            <button
+              type="button"
+              onClick={() => setTab("summary")}
+              className={`px-3.5 py-2 font-pixel text-[9px] ${
+                tab !== "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+              }`}
+            >
+              ▤ RESPONSES (0)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("nudge")}
+              className={`px-3.5 py-2 font-pixel text-[9px] ${
+                tab === "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+              }`}
+            >
+              ⚡ CONNECT &amp; NUDGE{nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}
+            </button>
           </div>
-          {unfinishedCount > 0 && (
-            <EngagementPanel
+          {tab === "nudge" ? (
+            <ConnectNudgePanel
               formId={formId}
               formTitle={formTitle}
-              formCategory={formCategory}
-              engagements={engagements}
+              schema={schema}
+              respondents={nudgeData.respondents}
+              directory={nudgeData.directory}
+              publicResponseCount={nudgeData.publicResponseCount}
+              nudges={nudgeData.nudges}
+              discordInviteUrl={nudgeData.discordInviteUrl}
+              initialFocusUserId={nudgeFocusUserId}
             />
+          ) : (
+            <>
+              <div className="window">
+                <div className="window-bar">
+                  <span aria-hidden>▤</span>
+                  <span>RESPONSES</span>
+                </div>
+                <div className="p-8 text-center">
+                  <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
+                  <p className="mt-1 text-xs text-ink/65">
+                    Share the form link with students — submissions, team counts, and charts will appear here live.
+                  </p>
+                </div>
+              </div>
+              {unfinishedCount > 0 && (
+                <EngagementPanel
+                  formId={formId}
+                  formTitle={formTitle}
+                  formCategory={formCategory}
+                  engagements={engagements}
+                />
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -743,6 +793,10 @@ export function ResponsesView({
                     ["summary", "▤ SUMMARY"],
                     ["table", `⊞ TABLE (${filtered.length})`],
                     ["individual", `≡ INDIVIDUAL (${filtered.length})`],
+                    [
+                      "nudge",
+                      `⚡ CONNECT & NUDGE${nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`,
+                    ],
                     ["activity", `👁 UNFINISHED (${unfinishedCount})`],
                     ...(schema.teamFinder?.enabled
                       ? ([["team_finder", `🤝 TEAM FINDER (${teamSeekers.length})`]] as const)
@@ -1121,13 +1175,27 @@ export function ResponsesView({
                             NEXT →
                           </button>
                         </div>
-                        <ConfirmActionButton
-                          action={deleteResponseAction}
-                          fields={{ responseId: currentInd.id, slug }}
-                          label="DELETE RESPONSE"
-                          confirmText="Delete this response permanently?"
-                          danger
-                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          {currentInd.userId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNudgeFocusUserId(currentInd.userId);
+                                setTab("nudge");
+                              }}
+                              className="chip !min-h-7 text-xs"
+                            >
+                              ⚡ FIND MATCHES / NUDGE
+                            </button>
+                          )}
+                          <ConfirmActionButton
+                            action={deleteResponseAction}
+                            fields={{ responseId: currentInd.id, slug }}
+                            label="DELETE RESPONSE"
+                            confirmText="Delete this response permanently?"
+                            danger
+                          />
+                        </div>
                       </div>
 
                       <div className="border-2 border-line bg-surface p-5 shadow-[3px_3px_0_0_var(--color-shadow)]">
@@ -1195,6 +1263,21 @@ export function ResponsesView({
                 })()
               )}
             </div>
+          )}
+
+          {/* CONNECT & NUDGE VIEW */}
+          {tab === "nudge" && (
+            <ConnectNudgePanel
+              formId={formId}
+              formTitle={formTitle}
+              schema={schema}
+              respondents={nudgeData.respondents}
+              directory={nudgeData.directory}
+              publicResponseCount={nudgeData.publicResponseCount}
+              nudges={nudgeData.nudges}
+              discordInviteUrl={nudgeData.discordInviteUrl}
+              initialFocusUserId={nudgeFocusUserId}
+            />
           )}
         </>
       )}
