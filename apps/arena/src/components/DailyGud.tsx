@@ -7,6 +7,7 @@ import type { DailyView } from "@/lib/daily";
 import { DAILY_TIER_NAMES, rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
+import { PostActionTip } from "./TipsAndTricks";
 
 function problemHref(key: string) {
   const [c, i] = key.split("-");
@@ -111,6 +112,14 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
         {result?.ok && <Flash kind="ok">{result.message}</Flash>}
         {result && !result.ok && <Flash>{result.error}</Flash>}
       </div>
+      {result?.ok && (
+        <PostActionTip
+          surface="post-problem"
+          variant="popup"
+          heading="DAILY SOLVED! TIP"
+          seed={view.number}
+        />
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { PostActionTip } from "@/components/TipsAndTricks";
 import {
   deriveTeamFinderStatusFromMode,
   FORM_CATEGORIES,
@@ -285,6 +286,7 @@ export function FormRunner({
                   </div>
                 )}
                 <ArenaPromoCard viewer={viewer} />
+                <PostActionTip surface="post-form" variant="inline" heading="FORM SUBMITTED! TIP" />
                 <div className="flex flex-wrap items-center gap-2">
                   <CopyShareButton path={`/forms/${slug}`} />
                   <Link href="/forms" className="chip text-xs">
