@@ -89,6 +89,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
   const settingsUrl = `${SITE()}/me?src=email#notifications`;
+  const discordConnectUrl = `${SITE()}/auth/discord?src=email`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
   const socials = sanitizeSocialLinks(input.socialLinks);
   const socialEntries = [
@@ -100,29 +101,25 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
 
-  const discordCalloutHtml = discordInvite
-    ? `
+  const discordCalloutHtml = `
     <tr>
       <td style="padding:16px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.6;">
         <div style="font-weight:700;font-size:13px;margin-bottom:4px;">
           ⚡ Get faster alerts &amp; push notifications on Discord
         </div>
-        Join the PSUT ACM Discord server and link your account with PXL Arena (run <code>/link</code> in the server or connect from your profile) to get prompt notifications and mobile/desktop push alerts for teammate matches, contests, and club updates.<br />
+        Connect your Discord account with PXL Arena in one click to receive instant DMs and mobile/desktop push alerts for teammate matches, contests, and club updates.<br />
         <div style="margin-top:10px;">
-          <a href="${escapeHtml(discordInvite)}" style="display:inline-block;background:#5865f2;color:#ffffff;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;margin-right:8px;">
+          <a href="${escapeHtml(discordConnectUrl)}" style="display:inline-block;background:#5865f2;color:#ffffff;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;margin-right:8px;">
+            CONNECT DISCORD →
+          </a>${
+            discordInvite
+              ? `
+          <a href="${escapeHtml(discordInvite)}" style="display:inline-block;background:#fffdf8;color:#1b2447;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;">
             JOIN DISCORD SERVER →
-          </a>
-          <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;font-weight:700;">Link with PXL Arena</a>
+          </a>`
+              : ""
+          }
         </div>
-      </td>
-    </tr>`
-    : `
-    <tr>
-      <td style="padding:14px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.6;">
-        <div style="font-weight:700;font-size:13px;margin-bottom:4px;">
-          ⚡ Get faster alerts &amp; push notifications on Discord
-        </div>
-        Join the PSUT ACM Discord server and link it with PXL Arena (run <code>/link</code> in the server or visit <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;font-weight:700;">your PXL Arena profile</a>) to receive prompt notifications and push alerts on your phone &amp; desktop.
       </td>
     </tr>`;
 
@@ -166,8 +163,8 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 </html>`;
 
   const discordCalloutText = discordInvite
-    ? `Get faster alerts & push notifications: join the PSUT ACM Discord server (${discordInvite}) and run /link to connect with PXL Arena (${settingsUrl}).`
-    : `Get faster alerts & push notifications: join the PSUT ACM Discord server and run /link to connect with PXL Arena (${settingsUrl}).`;
+    ? `Get faster alerts & push notifications on Discord: connect your account in 1 click (${discordConnectUrl}) or join the PSUT ACM Discord server (${discordInvite}).`
+    : `Get faster alerts & push notifications on Discord: connect your account in 1 click (${discordConnectUrl}).`;
 
   const socialText =
     socialEntries.length > 0

@@ -182,7 +182,7 @@ export async function Notifications() {
       <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
         <Window title={`DISCORD_INVITES_&_TRACKING (${trackedInvites.length})`}>
           <p className="mb-3 text-sm text-ink/80">
-            Generate tracked Discord invite links via the Arena bot, monitor how many students join each link, and pick which link is included in notification emails so members join Discord and run <code>/link</code>.
+            Generate tracked Discord invite links via the Arena bot, monitor how many students join each link, and pick which link is included alongside the 1-click Connect Discord button in notification emails.
           </p>
           <TrackedDiscordInvitesManager
             invites={trackedInvites}

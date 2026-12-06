@@ -656,7 +656,7 @@ export function ConnectNudgePanel({
           </p>
           <p className="mt-1 text-xs text-ink/75">
             {eligibleRespondents.some((r) => !r.hasDiscord)
-              ? "Emails invite unlinked members to /link"
+              ? "Emails include a 1-click Connect Discord link"
               : "Everyone linked on Discord!"}
           </p>
         </div>
@@ -1496,8 +1496,8 @@ export function ConnectNudgePanel({
                     <span>
                       <strong className="font-semibold text-title">✉ Force Email delivery</strong>
                       <span className="block text-[11px] text-ink/75">
-                        Send an email to everyone selected (even if Discord DM is linked). Emails also invite them to join
-                        the Discord server &amp; run <code>/link</code> with Arena for faster push notifications.
+                        Send an email to everyone selected (even if Discord DM is linked). Emails include a 1-click
+                        Connect Discord link for faster DM &amp; push notifications.
                       </span>
                     </span>
                   </label>
@@ -1600,7 +1600,7 @@ export function ConnectNudgePanel({
                       <p className="font-semibold text-title">{previewTitle}</p>
                       <p className="whitespace-pre-line text-ink/90">{previewBody}</p>
                       <p className="pt-1 text-[11px] text-ink/60">
-                        Delivered via In-App + Discord DM{forceEmail ? " + Forced Email" : " (or Email backup)"} and
+                        Delivered via In-App + Discord DM{canForceEmail && forceEmail ? " + Forced Email" : " (or Email backup)"} and
                         saved on their form receipt.
                       </p>
                     </div>
@@ -1622,12 +1622,12 @@ export function ConnectNudgePanel({
                       <div className="border-t-2 border-acm/30 bg-sky/25 p-2.5 text-[11px] text-title">
                         <p className="font-semibold">⚡ Get faster alerts &amp; push notifications on Discord</p>
                         <p className="mt-0.5 text-ink/80">
-                          Join the PSUT ACM Discord server and run <code>/link</code> to connect with PXL Arena for
-                          prompt notifications &amp; mobile/desktop push alerts.
+                          Connect your Discord account with PXL Arena in one click to receive instant DMs &amp;
+                          mobile/desktop push alerts.
                         </p>
-                        {discordInviteUrl && (
-                          <p className="mt-1 font-semibold text-acm-dark">→ JOIN DISCORD SERVER · Link with PXL Arena</p>
-                        )}
+                        <p className="mt-1 font-semibold text-acm-dark">
+                          → CONNECT DISCORD (1-CLICK){discordInviteUrl ? " · JOIN DISCORD SERVER" : ""}
+                        </p>
                       </div>
                     </div>
                   )}
