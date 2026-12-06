@@ -16,9 +16,14 @@ import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
 import { setLiveRoundHidden } from "../admin/actions";
 import { ConfirmButton } from "../admin/forms";
 import { LiveTerminal } from "../live/LiveTerminal";
+import { RoundAnalysisView } from "@/components/RoundAnalysisView";
+import { roundAnalysis } from "@/lib/rated-rounds";
+import type { AnalysisWindow } from "@/lib/round-analysis";
 import { RoundResultsView } from "./RoundResultsView";
 
 export const metadata: Metadata = { title: "Rounds · PXL Arena" };
+
+const VALID_WINDOWS = new Set<AnalysisWindow>(["10", "30", "semester", "all"]);
 
 const dayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "Asia/Amman" });
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" });
@@ -41,6 +46,7 @@ const TAB_SUBTITLE: Record<Tab, string> = {
   upcoming: "upcoming Codeforces rounds, AtCoder contests and PSUT Mini Divs. never miss a start.",
   live: "follow every PSUT submission, live standings and round awards in real time.",
   results: "after every rated round: who climbed, who slipped, and who ranked up.",
+  analysis: "club-wide round trends, division splits, upsolve follow-through and problem walls.",
 };
 
 function length(sec: number) {
@@ -89,6 +95,8 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   const rawTab = typeof sp.tab === "string" ? sp.tab : undefined;
   const rawSite = typeof sp.site === "string" ? sp.site : undefined;
   const roundParam = typeof sp.round === "string" ? sp.round : undefined;
+  const rawWindow = typeof sp.window === "string" ? sp.window : undefined;
+  const analysisWindow: AnalysisWindow = rawWindow && VALID_WINDOWS.has(rawWindow as AnalysisWindow) ? (rawWindow as AnalysisWindow) : "30";
 
   let tab: Tab;
   let site: SiteFilter = "all";
@@ -110,7 +118,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   }
 
   // Fetch tab-specific data lazily so switching tabs stays fast.
-  const [upcomingData, liveData] = await Promise.all([
+  const [upcomingData, liveData, analysisData] = await Promise.all([
     tab === "upcoming"
       ? Promise.all([
           baseUrl(),
@@ -128,6 +136,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
           return liveView();
         })()
       : null,
+    tab === "analysis" ? roundAnalysis(analysisWindow) : null,
   ]);
 
   return (
@@ -195,6 +204,10 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
       )}
 
       {tab === "results" && <RoundResultsView roundParam={roundParam} />}
+
+      {tab === "analysis" && analysisData && (
+        <RoundAnalysisView data={analysisData.data} window={analysisWindow} semesterName={analysisData.semesterName} />
+      )}
     </div>
   );
 }

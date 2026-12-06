@@ -64,3 +64,14 @@ export function roundMoves(changes: RoundChange[]) {
 export function signed(n: number) {
   return n > 0 ? `+${n}` : n < 0 ? `${n}` : "±0";
 }
+
+/** Estimate single-round performance (undoes CF's -900 new-account first-round offset). */
+export function estimatePerformance(oldRating: number, newRating: number) {
+  if (oldRating === 0) {
+    const base = newRating <= 1200 ? 1400 : 1500;
+    const adjusted = newRating <= 1200 ? newRating + 900 : newRating;
+    return base + 4 * (adjusted - base);
+  }
+  return oldRating + 4 * (newRating - oldRating);
+}
+
