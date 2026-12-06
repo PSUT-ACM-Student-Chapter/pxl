@@ -72,9 +72,9 @@ test("renderNotificationEmail includes sanitized Discord server invite link", ()
   });
   assert.ok(withInvite.html.includes("https://discord.gg/psut-acm"));
   assert.ok(withInvite.text.includes("https://discord.gg/psut-acm"));
-  assert.ok(withInvite.html.includes("/link"));
+  assert.ok(withInvite.html.includes("/auth/discord?src=email"));
   assert.ok(withInvite.html.toLowerCase().includes("push"));
-  assert.ok(withInvite.text.includes("/link"));
+  assert.ok(withInvite.text.includes("/auth/discord?src=email"));
   assert.ok(withInvite.text.toLowerCase().includes("push"));
 
   const unsafeInvite = renderNotificationEmail({

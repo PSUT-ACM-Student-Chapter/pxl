@@ -91,8 +91,7 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
           className="field"
         />
         <p className="text-xs text-ink/70">
-          Included in every notification email (and form nudges) so students can join the Discord server and run{" "}
-          <code>/link</code> for instant DMs &amp; push notifications.
+          Included alongside the 1-click Connect Discord button in notification emails so students can join the server and get instant DMs &amp; push alerts.
         </p>
       </fieldset>
 
