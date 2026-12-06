@@ -93,7 +93,9 @@ function endOfDay(raw: FormDataEntryValue | null) {
   const v = String(raw ?? "");
   if (!v) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Pick a valid date.");
-  return new Date(`${v}T23:59:59+03:00`);
+  const d = new Date(`${v}T23:59:59+03:00`);
+  if (!Number.isFinite(d.getTime())) throw new Error("Pick a valid date.");
+  return d;
 }
 
 async function kindExists(slug: string) {
@@ -184,7 +186,7 @@ export async function createAllowlistInvite(_prev: AdminState, form: FormData): 
   if (label.length < 2) return { error: "Give the invite link a clear label (2+ characters)." };
 
   const kind = String(form.get("kind") ?? "");
-  if (!(await kindExists(kind))) return { error: "Pick a member type." };
+  if (kind === "student" || !(await kindExists(kind))) return { error: "Pick a non-student member type." };
 
   const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
   const rawMax = String(form.get("maxUses") ?? "").trim();
@@ -242,7 +244,7 @@ export async function toggleAllowlistInvite(form: FormData) {
   const admin = await requireAdmin();
   const id = String(form.get("id") ?? "");
   const revoke = form.get("revoke") === "1";
-  if (!id) return;
+  if (!uuid.safeParse(id).success) return;
   const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
   if (!inv) return;
   if (
@@ -268,7 +270,7 @@ export async function toggleAllowlistInvite(form: FormData) {
 export async function deleteAllowlistInvite(form: FormData) {
   const admin = await requireAdmin();
   const id = String(form.get("id") ?? "");
-  if (!id) return;
+  if (!uuid.safeParse(id).success) return;
   const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
   if (!inv) return;
   if (await testIntercept(admin, "admin", "allowlist.invite.delete", `Delete invite "${inv.label}"`, { id })) return;
@@ -321,11 +323,16 @@ export async function deleteKind(_prev: AdminState, form: FormData): Promise<Adm
   const [k] = await db.select().from(memberKinds).where(eq(memberKinds.slug, slug));
   if (!k) return { error: "That type no longer exists." };
   if (k.builtIn) return { error: "Built-in types can't be deleted (you can rename them)." };
-  const [[m], [a]] = await Promise.all([
+  const [[m], [a], [inv]] = await Promise.all([
     db.select({ n: count() }).from(users).where(eq(users.kind, slug)),
     db.select({ n: count() }).from(allowlist).where(eq(allowlist.kind, slug)),
+    db.select({ n: count() }).from(allowlistInvites).where(eq(allowlistInvites.kind, slug)),
   ]);
-  if (m.n || a.n) return { error: `Still used by ${m.n} member(s) and ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}. Move them to another type first.` };
+  if (m.n || a.n || inv.n) {
+    return {
+      error: `Still used by ${m.n} member(s), ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}, and ${inv.n} invite link(s). Move or delete them first.`,
+    };
+  }
   const sim = await testIntercept(admin, "admin", "kind.delete", `Delete member type "${k.label}"`, { slug });
   if (sim) return sim;
   await db.delete(memberKinds).where(eq(memberKinds.slug, slug));

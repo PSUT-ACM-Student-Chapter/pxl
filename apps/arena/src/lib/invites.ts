@@ -1,7 +1,8 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { allowlist, allowlistInviteRedemptions, allowlistInvites, db, memberKinds, users } from "@/db";
+import { STUDENT_DOMAIN } from "./auth";
 import { buildAllowlistNote, evaluateInviteStatus, sanitizeInviteCode, type InviteStatus } from "./invite-rules";
 
 export function generateInviteCode(): string {
@@ -61,7 +62,6 @@ export type InviteRedemptionRow = {
   email: string;
   redeemedAt: Date;
   handle: string | null;
-  name: string | null;
 };
 
 export type AdminInviteRow = InviteDetails & {
@@ -69,9 +69,11 @@ export type AdminInviteRow = InviteDetails & {
   redemptions: InviteRedemptionRow[];
 };
 
-/** All invite links with redemption history and summary stats for Admin → People → Allowlist. */
+const REDEMPTION_PREVIEW_LIMIT = 200;
+
+/** All invite links with bounded recent redemption history and SQL-aggregated KPIs for Admin → People → Allowlist. */
 export async function listInvitesWithStats() {
-  const [invites, redemptions] = await Promise.all([
+  const [invites, redemptions, [agg]] = await Promise.all([
     db
       .select({
         id: allowlistInvites.id,
@@ -100,11 +102,18 @@ export async function listInvitesWithStats() {
         email: allowlistInviteRedemptions.email,
         redeemedAt: allowlistInviteRedemptions.redeemedAt,
         handle: users.cfHandle,
-        name: users.name,
       })
       .from(allowlistInviteRedemptions)
       .leftJoin(users, eq(users.email, allowlistInviteRedemptions.email))
-      .orderBy(desc(allowlistInviteRedemptions.redeemedAt)),
+      .orderBy(desc(allowlistInviteRedemptions.redeemedAt))
+      .limit(REDEMPTION_PREVIEW_LIMIT),
+    db
+      .select({
+        totalRedemptions: count(),
+        linkedAccounts: sql<number>`count(distinct ${users.id}) filter (where ${users.cfHandle} is not null)::int`,
+      })
+      .from(allowlistInviteRedemptions)
+      .leftJoin(users, eq(users.email, allowlistInviteRedemptions.email)),
   ]);
 
   const byInvite = new Map<string, InviteRedemptionRow[]>();
@@ -134,19 +143,31 @@ export async function listInvitesWithStats() {
   }));
 
   const activeCount = rows.filter((r) => r.status === "active").length;
-  const totalRedemptions = redemptions.length;
-  const linkedAccounts = redemptions.filter((r) => Boolean(r.handle)).length;
 
-  return { rows, activeCount, totalRedemptions, linkedAccounts };
+  return {
+    rows,
+    activeCount,
+    totalRedemptions: agg?.totalRedemptions ?? 0,
+    linkedAccounts: agg?.linkedAccounts ?? 0,
+  };
 }
 
 export type RedeemInviteResult =
-  | { ok: true; inviteId: string; kind: string; alreadyRedeemed: boolean }
-  | { ok: false; reason: "invite_invalid" | "invite_revoked" | "invite_expired" | "invite_full" };
+  | { ok: true; inviteId: string | null; kind: string; alreadyRedeemed: boolean }
+  | { ok: false; reason: "invite_invalid" | "invite_revoked" | "invite_expired" | "invite_full" | "banned" };
+
+class InviteClaimFailed extends Error {
+  constructor(readonly reason: "invite_revoked" | "invite_expired" | "invite_full") {
+    super(reason);
+  }
+}
 
 /**
- * Atomically claim an invite link for `emailRaw` and ensure the email is on the allowlist.
- * Re-using the same invite link with the same email is idempotent (does not consume a second seat).
+ * Transactionally claim an invite link for `emailRaw` and ensure the email is on the allowlist.
+ * - Open `@std.psut.edu.jo` students skip redemption so they never burn guest seats.
+ * - Banned accounts are rejected before touching seats or the allowlist.
+ * - Re-using an already-redeemed link does NOT re-insert a removed user into `allowlist`
+ *   (so admin removals and revocations cannot be bypassed).
  */
 export async function redeemInviteForEmail(rawCode: string, emailRaw: string): Promise<RedeemInviteResult> {
   const code = sanitizeInviteCode(rawCode);
@@ -154,72 +175,85 @@ export async function redeemInviteForEmail(rawCode: string, emailRaw: string): P
   const email = emailRaw.trim().toLowerCase();
   if (!email) return { ok: false, reason: "invite_invalid" };
 
+  // Open PSUT students already have access; never burn a guest seat or pollute allowlist.
+  if (email.endsWith(`@${STUDENT_DOMAIN}`) && process.env.ALLOWLIST_ONLY !== "1") {
+    return { ok: true, inviteId: null, kind: "student", alreadyRedeemed: true };
+  }
+
+  // Never let a banned user consume a capped invite seat or write to allowlist.
+  const [existingUser] = await db
+    .select({ banned: users.banned })
+    .from(users)
+    .where(eq(users.email, email));
+  if (existingUser?.banned) return { ok: false, reason: "banned" };
+
   const [invite] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.code, code));
   if (!invite) return { ok: false, reason: "invite_invalid" };
 
-  // Idempotent: if this email already redeemed this link, don't burn another seat.
-  const [prior] = await db
-    .select({ id: allowlistInviteRedemptions.id })
-    .from(allowlistInviteRedemptions)
-    .where(and(eq(allowlistInviteRedemptions.inviteId, invite.id), eq(allowlistInviteRedemptions.email, email)));
+  try {
+    return await db.transaction(async (tx) => {
+      // Insert redemption first (unique on inviteId + email) so concurrent double-clicks
+      // from the same email never increment usesCount twice.
+      const [inserted] = await tx
+        .insert(allowlistInviteRedemptions)
+        .values({ inviteId: invite.id, email })
+        .onConflictDoNothing()
+        .returning({ id: allowlistInviteRedemptions.id });
 
-  const status = evaluateInviteStatus(invite);
-  if (!prior) {
-    if (status === "revoked") return { ok: false, reason: "invite_revoked" };
-    if (status === "expired") return { ok: false, reason: "invite_expired" };
-    if (status === "full") return { ok: false, reason: "invite_full" };
+      // Already redeemed by this email: do NOT re-insert into allowlist (respects admin removal).
+      if (!inserted) {
+        return { ok: true as const, inviteId: invite.id, kind: invite.kind, alreadyRedeemed: true };
+      }
 
-    // Atomic conditional increment so concurrent redemptions can never exceed maxUses.
-    const now = new Date();
-    const [claimed] = await db
-      .update(allowlistInvites)
-      .set({ usesCount: sql`${allowlistInvites.usesCount} + 1` })
-      .where(
-        and(
-          eq(allowlistInvites.id, invite.id),
-          isNull(allowlistInvites.revokedAt),
-          or(isNull(allowlistInvites.expiresAt), sql`${allowlistInvites.expiresAt} > ${now.toISOString()}::timestamptz`),
-          or(isNull(allowlistInvites.maxUses), lt(allowlistInvites.usesCount, allowlistInvites.maxUses)),
-        ),
-      )
-      .returning({ id: allowlistInvites.id });
+      const now = new Date();
+      const [claimed] = await tx
+        .update(allowlistInvites)
+        .set({ usesCount: sql`${allowlistInvites.usesCount} + 1` })
+        .where(
+          and(
+            eq(allowlistInvites.id, invite.id),
+            isNull(allowlistInvites.revokedAt),
+            or(isNull(allowlistInvites.expiresAt), sql`${allowlistInvites.expiresAt} > ${now.toISOString()}::timestamptz`),
+            or(isNull(allowlistInvites.maxUses), lt(allowlistInvites.usesCount, allowlistInvites.maxUses)),
+          ),
+        )
+        .returning({ id: allowlistInvites.id });
 
-    if (!claimed) {
-      const [fresh] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, invite.id));
-      const freshStatus = fresh ? evaluateInviteStatus(fresh) : "revoked";
-      if (freshStatus === "revoked") return { ok: false, reason: "invite_revoked" };
-      if (freshStatus === "expired") return { ok: false, reason: "invite_expired" };
-      return { ok: false, reason: "invite_full" };
-    }
+      if (!claimed) {
+        const [fresh] = await tx.select().from(allowlistInvites).where(eq(allowlistInvites.id, invite.id));
+        const freshStatus = fresh ? evaluateInviteStatus(fresh, now) : "revoked";
+        throw new InviteClaimFailed(
+          freshStatus === "revoked" ? "invite_revoked" : freshStatus === "expired" ? "invite_expired" : "invite_full",
+        );
+      }
 
-    await db
-      .insert(allowlistInviteRedemptions)
-      .values({ inviteId: invite.id, email })
-      .onConflictDoNothing();
+      // Upsert into allowlist without shortening an existing non-expiring or longer entry.
+      const [existingAllow] = await tx.select().from(allowlist).where(eq(allowlist.email, email));
+      const note = buildAllowlistNote(invite.label, invite.note);
+      if (!existingAllow) {
+        await tx
+          .insert(allowlist)
+          .values({
+            email,
+            kind: invite.kind,
+            note,
+            expiresAt: invite.accessExpiresAt,
+            addedBy: invite.createdBy,
+          })
+          .onConflictDoNothing();
+      } else if (existingAllow.expiresAt && (!invite.accessExpiresAt || invite.accessExpiresAt > existingAllow.expiresAt)) {
+        await tx
+          .update(allowlist)
+          .set({ kind: invite.kind, note, expiresAt: invite.accessExpiresAt })
+          .where(eq(allowlist.email, email));
+      }
+
+      return { ok: true as const, inviteId: invite.id, kind: invite.kind, alreadyRedeemed: false };
+    });
+  } catch (e) {
+    if (e instanceof InviteClaimFailed) return { ok: false, reason: e.reason };
+    throw e;
   }
-
-  // Upsert into allowlist without shortening an existing non-expiring or longer entry.
-  const [existingAllow] = await db.select().from(allowlist).where(eq(allowlist.email, email));
-  const note = buildAllowlistNote(invite.label, invite.note);
-  if (!existingAllow) {
-    await db
-      .insert(allowlist)
-      .values({
-        email,
-        kind: invite.kind,
-        note,
-        expiresAt: invite.accessExpiresAt,
-        addedBy: invite.createdBy,
-      })
-      .onConflictDoNothing();
-  } else if (existingAllow.expiresAt && (!invite.accessExpiresAt || invite.accessExpiresAt > existingAllow.expiresAt)) {
-    await db
-      .update(allowlist)
-      .set({ kind: invite.kind, note, expiresAt: invite.accessExpiresAt })
-      .where(eq(allowlist.email, email));
-  }
-
-  return { ok: true, inviteId: invite.id, kind: invite.kind, alreadyRedeemed: Boolean(prior) };
 }
 
 /** Attach the created/admitted user's ID to their redemption record for clean admin tracking. */
