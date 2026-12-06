@@ -6,6 +6,7 @@ import { cached } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { type ContestSub, extremes, gitgudDeltas, performances, ratingBands, solveCurve, solveSpeeds, thin } from "@/lib/chart-data";
 import { visibleMember } from "@/lib/filters";
+import { estimatePerformance, rankIndex, signed } from "@/lib/rating-moves";
 import { addDaysKey, dayKey, rankColor, weekStart } from "@/lib/scoring";
 import { GRAPH_KINDS } from "@/lib/graph-kinds";
 import { tagColor } from "@/lib/tag-colors";
@@ -25,7 +26,7 @@ import { buildPlot, type PlotLayout, yearTicks } from "./plot";
 //   activity    solves per week, last 26 weeks
 //   howgud      solved gitguds by how far above the member's rating they were
 // GET /api/graph/distrib — PSUT members per 100-rating band.
-// GET /api/graph/visualrank?contest=<id> — a round's rating changes by place, PSUT members marked.
+// GET /api/graph/visualrank?contest=<id> — a round's dark-mode PSUT scorecard + diverging Δ chart.
 
 
 const W = 1000;
@@ -451,66 +452,342 @@ async function clubChart() {
 
 class EmptyRoundError extends Error {}
 
-const cachedRoundChanges = cached(
+/** Tiny cached global metadata (~100 bytes) — never caches 40k global rows in unstable_cache. */
+const cachedRoundMeta = cached(
   async (contestId: number) => {
     const changes = await cf.contestRatingChanges(contestId);
-    // Throw instead of returning null so unpublished rounds are never cached for 30 days.
+    // Throw instead of returning null so unpublished rounds are never cached.
     if (!changes.length) throw new EmptyRoundError();
-    return {
-      name: changes[0].contestName,
-      total: changes.length,
-      last: changes.reduce((m, c) => Math.max(m, c.rank), 1),
-      everyone: thin(changes, 1000).map((c) => [c.rank, c.newRating - c.oldRating] as [number, number]),
-      rows: changes.map((c) => [c.handle, c.rank, c.oldRating, c.newRating] as [string, number, number, number]),
-    };
+    return { name: changes[0].contestName, total: changes.length };
   },
-  ["graph-visualrank"],
-  { revalidate: 2592000 },
+  ["graph-round-meta-v1"],
+  { revalidate: 86400 },
 );
 
-/** One round: every participant's rating change by place, PSUT members marked with their handle (the TLE bot's ;plot visualrank). */
-async function roundChart(contestId: number) {
-  let data: Awaited<ReturnType<typeof cachedRoundChanges>>;
-  try {
-    data = await cachedRoundChanges(contestId);
-  } catch (e) {
-    const msg = e instanceof EmptyRoundError ? "No rating changes for this round (yet)." : "Codeforces didn't answer, or that round isn't rated.";
-    return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>{msg}</Note></Frame>, retrySoon);
-  }
-  const members = await db.select({ handle: users.cfHandle }).from(users).where(visibleMember);
-  const ours = new Set(members.map((m) => m.handle!.toLowerCase()));
-  const psut = data.rows.filter(([h]) => ours.has(h.toLowerCase()));
-  const step = [100, 200, 500, 1000, 2000, 5000].find((s) => data.last / s <= 8) ?? 10000;
-  const xTicks = Array.from({ length: Math.floor(data.last / step) + 1 }, (_, i) => ({ at: Math.max(1, i * step), label: `#${Math.max(1, i * step)}` }));
-  return new ImageResponse(
-    <Frame
-      title={data.name.length > 44 ? `${data.name.slice(0, 42)}…` : data.name}
-      subtitle={
-        <Legend
-          items={[
-            { color: "#1a9e3f", label: "gained" },
-            { color: "#d7263d", label: "lost" },
-            { color: "#9aa3b5", label: `${data.total} rated · ${psut.length} PSUT` },
-          ]}
-        />
-      }
+/** High-contrast Codeforces rank colors tuned for dark Discord card surfaces. */
+function darkRankColor(rating: number) {
+  if (rating < 1200) return "#94a3b8";
+  if (rating < 1400) return "#4ade80";
+  if (rating < 1600) return "#22d3ee";
+  if (rating < 1900) return "#60a5fa";
+  if (rating < 2100) return "#c084fc";
+  if (rating < 2400) return "#fbbf24";
+  return "#f87171";
+}
+
+function DarkKpi({ label, value, hint, valueColor = "#f8fafc" }: { label: string; value: string; hint: string; valueColor?: string }) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        flex: 1,
+        minWidth: 0,
+        overflow: "hidden",
+        background: "#13192b",
+        border: "1px solid #263253",
+        borderRadius: 8,
+        padding: "10px 14px",
+      }}
     >
-      <Plot
-        layout={buildPlot({
-          zero: true,
-          yStep: 100,
-          xTicks,
-          xLabel: "Global place",
-          yLabel: "Rating Δ",
-          series: [
-            { points: data.everyone, color: "#9aa3b5", r: 1.6, opacity: 0.5 },
-            { points: psut.map(([, r, o, n]) => [r, n - o]), color: (d) => (d >= 0 ? "#1a9e3f" : "#d7263d"), r: 6 },
-          ],
-          labels: psut.slice(0, 15).map(([h, r, o, n]) => ({ x: r, y: n - o, text: h, color: rankColor(n) })),
-        })}
-      />
-    </Frame>,
-    { ...options, headers: { "cache-control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400" } },
+      <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1.2, color: "#64748b" }}>{label}</span>
+      <span style={{ fontSize: 28, fontWeight: 700, color: valueColor, marginTop: 2, lineHeight: 1.1 }}>{value}</span>
+      <span style={{ fontSize: 13, color: "#94a3b8", marginTop: 4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
+    </div>
   );
 }
+
+/**
+ * One rated round: dark-mode PSUT scorecard (turnout, avg Δ, top performance,
+ * best global place) + center-zero diverging Δ bar chart scaled to PSUT's own
+ * range, designed to blend seamlessly into Discord dark embeds.
+ */
+async function roundChart(contestId: number) {
+  // Read PSUT rows from Postgres first (always respects current visibleMember filter).
+  const dbRows = await db
+    .select({
+      handle: users.cfHandle,
+      contestName: ratingChanges.contestName,
+      rank: ratingChanges.rank,
+      oldRating: ratingChanges.oldRating,
+      newRating: ratingChanges.newRating,
+    })
+    .from(ratingChanges)
+    .innerJoin(users, eq(users.id, ratingChanges.userId))
+    .where(and(eq(ratingChanges.contestId, contestId), visibleMember));
+
+  let contestName = dbRows[0]?.contestName ?? "";
+  let totalRated = 0;
+  let rawPsut: [string, number, number, number][] = dbRows.map((r) => [r.handle!, r.rank, r.oldRating, r.newRating]);
+
+  if (rawPsut.length > 0) {
+    try {
+      const meta = await cachedRoundMeta(contestId);
+      contestName = meta.name;
+      totalRated = meta.total;
+    } catch {
+      // Codeforces unavailable: render cleanly with DB rows alone.
+    }
+  } else {
+    // Round not in Postgres yet (e.g. manual /graph visualrank): fetch once from CF without caching 40k rows.
+    try {
+      const changes = await cf.contestRatingChanges(contestId);
+      if (!changes.length) throw new EmptyRoundError();
+      contestName = changes[0].contestName;
+      totalRated = changes.length;
+      const members = await db.select({ handle: users.cfHandle }).from(users).where(visibleMember);
+      const ours = new Set(members.map((m) => m.handle!.toLowerCase()));
+      rawPsut = changes
+        .filter((c) => ours.has(c.handle.toLowerCase()))
+        .map((c) => [c.handle, c.rank, c.oldRating, c.newRating]);
+    } catch (e) {
+      const msg = e instanceof EmptyRoundError ? "No rating changes for this round (yet)." : "Codeforces didn't answer, or that round isn't rated.";
+      return new ImageResponse(<Frame title={`Round ${contestId}`} subtitle=""><Note>{msg}</Note></Frame>, retrySoon);
+    }
+  }
+
+  const psut = rawPsut
+    .map(([handle, rank, oldRating, newRating]) => {
+      const delta = newRating - oldRating;
+      const perf = estimatePerformance(oldRating, newRating);
+      const fromIdx = oldRating !== 0 ? rankIndex(oldRating) : -1;
+      const toIdx = rankIndex(newRating);
+      const move = oldRating === 0 ? "new" : toIdx > fromIdx ? "up" : toIdx < fromIdx ? "down" : null;
+      return { handle, rank, oldRating, newRating, delta, perf, move };
+    })
+    .sort((a, b) => b.delta - a.delta || a.rank - b.rank);
+
+  const title = contestName.length > 52 ? `${contestName.slice(0, 50)}…` : contestName;
+  const ratedBadge = totalRated > 0 ? `${totalRated.toLocaleString("en-US")} rated · ${psut.length} PSUT` : `${psut.length} PSUT`;
+
+  if (!psut.length) {
+    return new ImageResponse(
+      <div style={{ width: W, height: 320, display: "flex", flexDirection: "column", background: "#0d111d", border: "4px solid #263253", fontFamily: "Geist", color: "#e2e8f0" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#141c33", borderBottom: "2px solid #263253", padding: "14px 24px" }}>
+          <span style={{ fontSize: 23, fontWeight: 700, color: "#f8fafc" }}>{title}</span>
+          <span style={{ fontSize: 15, color: "#93c5fd", background: "#1e293b", border: "1px solid #334155", borderRadius: 6, padding: "4px 12px" }}>
+            {ratedBadge}
+          </span>
+        </div>
+        <div style={{ display: "flex", flex: 1, alignItems: "center", justifyContent: "center", fontSize: 24, color: "#94a3b8" }}>
+          No PSUT members were rated in this round.
+        </div>
+      </div>,
+      { width: W, height: 320, headers: { "cache-control": "public, max-age=60, s-maxage=300" } },
+    );
+  }
+
+  const gained = psut.filter((m) => m.delta > 0).length;
+  const lost = psut.filter((m) => m.delta < 0).length;
+  const netDelta = psut.reduce((acc, m) => acc + m.delta, 0);
+  const avgDelta = Math.round(netDelta / psut.length);
+  const topPerf = psut.reduce((best, m) => (m.perf > best.perf ? m : best), psut[0]);
+  const bestPlace = psut.reduce((best, m) => (m.rank < best.rank ? m : best), psut[0]);
+  const bestPlaceHint =
+    totalRated > 0
+      ? (() => {
+          const topPct = Math.max(0.1, (bestPlace.rank / totalRated) * 100);
+          return `Top ${topPct < 10 ? `${topPct.toFixed(1)}%` : `${Math.round(topPct)}%`} · ${bestPlace.handle}`;
+        })()
+      : bestPlace.handle;
+
+  const MAX_ROWS = 12;
+  const visible = psut.slice(0, MAX_ROWS);
+  const overflow = psut.length - visible.length;
+  const maxAbs = Math.max(20, ...psut.map((m) => Math.abs(m.delta)));
+  const cardH = Math.max(380, 232 + visible.length * 44 + (overflow > 0 ? 34 : 0));
+
+  return new ImageResponse(
+    <div
+      style={{
+        width: W,
+        height: cardH,
+        display: "flex",
+        flexDirection: "column",
+        background: "#0d111d",
+        border: "4px solid #263253",
+        fontFamily: "Geist",
+        color: "#e2e8f0",
+      }}
+    >
+      {/* Header */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          background: "#141c33",
+          borderBottom: "2px solid #263253",
+          padding: "14px 24px",
+        }}
+      >
+        <span style={{ fontSize: 22, fontWeight: 700, color: "#f8fafc" }}>{title}</span>
+        <span
+          style={{
+            display: "flex",
+            alignItems: "center",
+            fontSize: 15,
+            fontWeight: 600,
+            color: "#93c5fd",
+            background: "#1e293b",
+            border: "1px solid #334155",
+            borderRadius: 6,
+            padding: "4px 12px",
+            flexShrink: 0,
+          }}
+        >
+          {ratedBadge}
+        </span>
+      </div>
+
+      {/* KPI Strip */}
+      <div style={{ display: "flex", padding: "16px 24px 12px", gap: 12 }}>
+        <DarkKpi label="TURNOUT" value={String(psut.length)} hint={`▲${gained} gained · ▼${lost} lost`} />
+        <DarkKpi
+          label="CLUB AVG Δ"
+          value={signed(avgDelta)}
+          valueColor={avgDelta > 0 ? "#4ade80" : avgDelta < 0 ? "#f87171" : "#e2e8f0"}
+          hint={`net ${signed(netDelta)} across club`}
+        />
+        <DarkKpi label="TOP PERF" value={String(topPerf.perf)} valueColor={darkRankColor(topPerf.perf)} hint={topPerf.handle} />
+        <DarkKpi label="BEST PLACE" value={`#${bestPlace.rank}`} valueColor="#38bdf8" hint={bestPlaceHint} />
+      </div>
+
+      {/* Column headers */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          padding: "4px 34px 6px",
+          gap: 12,
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: 1.2,
+          color: "#64748b",
+        }}
+      >
+        <span style={{ width: 68 }}>PLACE</span>
+        <span style={{ width: 228 }}>MEMBER</span>
+        <span style={{ flex: 1, display: "flex", justifyContent: "center" }}>RATING CHANGE (Δ)</span>
+        <span style={{ width: 68, display: "flex", justifyContent: "flex-end" }}>DELTA</span>
+        <span style={{ width: 108, display: "flex", justifyContent: "flex-end" }}>EST. PERF</span>
+      </div>
+
+      {/* Diverging Δ rows */}
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, padding: "0 24px 14px", gap: 4 }}>
+        {visible.map((m, i) => {
+          const pct = Math.min(100, Math.round((Math.abs(m.delta) / maxAbs) * 100));
+          const up = m.delta >= 0;
+          return (
+            <div
+              key={m.handle}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                height: 40,
+                padding: "0 10px",
+                gap: 12,
+                borderRadius: 6,
+                background: i % 2 === 0 ? "rgba(30, 41, 59, 0.5)" : "rgba(19, 25, 43, 0.25)",
+              }}
+            >
+              <span style={{ width: 68, fontSize: 15, color: "#94a3b8" }}>#{m.rank}</span>
+
+              <div style={{ display: "flex", flexDirection: "column", width: 228, minWidth: 0, overflow: "hidden" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <span
+                    style={{
+                      minWidth: 0,
+                      fontSize: 16,
+                      fontWeight: 700,
+                      color: darkRankColor(m.newRating),
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {m.handle}
+                  </span>
+                  {m.move === "up" && (
+                    <span style={{ flexShrink: 0, whiteSpace: "nowrap", fontSize: 10, fontWeight: 700, color: "#052e16", background: "#4ade80", borderRadius: 4, padding: "1px 5px" }}>
+                      ▲ UP
+                    </span>
+                  )}
+                  {m.move === "down" && (
+                    <span style={{ flexShrink: 0, whiteSpace: "nowrap", fontSize: 10, fontWeight: 700, color: "#450a0a", background: "#f87171", borderRadius: 4, padding: "1px 5px" }}>
+                      ▼ DN
+                    </span>
+                  )}
+                  {m.move === "new" && (
+                    <span style={{ flexShrink: 0, whiteSpace: "nowrap", fontSize: 10, fontWeight: 700, color: "#082f49", background: "#38bdf8", borderRadius: 4, padding: "1px 5px" }}>
+                      NEW
+                    </span>
+                  )}
+                </div>
+                <span style={{ fontSize: 12, color: "#94a3b8", lineHeight: 1.1 }}>
+                  {m.oldRating} → {m.newRating}
+                </span>
+              </div>
+
+              {/* Center-zero diverging bar */}
+              <div style={{ display: "flex", flex: 1, height: 24, alignItems: "center" }}>
+                <div style={{ display: "flex", width: "50%", height: "100%", justifyContent: "flex-end", alignItems: "center", paddingRight: 3 }}>
+                  {!up && (
+                    <div
+                      style={{
+                        width: `${Math.max(5, pct)}%`,
+                        height: 16,
+                        background: "#ef4444",
+                        borderRadius: "4px 0 0 4px",
+                      }}
+                    />
+                  )}
+                </div>
+                <div style={{ width: 2, height: 24, background: "#475569" }} />
+                <div style={{ display: "flex", width: "50%", height: "100%", justifyContent: "flex-start", alignItems: "center", paddingLeft: 3 }}>
+                  {up && m.delta > 0 && (
+                    <div
+                      style={{
+                        width: `${Math.max(5, pct)}%`,
+                        height: 16,
+                        background: "#22c55e",
+                        borderRadius: "0 4px 4px 0",
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <span
+                style={{
+                  width: 68,
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  fontSize: 17,
+                  fontWeight: 700,
+                  color: m.delta > 0 ? "#4ade80" : m.delta < 0 ? "#f87171" : "#94a3b8",
+                }}
+              >
+                {signed(m.delta)}
+              </span>
+
+              <div style={{ display: "flex", width: 108, justifyContent: "flex-end", alignItems: "center", gap: 6 }}>
+                <span style={{ width: 9, height: 9, borderRadius: 5, background: darkRankColor(m.perf) }} />
+                <span style={{ fontSize: 14, color: "#cbd5e1" }}>{m.perf}</span>
+              </div>
+            </div>
+          );
+        })}
+
+        {overflow > 0 && (
+          <div style={{ display: "flex", justifyContent: "center", paddingTop: 6, fontSize: 13, color: "#64748b" }}>
+            +{overflow} more PSUT member{overflow === 1 ? "" : "s"} on PXL Arena
+          </div>
+        )}
+      </div>
+    </div>,
+    { width: W, height: cardH, headers: { "cache-control": "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400" } },
+  );
+}
+
 

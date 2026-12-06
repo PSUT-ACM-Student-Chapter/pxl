@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { signed } from "@/lib/rating-moves";
+import { estimatePerformance, signed } from "@/lib/rating-moves";
 import { rankColor, rankInk } from "@/lib/scoring";
 
 export type RoundMember = {
@@ -13,14 +13,8 @@ export type RoundMember = {
   delta: number;
 };
 
-/** Estimate single-round performance (undoes CF's -900 new-account first-round offset). */
 function estPerf(m: RoundMember) {
-  if (m.oldRating === 0) {
-    const base = m.newRating <= 1200 ? 1400 : 1500;
-    const adjusted = m.newRating <= 1200 ? m.newRating + 900 : m.newRating;
-    return base + 4 * (adjusted - base);
-  }
-  return m.oldRating + 4 * (m.newRating - m.oldRating);
+  return estimatePerformance(m.oldRating, m.newRating);
 }
 
 /**

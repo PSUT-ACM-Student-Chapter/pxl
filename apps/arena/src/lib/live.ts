@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { after } from "next/server";
-import { db, liveEvents, users } from "@/db";
+import { db, liveEvents, problems, users } from "@/db";
 import * as cf from "./cf";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
@@ -22,6 +22,7 @@ const MEMBERS_EVERY_MS = 60_000;
 const IDLE_REPOLL_MS = 45_000;
 
 export type ContestInfo = { id: number; name: string; phase: string; start: number; durationSec: number };
+export type ContestProblem = { index: string; name: string; rating: number | null };
 type ContestsState = { checkedAt: number; live: ContestInfo[]; upcoming: ContestInfo[]; recent: ContestInfo[] };
 
 function toInfo(c: cf.CfContest): ContestInfo {
@@ -231,32 +232,106 @@ export async function sweepFinishedRounds(budgetMs = 15_000) {
 // What /live shows
 // ---------------------------------------------------------------------------
 
+function compareProblemIndex(a: string, b: string) {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+type CachedProblems = { checkedAt: number; problems: ContestProblem[] };
+
+/**
+ * Full official problem list for a contest, cached in KV.
+ * Uses Codeforces contest.standings (from=1&count=1) so it works both during
+ * live rounds and right after they end, falling back to the local problems table.
+ */
+async function contestProblems(contestId: number, isLive: boolean): Promise<ContestProblem[]> {
+  const key = `live:problems:${contestId}`;
+  const raw = await getKv(key);
+  const cached = raw ? (JSON.parse(raw) as CachedProblems) : null;
+  const now = Date.now();
+  const ttl = cached?.problems.length ? (isLive ? 10 * 60_000 : 7 * 86400_000) : 60_000;
+  if (cached && now - cached.checkedAt < ttl) return cached.problems;
+
+  const lockKey = `live:problems-lock:${contestId}`;
+  if (!(await tryLock(lockKey, 30_000))) return cached?.problems ?? [];
+
+  try {
+    let list: ContestProblem[] = [];
+    try {
+      const res = await cf.contestStandings(contestId, { from: 1, count: 1 });
+      list = res.problems.map((p) => ({ index: p.index, name: p.name, rating: p.rating ?? null }));
+    } catch {
+      // Codeforces unavailable: fall through to local DB problems table.
+    }
+
+    if (!list.length) {
+      const dbRows = await db
+        .select({ index: problems.index, name: problems.name, rating: problems.rating })
+        .from(problems)
+        .where(eq(problems.contestId, contestId));
+      list = dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
+    }
+
+    if (list.length || !cached) {
+      await setKv(key, JSON.stringify({ checkedAt: now, problems: list } satisfies CachedProblems));
+      return list;
+    }
+
+    // Back off 60s on failure when serving stale cached problems to prevent retry storms.
+    await setKv(key, JSON.stringify({ checkedAt: now - ttl + 60_000, problems: cached.problems } satisfies CachedProblems));
+    return cached.problems;
+  } finally {
+    await unlock(lockKey);
+  }
+}
+
 export type LiveView = Awaited<ReturnType<typeof liveView>>;
 
 export async function liveView() {
   const state = await contestsState();
-  const focus = state.live.length ? state.live : state.recent;
+  const isLive = state.live.length > 0;
+  const focus = isLive ? state.live : state.recent;
   const ids = focus.map((c) => c.id);
-  const rows = ids.length
-    ? await db
-        .select({
-          id: liveEvents.submissionId,
-          contestId: liveEvents.contestId,
-          userId: liveEvents.userId,
-          handle: users.cfHandle,
-          rating: users.cfRating,
-          index: liveEvents.problemIndex,
-          name: liveEvents.problemName,
-          verdict: liveEvents.verdict,
-          passedTests: liveEvents.passedTests,
-          sec: liveEvents.relativeSec,
-          at: liveEvents.at,
-        })
-        .from(liveEvents)
-        .innerJoin(users, eq(users.id, liveEvents.userId))
-        .where(and(inArray(liveEvents.contestId, ids), eq(users.hidden, false)))
-        .orderBy(desc(liveEvents.at))
-    : [];
+  const [rows, officialLists] = await Promise.all([
+    ids.length
+      ? db
+          .select({
+            id: liveEvents.submissionId,
+            contestId: liveEvents.contestId,
+            userId: liveEvents.userId,
+            handle: users.cfHandle,
+            rating: users.cfRating,
+            index: liveEvents.problemIndex,
+            name: liveEvents.problemName,
+            verdict: liveEvents.verdict,
+            passedTests: liveEvents.passedTests,
+            sec: liveEvents.relativeSec,
+            at: liveEvents.at,
+          })
+          .from(liveEvents)
+          .innerJoin(users, eq(users.id, liveEvents.userId))
+          .where(and(inArray(liveEvents.contestId, ids), visibleMember))
+          .orderBy(desc(liveEvents.at))
+      : Promise.resolve([]),
+    Promise.all(focus.map((c) => contestProblems(c.id, isLive))),
+  ]);
+
+  // Ensure every problem seen in liveEvents is present even if CF + DB missed it.
+  const contests = focus.map((c, i) => {
+    const list = [...officialLists[i]];
+    const seen = new Set(list.map((p) => p.index));
+    const extras: ContestProblem[] = [];
+    for (const r of rows) {
+      if (r.contestId === c.id && !seen.has(r.index)) {
+        seen.add(r.index);
+        extras.push({ index: r.index, name: r.name, rating: null });
+      }
+    }
+    if (extras.length) {
+      extras.sort((a, b) => compareProblemIndex(a.index, b.index));
+      list.push(...extras);
+    }
+    return { ...c, problems: list };
+  });
 
   // First PSUT accepted submission on each problem.
   const firstBlood = new Map<string, number>();
@@ -296,8 +371,8 @@ export async function liveView() {
 
   return {
     serverNow: Date.now(),
-    isLive: state.live.length > 0,
-    contests: focus,
+    isLive,
+    contests,
     upcoming: state.upcoming,
     feed: rows.slice(0, 120).map((r) => ({
       id: r.id,
@@ -314,3 +389,4 @@ export async function liveView() {
     standings,
   };
 }
+
