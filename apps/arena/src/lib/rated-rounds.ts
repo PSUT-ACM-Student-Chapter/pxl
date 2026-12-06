@@ -1,9 +1,11 @@
 import "server-only";
-import { and, desc, eq, gt, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { db, ratingChanges, users } from "@/db";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { contests, db, liveEvents, problems, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { visibleMember } from "./filters";
 import { roundMoves } from "./rating-moves";
+import { type AnalysisWindow, buildRoundAnalysis, type RoundAnalysisData } from "./round-analysis";
+import { currentSemester } from "./semesters";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv } from "./kv";
 
@@ -139,3 +141,122 @@ export async function newRatedRounds(post: (round: RoundResult) => Promise<unkno
     await setKv(CURSOR, new Date(round.at).toISOString());
   }
 }
+
+const loadRoundAnalysis = cached(
+  async (window: AnalysisWindow, semesterStartIso: string | null): Promise<RoundAnalysisData> => {
+    const baseWhere =
+      window === "semester" && semesterStartIso
+        ? and(visibleMember, gte(ratingChanges.at, new Date(semesterStartIso)))
+        : visibleMember;
+    const limit = window === "10" ? 10 : window === "30" ? 30 : 120;
+
+    const roundIds = (
+      await db
+        .select({ contestId: ratingChanges.contestId })
+        .from(ratingChanges)
+        .innerJoin(users, eq(users.id, ratingChanges.userId))
+        .where(baseWhere)
+        .groupBy(ratingChanges.contestId)
+        .orderBy(desc(sql`max(${ratingChanges.at})`))
+        .limit(limit)
+    ).map((r) => r.contestId);
+
+    if (!roundIds.length) {
+      return buildRoundAnalysis({ ratings: [], contests: [], solves: [], liveEvents: [], problems: [] });
+    }
+
+    const [ratingRows, contestRows, solveRows, liveRows, problemRows] = await Promise.all([
+      db
+        .select({
+          userId: ratingChanges.userId,
+          handle: users.cfHandle,
+          contestId: ratingChanges.contestId,
+          contestName: ratingChanges.contestName,
+          rank: ratingChanges.rank,
+          oldRating: ratingChanges.oldRating,
+          newRating: ratingChanges.newRating,
+          at: ratingChanges.at,
+        })
+        .from(ratingChanges)
+        .innerJoin(users, eq(users.id, ratingChanges.userId))
+        .where(and(inArray(ratingChanges.contestId, roundIds), visibleMember)),
+      db
+        .select({ id: contests.id, startsAt: contests.startsAt, durationSec: contests.durationSec })
+        .from(contests)
+        .where(inArray(contests.id, roundIds)),
+      db
+        .select({
+          userId: solves.userId,
+          contestId: solves.contestId,
+          solvedAt: solves.solvedAt,
+        })
+        .from(solves)
+        .innerJoin(users, eq(users.id, solves.userId))
+        .where(and(inArray(solves.contestId, roundIds), visibleMember)),
+      db
+        .select({
+          userId: liveEvents.userId,
+          contestId: liveEvents.contestId,
+          problemIndex: liveEvents.problemIndex,
+          verdict: liveEvents.verdict,
+        })
+        .from(liveEvents)
+        .innerJoin(users, eq(users.id, liveEvents.userId))
+        .where(and(inArray(liveEvents.contestId, roundIds), visibleMember))
+        .orderBy(asc(liveEvents.at)),
+      db
+        .select({
+          contestId: problems.contestId,
+          index: problems.index,
+          rating: problems.rating,
+          tags: problems.tags,
+        })
+        .from(problems)
+        .where(inArray(problems.contestId, roundIds)),
+    ]);
+
+    return buildRoundAnalysis({
+      ratings: ratingRows.map((r) => ({
+        userId: r.userId,
+        handle: r.handle!,
+        contestId: r.contestId,
+        contestName: r.contestName,
+        rank: r.rank,
+        oldRating: r.oldRating,
+        newRating: r.newRating,
+        at: r.at.getTime(),
+      })),
+      contests: contestRows.map((c) => ({
+        contestId: c.id,
+        endsAt: c.startsAt.getTime() + c.durationSec * 1000,
+      })),
+      solves: solveRows.map((s) => ({
+        userId: s.userId,
+        contestId: s.contestId,
+        solvedAt: s.solvedAt.getTime(),
+      })),
+      liveEvents: liveRows,
+      problems: problemRows,
+    });
+  },
+  ["arena:round-analysis-v3"],
+  { revalidate: 900, tags: ["ratings"] },
+);
+
+/** Club-wide rated round trends and analytics over the requested window. */
+export async function roundAnalysis(window: AnalysisWindow): Promise<{ data: RoundAnalysisData; semesterName: string | null }> {
+  let semesterStartIso: string | null = null;
+  let semesterName: string | null = null;
+  if (window === "semester") {
+    try {
+      const sem = await currentSemester();
+      semesterStartIso = sem.startsAt.toISOString();
+      semesterName = sem.name;
+    } catch {
+      // No active semester configured; fall back to full history.
+    }
+  }
+  const data = await loadRoundAnalysis(window, semesterStartIso);
+  return { data, semesterName };
+}
+

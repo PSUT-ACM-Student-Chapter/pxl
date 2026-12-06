@@ -18,6 +18,7 @@ export const CONTEST_TABS = {
   upcoming: { label: "UPCOMING", icon: "📅", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
   live: { label: "LIVE", icon: "●", hint: "follow PSUT live during a Codeforces round, or replay the last one" },
   results: { label: "ROUND RESULTS", icon: "▲", hint: "rating changes: who gained, lost and ranked up in each rated round" },
+  analysis: { label: "ANALYSIS", icon: "📈", hint: "club-wide round trends, division splits, upsolve pulse and problem walls" },
 } as const;
 
 // /minidiv?tab=: JOIN (open lobbies and running rounds, then past ones) and

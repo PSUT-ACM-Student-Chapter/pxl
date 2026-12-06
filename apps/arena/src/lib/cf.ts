@@ -190,6 +190,17 @@ export async function contestList() {
   return call<CfContest[]>("contest.list", { gym: false });
 }
 
+/** Contest metadata and its full official problem list (from=1&count=1 keeps the payload tiny). */
+export async function contestStandings(contestId: number, opts: { from?: number; count?: number; showUnofficial?: boolean } = {}) {
+  const params: Record<string, string | number | boolean> = {
+    contestId,
+    from: opts.from ?? 1,
+    count: opts.count ?? 1,
+  };
+  if (opts.showUnofficial != null) params.showUnofficial = opts.showUnofficial;
+  return call<{ contest: CfContest; problems: CfProblem[] }>("contest.standings", params);
+}
+
 /** Our id for a problem: "<contestId>-<index>", e.g. "1950-A". */
 export function problemKey(p: { contestId?: number; index: string }) {
   return `${p.contestId ?? 0}-${p.index}`;
