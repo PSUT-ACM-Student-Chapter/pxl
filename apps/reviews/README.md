@@ -148,7 +148,7 @@ never log student reviews in the activity log, and never connect this app to the
 
 | Layer | What | Version (package.json) |
 | --- | --- | --- |
-| Framework | **Next.js** App Router (`output: "standalone"`), Server Components, Server Actions | 16.3.8 |
+| Framework | **Next.js** App Router (`output: "standalone"`), Server Components, Server Actions | 16.5.0 |
 | UI | **React** + **Tailwind CSS** v4 (theme in `src/app/globals.css`) | 19.2.8 / 4 |
 | Database | **PostgreSQL 16** (`pxl-postgres` on the VPS's internal Docker network), via **Drizzle ORM** and `postgres` (postgres.js) | drizzle-orm 0.45, drizzle-kit 0.31, postgres 3.4 |
 | Validation | **zod** | 4 |
