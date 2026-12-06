@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Handle } from "@/components/Handle";
+import { Pagination } from "@/components/Pagination";
 import { sortTrainees, type TRAINEE_SORTS, traineeFlags, type TraineeRow } from "@/lib/coach-stats";
+import { paginate } from "@/lib/pagination";
 import { rankInk } from "@/lib/scoring";
 
 export type ManagerTraineeItem = TraineeRow & {
@@ -50,6 +52,8 @@ export function ManagerTraineesClient({
   const [coachFilter, setCoachFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<string>(initialSort);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const coaches = useMemo(() => {
     const set = new Set<string>();
@@ -145,80 +149,100 @@ export function ManagerTraineesClient({
 
       {shown.length === 0 ? (
         <p className="font-term text-xl text-ink/70">&gt; no pairs match those filters.</p>
-      ) : (
-        <div className="overflow-x-auto border-2 border-line bg-surface">
-          <table className="w-full min-w-[44rem] text-sm">
-            <thead>
-              <tr className="border-b-2 border-line bg-panel text-left font-pixel text-[8px] text-ink/75">
-                {COLUMNS.map((c) => (
-                  <th
-                    key={c.sort}
-                    aria-sort={sort === c.sort ? (c.up ? "ascending" : "descending") : undefined}
-                    className={`px-2.5 py-2.5 ${c.numeric ? "text-right" : ""}`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSort(sort === c.sort ? "" : c.sort)}
-                      title={sort === c.sort ? "Click to reset to default red-flags sort" : `Sort by ${c.label.toLowerCase()}`}
-                      className={`cursor-pointer hover:underline ${sort === c.sort ? "text-ink" : ""}`}
-                    >
-                      {c.label}
-                      {sort === c.sort ? (c.up ? " ▲" : " ▼") : ""}
-                    </button>
-                  </th>
-                ))}
-                <th className="px-2.5 py-2.5 text-right">OPEN</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y-2 divide-ink/10">
-              {shown.map((r) => {
-                const flags = traineeFlags(r);
-                const cell = (flag: boolean, text: string) => (
-                  <td className={`px-2.5 py-2 text-right font-term text-lg ${flag ? "bg-signal/10 text-signal font-bold" : ""}`}>
-                    {text}
-                    {flag && <span className="sr-only"> (red flag)</span>}
-                  </td>
-                );
-                return (
-                  <tr key={r.id} className="hover:bg-sky/20">
-                    <td className="px-2.5 py-2">
-                      {r.trainee ? (
-                        <Link
-                          href={`/coach/${encodeURIComponent(r.trainee)}`}
-                          className="font-semibold hover:underline"
-                          style={{ color: rankInk(r.traineeRating ?? 0) }}
+      ) : (() => {
+        const paged = paginate(shown, page, pageSize);
+        return (
+          <>
+            <div className="overflow-x-auto border-2 border-line bg-surface">
+              <table className="w-full min-w-[48rem] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b-2 border-line bg-panel text-left font-pixel text-[8px] text-ink/75">
+                    {COLUMNS.map((c) => (
+                      <th
+                        key={c.sort}
+                        aria-sort={sort === c.sort ? (c.up ? "ascending" : "descending") : undefined}
+                        className={`whitespace-nowrap px-2.5 py-2.5 align-middle ${c.numeric ? "text-right" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSort(sort === c.sort ? "" : c.sort);
+                            setPage(1);
+                          }}
+                          title={sort === c.sort ? "Click to reset to default red-flags sort" : `Sort by ${c.label.toLowerCase()}`}
+                          className={`cursor-pointer whitespace-nowrap hover:underline ${sort === c.sort ? "text-ink" : ""}`}
                         >
-                          {r.trainee}
-                        </Link>
-                      ) : (
-                        "no handle"
-                      )}
-                      {r.traineeRating != null && <span className="ml-1.5 text-xs text-ink/60">{r.traineeRating}</span>}
-                    </td>
-                    <td className="px-2.5 py-2">
-                      {r.coach ? <Handle handle={r.coach} rating={r.coachRating} /> : "deleted member"}
-                    </td>
-                    {cell(flags.last, r.daysSince === null ? "never" : `${r.daysSince}d ago`)}
-                    {cell(flags.solves, String(r.solves14))}
-                    {cell(flags.overdue, String(r.overdue))}
-                    {cell(flags.fails, String(r.fails))}
-                    <td className="px-2.5 py-2 text-right font-term text-lg">
-                      {r.block ? `${r.block.done}/${r.block.total}` : <span className="text-ink/50">—</span>}
-                    </td>
-                    <td className="px-2.5 py-2 text-right">
-                      {r.trainee && (
-                        <Link href={`/coach/${encodeURIComponent(r.trainee)}`} className="chip">
-                          PLAN ▶
-                        </Link>
-                      )}
-                    </td>
+                          {c.label}
+                          {sort === c.sort ? (c.up ? " ▲" : " ▼") : ""}
+                        </button>
+                      </th>
+                    ))}
+                    <th className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">OPEN</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+                </thead>
+                <tbody className="divide-y-2 divide-ink/10">
+                  {paged.items.map((r) => {
+                    const flags = traineeFlags(r);
+                    const cell = (flag: boolean, text: string) => (
+                      <td className={`whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums ${flag ? "bg-signal/10 text-signal font-bold" : ""}`}>
+                        {text}
+                        {flag && <span className="sr-only"> (red flag)</span>}
+                      </td>
+                    );
+                    return (
+                      <tr key={r.id} className="hover:bg-sky/20">
+                        <td className="whitespace-nowrap px-2.5 py-2.5 align-middle">
+                          {r.trainee ? (
+                            <Link
+                              href={`/coach/${encodeURIComponent(r.trainee)}`}
+                              className="font-semibold hover:underline"
+                              style={{ color: rankInk(r.traineeRating ?? 0) }}
+                            >
+                              {r.trainee}
+                            </Link>
+                          ) : (
+                            "no handle"
+                          )}
+                          {r.traineeRating != null && <span className="ml-1.5 text-xs tabular-nums text-ink/60">{r.traineeRating}</span>}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-2.5 align-middle">
+                          {r.coach ? <Handle handle={r.coach} rating={r.coachRating} /> : "deleted member"}
+                        </td>
+                        {cell(flags.last, r.daysSince === null ? "never" : `${r.daysSince}d ago`)}
+                        {cell(flags.solves, String(r.solves14))}
+                        {cell(flags.overdue, String(r.overdue))}
+                        {cell(flags.fails, String(r.fails))}
+                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums">
+                          {r.block ? `${r.block.done}/${r.block.total}` : <span className="text-ink/50">—</span>}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">
+                          {r.trainee && (
+                            <Link href={`/coach/${encodeURIComponent(r.trainee)}`} className="chip whitespace-nowrap">
+                              PLAN ▶
+                            </Link>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={paged.page}
+              total={paged.total}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(sz) => {
+                setPageSize(sz);
+                setPage(1);
+              }}
+              pageSizeOptions={[20, 50, 100]}
+              itemLabel="trainees"
+            />
+          </>
+        );
+      })()}
     </div>
   );
 }

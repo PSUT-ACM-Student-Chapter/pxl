@@ -1,8 +1,11 @@
 import Link from "next/link";
+import { PaginationLinks } from "@/components/PaginationLinks";
 import { Window } from "@/components/Window";
 import { adminLogActions, recentAdminLog } from "@/lib/admin";
+import { paginate } from "@/lib/pagination";
 import { dateTimeFmt } from "@/components/format";
 
+const LOG_PER_PAGE = 30;
 
 type Entry = Awaited<ReturnType<typeof recentAdminLog>>[number];
 
@@ -28,10 +31,17 @@ export function LogList({ entries, compact = false }: { entries: Entry[]; compac
 }
 
 /** Everything admins did, newest first, filterable by action. */
-export async function Log({ action }: { action: string }) {
+export async function Log({ action, page = 1 }: { action: string; page?: number }) {
   const actions = await adminLogActions();
   const chosen = actions.includes(action) ? action : "";
   const entries = await recentAdminLog({ limit: 300, action: chosen || undefined });
+  const paged = paginate(entries, page, LOG_PER_PAGE);
+  const pageHref = (p: number) => {
+    const q = new URLSearchParams({ section: "system", tab: "log" });
+    if (chosen) q.set("action", chosen);
+    if (p > 1) q.set("page", String(p));
+    return `/admin?${q}`;
+  };
   return (
     <Window title="ACTIVITY_LOG">
       <form method="get" action="/admin" className="mb-4 flex flex-wrap items-end gap-3">
@@ -58,7 +68,8 @@ export async function Log({ action }: { action: string }) {
         )}
       </form>
       <p className="mb-2 font-term text-lg text-ink/75">&gt; the latest {entries.length} entries. every admin action is recorded here.</p>
-      <LogList entries={entries} />
+      <LogList entries={paged.items} />
+      <PaginationLinks page={paged.page} total={paged.total} pageSize={LOG_PER_PAGE} hrefFor={pageHref} itemLabel="entries" />
     </Window>
   );
 }
