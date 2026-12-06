@@ -10,13 +10,320 @@ import {
   announceWrappedLaunchAction,
   importRosterAction,
   rebuildClubWrappedAction,
+  rebuildClubWrappedStepAction,
   resetCfErrorsAction,
   saveWrappedDiscordConfigAction,
   saveWrappedEditionAction,
   seedMembersRosterAction,
+  seedMembersRosterStepAction,
   syncCfBatchAction,
   syncDiscordBatchAction,
 } from "../wrapped-actions";
+
+type FullSyncStage = "idle" | "queue" | "cf" | "discord" | "rebuild";
+
+export function ResyncEverythingPanel({ year, isArchived }: { year: number; isArchived: boolean }) {
+  const router = useRouter();
+  const [ui, setUi] = useState<{
+    running: boolean;
+    stopping: boolean;
+    stage: FullSyncStage;
+    detail: string;
+    pct: number;
+    result?: { ok?: string; error?: string };
+  }>({
+    running: false,
+    stopping: false,
+    stage: "idle",
+    detail: "",
+    pct: 0,
+  });
+  const cancelRef = useRef(false);
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRef.current = true;
+    };
+  }, []);
+
+  async function runFullResync() {
+    if (runningRef.current || isArchived) return;
+    runningRef.current = true;
+    cancelRef.current = false;
+
+    const targetYear = year;
+    let queuedCount = 0;
+    let cfSynced = 0;
+    let cfFailed = 0;
+    let cfTotal = 0;
+    const cfErrors: string[] = [];
+    let discordMsgs = 0;
+    let discordDone = 0;
+    let discordTotal = 0;
+    let discordSkippedReason: string | null = null;
+
+    setUi({
+      running: true,
+      stopping: false,
+      stage: "queue",
+      detail: "Step 1/4: Queuing all verified Arena members…",
+      pct: 3,
+      result: undefined,
+    });
+
+    try {
+      // Step 1: Queue all verified Arena members into wrapped_cf_roster
+      const seedRes = await seedMembersRosterStepAction(targetYear);
+      if (!mountedRef.current) return;
+      if (seedRes.error) {
+        setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 1 (Queue Arena members) failed: ${seedRes.error}` } });
+        return;
+      }
+      queuedCount = seedRes.count;
+
+      if (cancelRef.current) {
+        setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { ok: `Stopped after queuing ${queuedCount} Arena member(s).` } });
+        router.refresh();
+        return;
+      }
+
+      // Step 2: Fresh resync of all Codeforces handles (resets syncedAt inside the lock on batch #1)
+      setUi({
+        running: true,
+        stopping: false,
+        stage: "cf",
+        detail: `Step 2/4: Resyncing all Codeforces handles (${queuedCount} Arena members queued)…`,
+        pct: 8,
+        result: undefined,
+      });
+
+      let cfFirst = true;
+      while (!cancelRef.current) {
+        const res = await syncCfBatchAction(targetYear, { limit: 8, resetAll: cfFirst });
+        cfFirst = false;
+        cfSynced += res.synced;
+        cfFailed += res.failed;
+        if (res.total > 0) cfTotal = res.total;
+        if (res.errors.length) cfErrors.push(...res.errors);
+
+        if (!mountedRef.current) return;
+        if (res.error) {
+          setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 2 (Codeforces) failed: ${res.error}` } });
+          router.refresh();
+          return;
+        }
+
+        const doneCount = cfTotal > 0 ? Math.max(0, cfTotal - res.remaining) : cfSynced + cfFailed;
+        const cfRatio = cfTotal > 0 ? doneCount / cfTotal : 1;
+        const pct = Math.min(50, Math.round(8 + cfRatio * 42));
+
+        if (res.remaining === 0 || (res.synced === 0 && res.failed === 0)) {
+          break;
+        }
+
+        setUi({
+          running: true,
+          stopping: cancelRef.current,
+          stage: "cf",
+          detail: cancelRef.current
+            ? "Finishing current Codeforces batch before stopping…"
+            : `Step 2/4: Syncing Codeforces (${doneCount}/${cfTotal || doneCount} · ${cfSynced} ok${cfFailed ? `, ${cfFailed} failed` : ""})…`,
+          pct,
+          result: undefined,
+        });
+      }
+
+      if (cancelRef.current) {
+        if (!mountedRef.current) return;
+        setUi({
+          running: false,
+          stopping: false,
+          stage: "idle",
+          detail: "",
+          pct: 0,
+          result: { ok: `Stopped during Codeforces sync (${cfSynced} synced${cfFailed ? `, ${cfFailed} failed` : ""}).` },
+        });
+        router.refresh();
+        return;
+      }
+
+      // Step 3: Fresh rescan of Discord messages
+      setUi({
+        running: true,
+        stopping: false,
+        stage: "discord",
+        detail: "Step 3/4: Rescanning Discord messages…",
+        pct: 52,
+        result: undefined,
+      });
+
+      let discordFirst = true;
+      let discordBatches = 0;
+      while (!cancelRef.current) {
+        const res = await syncDiscordBatchAction(targetYear, { reset: discordFirst });
+        discordFirst = false;
+        discordBatches++;
+        discordMsgs += res.scannedMessages;
+        if (res.channelsTotal > 0) {
+          discordDone = res.channelsCompleted;
+          discordTotal = res.channelsTotal;
+        }
+
+        if (!mountedRef.current) return;
+        if (res.error) {
+          if (res.unconfigured && discordBatches === 1) {
+            // Discord not configured yet — record note and still rebuild Club Wrapped with CF data.
+            discordSkippedReason = res.error;
+            break;
+          }
+          // Runtime or lock failure: abort so we don't overwrite Club Wrapped with partial/wiped Discord stats.
+          setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 3 (Discord) failed: ${res.error}` } });
+          router.refresh();
+          return;
+        }
+
+        const chRatio = discordTotal > 0 ? discordDone / discordTotal : 0.2;
+        const pct = Math.min(90, Math.round(52 + chRatio * 38));
+
+        if (res.done) break;
+
+        setUi({
+          running: true,
+          stopping: cancelRef.current,
+          stage: "discord",
+          detail: cancelRef.current
+            ? "Finishing current Discord batch before stopping…"
+            : `Step 3/4: Scanning Discord (batch #${discordBatches} · ${discordDone}/${discordTotal || "?"} channels · ${discordMsgs.toLocaleString()} msgs)…`,
+          pct,
+          result: undefined,
+        });
+      }
+
+      if (cancelRef.current) {
+        if (!mountedRef.current) return;
+        setUi({
+          running: false,
+          stopping: false,
+          stage: "idle",
+          detail: "",
+          pct: 0,
+          result: { ok: `Stopped during Discord scan (${cfSynced} CF synced, ${discordMsgs.toLocaleString()} Discord msgs scanned).` },
+        });
+        router.refresh();
+        return;
+      }
+
+      // Step 4: Rebuild Club Wrapped & Champions
+      setUi({
+        running: true,
+        stopping: false,
+        stage: "rebuild",
+        detail: "Step 4/4: Rebuilding Club Wrapped & PXL Champions…",
+        pct: 94,
+        result: undefined,
+      });
+
+      const buildRes = await rebuildClubWrappedStepAction(targetYear);
+      if (!mountedRef.current) return;
+      if (buildRes.error) {
+        setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 4 (Rebuild Wrapped) failed: ${buildRes.error}` } });
+        router.refresh();
+        return;
+      }
+
+      const parts = [
+        `Queued ${queuedCount} Arena member(s)`,
+        `synced ${cfSynced}/${cfTotal || cfSynced} CF handle(s)${cfFailed ? ` (${cfFailed} failed)` : ""}`,
+        discordSkippedReason
+          ? `Discord skipped (${discordSkippedReason})`
+          : `scanned ${discordMsgs.toLocaleString()} Discord msg(s) across ${discordDone}/${discordTotal} channel(s)`,
+        buildRes.totals
+          ? `rebuilt Club Wrapped (${buildRes.totals.totalCoders} coders, ${buildRes.totals.totalSolves.toLocaleString()} solves, ${buildRes.totals.champions} Champion categories)`
+          : "rebuilt Club Wrapped",
+      ];
+      if (cfErrors.length > 0) {
+        parts.push(`CF errors: ${cfErrors.slice(0, 3).join("; ")}`);
+      }
+
+      setUi({
+        running: false,
+        stopping: false,
+        stage: "idle",
+        detail: "",
+        pct: 100,
+        result: { ok: `Full resync complete! ${parts.join(" · ")}.` },
+      });
+      router.refresh();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setUi({
+        running: false,
+        stopping: false,
+        stage: "idle",
+        detail: "",
+        pct: 0,
+        result: { error: err instanceof Error ? err.message : "Full resync failed." },
+      });
+      router.refresh();
+    } finally {
+      runningRef.current = false;
+    }
+  }
+
+  return (
+    <div className="space-y-3 border-t-2 border-ink/10 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-48 flex-1">
+          <div className="font-pixel text-[9px] text-title">ONE-CLICK FULL RESYNC</div>
+          <p className="mt-1 text-xs text-ink/80">
+            {isArchived
+              ? "Archived editions are frozen read-only archives. Switch visibility to DRAFT or LIVE above to run a full resync."
+              : "Queues all Arena members, resyncs every Codeforces handle, rescans Discord messages, and rebuilds Club Wrapped & Champions in one go. New Arena joiners are also synced automatically when they verify their handle or link Discord."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={ui.running || isArchived}
+            onClick={() => void runFullResync()}
+            className="btn bg-phosphor text-ink disabled:opacity-50"
+          >
+            {ui.running ? `RESYNCING (${ui.pct}%)…` : "RESYNC EVERYTHING"}
+          </button>
+          {ui.running && (
+            <button
+              type="button"
+              disabled={ui.stopping}
+              onClick={() => {
+                cancelRef.current = true;
+                setUi((prev) => ({ ...prev, stopping: true }));
+              }}
+              className="btn border-signal text-signal disabled:opacity-60"
+            >
+              {ui.stopping ? "STOPPING AFTER BATCH…" : "STOP"}
+            </button>
+          )}
+        </div>
+      </div>
+      {ui.running && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap justify-between gap-2 text-xs">
+            <span>{ui.detail}</span>
+            <span className="font-pixel text-[9px]">{ui.pct}%</span>
+          </div>
+          <div className="h-3 w-full border-2 border-line bg-surface">
+            <div className="h-full bg-phosphor transition-all" style={{ width: `${ui.pct}%` }} />
+          </div>
+        </div>
+      )}
+      <FormResult state={ui.result} />
+    </div>
+  );
+}
 
 export function EditionStatusForm({ year, status }: { year: number; status: WrappedEditionStatus }) {
   const [state, action] = useActionState(saveWrappedEditionAction, undefined);

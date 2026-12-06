@@ -177,6 +177,7 @@ export type DiscordSyncResult = {
   channelsTotal: number;
   done: boolean;
   usersUpdated: number;
+  unconfigured?: boolean;
   error?: string;
 };
 
@@ -190,12 +191,12 @@ export async function syncWrappedDiscordBatch(
   opts: { maxPages?: number; reset?: boolean } = {},
 ): Promise<DiscordSyncResult> {
   if (!discordConfigured()) {
-    return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, error: "DISCORD_BOT_TOKEN is not configured." };
+    return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, unconfigured: true, error: "DISCORD_BOT_TOKEN is not configured." };
   }
   const cfg = await getDiscordConfig();
 
   const lockKey = `wrapped:discord-sync:${year}`;
-  if (!(await tryLock(lockKey, 180))) {
+  if (!(await tryLock(lockKey, 180_000))) {
     return { locked: true, scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: false, usersUpdated: 0, error: "A Discord sync is already running." };
   }
 
@@ -207,7 +208,7 @@ export async function syncWrappedDiscordBatch(
 
     const targetGuildId = edition.discordGuildId?.trim() || cfg.guildId;
     if (!targetGuildId) {
-      return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, error: "Pick a Discord server first (or configure one in /admin?section=comms)." };
+      return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, unconfigured: true, error: "Pick a Discord server first (or configure one in /admin?section=comms)." };
     }
 
     const channelsMeta = await listWrappedDiscordChannels(targetGuildId);
@@ -218,7 +219,7 @@ export async function syncWrappedDiscordBatch(
     const publicIds = edition.discordScanAll ? channelsMeta.map((c) => c.id) : (edition.discordChannelIds ?? []);
     const allChannelIds = [...new Set([...publicIds, ...legacySet, ...(petsChannelId ? [petsChannelId] : [])])];
     if (allChannelIds.length === 0) {
-      return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, error: "Enable 'Scan entire server' or pick at least one Discord channel first." };
+      return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, unconfigured: true, error: "Enable 'Scan entire server' or pick at least one Discord channel first." };
     }
 
     const stateKey = `wrapped:discord-state:${year}`;
@@ -577,6 +578,7 @@ export async function syncWrappedDiscordBatch(
         .update(wrappedEditions)
         .set({ discordSyncedAt: new Date() })
         .where(eq(wrappedEditions.year, year));
+      await setKv(`wrapped:club-dirty:${year}`, String(Date.now()));
     }
 
     return {

@@ -1,8 +1,8 @@
 import "server-only";
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { db, users, wrappedCfRoster } from "@/db";
 import * as cf from "./cf";
-import { tryLock, unlock } from "./kv";
+import { setKv, tryLock, unlock } from "./kv";
 import { summarizeCfYear } from "./wrapped-cf-stats";
 import type { CfYearSummary } from "./wrapped-types";
 
@@ -133,6 +133,7 @@ export async function seedArenaMembersIntoRoster(year: number): Promise<number> 
           isExtra: false,
           batch: sql`coalesce(excluded.batch, ${wrappedCfRoster.batch})`,
         },
+        setWhere: sql`${wrappedCfRoster.isExtra} = true or ${wrappedCfRoster.handle} is distinct from excluded.handle or (excluded.batch is not null and ${wrappedCfRoster.batch} is distinct from excluded.batch)`,
       });
   }
   return rows.length;
@@ -154,20 +155,25 @@ export type CfSyncBatchResult = {
 };
 
 /**
- * Sync the next `limit` unsynced (or oldest-synced when `forceRefresh` is true) handles for `year`.
+ * Sync the next `limit` unsynced handles for `year`. When `resetAll` is true, resets
+ * `syncedAt` inside the lock so concurrent syncs can't be corrupted.
  * Respects cf.ts's 2.1s queue; safe to call repeatedly from /admin until remaining === 0.
  */
 export async function syncWrappedCfBatch(
   year: number,
-  opts: { limit?: number; onlyExtra?: boolean } = {},
+  opts: { limit?: number; onlyExtra?: boolean; resetAll?: boolean } = {},
 ): Promise<CfSyncBatchResult> {
   const limit = Math.min(20, Math.max(1, opts.limit ?? 8));
   const lockKey = `wrapped:cf-sync:${year}`;
-  if (!(await tryLock(lockKey, 120))) {
+  if (!(await tryLock(lockKey, 120_000))) {
     return { locked: true, synced: 0, failed: 0, remaining: 0, total: 0, errors: ["A Codeforces sync is already running."] };
   }
 
   try {
+    if (opts.resetAll) {
+      await resetWrappedCfSync(year, false);
+    }
+
     const conds = [eq(wrappedCfRoster.year, year), isNull(wrappedCfRoster.syncedAt)];
     if (opts.onlyExtra) conds.push(eq(wrappedCfRoster.isExtra, true));
 
@@ -175,7 +181,7 @@ export async function syncWrappedCfBatch(
       .select()
       .from(wrappedCfRoster)
       .where(and(...conds))
-      .orderBy(asc(wrappedCfRoster.createdAt))
+      .orderBy(asc(wrappedCfRoster.isExtra), asc(wrappedCfRoster.createdAt))
       .limit(limit);
 
     if (batchRows.length === 0) {
@@ -234,6 +240,10 @@ export async function syncWrappedCfBatch(
       }
     }
 
+    if (synced > 0) {
+      await setKv(`wrapped:club-dirty:${year}`, String(Date.now()));
+    }
+
     const [{ total, remaining }] = await db
       .select({
         total: sql<number>`count(*)::int`,
@@ -258,6 +268,106 @@ export async function resetWrappedCfSync(year: number, onlyErrors = true) {
     .where(and(...conds));
 }
 
+/** Re-queue transient CF errors older than 6 hours (ignoring permanent "not found" handles) so cron self-heals outages. */
+export async function resetStaleTransientCfErrors(year: number) {
+  const cutoff = new Date(Date.now() - 6 * 3600_000);
+  await db
+    .update(wrappedCfRoster)
+    .set({ syncedAt: null, syncError: null })
+    .where(
+      and(
+        eq(wrappedCfRoster.year, year),
+        isNotNull(wrappedCfRoster.syncError),
+        lt(wrappedCfRoster.syncedAt, cutoff),
+        sql`${wrappedCfRoster.syncError} !~* 'not found|invalid handle'`,
+      ),
+    );
+}
+
+/**
+ * Fetch & cache deep CF year summaries for one handle across multiple years in a single
+ * Codeforces API round-trip (avoids downloading full history once per active edition).
+ */
+export async function ensureHandleCfSummariesForYears(
+  years: number[],
+  handle: string,
+  opts: { isExtra?: boolean; batch?: number | null } = {},
+): Promise<Map<number, CfYearSummary>> {
+  const result = new Map<number, CfYearSummary>();
+  if (years.length === 0) return result;
+
+  const handleLower = handle.toLowerCase();
+  const existingRows = await db
+    .select()
+    .from(wrappedCfRoster)
+    .where(and(inArray(wrappedCfRoster.year, years), eq(wrappedCfRoster.handleLower, handleLower)));
+  const existingByYear = new Map(existingRows.map((r) => [r.year, r]));
+
+  const missingYears: number[] = [];
+  for (const year of years) {
+    const existing = existingByYear.get(year);
+    if (existing?.summary) {
+      const patch: Partial<typeof wrappedCfRoster.$inferInsert> = {};
+      if (opts.isExtra === false && existing.isExtra) patch.isExtra = false;
+      if (opts.batch != null && existing.batch !== opts.batch) patch.batch = opts.batch;
+      if (existing.handle !== handle) patch.handle = handle;
+      if (Object.keys(patch).length > 0) {
+        await db
+          .update(wrappedCfRoster)
+          .set(patch)
+          .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, handleLower)));
+      }
+      result.set(year, existing.summary);
+    } else {
+      missingYears.push(year);
+    }
+  }
+
+  if (missingYears.length === 0) return result;
+
+  try {
+    const infos = await cf.userInfo([handle]);
+    const info = infos[0];
+    const canonical = info?.handle ?? handle;
+    const subs = await cf.userStatus(canonical);
+    const ratings = await cf.userRating(canonical).catch(() => []);
+    const now = new Date();
+
+    for (const year of missingYears) {
+      const summary = summarizeCfYear(canonical, year, subs, ratings, info);
+      await db
+        .insert(wrappedCfRoster)
+        .values({
+          year,
+          handle: canonical,
+          handleLower,
+          isExtra: opts.isExtra ?? false,
+          batch: opts.batch ?? null,
+          summary,
+          syncedAt: now,
+          syncError: null,
+        })
+        .onConflictDoUpdate({
+          target: [wrappedCfRoster.year, wrappedCfRoster.handleLower],
+          set: {
+            handle: canonical,
+            ...(opts.isExtra === false ? { isExtra: false } : {}),
+            ...(opts.batch != null ? { batch: opts.batch } : {}),
+            summary,
+            syncedAt: now,
+            syncError: null,
+          },
+        });
+      await setKv(`wrapped:club-dirty:${year}`, String(Date.now()));
+      result.set(year, summary);
+    }
+  } catch {
+    // Leave missing years absent so caller can queue/fallback gracefully.
+  }
+
+  return result;
+}
+
 /**
  * Fetch & cache deep CF year summary on demand for a single handle (e.g. a brand-new
  * Arena member opening their Wrapped before an admin batch sync ran).
@@ -267,47 +377,6 @@ export async function ensureHandleCfSummary(
   handle: string,
   opts: { isExtra?: boolean; batch?: number | null } = {},
 ): Promise<CfYearSummary | null> {
-  const handleLower = handle.toLowerCase();
-  const [existing] = await db
-    .select()
-    .from(wrappedCfRoster)
-    .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, handleLower)))
-    .limit(1);
-
-  if (existing?.summary) return existing.summary;
-
-  try {
-    const infos = await cf.userInfo([handle]);
-    const info = infos[0];
-    const canonical = info?.handle ?? handle;
-    const subs = await cf.userStatus(canonical);
-    const ratings = await cf.userRating(canonical).catch(() => []);
-    const summary = summarizeCfYear(canonical, year, subs, ratings, info);
-
-    await db
-      .insert(wrappedCfRoster)
-      .values({
-        year,
-        handle: canonical,
-        handleLower,
-        isExtra: opts.isExtra ?? false,
-        batch: opts.batch ?? null,
-        summary,
-        syncedAt: new Date(),
-        syncError: null,
-      })
-      .onConflictDoUpdate({
-        target: [wrappedCfRoster.year, wrappedCfRoster.handleLower],
-        set: {
-          handle: canonical,
-          summary,
-          syncedAt: new Date(),
-          syncError: null,
-        },
-      });
-
-    return summary;
-  } catch {
-    return null;
-  }
+  const map = await ensureHandleCfSummariesForYears([year], handle, opts);
+  return map.get(year) ?? null;
 }

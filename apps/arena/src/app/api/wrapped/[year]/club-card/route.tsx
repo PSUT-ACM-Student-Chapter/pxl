@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import { currentUser } from "@/lib/auth";
 import { checkFeature, currentPolicy } from "@/lib/policy";
-import { canViewEdition, getWrappedEdition } from "@/lib/wrapped";
+import { canViewEdition, getFreshClubWrapped, getWrappedEdition } from "@/lib/wrapped";
 
 export const runtime = "nodejs";
 
@@ -20,7 +20,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ year: s
     return new Response("Not found", { status: 404 });
   }
 
-  const t = edition?.clubSnapshot?.totals;
+  const club = await getFreshClubWrapped(edition!);
+  const t = club?.totals;
 
   return new ImageResponse(
     (
@@ -99,7 +100,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ year: s
       width: 1200,
       height: 630,
       headers: {
-        "Cache-Control": edition!.status !== "draft" ? "public, max-age=300" : "private, no-store",
+        "Cache-Control": edition!.status !== "draft" && club != null ? "public, max-age=300" : "private, no-store",
       },
     },
   );
