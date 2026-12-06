@@ -34,10 +34,21 @@ describe("tips", () => {
     assert.ok(!tips.some((t) => t.id === "gitgud-by-letter"));
   });
 
-  it("tailors student tips based on Discord and coaching state", () => {
-    const unlinked = tipsForSurface(makeCtx({ hasDiscord: false, hasCoach: false }), "post-problem");
-    assert.ok(unlinked.some((t) => t.id === "connect-discord"));
+  it("tailors setup, notifications, Discord, and coaching tips to viewer state", () => {
+    const needsHandle = tipsForSurface(makeCtx({ signedIn: true, member: false }), "home");
+    assert.ok(needsHandle.some((t) => t.id === "setup-handle"));
+    assert.ok(needsHandle.some((t) => t.id === "notifications-control"));
+
+    const unlinked = tipsForSurface(
+      makeCtx({ hasDiscord: false, hasCoach: false, discordOAuthReady: true }),
+      "post-problem",
+    );
+    const discordTip = unlinked.find((t) => t.id === "connect-discord");
+    assert.ok(discordTip);
+    assert.equal(discordTip.href, "/auth/discord?src=tip");
     assert.ok(unlinked.some((t) => t.id === "join-coach-pool"));
+    assert.ok(unlinked.some((t) => t.id === "notifications-control"));
+    assert.ok(unlinked.some((t) => t.id === "live-standings"));
     assert.ok(!unlinked.some((t) => t.id === "coach-timed-hints"));
 
     const linkedCoached = tipsForSurface(makeCtx({ hasDiscord: true, hasCoach: true }), "post-problem");

@@ -54,6 +54,7 @@ function useTipsPreference() {
 
 const BADGE_CLASS: Record<TipBadge, string> = {
   "PRO TIP": "bg-amber text-ink",
+  SETUP: "bg-signal text-white",
   STUDENT: "bg-sky text-title",
   COACH: "bg-phosphor text-ink",
   TRAINER: "bg-grape/25 text-title",
