@@ -339,7 +339,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
       <Window
         title={
           !multi && view.contests[0]?.problems?.length
-            ? `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"} · ${view.contests[0].problems.length} PROBLEMS)`
+            ? `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"} · ${view.contests[0].problems.length} PROBLEM${view.contests[0].problems.length === 1 ? "" : "S"})`
             : `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"})`
         }
       >

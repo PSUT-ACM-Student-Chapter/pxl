@@ -25,16 +25,17 @@ export function Pagination({
   itemLabel?: string;
   className?: string;
 }) {
-  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
-  const safePage = Math.min(Math.max(1, page), totalPages);
-  const minOption = pageSizeOptions?.length ? Math.min(...pageSizeOptions) : pageSize;
+  const size = Number.isFinite(pageSize) ? Math.max(1, Math.floor(pageSize)) : 1;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const safePage = Number.isFinite(page) ? Math.min(Math.max(1, Math.floor(page)), totalPages) : 1;
+  const minOption = pageSizeOptions?.length ? Math.min(...pageSizeOptions) : size;
 
   if (total === 0 || (totalPages <= 1 && (!onPageSizeChange || total <= minOption))) {
     return null;
   }
 
-  const start = (safePage - 1) * pageSize + 1;
-  const end = Math.min(total, safePage * pageSize);
+  const start = (safePage - 1) * size + 1;
+  const end = Math.min(total, safePage * size);
   const tokens = pageTokens(safePage, totalPages);
 
   return (

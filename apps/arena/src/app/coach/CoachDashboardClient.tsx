@@ -114,13 +114,13 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
       {/* Toolbar: filters, search, sort, view mode */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface p-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter trainees">
-          <button type="button" onClick={() => setFilter("all")} className={pill(filter === "all")}>
+          <button type="button" onClick={() => { setFilter("all"); setPage(1); }} className={pill(filter === "all")}>
             ALL ({counts.all})
           </button>
-          <button type="button" onClick={() => setFilter("attention")} className={pill(filter === "attention")}>
+          <button type="button" onClick={() => { setFilter("attention"); setPage(1); }} className={pill(filter === "attention")}>
             NEEDS ATTENTION ({counts.attention})
           </button>
-          <button type="button" onClick={() => setFilter("ok")} className={pill(filter === "ok")}>
+          <button type="button" onClick={() => { setFilter("ok"); setPage(1); }} className={pill(filter === "ok")}>
             ON TRACK ({counts.ok})
           </button>
         </div>
@@ -129,14 +129,14 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
           <input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); }}
             placeholder="Filter by handle…"
             aria-label="Filter trainees by handle"
             className="field min-w-40 flex-1 py-1 text-sm sm:w-44 sm:flex-none"
           />
           <select
             value={sort}
-            onChange={(e) => setSort(e.target.value as Sort)}
+            onChange={(e) => { setSort(e.target.value as Sort); setPage(1); }}
             aria-label="Sort trainees"
             className="field w-auto py-1 text-sm"
           >

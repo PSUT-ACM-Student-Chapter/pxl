@@ -11,6 +11,7 @@ export function PaginationLinks({
   pageSize,
   hrefFor,
   itemLabel = "items",
+  rangeLabel,
   className = "",
 }: {
   page: number;
@@ -18,14 +19,16 @@ export function PaginationLinks({
   pageSize: number;
   hrefFor: (page: number) => string;
   itemLabel?: string;
+  rangeLabel?: string;
   className?: string;
 }) {
-  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
+  const size = Number.isFinite(pageSize) ? Math.max(1, Math.floor(pageSize)) : 1;
+  const totalPages = Math.max(1, Math.ceil(total / size));
   if (total === 0 || totalPages <= 1) return null;
 
-  const safePage = Math.min(Math.max(1, page), totalPages);
-  const start = (safePage - 1) * pageSize + 1;
-  const end = Math.min(total, safePage * pageSize);
+  const safePage = Number.isFinite(page) ? Math.min(Math.max(1, Math.floor(page)), totalPages) : 1;
+  const start = (safePage - 1) * size + 1;
+  const end = Math.min(total, safePage * size);
   const tokens = pageTokens(safePage, totalPages);
 
   return (
@@ -34,8 +37,12 @@ export function PaginationLinks({
       className={`mt-4 flex flex-wrap items-center justify-between gap-3 border-t-2 border-ink/10 pt-3 ${className}`}
     >
       <span className="font-term text-base text-ink/75">
-        Showing <strong className="text-title">{start}–{end}</strong> of{" "}
-        <strong className="text-title">{total}</strong> {itemLabel}
+        {rangeLabel ?? (
+          <>
+            Showing <strong className="text-title">{start}–{end}</strong> of{" "}
+            <strong className="text-title">{total}</strong> {itemLabel}
+          </>
+        )}
       </span>
 
       <div className="flex items-center gap-1">

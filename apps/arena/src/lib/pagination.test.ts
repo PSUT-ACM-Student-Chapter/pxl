@@ -24,6 +24,12 @@ describe("paginate", () => {
 
     const p0 = paginate(data, -2, 10);
     assert.equal(p0.page, 1);
+
+    const pNaN = paginate(data, Number.NaN, Number.NaN);
+    assert.equal(pNaN.page, 1);
+    assert.equal(pNaN.pageSize, 1);
+    assert.equal(pNaN.start, 1);
+    assert.equal(pNaN.end, 1);
   });
 });
 

@@ -254,7 +254,14 @@ async function contestProblems(contestId: number, isLive: boolean): Promise<Cont
   if (cached && now - cached.checkedAt < ttl) return cached.problems;
 
   const lockKey = `live:problems-lock:${contestId}`;
-  if (!(await tryLock(lockKey, 30_000))) return cached?.problems ?? [];
+  if (!(await tryLock(lockKey, 30_000))) {
+    if (cached?.problems.length) return cached.problems;
+    const dbRows = await db
+      .select({ index: problems.index, name: problems.name, rating: problems.rating })
+      .from(problems)
+      .where(eq(problems.contestId, contestId));
+    return dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
+  }
 
   try {
     let list: ContestProblem[] = [];
@@ -338,8 +345,8 @@ export async function liveView() {
       }
     }
     if (extras.length) {
-      extras.sort((a, b) => compareProblemIndex(a.index, b.index));
       list.push(...extras);
+      list.sort((a, b) => compareProblemIndex(a.index, b.index));
     }
     return { ...c, problems: list };
   });

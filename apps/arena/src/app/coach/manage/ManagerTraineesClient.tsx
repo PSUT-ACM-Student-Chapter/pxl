@@ -102,22 +102,22 @@ export function ManagerTraineesClient({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface p-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter trainees">
-          <button type="button" onClick={() => setFilter("all")} className={pill(filter === "all")}>
+          <button type="button" onClick={() => { setFilter("all"); setPage(1); }} className={pill(filter === "all")}>
             ALL ({counts.all})
           </button>
-          <button type="button" onClick={() => setFilter("flagged")} className={pill(filter === "flagged")}>
+          <button type="button" onClick={() => { setFilter("flagged"); setPage(1); }} className={pill(filter === "flagged")}>
             🚩 FLAGGED ({counts.flagged})
           </button>
-          <button type="button" onClick={() => setFilter("overdue")} className={pill(filter === "overdue")}>
+          <button type="button" onClick={() => { setFilter("overdue"); setPage(1); }} className={pill(filter === "overdue")}>
             OVERDUE ({counts.overdue})
           </button>
-          <button type="button" onClick={() => setFilter("inactive")} className={pill(filter === "inactive")}>
+          <button type="button" onClick={() => { setFilter("inactive"); setPage(1); }} className={pill(filter === "inactive")}>
             INACTIVE ({counts.inactive})
           </button>
-          <button type="button" onClick={() => setFilter("fails")} className={pill(filter === "fails")}>
+          <button type="button" onClick={() => { setFilter("fails"); setPage(1); }} className={pill(filter === "fails")}>
             RULE FAILS ({counts.fails})
           </button>
-          <button type="button" onClick={() => setFilter("noblock")} className={pill(filter === "noblock")}>
+          <button type="button" onClick={() => { setFilter("noblock"); setPage(1); }} className={pill(filter === "noblock")}>
             NO BLOCK ({counts.noblock})
           </button>
         </div>
@@ -126,14 +126,14 @@ export function ManagerTraineesClient({
           <input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); }}
             placeholder="Search trainee or coach…"
             aria-label="Search trainee or coach handle"
             className="field min-w-44 flex-1 py-1 text-sm sm:w-52 sm:flex-none"
           />
           <select
             value={coachFilter}
-            onChange={(e) => setCoachFilter(e.target.value)}
+            onChange={(e) => { setCoachFilter(e.target.value); setPage(1); }}
             aria-label="Filter by coach"
             className="field w-auto py-1 text-sm"
           >

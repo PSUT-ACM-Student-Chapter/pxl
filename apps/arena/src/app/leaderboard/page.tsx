@@ -266,6 +266,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
             total={paged.total}
             pageSize={PAGE}
             hrefFor={(p) => href({ page: p > 1 ? String(p) : undefined })}
+            rangeLabel={`Showing #${usePodium ? 1 : tableStart + 1}–#${tableStart + tableRows.length} of ${rows.length} players`}
             itemLabel="players"
           />
         </div>

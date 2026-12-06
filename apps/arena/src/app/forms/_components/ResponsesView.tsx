@@ -231,6 +231,7 @@ export function ResponsesView({
   function jumpToFilteredTable(nextFilter: PartyFilter) {
     setPartyFilter(nextFilter);
     setIndIdx(0);
+    setTablePage(1);
     if (tab !== "table" && tab !== "individual") setTab("table");
   }
 
@@ -845,6 +846,7 @@ export function ResponsesView({
                   onChange={(e) => {
                     setQuery(e.target.value);
                     setIndIdx(0);
+                    setTablePage(1);
                   }}
                   placeholder="Search by name, team, handle, or answer..."
                   className="field min-w-48 flex-1 sm:max-w-xs !py-1.5 text-xs"
@@ -860,6 +862,7 @@ export function ResponsesView({
                     onClick={() => {
                       setPartyFilter("all");
                       setIndIdx(0);
+                      setTablePage(1);
                     }}
                     aria-pressed={partyFilter === "all"}
                     className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] ${
@@ -879,6 +882,7 @@ export function ResponsesView({
                           onClick={() => {
                             setPartyFilter(key);
                             setIndIdx(0);
+                            setTablePage(1);
                           }}
                           aria-pressed={active}
                           className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] uppercase ${
@@ -895,6 +899,7 @@ export function ResponsesView({
                       onClick={() => {
                         setPartyFilter("conflicts");
                         setIndIdx(0);
+                        setTablePage(1);
                       }}
                       aria-pressed={partyFilter === "conflicts"}
                       className={`border-2 border-signal px-2.5 py-1 font-pixel text-[8px] ${
@@ -915,6 +920,7 @@ export function ResponsesView({
                       setPartyFilter("all");
                       setQuery("");
                       setIndIdx(0);
+                      setTablePage(1);
                     }}
                     className="text-xs font-semibold text-acm-dark underline underline-offset-2 hover:opacity-80"
                   >
