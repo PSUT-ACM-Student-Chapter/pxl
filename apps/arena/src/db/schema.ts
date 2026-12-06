@@ -134,6 +134,50 @@ export const allowlist = pgTable("allowlist", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** Shareable invite links that allowlist non-PSUT visitors upon Google sign-in. */
+export const allowlistInvites = pgTable(
+  "allowlist_invites",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    code: text("code").notNull().unique(),
+    label: text("label").notNull(),
+    kind: text("kind")
+      .notNull()
+      .default("alumni")
+      .references(() => memberKinds.slug, { onUpdate: "cascade" }),
+    note: text("note"),
+    // Optional cap on how many distinct emails may claim this link (null = unlimited).
+    maxUses: integer("max_uses"),
+    usesCount: integer("uses_count").notNull().default(0),
+    // Optional expiry for the link itself (null = link never expires).
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    // Optional access expiry copied to the created allowlist entry (null = permanent).
+    accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("allowlist_invites_created_idx").on(t.createdAt)],
+);
+
+/** Audit log of every email that joined through an allowlist invite link. */
+export const allowlistInviteRedemptions = pgTable(
+  "allowlist_invite_redemptions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    inviteId: uuid("invite_id")
+      .notNull()
+      .references(() => allowlistInvites.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    redeemedAt: timestamp("redeemed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("allowlist_invite_redemptions_invite_email_idx").on(t.inviteId, t.email),
+    index("allowlist_invite_redemptions_invite_idx").on(t.inviteId, t.redeemedAt),
+  ],
+);
+
 /** An open "submit a compile error to this problem" handle check. One per user. */
 export const handleChecks = pgTable("handle_checks", {
   userId: uuid("user_id")

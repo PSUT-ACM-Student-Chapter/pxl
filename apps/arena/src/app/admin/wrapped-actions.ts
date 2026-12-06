@@ -14,7 +14,7 @@ import {
   syncWrappedCfBatch,
 } from "@/lib/wrapped-cf";
 import { syncWrappedDiscordBatch } from "@/lib/wrapped-discord";
-import { buildClubWrapped, getWrappedEdition, upsertWrappedEdition } from "@/lib/wrapped";
+import { getWrappedEdition, rebuildClubWrappedDebounced, upsertWrappedEdition } from "@/lib/wrapped";
 import type { WrappedEditionStatus } from "@/lib/wrapped-types";
 
 export type WrappedAdminState = { error?: string; ok?: string } | undefined;
@@ -128,20 +128,30 @@ export async function importRosterAction(_prev: WrappedAdminState, fd: FormData)
   }
 }
 
-export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
+export type SeedMembersStepResult = { ok?: string; error?: string; count: number };
+
+export async function seedMembersRosterStepAction(yearInput: number): Promise<SeedMembersStepResult> {
   const { user: me } = await requireCapability("club.wrapped");
-  const year = parseYear(fd.get("year"));
-  if (isTestUser(me)) return { ok: `[TEST] Seeded Arena members into ${year} roster.` };
+  const year = parseYear(String(yearInput));
+  if (isTestUser(me)) return { ok: `[TEST] Queued Arena members for ${year}.`, count: 0 };
 
   try {
     await upsertWrappedEdition(year);
     const count = await seedArenaMembersIntoRoster(year);
     await logAdmin(me, "wrapped.seed-members", String(year), `seeded=${count}`);
-    revalidatePath("/admin");
-    return { ok: `Queued ${count} verified Arena member(s) for deep ${year} Codeforces sync (teams, verdicts, persistence, heartbreak).` };
+    return {
+      ok: `Queued ${count} verified Arena member(s) for deep ${year} Codeforces sync (teams, verdicts, persistence, heartbreak).`,
+      count,
+    };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : "Failed to queue Arena members." };
+    return { error: err instanceof Error ? err.message : "Failed to queue Arena members.", count: 0 };
   }
+}
+
+export async function seedMembersRosterAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
+  const res = await seedMembersRosterStepAction(parseYear(fd.get("year")));
+  if (res.ok) revalidatePath("/admin");
+  return res.error ? { error: res.error } : { ok: res.ok };
 }
 
 export type CfBatchStepResult = {
@@ -174,10 +184,7 @@ export async function syncCfBatchAction(
   }
 
   try {
-    if (opts?.resetAll) {
-      await resetWrappedCfSync(year, false);
-    }
-    const res = await syncWrappedCfBatch(year, { limit });
+    const res = await syncWrappedCfBatch(year, { limit, resetAll: Boolean(opts?.resetAll) });
     if (res.remaining === 0 || res.locked) revalidatePath("/admin");
     if (res.locked) {
       return {
@@ -240,6 +247,7 @@ export type DiscordBatchStepResult = {
   error?: string;
   done: boolean;
   locked?: boolean;
+  unconfigured?: boolean;
   scannedMessages: number;
   channelsCompleted: number;
   channelsTotal: number;
@@ -272,6 +280,7 @@ export async function syncDiscordBatchAction(
         error: res.error,
         done: res.done,
         locked: res.locked,
+        unconfigured: res.unconfigured,
         scannedMessages: res.scannedMessages,
         channelsCompleted: res.channelsCompleted,
         channelsTotal: res.channelsTotal,
@@ -300,22 +309,49 @@ export async function syncDiscordBatchAction(
   }
 }
 
-export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
+export type RebuildClubStepResult = {
+  ok?: string;
+  error?: string;
+  totals?: { totalCoders: number; totalSolves: number; discordMessages: number; champions: number };
+};
+
+export async function rebuildClubWrappedStepAction(yearInput: number): Promise<RebuildClubStepResult> {
   const { user: me } = await requireCapability("club.wrapped");
-  const year = parseYear(fd.get("year"));
-  if (isTestUser(me)) return { ok: `[TEST] Rebuilt Club Wrapped for ${year}.` };
+  const year = parseYear(String(yearInput));
+  if (isTestUser(me)) {
+    return { ok: `[TEST] Rebuilt Club Wrapped for ${year}.`, totals: { totalCoders: 0, totalSolves: 0, discordMessages: 0, champions: 0 } };
+  }
 
   try {
-    const club = await buildClubWrapped(year);
-    await logAdmin(me, "wrapped.rebuild-club", String(year), `coders=${club.totals.totalCoders}, solves=${club.totals.totalSolves}, msgs=${club.totals.discordMessages}`);
+    const club = await rebuildClubWrappedDebounced(year);
+    if (!club) {
+      return { error: "A Club Wrapped rebuild is already in progress — try again in a few seconds." };
+    }
+    await logAdmin(
+      me,
+      "wrapped.rebuild-club",
+      String(year),
+      `coders=${club.totals.totalCoders}, solves=${club.totals.totalSolves}, msgs=${club.totals.discordMessages}`,
+    );
     revalidatePath("/admin");
     revalidatePath(`/wrapped/${year}`);
     return {
       ok: `Rebuilt PSUT Club Wrapped ${year}: ${club.totals.totalCoders} coders, ${club.totals.totalSolves.toLocaleString()} solves, ${club.totals.discordMessages.toLocaleString()} Discord msgs, ${club.champions.length} Champion categories!`,
+      totals: {
+        totalCoders: club.totals.totalCoders,
+        totalSolves: club.totals.totalSolves,
+        discordMessages: club.totals.discordMessages,
+        champions: club.champions.length,
+      },
     };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Failed to rebuild Club Wrapped." };
   }
+}
+
+export async function rebuildClubWrappedAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {
+  const res = await rebuildClubWrappedStepAction(parseYear(fd.get("year")));
+  return res.error ? { error: res.error } : { ok: res.ok };
 }
 
 export async function announceWrappedLaunchAction(_prev: WrappedAdminState, fd: FormData): Promise<WrappedAdminState> {

@@ -168,7 +168,7 @@ Locally, `IDE_LOCAL_RUNNER=1` runs code on your machine instead (development onl
 
 | Layer | What | Version / where |
 | --- | --- | --- |
-| Framework | **Next.js** (App Router, `output: "standalone"`, Server Components, Server Actions, `proxy.ts`) | 16.3.8 |
+| Framework | **Next.js** (App Router, `output: "standalone"`, Server Components, Server Actions, `proxy.ts`) | 16.5.0 |
 | UI | **React** | 19.2.8 |
 | Styling | **Tailwind CSS v4** (theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
 | Language | **TypeScript** (strict) | 5.x |

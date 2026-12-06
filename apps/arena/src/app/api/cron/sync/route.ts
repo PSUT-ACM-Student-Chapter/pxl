@@ -12,6 +12,7 @@ import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
 import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 import { processDueTournamentSlots } from "@/lib/tournaments";
 import { archiveExpiredContestSessions } from "@/lib/ide-contest";
+import { autoSyncActiveWrapped } from "@/lib/wrapped";
 
 export const maxDuration = 120;
 
@@ -44,6 +45,8 @@ export async function GET(request: Request) {
     newRatedRounds(postRatedRound).catch((e) => console.error("[cron] rated rounds failed", e)),
     // Discord usernames for FIND A PLAYER (a few per run).
     warmDiscordNames().catch((e) => console.error("[cron] discord names failed", e)),
+    // Active PXL Rewind editions: keep new Arena members synced & Club Wrapped fresh automatically.
+    autoSyncActiveWrapped({ maxHandles: 4, until: started + 90_000 }).catch((e) => console.error("[cron] wrapped auto-sync failed", e)),
   ]);
   // Post new Daily Gud drops, first bloods, winners, duels and Mini Divs to Discord, plus coaching DMs & study checks.
   await Promise.allSettled([

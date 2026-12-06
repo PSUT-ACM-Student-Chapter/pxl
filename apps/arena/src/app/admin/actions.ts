@@ -5,8 +5,9 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
+import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin } from "@/lib/admin";
+import { generateInviteCode } from "@/lib/invites";
 import {
   botGuilds,
   createTrackedDiscordInvite,
@@ -92,7 +93,9 @@ function endOfDay(raw: FormDataEntryValue | null) {
   const v = String(raw ?? "");
   if (!v) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Pick a valid date.");
-  return new Date(`${v}T23:59:59+03:00`);
+  const d = new Date(`${v}T23:59:59+03:00`);
+  if (!Number.isFinite(d.getTime())) throw new Error("Pick a valid date.");
+  return d;
 }
 
 async function kindExists(slug: string) {
@@ -173,6 +176,110 @@ export async function removeFromAllowlist(form: FormData) {
 }
 
 // ---------------------------------------------------------------------------
+// Allowlist invite links
+// ---------------------------------------------------------------------------
+
+/** Create a shareable invite link that allowlists visitors when they sign in with Google. */
+export async function createAllowlistInvite(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const label = String(form.get("label") ?? "").trim().slice(0, 80);
+  if (label.length < 2) return { error: "Give the invite link a clear label (2+ characters)." };
+
+  const kind = String(form.get("kind") ?? "");
+  if (kind === "student" || !(await kindExists(kind))) return { error: "Pick a non-student member type." };
+
+  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
+  const rawMax = String(form.get("maxUses") ?? "").trim();
+  let maxUses: number | null = null;
+  if (rawMax) {
+    const parsed = Number(rawMax);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+      return { error: "Max uses must be a whole number between 1 and 10,000 (or leave blank for unlimited)." };
+    }
+    maxUses = parsed;
+  }
+
+  let expiresAt: Date | null = null;
+  let accessExpiresAt: Date | null = null;
+  try {
+    expiresAt = endOfDay(form.get("expires"));
+    accessExpiresAt = endOfDay(form.get("accessExpires"));
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  const now = new Date();
+  if (expiresAt && expiresAt <= now) return { error: "Link expiry date is already in the past." };
+  if (accessExpiresAt && accessExpiresAt <= now) return { error: "Member access end date is already in the past." };
+
+  const sim = await testIntercept(admin, "admin", "allowlist.invite.create", `Create invite link "${label}" (${kind})`, {
+    label,
+    kind,
+    maxUses,
+  });
+  if (sim) return sim;
+
+  const code = generateInviteCode();
+  await db.insert(allowlistInvites).values({
+    code,
+    label,
+    kind,
+    note,
+    maxUses,
+    expiresAt,
+    accessExpiresAt,
+    createdBy: admin.id,
+  });
+  await logAdmin(
+    admin,
+    "allowlist.invite.create",
+    label,
+    `${kind}${maxUses ? ` · max ${maxUses}` : " · unlimited"}${expiresAt ? ` · link until ${String(form.get("expires"))}` : ""}`,
+  );
+  done();
+  return { ok: `Invite link "${label}" created. Copy and share it below.` };
+}
+
+/** Revoke or reactivate an invite link without losing its redemption history. */
+export async function toggleAllowlistInvite(form: FormData) {
+  const admin = await requireAdmin();
+  const id = String(form.get("id") ?? "");
+  const revoke = form.get("revoke") === "1";
+  if (!uuid.safeParse(id).success) return;
+  const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
+  if (!inv) return;
+  if (
+    await testIntercept(
+      admin,
+      "admin",
+      revoke ? "allowlist.invite.revoke" : "allowlist.invite.reactivate",
+      `${revoke ? "Revoke" : "Reactivate"} invite "${inv.label}"`,
+      { id },
+    )
+  ) {
+    return;
+  }
+  await db
+    .update(allowlistInvites)
+    .set({ revokedAt: revoke ? new Date() : null })
+    .where(eq(allowlistInvites.id, id));
+  await logAdmin(admin, revoke ? "allowlist.invite.revoke" : "allowlist.invite.reactivate", inv.label);
+  done();
+}
+
+/** Permanently delete an invite link record. Already-allowlisted members keep their access. */
+export async function deleteAllowlistInvite(form: FormData) {
+  const admin = await requireAdmin();
+  const id = String(form.get("id") ?? "");
+  if (!uuid.safeParse(id).success) return;
+  const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
+  if (!inv) return;
+  if (await testIntercept(admin, "admin", "allowlist.invite.delete", `Delete invite "${inv.label}"`, { id })) return;
+  await db.delete(allowlistInvites).where(eq(allowlistInvites.id, id));
+  await logAdmin(admin, "allowlist.invite.delete", inv.label);
+  done();
+}
+
+// ---------------------------------------------------------------------------
 // Member types
 // ---------------------------------------------------------------------------
 
@@ -216,11 +323,16 @@ export async function deleteKind(_prev: AdminState, form: FormData): Promise<Adm
   const [k] = await db.select().from(memberKinds).where(eq(memberKinds.slug, slug));
   if (!k) return { error: "That type no longer exists." };
   if (k.builtIn) return { error: "Built-in types can't be deleted (you can rename them)." };
-  const [[m], [a]] = await Promise.all([
+  const [[m], [a], [inv]] = await Promise.all([
     db.select({ n: count() }).from(users).where(eq(users.kind, slug)),
     db.select({ n: count() }).from(allowlist).where(eq(allowlist.kind, slug)),
+    db.select({ n: count() }).from(allowlistInvites).where(eq(allowlistInvites.kind, slug)),
   ]);
-  if (m.n || a.n) return { error: `Still used by ${m.n} member(s) and ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}. Move them to another type first.` };
+  if (m.n || a.n || inv.n) {
+    return {
+      error: `Still used by ${m.n} member(s), ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}, and ${inv.n} invite link(s). Move or delete them first.`,
+    };
+  }
   const sim = await testIntercept(admin, "admin", "kind.delete", `Delete member type "${k.label}"`, { slug });
   if (sim) return sim;
   await db.delete(memberKinds).where(eq(memberKinds.slug, slug));

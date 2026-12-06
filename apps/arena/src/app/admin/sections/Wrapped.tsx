@@ -7,7 +7,13 @@ import { getDiscordConfig } from "@/lib/discord";
 import { listWrappedDiscordChannels, listWrappedDiscordGuilds } from "@/lib/wrapped-discord";
 import { getWrappedEdition, listWrappedEditions } from "@/lib/wrapped";
 import { removeRosterAction } from "../wrapped-actions";
-import { CfRosterImportForm, ClubBuildAndLaunchForm, DiscordWrappedConfigForm, EditionStatusForm } from "./WrappedClient";
+import {
+  CfRosterImportForm,
+  ClubBuildAndLaunchForm,
+  DiscordWrappedConfigForm,
+  EditionStatusForm,
+  ResyncEverythingPanel,
+} from "./WrappedClient";
 
 /** Admin workspace for PXL Rewind (Annual Wrapped): Draft/Live switch, CF roster, Discord server & TLE sync, Club rebuild. */
 export async function Wrapped({ year: requestedYear }: { year?: number }) {
@@ -132,6 +138,7 @@ export async function Wrapped({ year: requestedYear }: { year?: number }) {
           </div>
 
           <EditionStatusForm year={year} status={edition.status} />
+          <ResyncEverythingPanel key={year} year={year} isArchived={edition.status === "archived"} />
         </div>
       </Window>
 
