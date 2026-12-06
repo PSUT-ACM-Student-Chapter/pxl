@@ -38,6 +38,14 @@ export function TrackHeader({
         </div>
         <div className="flex flex-wrap gap-2">
           {mine && <span className="inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle bg-acm text-white">{semester.isCurrent ? "YOUR TRACK" : "YOU WERE HERE"}</span>}
+          {manage && semester.isCurrent && (
+            <Link
+              href={`/contest-mode?scope=track&track=${encodeURIComponent(track.slug)}&title=${encodeURIComponent(`${track.name} Contest`)}`}
+              className="btn btn-ghost"
+            >
+              ● IDE CONTEST MODE
+            </Link>
+          )}
           {manage && <Link href={`/training/${track.slug}/manage${q}`} className="btn">✎ {semester.isCurrent ? "TRAINER PANEL" : "EDIT ARCHIVE"}</Link>}
         </div>
       </div>

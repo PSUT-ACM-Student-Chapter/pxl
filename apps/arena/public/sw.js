@@ -1,0 +1,73 @@
+// Service Worker for PXL Arena Web Push notifications.
+// Receives push payloads even when the tab or browser is closed, and opens
+// the target Arena page when the user taps the notification.
+
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+function safeTargetUrl(raw) {
+  return typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//") ? raw : "/notifications";
+}
+
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "PXL Arena",
+    body: "You have a new notification.",
+    url: "/notifications",
+    tag: "pxl-arena",
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = {
+        title: typeof parsed.title === "string" && parsed.title ? parsed.title : payload.title,
+        body: typeof parsed.body === "string" ? parsed.body : payload.body,
+        url: safeTargetUrl(parsed.url),
+        tag: typeof parsed.tag === "string" && parsed.tag ? parsed.tag : payload.tag,
+      };
+    } catch {
+      const text = event.data.text();
+      if (text) payload.body = text;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: "/apple-icon.png",
+      badge: "/icon.svg",
+      tag: payload.tag,
+      renotify: true,
+      data: { url: payload.url },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = safeTargetUrl(event.notification.data && event.notification.data.url);
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client && client.url.startsWith(self.location.origin)) {
+          const current = new URL(client.url);
+          if (current.pathname + current.search === targetUrl) {
+            return client.focus();
+          }
+          return client
+            .navigate(targetUrl)
+            .then((c) => (c ? c.focus() : undefined))
+            .catch(() => self.clients.openWindow(targetUrl));
+        }
+      }
+      return self.clients.openWindow(targetUrl);
+    }),
+  );
+});

@@ -8,9 +8,10 @@ import { evaluateBadges } from "@/lib/badges";
 import { checkDaily } from "@/lib/daily";
 import { discordTick } from "@/lib/discord";
 import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag, ratingRange } from "@/lib/gitgud";
-import { abandonQuest, checkQuest, rerollQuest, rollQuest } from "@/lib/quests";
+import { abandonQuest, checkQuest, harderVersion, rerollQuest, rollHarderVersion, rollQuest, switchVersion } from "@/lib/quests";
 
-export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
+/** `next`: after a solve, the harder version on offer (e.g. "C2"). */
+export type ActionResult = { ok: true; message?: string; next?: string } | { ok: false; error: string };
 
 async function member() {
   const user = await currentUser();
@@ -89,7 +90,29 @@ export async function solvedIt(): Promise<ActionResult> {
   revalidatePath("/gitgud");
   if (!res.ok) return { ok: false, error: res.error };
   await evaluateBadges([me.id]).catch(() => {});
-  return { ok: true, message: `+${res.gp} GP!` };
+  // A solved BY LETTER split problem (C1) offers its next harder version (C2).
+  const harder = await harderVersion(me.id);
+  return { ok: true, message: `+${res.gp} GP!`, next: harder?.next?.index };
+}
+
+/** BY LETTER: switch the active gitgud to another version of its problem (C1 ⇄ C2). */
+export async function switchTo(form: FormData): Promise<ActionResult> {
+  const me = await member();
+  if (!me) return { ok: false, error: "Sign in first." };
+  const key = z.string().regex(/^\d+-[A-Z]\d$/).safeParse(form.get("problem"));
+  if (!key.success) return { ok: false, error: "Unknown problem." };
+  const res = await switchVersion(me.id, key.data);
+  revalidatePath("/gitgud");
+  return res.ok ? { ok: true } : res;
+}
+
+/** After a solve: the next harder version as a new gitgud. */
+export async function harder(): Promise<ActionResult> {
+  const me = await member();
+  if (!me) return { ok: false, error: "Sign in first." };
+  const res = await rollHarderVersion(me);
+  revalidatePath("/gitgud");
+  return res.ok ? { ok: true } : res;
 }
 
 export async function solvedDaily(): Promise<ActionResult> {

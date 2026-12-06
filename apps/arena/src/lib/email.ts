@@ -1,10 +1,12 @@
 import { hmac, safeEqual } from "./crypto";
 import {
+  type ClubSocialLinks,
   isNotifyCategory,
   NOTIFICATION_CATEGORIES,
   type NotifyCategory,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeSocialLinks,
 } from "./notify-rules";
 
 // Outbound email via Resend's REST API (zero extra npm dependencies).
@@ -12,12 +14,13 @@ import {
 // EMAIL_API_BASE exists only for local testing against a fake server.
 // Sending never throws: an email outage must not break Arena actions.
 
-const API = () => process.env.EMAIL_API_BASE ?? "https://api.resend.com";
-const SITE = () => (process.env.NEXT_PUBLIC_APP_URL ?? "https://arena.psutacm.com").replace(/\/$/, "");
-const FROM = () => process.env.EMAIL_FROM ?? "PXL Arena <arena@psutacm.com>";
+const API = () => process.env.EMAIL_API_BASE?.trim() || "https://api.resend.com";
+const SITE = () => (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://arena.psutacm.com").replace(/\/$/, "");
+export const emailFrom = () => process.env.EMAIL_FROM?.trim() || "PXL Arena <arena@psutacm.com>";
+const apiKey = () => process.env.RESEND_API_KEY?.trim() || "";
 
 export function emailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY);
+  return Boolean(apiKey());
 }
 
 /** Escape HTML special characters so user/title text never injects markup. */
@@ -71,6 +74,9 @@ export type NotificationEmailInput = {
   body: string;
   url?: string | null;
   discordInviteUrl?: string | null;
+  socialLinks?: ClubSocialLinks | null;
+  /** True when the sender explicitly forced email delivery (in addition to Discord DM). */
+  forced?: boolean;
 };
 
 export function renderNotificationEmail(input: NotificationEmailInput): {
@@ -82,29 +88,50 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const meta = NOTIFICATION_CATEGORIES[input.category];
   const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
-  const settingsUrl = `${SITE()}/me#notifications`;
+  const settingsUrl = `${SITE()}/me?src=email#notifications`;
+  const discordConnectUrl = `${SITE()}/auth/discord?src=email`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
+  const socials = sanitizeSocialLinks(input.socialLinks);
+  const socialEntries = [
+    socials.instagram ? { label: "Instagram", url: socials.instagram } : null,
+    socials.linkedin ? { label: "LinkedIn", url: socials.linkedin } : null,
+    socials.website ? { label: "Website", url: socials.website } : null,
+  ].filter((x): x is { label: string; url: string } => Boolean(x));
+
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
 
-  const discordCalloutHtml = discordInvite
-    ? `
+  const discordCalloutHtml = `
     <tr>
-      <td style="padding:14px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.5;">
-        <strong>Get instant alerts on Discord instead of email:</strong>
-        We sent this email because Discord DM wasn't available for your account.
-        <a href="${escapeHtml(discordInvite)}" style="color:#1b2447;font-weight:700;">Join the PSUT ACM Discord server</a>
-        and link your Discord in <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">your PXL Arena profile</a>.
-      </td>
-    </tr>`
-    : `
-    <tr>
-      <td style="padding:12px 20px;background:#f7f3eb;border-top:2px solid #e6dfd3;font-size:12px;color:#4a4a5a;line-height:1.5;">
-        <strong>Prefer Discord DMs?</strong> Emails are only sent when Discord isn't linked or a DM can't reach you. Link Discord on <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">your PXL Arena profile</a>.
+      <td style="padding:16px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.6;">
+        <div style="font-weight:700;font-size:13px;margin-bottom:4px;">
+          ⚡ Get faster alerts &amp; push notifications on Discord
+        </div>
+        Connect your Discord account with PXL Arena in one click to receive instant DMs and mobile/desktop push alerts for teammate matches, contests, and club updates.<br />
+        <div style="margin-top:10px;">
+          <a href="${escapeHtml(discordConnectUrl)}" style="display:inline-block;background:#5865f2;color:#ffffff;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;margin-right:8px;">
+            CONNECT DISCORD →
+          </a>${
+            discordInvite
+              ? `
+          <a href="${escapeHtml(discordInvite)}" style="display:inline-block;background:#fffdf8;color:#1b2447;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;">
+            JOIN DISCORD SERVER →
+          </a>`
+              : ""
+          }
+        </div>
       </td>
     </tr>`;
 
+  const socialFooterHtml =
+    socialEntries.length > 0
+      ? `<div style="margin-top:8px;">Follow PSUT ACM: ${socialEntries
+          .map((s) => `<a href="${escapeHtml(s.url)}" style="color:#1b2447;font-weight:700;">${escapeHtml(s.label)}</a>`)
+          .join(" · ")}</div>`
+      : "";
+
   const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
+  const emailReasonLabel = input.forced ? "this email" : "this backup email";
   const html = `<!doctype html>
 <html lang="en">
 <body style="margin:0;padding:24px;background:#f4efe6;color:#1b1b26;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
@@ -126,9 +153,9 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     </tr>${discordCalloutHtml}
     <tr>
       <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
-        You received this backup email for <strong>${escapeHtml(meta.label)}</strong>.<br />
+        You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.<br />
         <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
-        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>
+        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>${socialFooterHtml}
       </td>
     </tr>
   </table>
@@ -136,8 +163,13 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 </html>`;
 
   const discordCalloutText = discordInvite
-    ? `Get instant alerts on Discord instead of email: join the PSUT ACM Discord server (${discordInvite}) and link Discord at ${settingsUrl}.`
-    : `Emails are only sent when Discord isn't linked or a DM can't reach you. Link Discord at ${settingsUrl}.`;
+    ? `Get faster alerts & push notifications on Discord: connect your account in 1 click (${discordConnectUrl}) or join the PSUT ACM Discord server (${discordInvite}).`
+    : `Get faster alerts & push notifications on Discord: connect your account in 1 click (${discordConnectUrl}).`;
+
+  const socialText =
+    socialEntries.length > 0
+      ? [`Follow PSUT ACM: ${socialEntries.map((s) => `${s.label} (${s.url})`).join(" · ")}`]
+      : [];
 
   const text = [
     `PSUT ACM // PXL ARENA — ${meta.label}`,
@@ -149,6 +181,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     `Open in PXL Arena: ${ctaUrl}`,
     "",
     discordCalloutText,
+    ...socialText,
     "",
     "---",
     `Manage settings: ${settingsUrl}`,
@@ -164,18 +197,18 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 }
 
 export async function sendEmail(input: NotificationEmailInput): Promise<{ ok: boolean; error?: string }> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) return { ok: false, error: "RESEND_API_KEY is not set." };
+  const key = apiKey();
+  if (!key) return { ok: false, error: "RESEND_API_KEY is not set." };
   try {
     const rendered = renderNotificationEmail(input);
     const res = await fetch(`${API()}/emails`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: FROM(),
+        from: emailFrom(),
         to: [input.to],
         subject: rendered.subject,
         html: rendered.html,
@@ -202,12 +235,14 @@ export async function sendEmail(input: NotificationEmailInput): Promise<{ ok: bo
 /** Send up to 100 emails per batch request via Resend's batch endpoint. Never throws. */
 export async function sendEmailBatch(
   items: NotificationEmailInput[],
-): Promise<{ sent: number; failed: number; deliveredUserIds: string[] }> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey || items.length === 0) return { sent: 0, failed: items.length, deliveredUserIds: [] };
+): Promise<{ sent: number; failed: number; deliveredUserIds: string[]; error?: string }> {
+  const key = apiKey();
+  if (items.length === 0) return { sent: 0, failed: 0, deliveredUserIds: [] };
+  if (!key) return { sent: 0, failed: items.length, deliveredUserIds: [], error: "RESEND_API_KEY is not set." };
 
   let sent = 0;
   let failed = 0;
+  let firstError: string | undefined;
   const deliveredUserIds: string[] = [];
   const CHUNK = 100;
   for (let i = 0; i < items.length; i += CHUNK) {
@@ -217,7 +252,7 @@ export async function sendEmailBatch(
       const payload = chunk.map((item) => {
         const rendered = renderNotificationEmail(item);
         return {
-          from: FROM(),
+          from: emailFrom(),
           to: [item.to],
           subject: rendered.subject,
           html: rendered.html,
@@ -228,7 +263,7 @@ export async function sendEmailBatch(
       const res = await fetch(`${API()}/emails/batch`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${key}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
@@ -237,16 +272,20 @@ export async function sendEmailBatch(
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { message?: string };
-        console.error("[email] batch failed", data.message ?? res.status);
+        const msg = data.message ?? `Email provider answered ${res.status}`;
+        console.error("[email] batch failed", msg);
+        firstError ??= msg;
         failed += chunk.length;
       } else {
         sent += chunk.length;
         for (const item of chunk) deliveredUserIds.push(item.userId);
       }
     } catch (e) {
-      console.error("[email] batch failed", (e as Error).message);
+      const msg = (e as Error).message;
+      console.error("[email] batch failed", msg);
+      firstError ??= msg;
       failed += chunk.length;
     }
   }
-  return { sent, failed, deliveredUserIds };
+  return { sent, failed, deliveredUserIds, ...(firstError ? { error: firstError } : {}) };
 }

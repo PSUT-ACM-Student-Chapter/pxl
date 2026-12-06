@@ -1,26 +1,42 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import type { NudgeCandidate } from "@/lib/form-nudge-engine";
+import {
+  buildAnalyticsClipboardSummary,
+  type FormRegistrationAnalytics,
+} from "@/lib/form-analytics";
 import {
   allQuestions,
   buildResponsesExport,
   formatAnswerValue,
-  summarizeDailyTimeline,
   summarizeQuestion,
   type FormAnswers,
+  type FormCategory,
   type FormSchema,
+  type TeamSeeker,
 } from "@/lib/form-schema";
 import { deleteResponseAction } from "../actions";
+import { ConnectNudgePanel, type SerializedFormNudge } from "./ConnectNudgePanel";
 import { ConfirmActionButton } from "./CopyShareButton";
+import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
+import { EngagementPanel, type SerializedEngagement } from "./EngagementPanel";
 
 export type SerializedResponse = {
   id: string;
+  userId: string | null;
   submittedIso: string;
   submittedDay: string;
   submittedLabel: string;
   accountHandle: string | null;
   accountName: string | null;
   accountEmail: string | null;
+  userRating: number | null;
+  userCreatedAtIso?: string | null;
+  userBatch?: number | null;
+  userLastSolvedIso?: string | null;
+  userDiscordLinked?: boolean | null;
+  userKind?: string | null;
   answers: FormAnswers;
 };
 
@@ -33,6 +49,20 @@ export type ResponseDashboardStats = {
   latestLabel: string | null;
 };
 
+export type NudgeWorkspaceData = {
+  visible: boolean;
+  writable: boolean;
+  readOnlyMessage: string | null;
+  canForceEmail?: boolean;
+  respondents: NudgeCandidate[];
+  directory: NudgeCandidate[];
+  publicResponseCount: number;
+  nudges: SerializedFormNudge[];
+  discordInviteUrl: string | null;
+};
+
+type PartyFilter = "all" | "conflicts" | `size:${number}`;
+
 const BAR_COLORS = [
   "bg-acm",
   "bg-phosphor",
@@ -43,56 +73,167 @@ const BAR_COLORS = [
   "bg-acm-dark",
 ];
 
+function sizeColorClass(size: number): string {
+  if (size === 1) return "bg-amber";
+  if (size === 2) return "bg-acm";
+  if (size === 3) return "bg-phosphor";
+  if (size === 4) return "bg-grape";
+  return "bg-navy";
+}
+
+function sizeBadgeClass(size: number): string {
+  if (size === 1) return "bg-amber text-ink";
+  if (size === 2) return "bg-acm text-white";
+  if (size === 3) return "bg-phosphor text-ink";
+  if (size === 4) return "bg-grape text-white";
+  return "bg-navy text-paper";
+}
+
+function conflictKindLabel(kind: "student_id" | "team_name" | "account"): string {
+  if (kind === "student_id") return "DUPLICATE STUDENT ID";
+  if (kind === "team_name") return "DUPLICATE TEAM NAME";
+  return "MULTIPLE SUBMISSIONS";
+}
+
+function activeFilterLabel(filter: PartyFilter): string {
+  if (filter === "conflicts") return "Flagged conflicts";
+  if (filter.startsWith("size:")) {
+    const n = Number(filter.slice(5));
+    return n === 1 ? "Solo registrants" : `Teams of ${n}`;
+  }
+  return "All responses";
+}
+
 export function ResponsesView({
+  formId,
+  formTitle,
+  formCategory,
   slug,
   schema,
   responses,
+  analytics,
+  engagements = [],
+  teamSeekers = [],
   stats,
+  nudgeData,
 }: {
+  formId: string;
+  formTitle: string;
+  formCategory: FormCategory;
   slug: string;
   schema: FormSchema;
   responses: SerializedResponse[];
+  analytics: FormRegistrationAnalytics;
+  engagements?: SerializedEngagement[];
+  teamSeekers?: TeamSeeker[];
   stats: ResponseDashboardStats;
+  nudgeData: NudgeWorkspaceData;
 }) {
-  const [tab, setTab] = useState<"summary" | "table" | "individual">("summary");
+  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "nudge">("summary");
+  const [nudgeFocusUserId, setNudgeFocusUserId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
   const [indIdx, setIndIdx] = useState(0);
   const [sheetsCopied, setSheetsCopied] = useState(false);
+  const [summaryCopied, setSummaryCopied] = useState(false);
+  const [velocityMetric, setVelocityMetric] = useState<"users" | "responses">(
+    analytics.hasTeamStructure ? "users" : "responses",
+  );
+
+  const openedTotal = engagements.length;
+  const startedUnfinished = engagements.filter((e) => e.stage === "started").length;
+  const openedOnly = engagements.filter((e) => e.stage === "opened").length;
+  const unfinishedCount = startedUnfinished + openedOnly;
+  const submittedTracked = engagements.filter((e) => e.stage === "submitted").length;
+  const completionPct = openedTotal > 0 ? Math.round((submittedTracked / openedTotal) * 100) : null;
 
   const questions = useMemo(() => allQuestions(schema), [schema]);
-  const allAnswerMaps = useMemo(() => responses.map((r) => r.answers), [responses]);
-  const timeline = useMemo(
-    () => summarizeDailyTimeline(responses.map((r) => r.submittedDay)),
-    [responses],
+
+  // Precompute all question summaries once instead of recalculating on every render/keystroke.
+  const questionSummaries = useMemo(() => {
+    const answerMaps = responses.map((r) => r.answers);
+    return questions.map((q) => ({
+      question: q,
+      summary: summarizeQuestion(q, answerMaps),
+    }));
+  }, [questions, responses]);
+
+  const conflictIdSet = useMemo(
+    () => new Set(analytics.conflictResponseIds),
+    [analytics.conflictResponseIds],
   );
-  const maxDayCount = Math.max(1, ...timeline.map((t) => t.count));
 
-  const signedInCount = responses.filter((r) => r.accountEmail || r.accountHandle).length;
-  const publicCount = responses.length - signedInCount;
-  const capacityPct =
-    stats.maxResponses != null && stats.maxResponses > 0
-      ? Math.min(100, Math.round((responses.length / stats.maxResponses) * 100))
-      : null;
-
-  const qLower = query.trim().toLowerCase();
-  const filtered = useMemo(() => {
-    if (!qLower) return responses;
-    return responses.filter((r) => {
+  // Pre-index searchable text once per response so search stays instant on every keystroke.
+  const searchIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of responses) {
+      const enrich = analytics.byResponseId[r.id];
       const hay = [
         r.accountHandle,
         r.accountName,
         r.accountEmail,
+        enrich?.teamName,
         ...Object.values(r.answers).map((v) => formatAnswerValue(v)),
       ]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
-      return hay.includes(qLower);
+      map.set(r.id, hay);
+    }
+    return map;
+  }, [responses, analytics.byResponseId]);
+
+  const qLower = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    return responses.filter((r) => {
+      if (partyFilter === "conflicts" && !conflictIdSet.has(r.id)) return false;
+      if (partyFilter.startsWith("size:")) {
+        const targetSize = Number(partyFilter.slice(5));
+        const size = analytics.byResponseId[r.id]?.partySize ?? 1;
+        if (size !== targetSize) return false;
+      }
+      if (qLower) {
+        const hay = searchIndex.get(r.id) ?? "";
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
     });
-  }, [responses, qLower]);
+  }, [responses, partyFilter, conflictIdSet, analytics.byResponseId, qLower, searchIndex]);
 
   const safeIndIdx = Math.min(indIdx, Math.max(0, filtered.length - 1));
   const currentInd = filtered[safeIndIdx];
+
+  const capacityPct =
+    stats.maxResponses != null && stats.maxResponses > 0
+      ? Math.min(100, Math.round((responses.length / stats.maxResponses) * 100))
+      : null;
+
+  const maxVelocityVal = Math.max(
+    1,
+    ...analytics.dailyVelocity.map((t) => (velocityMetric === "users" ? t.users : t.responses)),
+  );
+
+  // Human-readable team size summary for the KPI card (e.g. "3 of 3 · 2 of 2")
+  const teamMixLine = useMemo(() => {
+    const teamBuckets = analytics.sizeBuckets
+      .filter((b) => b.size >= 2 && b.responses > 0)
+      .sort((a, b) => b.size - a.size);
+    if (teamBuckets.length === 0) return "No teams registered yet";
+    return teamBuckets
+      .map((b) => `${b.responses} team${b.responses === 1 ? "" : "s"} of ${b.size}`)
+      .join(" · ");
+  }, [analytics.sizeBuckets]);
+
+  function jumpToFilteredTable(nextFilter: PartyFilter) {
+    setPartyFilter(nextFilter);
+    setIndIdx(0);
+    if (tab !== "table" && tab !== "individual") setTab("table");
+  }
+
+  function openIndividualAt(filteredIndex: number) {
+    setIndIdx(filteredIndex);
+    setTab("individual");
+  }
 
   async function copyForSheets() {
     const tsv = buildResponsesExport(
@@ -115,6 +256,17 @@ export function ResponsesView({
     }
   }
 
+  async function copySummary() {
+    const text = buildAnalyticsClipboardSummary(formTitle, analytics);
+    try {
+      await navigator.clipboard.writeText(text);
+      setSummaryCopied(true);
+      setTimeout(() => setSummaryCopied(false), 3500);
+    } catch {
+      // Clipboard blocked in non-secure context; no-op.
+    }
+  }
+
   const statusPill =
     stats.statusTone === "open"
       ? "bg-phosphor text-ink"
@@ -124,19 +276,39 @@ export function ResponsesView({
           ? "bg-beige text-ink"
           : "bg-console text-paper";
 
+  const showFilterBar = analytics.hasTeamStructure || analytics.conflicts.length > 0;
+  const hasActiveFilter = partyFilter !== "all" || qLower.length > 0;
+
   return (
     <div className="space-y-5">
       {/* KPI Status Dashboard Strip */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {/* Card 1: Registered Users (true headcount) */}
         <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <p className="font-pixel text-[8px] text-ink/70">TOTAL RESPONSES</p>
-          <p className="mt-2 font-pixel text-xl text-title">
-            {responses.length}
-            {stats.maxResponses != null && (
+          <p className="font-pixel text-[8px] text-ink/70">REGISTERED USERS</p>
+          <p className="mt-2 font-pixel text-2xl text-title">
+            {analytics.totalUsers}
+            {!analytics.hasTeamStructure && stats.maxResponses != null && (
               <span className="text-xs text-ink/60"> / {stats.maxResponses}</span>
             )}
           </p>
-          {capacityPct != null ? (
+          {analytics.hasTeamStructure ? (
+            <div className="mt-1.5 space-y-1.5">
+              <p className="text-xs text-ink/75">
+                across <strong>{analytics.totalResponses}</strong> submission
+                {analytics.totalResponses === 1 ? "" : "s"}
+                {stats.maxResponses != null ? ` (cap ${stats.maxResponses})` : ""}
+              </p>
+              {capacityPct != null && (
+                <div className="h-2 w-full border border-line bg-panel" title={`${capacityPct}% of submission cap`}>
+                  <div
+                    className={`h-full ${capacityPct >= 100 ? "bg-signal" : "bg-acm"}`}
+                    style={{ width: `${capacityPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          ) : capacityPct != null ? (
             <div className="mt-2 space-y-1">
               <div className="h-2.5 w-full border border-line bg-panel">
                 <div
@@ -147,53 +319,312 @@ export function ResponsesView({
               <p className="text-xs text-ink/70">{capacityPct}% of capacity</p>
             </div>
           ) : (
-            <p className="mt-1.5 text-xs text-ink/70">Unlimited capacity</p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              {analytics.signedInCount} signed-in · {analytics.publicCount} public
+            </p>
           )}
         </div>
 
+        {/* Card 2: Teams Formed (for team forms) OR Total Submissions */}
+        {analytics.hasTeamStructure ? (
+          <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <p className="font-pixel text-[8px] text-ink/70">TEAMS FORMED</p>
+            <p className="mt-2 font-pixel text-2xl text-acm-dark">{analytics.teamCount}</p>
+            <p className="mt-1.5 text-xs text-ink/75">{teamMixLine}</p>
+          </div>
+        ) : (
+          <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <p className="font-pixel text-[8px] text-ink/70">RESPONDENTS</p>
+            <p className="mt-2 text-sm font-semibold text-title">
+              {analytics.signedInCount} signed-in · {analytics.publicCount} public
+            </p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              {questions.length} question{questions.length === 1 ? "" : "s"} in {schema.sections.length} section
+              {schema.sections.length === 1 ? "" : "s"}
+            </p>
+          </div>
+        )}
+
+        {/* Card 3: Solo Registrants (for team forms) OR Recent Activity */}
+        {analytics.hasTeamStructure ? (
+          <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <p className="font-pixel text-[8px] text-ink/70">SOLO REGISTRANTS</p>
+            <p className="mt-2 font-pixel text-2xl text-title">{analytics.soloCount}</p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              {analytics.soloPairing ? (
+                <>
+                  Makes{" "}
+                  <strong>
+                    {analytics.soloPairing.fullTeams} team{analytics.soloPairing.fullTeams === 1 ? "" : "s"} of{" "}
+                    {analytics.soloPairing.targetSize}
+                  </strong>
+                  {analytics.soloPairing.remainder > 0 ? ` + ${analytics.soloPairing.remainder} extra` : ""}
+                </>
+              ) : (
+                "No solo sign-ups yet"
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <p className="font-pixel text-[8px] text-ink/70">RECENT ACTIVITY</p>
+            <p className="mt-2 font-pixel text-2xl text-acm-dark">+{stats.last24hCount}</p>
+            <p className="mt-1.5 text-xs text-ink/75">
+              in the last 24h{stats.latestLabel ? ` · last ${stats.latestLabel}` : ""}
+            </p>
+          </div>
+        )}
+
+        {/* Card 4: Form Status & Data Health */}
         <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <p className="font-pixel text-[8px] text-ink/70">FORM STATUS</p>
-          <p className="mt-2">
-            <span className={`inline-block px-2 py-1 font-pixel text-[9px] uppercase ${statusPill}`}>
+          <p className="font-pixel text-[8px] text-ink/70">STATUS &amp; HEALTH</p>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className={`inline-block px-2 py-1 font-pixel text-[8px] uppercase ${statusPill}`}>
               {stats.statusLabel}
             </span>
-          </p>
-          <p className="mt-2 text-xs text-ink/75">
-            {stats.deadlineLabel ? `Closes ${stats.deadlineLabel}` : "No closing deadline"}
-          </p>
-        </div>
-
-        <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <p className="font-pixel text-[8px] text-ink/70">RECENT ACTIVITY</p>
-          <p className="mt-2 font-pixel text-lg text-acm-dark">+{stats.last24hCount}</p>
-          <p className="mt-1 text-xs text-ink/75">
-            in the last 24h{stats.latestLabel ? ` · last ${stats.latestLabel}` : ""}
-          </p>
-        </div>
-
-        <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <p className="font-pixel text-[8px] text-ink/70">RESPONDENTS</p>
-          <p className="mt-2 text-sm font-semibold text-title">
-            {signedInCount} signed-in · {publicCount} public
-          </p>
-          <p className="mt-1 text-xs text-ink/75">
-            {questions.length} question{questions.length === 1 ? "" : "s"} in {schema.sections.length} section
-            {schema.sections.length === 1 ? "" : "s"}
-          </p>
+          </div>
+          <div className="mt-2 space-y-0.5 text-xs text-ink/75">
+            {analytics.conflicts.length > 0 ? (
+              <p>
+                <button
+                  type="button"
+                  onClick={() => jumpToFilteredTable("conflicts")}
+                  className="font-semibold text-signal underline decoration-2 underline-offset-2 hover:opacity-80"
+                >
+                  ⚠ {analytics.conflicts.length} duplicate conflict
+                  {analytics.conflicts.length === 1 ? "" : "s"}
+                </button>
+              </p>
+            ) : analytics.totalResponses > 0 ? (
+              <p className="font-medium text-ink/80">✔ No duplicate entries</p>
+            ) : null}
+            <p>
+              {stats.last24hCount > 0 && analytics.hasTeamStructure
+                ? `+${analytics.last24hUsers} user${analytics.last24hUsers === 1 ? "" : "s"} in last 24h`
+                : stats.deadlineLabel
+                  ? `Closes ${stats.deadlineLabel}`
+                  : "No closing deadline"}
+            </p>
+          </div>
         </div>
       </div>
 
-      {/* Export Bar: CSV & Google Sheets */}
+      {/* Team Size & Registration Breakdown Panel */}
+      {analytics.hasTeamStructure && (
+        <div className="border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/20 bg-panel px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="font-pixel text-[9px] text-title">SOLOS &amp; TEAMS BREAKDOWN</h2>
+              <p className="mt-0.5 text-xs text-ink/70">
+                {analytics.totalUsers} registered user{analytics.totalUsers === 1 ? "" : "s"} across{" "}
+                {analytics.totalResponses} submission{analytics.totalResponses === 1 ? "" : "s"} — click any card to filter.
+              </p>
+            </div>
+            {analytics.soloPairing && (
+              <span className="bg-navy px-2.5 py-1 font-pixel text-[8px] text-paper">
+                EST. {analytics.soloPairing.projectedTotalTeams} TOTAL TEAMS
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-4 p-4 sm:p-5">
+            {/* Stacked proportional bar by registered users */}
+            {analytics.totalUsers > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-ink/70">
+                  <span>Share of registered users</span>
+                  <span>{analytics.totalUsers} total</span>
+                </div>
+                <div className="flex h-4 w-full overflow-hidden border-2 border-line bg-panel">
+                  {analytics.sizeBuckets.map((b) => {
+                    if (b.users <= 0) return null;
+                    const share = (b.users / analytics.totalUsers) * 100;
+                    return (
+                      <div
+                        key={b.size}
+                        className={`h-full ${sizeColorClass(b.size)} border-r border-line/40 last:border-r-0 transition-all`}
+                        style={{ width: `${share}%` }}
+                        title={`${b.label}: ${b.responses} ${b.size === 1 ? "solo" : "team"}(s) · ${b.users} user(s) (${b.pctOfUsers}%)`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Interactive Bucket Cards (Solo, Teams of 2, Teams of 3, 4+...) */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {analytics.sizeBuckets.map((b) => {
+                const filterKey: PartyFilter = `size:${b.size}`;
+                const active = partyFilter === filterKey;
+                const unit = b.size === 1 ? (b.responses === 1 ? "solo" : "solos") : b.responses === 1 ? "team" : "teams";
+                return (
+                  <button
+                    key={b.size}
+                    type="button"
+                    onClick={() => jumpToFilteredTable(active ? "all" : filterKey)}
+                    aria-pressed={active}
+                    className={`group flex flex-col justify-between border-2 p-3.5 text-left transition-all ${
+                      active
+                        ? "border-acm bg-sky/35 shadow-[2px_2px_0_0_var(--color-acm)]"
+                        : "border-line bg-panel/45 hover:bg-sky/20"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 font-pixel text-[8px] uppercase text-title">
+                        <span
+                          className={`inline-block h-3 w-3 shrink-0 border border-line ${sizeColorClass(b.size)}`}
+                        />
+                        {b.label}
+                      </span>
+                      <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${sizeBadgeClass(b.size)}`}>
+                        {b.pctOfUsers}% users
+                      </span>
+                    </div>
+
+                    <div className="mt-3 flex items-baseline justify-between gap-2">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="font-pixel text-xl text-title">{b.responses}</span>
+                        <span className="text-xs font-medium text-ink/70">{unit}</span>
+                      </div>
+                      <span className="text-xs font-semibold text-ink/85">
+                        {b.users} user{b.users === 1 ? "" : "s"}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 h-2 w-full border border-line/50 bg-surface">
+                      <div
+                        className={`h-full ${sizeColorClass(b.size)} transition-all`}
+                        style={{ width: `${b.pctOfUsers}%` }}
+                      />
+                    </div>
+
+                    <span className="mt-2 text-[11px] font-medium text-acm-dark opacity-80 group-hover:opacity-100">
+                      {active ? "✔ Filtered in table (click to clear)" : "Filter in table →"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Contest Planning Logistics Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-t-2 border-ink/10 pt-3 text-xs text-ink/80">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>
+                  <strong className="text-title">{analytics.totalUsers}</strong> seats needed
+                </span>
+                <span>
+                  <strong className="text-title">{analytics.teamCount}</strong> formed team
+                  {analytics.teamCount === 1 ? "" : "s"} ({analytics.usersInTeams} users)
+                </span>
+                <span>
+                  <strong className="text-title">{analytics.soloCount}</strong> solo
+                  {analytics.soloCount === 1 ? "" : "s"} to pair
+                </span>
+              </div>
+
+              {analytics.soloPairing && (
+                <div className="border border-ink/15 bg-panel px-2.5 py-1 text-xs">
+                  <strong className="text-title">Pairing solos into {analytics.soloPairing.targetSize}s:</strong>{" "}
+                  {analytics.soloPairing.fullTeams} full team
+                  {analytics.soloPairing.fullTeams === 1 ? "" : "s"}
+                  {analytics.soloPairing.remainder > 0
+                    ? ` + ${analytics.soloPairing.remainder} extra`
+                    : ""}{" "}
+                  → <strong className="text-acm-dark">{analytics.soloPairing.projectedTotalTeams} teams total</strong>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Data Quality & Conflicts Alert Banner */}
+      {analytics.conflicts.length > 0 && (
+        <div className="border-2 border-signal bg-signal/10 p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="font-pixel text-[9px] text-signal">
+                ⚠ DUPLICATE CONFLICTS DETECTED ({analytics.conflicts.length})
+              </p>
+              <p className="text-xs text-ink/85">
+                Check these before finalizing rooms — found across{" "}
+                <strong>{analytics.conflictResponseIds.length}</strong> submission
+                {analytics.conflictResponseIds.length === 1 ? "" : "s"}.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => jumpToFilteredTable("conflicts")}
+              className="chip text-xs"
+            >
+              REVIEW IN TABLE →
+            </button>
+          </div>
+          <ul className="mt-3 flex flex-wrap gap-2 text-xs">
+            {analytics.conflicts.slice(0, 12).map((c, idx) => (
+              <li
+                key={`${c.kind}-${c.value}-${idx}`}
+                className="border border-signal/50 bg-surface px-2.5 py-1 text-ink"
+              >
+                <span className="font-pixel text-[7px] text-signal">{conflictKindLabel(c.kind)}:</span>{" "}
+                <strong className="font-semibold">{c.value}</strong>{" "}
+                <span className="text-ink/70">({c.count}×)</span>
+              </li>
+            ))}
+            {analytics.conflicts.length > 12 && (
+              <li className="px-2 py-1 text-ink/70">+{analytics.conflicts.length - 12} more…</li>
+            )}
+          </ul>
+        </div>
+      )}
+
+      {/* Engagement Funnel Strip */}
+      {openedTotal > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface px-4 py-3 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+            <span className="font-pixel text-[8px] text-title">FUNNEL</span>
+            <span>
+              👁 Opened: <strong className="text-title">{openedTotal}</strong>
+            </span>
+            <span>
+              ✎ Started (unfinished): <strong className="text-amber-900 dark:text-amber">{startedUnfinished}</strong>
+            </span>
+            <span>
+              👀 Opened only: <strong className="text-title">{openedOnly}</strong>
+            </span>
+            <span>
+              ✔ Submitted: <strong className="text-acm-dark">{submittedTracked}</strong>
+              {completionPct != null ? ` (${completionPct}%)` : ""}
+            </span>
+          </div>
+          {unfinishedCount > 0 && responses.length > 0 && tab !== "activity" && (
+            <button type="button" onClick={() => setTab("activity")} className="chip text-xs">
+              VIEW {unfinishedCount} UNFINISHED &amp; NUDGE →
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Export & Share Summary Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
         <div className="text-xs text-ink/80">
-          <strong className="font-pixel text-[8px] text-title">EXPORT DATA:</strong> Download CSV/TSV or copy directly for Google Sheets.
+          <strong className="font-pixel text-[8px] text-title">EXPORT &amp; SHARE:</strong> Copy stats for Discord, paste into Sheets, or download CSV/TSV.
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={copySummary}
+            disabled={responses.length === 0}
+            className="chip text-xs"
+          >
+            {summaryCopied ? "✔ SUMMARY COPIED" : "📊 COPY SUMMARY"}
+          </button>
           <a href={`/forms/${slug}/export?format=csv`} className="chip text-xs">
-            ↓ DOWNLOAD CSV
+            ↓ CSV
           </a>
           <a href={`/forms/${slug}/export?format=tsv`} className="chip text-xs">
-            ↓ DOWNLOAD TSV
+            ↓ TSV
           </a>
           <button
             type="button"
@@ -208,7 +639,7 @@ export function ResponsesView({
               href="https://sheets.new"
               target="_blank"
               rel="noreferrer"
-              className="chip !border-phosphor !bg-phosphor/25 text-xs"
+              className="chip text-xs"
             >
               OPEN SHEETS.NEW ↗
             </a>
@@ -217,90 +648,294 @@ export function ResponsesView({
       </div>
 
       {responses.length === 0 ? (
-        <div className="window">
-          <div className="window-bar">
-            <span aria-hidden>▤</span>
-            <span>RESPONSES</span>
-          </div>
-          <div className="p-8 text-center">
-            <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
-            <p className="mt-1 text-xs text-ink/65">
-              Share the form link with students — submissions and charts will appear here live.
-            </p>
-          </div>
+        <div className="space-y-5">
+          {nudgeData.visible && (
+            <div className="flex flex-wrap border-2 border-line bg-surface w-fit">
+              <button
+                type="button"
+                onClick={() => setTab("summary")}
+                className={`px-3.5 py-2 font-pixel text-[9px] ${
+                  tab !== "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                }`}
+              >
+                ▤ RESPONSES (0)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("nudge")}
+                className={`px-3.5 py-2 font-pixel text-[9px] ${
+                  tab === "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                }`}
+              >
+                ⚡ CONNECT &amp; NUDGE{nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}
+              </button>
+            </div>
+          )}
+          {nudgeData.visible && tab === "nudge" ? (
+            <ConnectNudgePanel
+              formId={formId}
+              formTitle={formTitle}
+              schema={schema}
+              respondents={nudgeData.respondents}
+              directory={nudgeData.directory}
+              publicResponseCount={nudgeData.publicResponseCount}
+              nudges={nudgeData.nudges}
+              teamSeekers={teamSeekers}
+              hasTeamStructure={analytics.hasTeamStructure}
+              discordInviteUrl={nudgeData.discordInviteUrl}
+              canForceEmail={Boolean(nudgeData.canForceEmail)}
+              readOnly={!nudgeData.writable}
+              readOnlyMessage={nudgeData.readOnlyMessage}
+              initialFocusUserId={nudgeFocusUserId}
+            />
+          ) : (
+            <>
+              <div className="window">
+                <div className="window-bar">
+                  <span aria-hidden>▤</span>
+                  <span>RESPONSES</span>
+                </div>
+                <div className="p-8 text-center">
+                  <p className="font-term text-2xl text-ink/75">&gt; no responses yet.</p>
+                  <p className="mt-1 text-xs text-ink/65">
+                    Share the form link with students — submissions, team counts, and charts will appear here live.
+                  </p>
+                </div>
+              </div>
+              {unfinishedCount > 0 && (
+                <EngagementPanel
+                  formId={formId}
+                  formTitle={formTitle}
+                  formCategory={formCategory}
+                  engagements={engagements}
+                />
+              )}
+            </>
+          )}
         </div>
       ) : (
         <>
-          {/* Submissions Over Time Chart */}
-          {timeline.length > 0 && (
-            <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="font-pixel text-[9px] text-title">SUBMISSIONS BY DAY (AMMAN TIME)</h2>
-                <span className="text-xs text-ink/65">Last {timeline.length} active day{timeline.length === 1 ? "" : "s"}</span>
-              </div>
-              <div className="mt-4 flex h-32 items-end gap-2 overflow-x-auto pb-1">
-                {timeline.map((t) => {
-                  const pct = Math.max(8, Math.round((t.count / maxDayCount) * 100));
-                  return (
-                    <div key={t.day} className="flex min-w-12 flex-1 flex-col items-center gap-1">
-                      <span className="text-xs font-semibold text-title">{t.count}</span>
-                      <div className="flex h-20 w-full items-end">
-                        <div
-                          className="w-full border-2 border-line bg-acm transition-all"
-                          style={{ height: `${pct}%` }}
-                          title={`${t.day}: ${t.count} response(s)`}
-                        />
-                      </div>
-                      <span className="text-[11px] text-ink/70">{t.day.slice(5)}</span>
+          {/* Analytics Charts Row: Daily Velocity + Interactive Participant Insights Slider */}
+          <div
+            className={`grid gap-4 ${
+              hasParticipantInsights(analytics) ? "lg:grid-cols-2" : "grid-cols-1"
+            }`}
+          >
+            {/* Submissions & Users Over Time Chart */}
+            {analytics.dailyVelocity.length > 0 && (
+              <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-pixel text-[9px] text-title">
+                      {velocityMetric === "users" ? "USERS REGISTERED BY DAY" : "SUBMISSIONS BY DAY"} (AMMAN)
+                    </h2>
+                    <p className="mt-0.5 text-xs text-ink/65">
+                      Last {analytics.dailyVelocity.length} active day
+                      {analytics.dailyVelocity.length === 1 ? "" : "s"}
+                      {analytics.peakDay
+                        ? ` · peak ${
+                            velocityMetric === "users"
+                              ? `${analytics.peakDay.users} users`
+                              : `${analytics.peakDay.responses} entries`
+                          } on ${analytics.peakDay.day.slice(5)}`
+                        : ""}
+                    </p>
+                  </div>
+                  {analytics.hasTeamStructure && (
+                    <div className="flex border-2 border-line bg-panel text-[8px] font-pixel">
+                      <button
+                        type="button"
+                        onClick={() => setVelocityMetric("users")}
+                        aria-pressed={velocityMetric === "users"}
+                        className={`px-2 py-1 ${
+                          velocityMetric === "users" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                        }`}
+                      >
+                        USERS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVelocityMetric("responses")}
+                        aria-pressed={velocityMetric === "responses"}
+                        className={`px-2 py-1 ${
+                          velocityMetric === "responses" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                        }`}
+                      >
+                        ENTRIES
+                      </button>
                     </div>
-                  );
-                })}
+                  )}
+                </div>
+                <div className="mt-4 flex h-32 items-end gap-2 overflow-x-auto pb-1">
+                  {analytics.dailyVelocity.map((t) => {
+                    const val = velocityMetric === "users" ? t.users : t.responses;
+                    const pct = Math.max(8, Math.round((val / maxVelocityVal) * 100));
+                    return (
+                      <div key={t.day} className="flex min-w-12 flex-1 flex-col items-center gap-1">
+                        <span className="text-xs font-semibold text-title">{val}</span>
+                        <div className="flex h-20 w-full items-end">
+                          <div
+                            className={`w-full border-2 border-line transition-all ${
+                              velocityMetric === "users" ? "bg-phosphor" : "bg-acm"
+                            }`}
+                            style={{ height: `${pct}%` }}
+                            title={`${t.day}: ${t.users} user(s) across ${t.responses} submission(s)`}
+                          />
+                        </div>
+                        <span className="text-[11px] text-ink/70">{t.day.slice(5)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* View Tabs + Search */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex border-2 border-line bg-surface">
-              {(
-                [
-                  ["summary", "▤ SUMMARY"],
-                  ["table", "⊞ TABLE"],
-                  ["individual", `≡ INDIVIDUAL (${responses.length})`],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`px-3.5 py-2 font-pixel text-[9px] ${
-                    tab === id ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            {/* Interactive Participant Insights Slider (Arena Age, CF Rating, Batch, Activity) */}
+            <ParticipantInsightsCard analytics={analytics} />
+          </div>
+
+          {/* View Tabs + Filters + Search */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ["summary", "▤ SUMMARY"],
+                    ["table", `⊞ TABLE (${filtered.length})`],
+                    ["individual", `≡ INDIVIDUAL (${filtered.length})`],
+                    ...(nudgeData.visible
+                      ? ([
+                          [
+                            "nudge",
+                            analytics.hasTeamStructure || schema.teamFinder?.enabled
+                              ? `🤝 CONNECT & TEAMS${teamSeekers.length > 0 ? ` (${teamSeekers.length})` : nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`
+                              : `⚡ CONNECT & NUDGE${nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`,
+                          ],
+                        ] as const)
+                      : []),
+                    ...(unfinishedCount > 0
+                      ? ([["activity", `👁 UNFINISHED (${unfinishedCount})`]] as const)
+                      : []),
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTab(id)}
+                    aria-pressed={tab === id}
+                    className={`cursor-pointer border-2 border-line px-3.5 py-2 font-pixel text-[9px] transition-all ${
+                      tab === id
+                        ? "bg-navy text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "bg-panel text-ink shadow-[2px_2px_0_0_var(--color-shadow)] hover:bg-sky/35"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {(tab === "table" || tab === "individual") && (
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setIndIdx(0);
+                  }}
+                  placeholder="Search by name, team, handle, or answer..."
+                  className="field min-w-48 flex-1 sm:max-w-xs !py-1.5 text-xs"
+                />
+              )}
             </div>
 
-            {tab !== "summary" && (
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setIndIdx(0);
-                }}
-                placeholder="Filter by name, handle, or answer..."
-                className="field max-w-xs !py-1.5 text-xs"
-              />
+            {(tab === "table" || tab === "individual") && showFilterBar && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPartyFilter("all");
+                      setIndIdx(0);
+                    }}
+                    aria-pressed={partyFilter === "all"}
+                    className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] ${
+                      partyFilter === "all" ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-sky/30"
+                    }`}
+                  >
+                    ALL ({responses.length})
+                  </button>
+                  {analytics.hasTeamStructure &&
+                    analytics.sizeBuckets.map((b) => {
+                      const key: PartyFilter = `size:${b.size}`;
+                      const active = partyFilter === key;
+                      return (
+                        <button
+                          key={b.size}
+                          type="button"
+                          onClick={() => {
+                            setPartyFilter(key);
+                            setIndIdx(0);
+                          }}
+                          aria-pressed={active}
+                          className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] uppercase ${
+                            active ? sizeBadgeClass(b.size) : "bg-surface text-ink hover:bg-sky/30"
+                          }`}
+                        >
+                          {b.shortLabel} ({b.responses})
+                        </button>
+                      );
+                    })}
+                  {analytics.conflicts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartyFilter("conflicts");
+                        setIndIdx(0);
+                      }}
+                      aria-pressed={partyFilter === "conflicts"}
+                      className={`border-2 border-signal px-2.5 py-1 font-pixel text-[8px] ${
+                        partyFilter === "conflicts"
+                          ? "bg-signal text-white"
+                          : "bg-surface text-signal hover:bg-signal/10"
+                      }`}
+                    >
+                      ⚠ CONFLICTS ({analytics.conflictResponseIds.length})
+                    </button>
+                  )}
+                </div>
+
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPartyFilter("all");
+                      setQuery("");
+                      setIndIdx(0);
+                    }}
+                    className="text-xs font-semibold text-acm-dark underline underline-offset-2 hover:opacity-80"
+                  >
+                    Showing {activeFilterLabel(partyFilter)} ({filtered.length}/{responses.length}) · Clear
+                  </button>
+                )}
+              </div>
             )}
           </div>
+
+          {tab === "activity" && (
+            <EngagementPanel
+              formId={formId}
+              formTitle={formTitle}
+              formCategory={formCategory}
+              engagements={engagements}
+            />
+          )}
 
           {/* SUMMARY VIEW */}
           {tab === "summary" && (
             <div className="space-y-4">
-              {questions.map((q) => {
-                const summary = summarizeQuestion(q, allAnswerMaps);
+              {questionSummaries.map(({ question: q, summary }) => {
+                const answerRate =
+                  responses.length > 0 ? Math.round((summary.total / responses.length) * 100) : 0;
                 return (
                   <div
                     key={q.id}
@@ -309,7 +944,7 @@ export function ResponsesView({
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <h3 className="text-sm font-semibold text-title">{q.label}</h3>
                       <span className="text-xs text-ink/65">
-                        {summary.total} response{summary.total === 1 ? "" : "s"}
+                        {summary.total} response{summary.total === 1 ? "" : "s"} ({answerRate}%)
                       </span>
                     </div>
 
@@ -436,13 +1071,19 @@ export function ResponsesView({
           {tab === "table" && (
             <div className="overflow-x-auto border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
               {filtered.length === 0 ? (
-                <p className="p-6 text-center text-sm text-ink/70">No responses match &ldquo;{query}&rdquo;.</p>
+                <p className="p-6 text-center text-sm text-ink/70">
+                  No responses match the current filter{query ? ` ("${query}")` : ""}.
+                </p>
               ) : (
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b-2 border-line bg-navy text-paper">
+                      <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">VIEW</th>
                       <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SUBMITTED</th>
                       <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">ACCOUNT</th>
+                      {analytics.hasTeamStructure && (
+                        <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SIZE</th>
+                      )}
                       {questions.map((q) => (
                         <th key={q.id} className="min-w-36 px-3 py-2.5 font-pixel text-[8px]">
                           {q.label}
@@ -451,19 +1092,55 @@ export function ResponsesView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-ink/15">
-                    {filtered.map((r) => (
-                      <tr key={r.id} className="hover:bg-sky/20">
-                        <td className="whitespace-nowrap px-3 py-2 text-ink/75">{r.submittedLabel}</td>
-                        <td className="whitespace-nowrap px-3 py-2 font-medium">
-                          {r.accountHandle ? `@${r.accountHandle}` : r.accountName ?? "Public"}
-                        </td>
-                        {questions.map((q) => (
-                          <td key={q.id} className="max-w-xs whitespace-pre-line px-3 py-2 text-ink">
-                            {formatAnswerValue(r.answers[q.id]) || <span className="text-ink/35">—</span>}
+                    {filtered.map((r, rowIdx) => {
+                      const enrich = analytics.byResponseId[r.id];
+                      const hasConflict = (enrich?.conflictReasons.length ?? 0) > 0;
+                      const size = enrich?.partySize ?? 1;
+                      return (
+                        <tr
+                          key={r.id}
+                          className={hasConflict ? "bg-signal/10 hover:bg-signal/15" : "hover:bg-sky/20"}
+                        >
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <button
+                              type="button"
+                              onClick={() => openIndividualAt(rowIdx)}
+                              className="border border-line bg-panel px-2 py-0.5 font-pixel text-[7px] text-ink hover:bg-sky/40"
+                            >
+                              OPEN
+                            </button>
                           </td>
-                        ))}
-                      </tr>
-                    ))}
+                          <td className="whitespace-nowrap px-3 py-2 text-ink/75">{r.submittedLabel}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-medium">
+                            <div className="flex items-center gap-1.5">
+                              <span>{r.accountHandle ? `@${r.accountHandle}` : r.accountName ?? "Public"}</span>
+                              {hasConflict && (
+                                <span
+                                  className="bg-signal px-1 py-0.5 font-pixel text-[7px] text-white"
+                                  title={enrich?.conflictReasons.join(" · ")}
+                                >
+                                  ⚠
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          {analytics.hasTeamStructure && (
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${sizeBadgeClass(size)}`}
+                              >
+                                {size === 1 ? "SOLO" : `TEAM ×${size}`}
+                              </span>
+                            </td>
+                          )}
+                          {questions.map((q) => (
+                            <td key={q.id} className="max-w-xs whitespace-pre-line px-3 py-2 text-ink">
+                              {formatAnswerValue(r.answers[q.id]) || <span className="text-ink/35">—</span>}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -475,71 +1152,145 @@ export function ResponsesView({
             <div className="space-y-3">
               {filtered.length === 0 || !currentInd ? (
                 <p className="border-2 border-dashed border-ink/30 bg-surface p-6 text-center text-sm text-ink/70">
-                  No responses match &ldquo;{query}&rdquo;.
+                  No responses match the current filter{query ? ` ("${query}")` : ""}.
                 </p>
               ) : (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-panel px-4 py-2.5 text-xs">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setIndIdx((i) => Math.max(0, i - 1))}
-                        disabled={safeIndIdx === 0}
-                        className="chip !min-h-7 text-xs"
-                      >
-                        ← PREV
-                      </button>
-                      <span className="font-pixel text-[9px] text-title">
-                        {safeIndIdx + 1} OF {filtered.length}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setIndIdx((i) => Math.min(filtered.length - 1, i + 1))}
-                        disabled={safeIndIdx >= filtered.length - 1}
-                        className="chip !min-h-7 text-xs"
-                      >
-                        NEXT →
-                      </button>
-                    </div>
-                    <ConfirmActionButton
-                      action={deleteResponseAction}
-                      fields={{ responseId: currentInd.id, slug }}
-                      label="DELETE RESPONSE"
-                      confirmText="Delete this response permanently?"
-                      danger
-                    />
-                  </div>
-
-                  <div className="border-2 border-line bg-surface p-5 shadow-[3px_3px_0_0_var(--color-shadow)]">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-ink/10 pb-3 text-xs">
-                      <div>
-                        <span className="text-sm font-semibold text-title">
-                          {currentInd.accountName ?? "Public respondent"}
-                          {currentInd.accountHandle ? ` (@${currentInd.accountHandle})` : ""}
-                        </span>
-                        {currentInd.accountEmail && (
-                          <span className="ml-2 text-ink/70">{currentInd.accountEmail}</span>
-                        )}
+                (() => {
+                  const enrich = analytics.byResponseId[currentInd.id];
+                  const size = enrich?.partySize ?? 1;
+                  const conflicts = enrich?.conflictReasons ?? [];
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-panel px-4 py-2.5 text-xs">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setIndIdx((i) => Math.max(0, i - 1))}
+                            disabled={safeIndIdx === 0}
+                            className="chip !min-h-7 text-xs"
+                          >
+                            ← PREV
+                          </button>
+                          <span className="font-pixel text-[9px] text-title">
+                            {safeIndIdx + 1} OF {filtered.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIndIdx((i) => Math.min(filtered.length - 1, i + 1))}
+                            disabled={safeIndIdx >= filtered.length - 1}
+                            className="chip !min-h-7 text-xs"
+                          >
+                            NEXT →
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {nudgeData.visible && currentInd.userId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNudgeFocusUserId(currentInd.userId);
+                                setTab("nudge");
+                              }}
+                              className="chip !min-h-7 text-xs"
+                            >
+                              ⚡ FIND MATCHES / NUDGE
+                            </button>
+                          )}
+                          <ConfirmActionButton
+                            action={deleteResponseAction}
+                            fields={{ responseId: currentInd.id, slug }}
+                            label="DELETE RESPONSE"
+                            confirmText="Delete this response permanently?"
+                            danger
+                          />
+                        </div>
                       </div>
-                      <span className="text-ink/70">{currentInd.submittedLabel}</span>
-                    </div>
 
-                    <dl className="mt-4 grid gap-3 sm:grid-cols-2">
-                      {questions.map((q) => {
-                        const val = formatAnswerValue(currentInd.answers[q.id]);
-                        if (!val) return null;
-                        return (
-                          <div key={q.id} className="border border-ink/15 bg-panel/35 p-3 text-xs">
-                            <dt className="font-semibold text-ink/70">{q.label}</dt>
-                            <dd className="mt-1 whitespace-pre-line text-sm text-ink">{val}</dd>
+                      <div className="border-2 border-line bg-surface p-5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-ink/10 pb-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {analytics.hasTeamStructure && (
+                              <span
+                                className={`px-2 py-0.5 font-pixel text-[8px] uppercase ${sizeBadgeClass(size)}`}
+                              >
+                                {size === 1 ? "SOLO" : `TEAM OF ${size}`}
+                              </span>
+                            )}
+                            <span className="text-sm font-semibold text-title">
+                              {enrich?.teamName ? `${enrich.teamName} — ` : ""}
+                              {currentInd.accountName ?? "Public respondent"}
+                              {currentInd.accountHandle ? ` (@${currentInd.accountHandle})` : ""}
+                            </span>
+                            {currentInd.userRating != null && (
+                              <span className="bg-panel px-1.5 py-0.5 font-pixel text-[7px] text-ink">
+                                CF {currentInd.userRating}
+                              </span>
+                            )}
+                            {currentInd.accountEmail && (
+                              <span className="text-ink/70">{currentInd.accountEmail}</span>
+                            )}
                           </div>
-                        );
-                      })}
-                    </dl>
-                  </div>
-                </>
+                          <span className="text-ink/70">{currentInd.submittedLabel}</span>
+                        </div>
+
+                        {conflicts.length > 0 && (
+                          <div className="mt-3 border border-signal bg-signal/10 px-3 py-2 text-xs text-signal">
+                            <strong>⚠ Flagged:</strong> {conflicts.join(" · ")}
+                          </div>
+                        )}
+
+                        {analytics.hasTeamStructure && enrich && enrich.members.length > 1 && (
+                          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                            {enrich.members.map((m) => (
+                              <span
+                                key={m.slot}
+                                className="border border-line/40 bg-panel/60 px-2.5 py-1 text-ink"
+                              >
+                                <strong className="text-title">#{m.slot}</strong> {m.name ?? "Unnamed"}
+                                {m.studentId ? ` (${m.studentId})` : ""}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <dl className="mt-4 grid gap-3 sm:grid-cols-2">
+                          {questions.map((q) => {
+                            const val = formatAnswerValue(currentInd.answers[q.id]);
+                            if (!val) return null;
+                            return (
+                              <div key={q.id} className="border border-ink/15 bg-panel/35 p-3 text-xs">
+                                <dt className="font-semibold text-ink/70">{q.label}</dt>
+                                <dd className="mt-1 whitespace-pre-line text-sm text-ink">{val}</dd>
+                              </div>
+                            );
+                          })}
+                        </dl>
+                      </div>
+                    </>
+                  );
+                })()
               )}
             </div>
+          )}
+
+          {/* CONNECT & TEAMS / NUDGE VIEW */}
+          {nudgeData.visible && tab === "nudge" && (
+            <ConnectNudgePanel
+              formId={formId}
+              formTitle={formTitle}
+              schema={schema}
+              respondents={nudgeData.respondents}
+              directory={nudgeData.directory}
+              publicResponseCount={nudgeData.publicResponseCount}
+              nudges={nudgeData.nudges}
+              teamSeekers={teamSeekers}
+              hasTeamStructure={analytics.hasTeamStructure}
+              discordInviteUrl={nudgeData.discordInviteUrl}
+              canForceEmail={Boolean(nudgeData.canForceEmail)}
+              readOnly={!nudgeData.writable}
+              readOnlyMessage={nudgeData.readOnlyMessage}
+              initialFocusUserId={nudgeFocusUserId}
+            />
           )}
         </>
       )}

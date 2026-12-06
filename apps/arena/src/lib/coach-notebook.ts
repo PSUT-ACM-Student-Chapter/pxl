@@ -1,11 +1,11 @@
 import "server-only";
-import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { coachAssignments, coachFeedback, db, solves, traineeNotes } from "@/db";
-import { claimOnce, type coachingAccess, dm, pairOfCoach, type Result, type Who } from "./coaching";
+import { claimOnce, type coachingAccess, dm, doneWhen, pairOfCoach, type Result, type Who } from "./coaching";
 import { discordConfigured, SITE } from "./discord";
 import { dayKey } from "./scoring";
 
-// NOTEBOOK (SPEC-coaching-v2.md, phase 7): a member's notebook (notes on a
+// NOTEBOOK (coaching v2, phase 7): a member's notebook (notes on a
 // problem, general notes and one cheat sheet), which only the member writes
 // and their current coach and managers read; and the coach's feedback, which
 // the trainee reads (unlike the private notes).
@@ -52,7 +52,7 @@ export async function deleteTraineeNote(owner: Who, noteId: string): Promise<Res
   return done.length ? { ok: "Deleted." } : { error: "That note isn't in your notebook." };
 }
 
-/** The current coach gives feedback on the pair, or on one of its problems the trainee solved (`assignmentId`). */
+/** The current coach gives feedback on the pair, or on one of its problems or links the trainee finished (`assignmentId`). */
 export async function addFeedback(coach: Who, pairId: string, input: { assignmentId: string | null; body: string }): Promise<Result> {
   const pair = await pairOfCoach(coach, pairId);
   if (!pair?.traineeId) return { error: "Only their current coach can give feedback." };
@@ -61,9 +61,9 @@ export async function addFeedback(coach: Who, pairId: string, input: { assignmen
     const [done] = await db
       .select({ id: coachAssignments.id })
       .from(coachAssignments)
-      .innerJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, pair.traineeId)))
-      .where(and(eq(coachAssignments.id, input.assignmentId), eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt)));
-    if (!done) return { error: "Feedback goes on a problem of their set they solved." };
+      .leftJoin(solves, and(eq(solves.problemKey, coachAssignments.problemKey), eq(solves.userId, pair.traineeId)))
+      .where(and(eq(coachAssignments.id, input.assignmentId), eq(coachAssignments.coachingId, pairId), isNull(coachAssignments.removedAt), isNotNull(doneWhen)));
+    if (!done) return { error: "Feedback goes on something in their set they finished." };
   }
   await db.insert(coachFeedback).values({ coachingId: pairId, assignmentId: input.assignmentId, authorId: coach.id, body: input.body });
   // At most one "new feedback" DM per pair per Amman day (claimed before sending).

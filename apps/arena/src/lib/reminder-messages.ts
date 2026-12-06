@@ -42,6 +42,14 @@ export const REMINDER_KINDS = {
     thresholdLabel: "Minimum streak (days)",
     hint: "Nudges active HIIT participants who solved yesterday but haven't solved today's question yet.",
   },
+  form_deadline_nudge: {
+    label: "Form deadline nudge",
+    role: "admin" as const,
+    defaultCooldownHours: 12,
+    defaultThreshold: 24,
+    thresholdLabel: "Hours before form closes",
+    hint: "Smartly nudges members who haven't submitted a form yet as its deadline approaches.",
+  },
 } as const;
 
 export type ReminderKind = keyof typeof REMINDER_KINDS;
@@ -187,5 +195,67 @@ export function buildHiitStreakRiskMessage(input: {
       `${editionName} · Day ${dayNumber} ("${dayTitle}") is still unsolved. Crack it before Amman midnight to make it ${streak + 1} days in a row!`,
       customNote,
     ),
+  };
+}
+
+export function buildFormDeadlineNudgeMessage(input: {
+  title: string;
+  hoursLeft: number;
+  spotsLeft?: number | null;
+  eventWhen?: string | null;
+  eventLocation?: string | null;
+  engagement?: "started" | "opened" | "unopened";
+  category?: string;
+  customNote?: string | null;
+}): { title: string; body: string } {
+  const { title, hoursLeft, spotsLeft, eventWhen, eventLocation, engagement = "unopened", category, customNote } = input;
+  const rounded = Math.max(1, Math.round(hoursLeft));
+
+  let heading: string;
+  if (engagement === "started") {
+    heading =
+      hoursLeft <= 6
+        ? `Finish your form (${rounded}h left): ${title}`
+        : `You're partway through ${title} (${rounded}h left)`;
+  } else if (engagement === "opened") {
+    heading =
+      hoursLeft <= 6
+        ? `Last call (${rounded}h left): ${title}`
+        : `Still thinking about ${title}? (${rounded}h left)`;
+  } else {
+    heading =
+      hoursLeft <= 6
+        ? `Last call (${rounded}h left): ${title}`
+        : `Closes in ${rounded}h: ${title}`;
+  }
+
+  const bits: string[] = [];
+  if (eventWhen) bits.push(`When: ${eventWhen}`);
+  if (eventLocation) bits.push(`Where: ${eventLocation}`);
+  if (spotsLeft != null && spotsLeft > 0) {
+    bits.push(`${spotsLeft} spot${spotsLeft === 1 ? "" : "s"} left`);
+  }
+
+  const context = bits.length > 0 ? `${bits.join(" · ")}. ` : "";
+  const teamHint =
+    category === "contest" && engagement !== "unopened"
+      ? " Looking for a team? You can register Solo and we'll pair you up!"
+      : "";
+
+  let callToAction: string;
+  if (engagement === "started") {
+    callToAction = `Your progress is saved — jump back in and submit before it closes.${teamHint}`;
+  } else if (engagement === "opened") {
+    callToAction = `You opened this form earlier — submit before the deadline.${teamHint}`;
+  } else {
+    callToAction =
+      hoursLeft <= 6
+        ? "Submit before the form closes!"
+        : "Fill it out on PXL Arena before the deadline.";
+  }
+
+  return {
+    title: heading,
+    body: appendNote(`${context}${callToAction}`, customNote),
   };
 }

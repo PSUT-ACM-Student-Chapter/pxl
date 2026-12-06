@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hms } from "@/components/format";
-import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import type { LiveView } from "@/lib/live";
 
@@ -94,10 +93,20 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
     const playerNames = [...new Set(view.standings.map((s) => s.handle))];
 
     // Problem names and solve stats (keyed by contestId-index so Div. 1 + Div. 2 never collide).
-    const probMap = new Map<string, { key: string; contestId: number; index: string; name: string; solved: number; attempted: number; tries: number; firstBlood: string | null }>();
+    const probMap = new Map<
+      string,
+      { key: string; contestId: number; index: string; name: string; rating: number | null; solved: number; attempted: number; tries: number; firstBlood: string | null }
+    >();
+    for (const c of view.contests) {
+      for (const p of c.problems ?? []) {
+        const key = `${c.id}-${p.index}`;
+        probMap.set(key, { key, contestId: c.id, index: p.index, name: p.name, rating: p.rating, solved: 0, attempted: 0, tries: 0, firstBlood: null });
+      }
+    }
     for (const f of view.feed) {
       const key = `${f.contestId}-${f.index}`;
-      const cur = probMap.get(key) ?? { key, contestId: f.contestId, index: f.index, name: f.name, solved: 0, attempted: 0, tries: 0, firstBlood: null };
+      const cur = probMap.get(key) ?? { key, contestId: f.contestId, index: f.index, name: f.name, rating: null, solved: 0, attempted: 0, tries: 0, firstBlood: null };
+      if (!cur.name || cur.name === cur.index) cur.name = f.name;
       cur.tries++;
       if (f.firstBlood) cur.firstBlood = f.handle;
       probMap.set(key, cur);
@@ -107,13 +116,13 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
       contestPlayers.set(r.contestId, (contestPlayers.get(r.contestId) ?? 0) + 1);
       for (const [idx, cell] of Object.entries(r.cells)) {
         const key = `${r.contestId}-${idx}`;
-        const cur = probMap.get(key) ?? { key, contestId: r.contestId, index: idx, name: idx, solved: 0, attempted: 0, tries: 0, firstBlood: null };
+        const cur = probMap.get(key) ?? { key, contestId: r.contestId, index: idx, name: idx, rating: null, solved: 0, attempted: 0, tries: 0, firstBlood: null };
         cur.attempted++;
         if (cell.acSec != null) cur.solved++;
         probMap.set(key, cur);
       }
     }
-    const problemList = [...probMap.values()].sort((a, b) => a.contestId - b.contestId || a.index.localeCompare(b.index));
+    const problemList = [...probMap.values()];
 
     const list: Award[] = [];
 
@@ -229,7 +238,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
     }
 
     return { awards: list, problemList, players: playerNames };
-  }, [view.feed, view.standings]);
+  }, [view.contests, view.feed, view.standings]);
 
   const filteredFeed = useMemo(() => {
     return view.feed.filter((f) => {
@@ -247,28 +256,23 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood={view.isLive ? "wow" : "happy"} size={56} />
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">LIVE ROUNDS</h1>
-              {view.isLive ? (
-                <span className="border-2 border-signal bg-signal/15 px-2 py-0.5 font-pixel text-[9px] text-signal">
-                  <span className="blink">●</span> LIVE · {view.standings.length} IN
-                </span>
-              ) : (
-                <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[9px] text-ink/75">
-                  ROUND RECAP
-                </span>
-              )}
-            </div>
+      <div className={`flex flex-wrap items-center justify-between gap-4 border-2 border-line p-4 ${view.isLive ? "bg-signal/10" : "bg-surface"}`}>
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {view.isLive ? (
+              <span className="border-2 border-signal bg-signal px-2 py-0.5 font-pixel text-[9px] text-white">
+                <span className="blink">●</span> LIVE · {view.standings.length} IN
+              </span>
+            ) : (
+              <span className="border-2 border-line bg-panel px-2 py-0.5 font-pixel text-[9px] text-ink/80">
+                LAST ROUND RECAP
+              </span>
+            )}
             {view.contests.map((c) => {
               const end = c.start + c.durationSec * 1000;
               return (
-                <p key={c.id} className="font-term text-xl text-acm-dark">
-                  &gt; {view.isLive ? "active: " : "last round: "}
-                  <a href={`https://codeforces.com/contest/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold underline">
+                <span key={c.id} className="font-term text-xl text-title">
+                  <a href={`https://codeforces.com/contest/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold underline hover:text-acm-dark">
                     {c.name} ↗
                   </a>{" "}
                   {view.isLive &&
@@ -277,23 +281,23 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                     ) : (
                       <span className="text-ink/75">[{c.phase === "SYSTEM_TEST" ? "system testing…" : "waiting for system tests…"}]</span>
                     ))}
-                </p>
+                </span>
               );
             })}
-            {next && (
-              <p className="font-term text-lg text-ink/75">
-                &gt; next:{" "}
-                <a href={`https://codeforces.com/contests/${next.id}`} target="_blank" rel="noreferrer" className="underline">
-                  {next.name}
-                </a>{" "}
-                in <strong className="text-title">{until(next.start - now)}</strong>
-              </p>
-            )}
           </div>
+          {next && (
+            <p className="font-term text-lg text-ink/75">
+              &gt; next:{" "}
+              <a href={`https://codeforces.com/contests/${next.id}`} target="_blank" rel="noreferrer" className="underline">
+                {next.name}
+              </a>{" "}
+              in <strong className="text-title">{until(next.start - now)}</strong>
+            </p>
+          )}
         </div>
 
         {!view.isLive && view.contests[0] && (
-          <Link href={`/ratings?round=${view.contests[0].id}`} className="btn">
+          <Link href={`/contests?tab=results&round=${view.contests[0].id}`} className="btn">
             RATING CHANGES ▶
           </Link>
         )}
@@ -326,17 +330,32 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
       )}
 
       {/* PSUT Standings */}
-      <Window title={`PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"})`}>
+      <Window
+        title={
+          !multi && view.contests[0]?.problems?.length
+            ? `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"} · ${view.contests[0].problems.length} PROBLEMS)`
+            : `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"})`
+        }
+      >
         {view.standings.length === 0 ? (
           <p className="font-term text-xl text-ink/70">&gt; no PSUT submissions recorded yet.</p>
         ) : (
           view.contests.map((c) => {
             const rows = view.standings.filter((s) => s.contestId === c.id);
             if (!rows.length) return null;
-            const problems = [...new Set(rows.flatMap((r) => Object.keys(r.cells)))].sort();
+            const problems = c.problems?.length
+              ? c.problems.map((p) => p.index)
+              : [...new Set(rows.flatMap((r) => Object.keys(r.cells)))].sort((a, b) =>
+                  a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+                );
             return (
               <div key={c.id} className="overflow-x-auto">
-                {multi && <p className="mb-2 font-semibold">{c.name}</p>}
+                {multi && (
+                  <p className="mb-2 font-semibold">
+                    {c.name}
+                    {problems.length > 0 && <span className="ml-2 font-term text-base font-normal text-ink/65">({problems.length} problems)</span>}
+                  </p>
+                )}
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b-2 border-line font-pixel text-[8px] text-ink/70">
@@ -347,12 +366,18 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                       {problems.map((p) => {
                         const pKey = `${c.id}-${p}`;
                         const info = problemList.find((x) => x.key === pKey);
+                        const untouched = !rows.some((r) => r.cells[p]);
+                        const tip = info
+                          ? `${p} · ${info.name}${info.rating ? ` (${info.rating})` : ""}${untouched ? " — no PSUT attempts yet" : ""}`
+                          : p;
                         return (
-                          <th key={p} className="px-1.5 py-2 text-center" title={info?.name}>
+                          <th key={p} className="px-1.5 py-2 text-center" title={tip}>
                             <button
                               type="button"
                               onClick={() => setProbFilter(probFilter === pKey ? "" : pKey)}
-                              className={`px-1.5 py-0.5 hover:underline ${probFilter === pKey ? "bg-sky text-title" : ""}`}
+                              className={`px-1.5 py-0.5 hover:underline ${
+                                probFilter === pKey ? "bg-sky text-title" : untouched ? "text-ink/40 hover:text-ink/80" : ""
+                              }`}
                             >
                               {p}
                             </button>
@@ -414,9 +439,10 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                       </td>
                       {problems.map((p) => {
                         const solved = rows.filter((r) => r.cells[p]?.acSec != null).length;
+                        const attempted = rows.filter((r) => r.cells[p] != null).length;
                         const pct = Math.round((solved / rows.length) * 100);
                         return (
-                          <td key={p} className="px-1.5 py-1.5 text-center">
+                          <td key={p} className={`px-1.5 py-1.5 text-center ${attempted === 0 ? "opacity-45" : ""}`}>
                             <span className="font-semibold text-title">{solved}/{rows.length}</span>
                             <span className="block text-xs leading-none text-ink/60">{pct}%</span>
                           </td>

@@ -16,6 +16,8 @@ export type CategoryMeta = {
   hint: string;
   group: NotifyRoleGroup;
   defaults: ChannelPrefs;
+  /** False for categories that don't have an automatic sender wired up yet (hidden from user settings). */
+  active?: boolean;
 };
 
 export const NOTIFICATION_CATEGORIES = {
@@ -55,10 +57,18 @@ export const NOTIFICATION_CATEGORIES = {
     hint: "New Mini Divs and 1-hour reminders",
     group: "member",
     defaults: { inApp: true, discord: true, email: false },
+    active: false,
   },
   quests: {
     label: "Git Gud quests",
     hint: "Reminders before an active quest expires and breaks your combo",
+    group: "member",
+    defaults: { inApp: true, discord: true, email: false },
+    active: false,
+  },
+  todo: {
+    label: "To-do list",
+    hint: "The day before an exam on your to-do list, if tasks are still open",
     group: "member",
     defaults: { inApp: true, discord: true, email: false },
   },
@@ -79,6 +89,7 @@ export const NOTIFICATION_CATEGORIES = {
     hint: "Weekly recap, upcoming rounds and suggested problems for your rating",
     group: "member",
     defaults: { inApp: false, discord: false, email: true },
+    active: false,
   },
 
   // Role-specific operational alerts (only shown to users who hold that role)
@@ -93,6 +104,7 @@ export const NOTIFICATION_CATEGORIES = {
     hint: "Track enrollment updates, lecture prep reminders and sheet summaries",
     group: "trainer",
     defaults: { inApp: true, discord: true, email: true },
+    active: false,
   },
   admin_ops: {
     label: "Admin & developer alerts",
@@ -121,12 +133,20 @@ export type NotifyPrefs = {
   discordFallbackToEmail?: boolean;
 };
 
+export type ClubSocialLinks = {
+  instagram?: string | null;
+  linkedin?: string | null;
+  website?: string | null;
+};
+
 /** Stored globally by admins in `kv` under `notify:config`. */
 export type NotifyGlobalConfig = {
   channels: ChannelPrefs;
   categories: Record<NotifyCategory, boolean>;
   /** Global Discord server invite URL included in fallback emails & profile prompts. */
   discordInviteUrl?: string | null;
+  /** Optional club social links (Instagram, LinkedIn, Website) shown in emails & community prompts. */
+  socialLinks?: ClubSocialLinks;
 };
 
 export function defaultGlobalConfig(): NotifyGlobalConfig {
@@ -136,6 +156,7 @@ export function defaultGlobalConfig(): NotifyGlobalConfig {
     channels: { inApp: true, discord: true, email: true },
     categories,
     discordInviteUrl: null,
+    socialLinks: { instagram: null, linkedin: null, website: null },
   };
 }
 
@@ -251,22 +272,56 @@ export function sanitizeNotificationUrl(raw: string | null | undefined): string 
   return null;
 }
 
-const DISCORD_INVITE_HOSTS = new Set(["discord.gg", "discord.com", "www.discord.com"]);
+const DISCORD_GG_PATH = /^\/([A-Za-z0-9-]{2,64})\/?$/;
+const DISCORD_COM_INVITE_PATH = /^\/invite\/([A-Za-z0-9-]{2,64})\/?$/;
 
-/** Allow only valid `https://` Discord invite URLs for the global server invite link. */
+/** Allow only valid `https://` Discord invite URLs (discord.gg/<code> or discord.com/invite/<code>). */
 export function sanitizeDiscordInviteUrl(raw: string | null | undefined): string | null {
   const s = (raw ?? "").trim();
   if (!s || s.length > 200) return null;
   try {
     const parsed = new URL(s);
-    if (parsed.protocol === "https:" && DISCORD_INVITE_HOSTS.has(parsed.hostname.toLowerCase())) {
-      return parsed.toString();
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "discord.gg") {
+      const m = parsed.pathname.match(DISCORD_GG_PATH);
+      return m ? `https://discord.gg/${m[1]}` : null;
+    }
+    if (host === "discord.com" || host === "www.discord.com") {
+      const m = parsed.pathname.match(DISCORD_COM_INVITE_PATH);
+      return m ? `https://discord.gg/${m[1]}` : null;
     }
   } catch {
     return null;
   }
   return null;
 }
+
+/** Allow only valid `https://` URLs for club social media links (Instagram, LinkedIn, Website). */
+export function sanitizeSocialUrl(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim();
+  if (!s || s.length > 240) return null;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:") return parsed.toString();
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function sanitizeSocialLinks(raw: ClubSocialLinks | null | undefined): ClubSocialLinks {
+  return {
+    instagram: sanitizeSocialUrl(raw?.instagram),
+    linkedin: sanitizeSocialUrl(raw?.linkedin),
+    website: sanitizeSocialUrl(raw?.website),
+  };
+}
+
+/** Categories that currently have active triggers wired up. */
+export const ACTIVE_NOTIFY_CATEGORY_KEYS = NOTIFY_CATEGORY_KEYS.filter(
+  (k) => (NOTIFICATION_CATEGORIES[k] as CategoryMeta).active !== false,
+);
 
 /** Categories visible to a user based on their active roles on the platform. */
 export function visibleCategoriesForRoles(roles: {
@@ -275,7 +330,7 @@ export function visibleCategoriesForRoles(roles: {
   isAdmin?: boolean;
   isDeveloper?: boolean;
 }): NotifyCategory[] {
-  return NOTIFY_CATEGORY_KEYS.filter((k) => {
+  return ACTIVE_NOTIFY_CATEGORY_KEYS.filter((k) => {
     const g = NOTIFICATION_CATEGORIES[k].group;
     if (g === "member") return true;
     if (g === "coach") return Boolean(roles.isCoach);

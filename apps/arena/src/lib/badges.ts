@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, tournamentMatches, tournamentPlayers, tournaments, userBadges, users, weeklyResults } from "@/db";
+import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, tournamentMatches, tournamentPlayers, tournaments, userBadges, users, weeklyResults, wrappedSnapshots } from "@/db";
 import { EVENT_DAY_BADGES, EVENT_PER_YEAR, EVENT_SOLVE_BADGES, EVENTS_FROM, FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
 import { holidaysOn } from "./looks";
 import { gitGudBoard, seasonStart } from "./boards";
@@ -241,6 +241,13 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
     .where(and(eq(minidivPlayers.userId, userId), eq(minidivs.status, "finished")));
   v["minidiv-champ"] = mds.filter((m) => m.winnerId === userId && (m.players ?? 0) >= 3).length;
   v["minidiv-regular"] = mds.length;
+
+  // PXL Rewind (annual wrapped views)
+  const [{ n: rewindCount }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(wrappedSnapshots)
+    .where(and(eq(wrappedSnapshots.userId, userId), isNotNull(wrappedSnapshots.viewedAt)));
+  v["pxl-rewind"] = rewindCount;
 
   // Tournaments
   const myTournaments = await db
@@ -512,17 +519,26 @@ export function badgeLabel(badgeId: string, clubs: { slug: string; name: string 
   return t ? `${f.name} ${t}` : f.name;
 }
 
+const loadRecentUnlocks = cached(
+  async (limit: number) => {
+    const rows = await db
+      .select({ handle: users.cfHandle, badgeId: userBadges.badgeId, at: userBadges.earnedAt })
+      .from(userBadges)
+      .innerJoin(users, eq(users.id, userBadges.userId))
+      .where(and(visibleMember, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
+      .orderBy(desc(userBadges.earnedAt))
+      .limit(limit);
+    const clubs = await clubCatalog();
+    return rows.map((r) => ({ handle: r.handle!, label: badgeLabel(r.badgeId, clubs), at: r.at.toISOString() }));
+  },
+  ["arena:recent-unlocks"],
+  { revalidate: 60, tags: ["badges", "sync"] },
+);
+
 /** Recent announced unlocks for the home feed. */
 export async function recentUnlocks(limit = 8) {
-  const rows = await db
-    .select({ handle: users.cfHandle, badgeId: userBadges.badgeId, at: userBadges.earnedAt })
-    .from(userBadges)
-    .innerJoin(users, eq(users.id, userBadges.userId))
-    .where(and(visibleMember, eq(userBadges.announced, true), gte(userBadges.earnedAt, new Date(Date.now() - 7 * 86400_000))))
-    .orderBy(desc(userBadges.earnedAt))
-    .limit(limit);
-  const clubs = await clubCatalog();
-  return rows.map((r) => ({ handle: r.handle!, label: badgeLabel(r.badgeId, clubs), at: r.at }));
+  const rows = await loadRecentUnlocks(limit);
+  return rows.map((r) => ({ ...r, at: new Date(r.at) }));
 }
 
 /** Every badge row a member holds (automatic and club). */

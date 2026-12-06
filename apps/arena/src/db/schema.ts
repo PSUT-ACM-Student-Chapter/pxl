@@ -16,8 +16,15 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
-import type { FormAnswers, FormSchema } from "../lib/form-schema";
+import type { AudienceRule, FeatureMode, OverrideEffect } from "@/lib/policy-engine";
+import type { FormNudgeRecommendedSnapshot } from "../lib/form-nudge-engine";
+import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
+import type { IdeContestEventMeta, IdeContestVerdict, ParticipantAuditSummary } from "../lib/ide-contest-rules";
+import type { IdeCloudFile, IdeCloudTemplate } from "../lib/ide-workspace";
+import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
+import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
 
 /**
  * Member types ("student", "alumni", "trainer" and any an admin creates, e.g.
@@ -195,6 +202,7 @@ export const solves = pgTable(
     primaryKey({ columns: [t.userId, t.problemKey] }),
     index("solves_time_idx").on(t.solvedAt),
     index("solves_user_solved_at_idx").on(t.userId, t.solvedAt.desc()),
+    index("solves_problem_key_idx").on(t.problemKey),
   ],
 );
 
@@ -255,6 +263,8 @@ export const duels = pgTable(
     targetRating: integer("target_rating").notNull(),
     durationMin: integer("duration_min").notNull(),
     rated: boolean("rated").notNull().default(true),
+    ideContestMode: boolean("ide_contest_mode").notNull().default(false),
+    ideStrictMode: boolean("ide_strict_mode").notNull().default(false),
 
     problemKey: text("problem_key"),
     problemName: text("problem_name"),
@@ -954,7 +964,7 @@ export const trackTemplates = pgTable("track_templates", {
 
 
 // ---------------------------------------------------------------------------
-// Coaching (see SPEC.md): members coach each other in a tree. Each member has
+// Coaching: members coach each other in a tree. Each member has
 // at most one active coach and may coach others at the same time; there are
 // no loops (checked in coaching.ts). Approval, the pool, stars and offers are
 // live state and go with the member; pairs and everything hanging off them
@@ -1113,8 +1123,9 @@ export const coachSubmissions = pgTable(
 
 /**
  * A training rule the coach switched on for a pair (`stretch` or `minimum`,
- * see coach-stats.ts). No row means off, with the defaults; results are
- * computed when read. Only contests after `on_since` count (null = off).
+ * see coach-stats.ts). Each rule runs By Rating (`targets` null) or By Letter
+ * (`targets` non-empty). No row means off; results are computed when read.
+ * Only contests after `on_since` count (null = off).
  */
 export const coachRules = pgTable(
   "coach_rules",
@@ -1127,11 +1138,16 @@ export const coachRules = pgTable(
     offset: integer("offset").notNull(),
     days: integer("days").notNull(),
     onSince: timestamp("on_since", { withTimezone: true }),
+    // Per-division target letters for the `letter` rule (e.g. { div2: "C", div3: "E" }); null for other rules.
+    targets: jsonb("targets").$type<LetterTargets>(),
   },
   (t) => [primaryKey({ columns: [t.coachingId, t.rule] })],
 );
 
-/** A problem the coach assigned. Done once the trainee has a solve for it; removing it is a soft delete. */
+/**
+ * A problem or plain link (its URL is the key) the coach assigned. A problem is done once the trainee has a solve
+ * for it, a link once they mark it done; removing it is a soft delete.
+ */
 export const coachAssignments = pgTable(
   "coach_assignments",
   {
@@ -1157,6 +1173,8 @@ export const coachAssignments = pgTable(
     groupCode: text("group_code"),
     // Where the coach moved it in its list (null until they first reorder; nulls sort first, newest on top).
     position: integer("position"),
+    // When the trainee marked a plain link done (always null for problems: their solves decide).
+    doneAt: timestamp("done_at", { withTimezone: true }),
   },
   (t) => [index("coach_assignments_coaching_idx").on(t.coachingId, t.assignedAt)],
 );
@@ -1178,7 +1196,7 @@ export const coachHints = pgTable(
   (t) => [uniqueIndex("coach_hints_assignment_position_idx").on(t.assignmentId, t.position)],
 );
 
-export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "custom"]);
+export const coachGoalKindEnum = pgEnum("coach_goal_kind", ["rating", "solves", "tle", "custom"]);
 
 export const coachGoals = pgTable(
   "coach_goals",
@@ -1189,8 +1207,11 @@ export const coachGoals = pgTable(
       .references(() => coachings.id, { onDelete: "cascade" }),
     kind: coachGoalKindEnum("kind").notNull(),
     title: text("title").notNull(),
-    // The rating to reach or the number of solves (null for custom goals).
+    // The rating to reach, number of solves, or TLE problems to solve (null for custom goals).
     target: integer("target"),
+    // For TLE CP-31 range goals: inclusive sheet rating range (800–1900).
+    tleFrom: integer("tle_from"),
+    tleTo: integer("tle_to"),
     dueAt: timestamp("due_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     // Ticked by hand (custom goals).
@@ -1292,7 +1313,7 @@ export const coachCharts = pgTable(
   (t) => [index("coach_charts_coaching_idx").on(t.coachingId, t.position)],
 );
 
-// A trainee's study session on one assigned problem or one TOPICS item (SPEC-coach-polish.md, phase 5).
+// A trainee's study session on one assigned problem or one TOPICS item (coaching polish, phase 5).
 export const coachSessions = pgTable(
   "coach_sessions",
   {
@@ -1336,6 +1357,7 @@ export const notifications = pgTable(
     dedupeKey: text("dedupe_key"),
     channels: text("channels").array().notNull().default([]),
     readAt: timestamp("read_at", { withTimezone: true }),
+    clickedAt: timestamp("clicked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1343,6 +1365,30 @@ export const notifications = pgTable(
     index("notifications_user_unread_idx").on(t.userId).where(sql`${t.readAt} is null`),
     uniqueIndex("notifications_user_dedupe_idx").on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} is not null`),
     index("notifications_actor_cat_created_idx").on(t.actorId, t.category, t.createdAt),
+    index("notifications_created_at_idx").on(t.createdAt),
+  ],
+);
+
+/**
+ * Lightweight attribution log for notification & Discord-linking funnels:
+ * tracks nudge clicks, Discord links (by source), and notification preference upgrades.
+ */
+export const notificationEvents = pgTable(
+  "notification_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** 'discord_nudge_click' | 'discord_linked' | 'prefs_updated' */
+    kind: text("kind").notNull(),
+    /** 'nudge' | 'bell' | 'inbox' | 'email' | 'me' | 'bot' */
+    source: text("source").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("notification_events_time_kind_idx").on(t.createdAt, t.kind),
+    index("notification_events_user_kind_idx").on(t.userId, t.kind, t.createdAt),
   ],
 );
 
@@ -1420,6 +1466,8 @@ export const tournaments = pgTable(
     allowUnrated: boolean("allow_unrated").notNull().default(true),
     matchDurationMin: integer("match_duration_min").notNull().default(45),
     ratedDuels: boolean("rated_duels").notNull().default(false),
+    ideContestMode: boolean("ide_contest_mode").notNull().default(false),
+    ideStrictMode: boolean("ide_strict_mode").notNull().default(false),
     // Adaptive difficulty cutoffs based on the average rating of the two players in a match.
     easyMaxRating: integer("easy_max_rating").notNull().default(1200),
     mediumMaxRating: integer("medium_max_rating").notNull().default(1600),
@@ -1512,6 +1560,7 @@ export const tournamentMatches = pgTable(
   (t) => [
     uniqueIndex("tournament_matches_slot_uniq").on(t.tournamentId, t.round, t.slot),
     index("tournament_matches_duel_idx").on(t.duelId),
+    index("tournament_matches_status_created_idx").on(t.tournamentId, t.status, t.createdAt),
   ],
 );
 
@@ -1523,20 +1572,24 @@ export const tournamentMatches = pgTable(
 
 export type HiitEditionStatus = "draft" | "active" | "finished";
 
-export const hiitEditions = pgTable("hiit_editions", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  slug: text("slug").notNull().unique(),
-  name: text("name").notNull(),
-  subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
-  description: text("description"),
-  // Amman dates ("YYYY-MM-DD"), inclusive.
-  startsOn: text("starts_on").notNull(),
-  endsOn: text("ends_on").notNull(),
-  status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
-  discordChannelId: text("discord_channel_id"),
-  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const hiitEditions = pgTable(
+  "hiit_editions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    subtitle: text("subtitle").notNull().default("A question a day keeps the moon away"),
+    description: text("description"),
+    // Amman dates ("YYYY-MM-DD"), inclusive.
+    startsOn: text("starts_on").notNull(),
+    endsOn: text("ends_on").notNull(),
+    status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
+    discordChannelId: text("discord_channel_id"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("hiit_editions_status_starts_idx").on(t.status, t.startsOn)],
+);
 
 export const hiitDays = pgTable(
   "hiit_days",
@@ -1651,6 +1704,83 @@ export const formTemplates = pgTable(
   (t) => [index("form_templates_updated_idx").on(t.updatedAt)],
 );
 
+/** Reusable multi-field block templates saved by admins, heads of training, and committee members. */
+export const formBlockTemplates = pgTable(
+  "form_block_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    blurb: text("blurb"),
+    title: text("title").notNull(),
+    description: text("description"),
+    questions: jsonb("questions").$type<FormBlockTemplateQuestion[]>().notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("form_block_templates_updated_idx").on(t.updatedAt)],
+);
+
+/**
+ * Per-student engagement funnel for a form ("opened" -> "started" -> "submitted")
+ * plus resumable partial draft answers. Powers drop-off analytics, team-finder
+ * outreach, and personalized deadline nudges.
+ */
+export const formEngagements = pgTable(
+  "form_engagements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    stage: text("stage", { enum: ["opened", "started", "submitted"] }).notNull().default("opened"),
+    answeredCount: integer("answered_count").notNull().default(0),
+    totalQuestions: integer("total_questions").notNull().default(0),
+    lastSectionTitle: text("last_section_title"),
+    draftAnswers: jsonb("draft_answers").$type<FormAnswers>(),
+    openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("form_engagements_form_user_idx").on(t.formId, t.userId),
+    index("form_engagements_form_stage_idx").on(t.formId, t.stage, t.lastActiveAt),
+  ],
+);
+
+/**
+ * Recommendation & connection nudges sent by form managers to help respondents
+ * connect with teammates, study partners, mentors, or peers.
+ */
+export const formNudges = pgTable(
+  "form_nudges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    formId: uuid("form_id")
+      .notNull()
+      .references(() => forms.id, { onDelete: "cascade" }),
+    recipientUserId: uuid("recipient_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["auto", "manual", "mixed"] }).notNull().default("manual"),
+    mode: text("mode", { enum: ["mutual", "one_way"] }).notNull().default("one_way"),
+    groupId: uuid("group_id"),
+    recommendedUserIds: uuid("recommended_user_ids").array().notNull().default([]),
+    recommendedSnapshot: jsonb("recommended_snapshot").$type<FormNudgeRecommendedSnapshot[]>().notNull().default([]),
+    message: text("message").notNull(),
+    shareEmail: boolean("share_email").notNull().default(true),
+    channels: text("channels").array().notNull().default([]),
+    sentBy: uuid("sent_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("form_nudges_form_time_idx").on(t.formId, t.createdAt),
+    index("form_nudges_form_recipient_idx").on(t.formId, t.recipientUserId),
+  ],
+);
+
 /**
  * Intercepted side effects from ephemeral test accounts (Discord messages/DMs,
  * GitHub issues, prod-affecting admin mutations, coaching/duel actions against
@@ -1669,4 +1799,398 @@ export const testReactions = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("test_reactions_group_idx").on(t.testGroupId, t.at)],
+);
+
+/**
+ * Browser / mobile Web Push subscriptions (VAPID). One user can have multiple
+ * devices (phone + laptop); expired 404/410 endpoints are pruned on send.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+);
+
+// ---------------------------------------------------------------------------
+// Policy Engine: decoupled roles, capabilities, feature & experience policies.
+// ---------------------------------------------------------------------------
+
+export const roles = pgTable("roles", {
+  slug: text("slug").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  color: text("color").notNull().default("bg-panel text-ink"),
+  isSystem: boolean("is_system").notNull().default(false),
+  isSuper: boolean("is_super").notNull().default(false),
+  capabilities: text("capabilities").array().notNull().default([]),
+  priority: integer("priority").notNull().default(10),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const userRoles = pgTable(
+  "user_roles",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    roleSlug: text("role_slug")
+      .notNull()
+      .references(() => roles.slug, { onDelete: "cascade", onUpdate: "cascade" }),
+    assignedBy: uuid("assigned_by").references(() => users.id, { onDelete: "set null" }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.roleSlug] }),
+    index("user_roles_role_idx").on(t.roleSlug),
+  ],
+);
+
+export const featurePolicies = pgTable("feature_policies", {
+  key: text("key").primaryKey(),
+  mode: text("mode").$type<FeatureMode>().notNull().default("enabled"),
+  audience: jsonb("audience").$type<AudienceRule>().notNull().default({}),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  endsAt: timestamp("ends_at", { withTimezone: true }),
+  message: text("message"),
+  navVisible: boolean("nav_visible").notNull().default(true),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const featureUserOverrides = pgTable(
+  "feature_user_overrides",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    featureKey: text("feature_key").notNull(),
+    effect: text("effect").$type<OverrideEffect>().notNull(),
+    note: text("note"),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.featureKey] }),
+    index("feature_user_overrides_feature_idx").on(t.featureKey),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// PXL IDE Contest Mode: monitored sessions, verified participants, granular
+// anti-cheat events, and compact gzip-archived audits.
+// ---------------------------------------------------------------------------
+
+export const ideContestSessions = pgTable(
+  "ide_contest_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    scope: text("scope", { enum: ["global", "users", "track", "minidiv", "duel", "tournament"] }).notNull().default("users"),
+    targetUserIds: uuid("target_user_ids").array().notNull().default([]),
+    targetTrackSlug: text("target_track_slug"),
+    targetSemesterId: uuid("target_semester_id").references(() => semesters.id, { onDelete: "set null" }),
+    targetMinidivId: uuid("target_minidiv_id").references(() => minidivs.id, { onDelete: "set null" }),
+    targetDuelId: uuid("target_duel_id").references(() => duels.id, { onDelete: "set null" }),
+    targetTournamentId: uuid("target_tournament_id").references(() => tournaments.id, { onDelete: "set null" }),
+    strictMode: boolean("strict_mode").notNull().default(false),
+    joinCode: text("join_code").notNull().unique(),
+    status: text("status", { enum: ["active", "ended", "archived"] }).notNull().default("active"),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    retentionDays: integer("retention_days").notNull().default(14),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ide_contest_sessions_status_ends_idx").on(t.status, t.endsAt),
+    index("ide_contest_sessions_minidiv_idx").on(t.targetMinidivId),
+    index("ide_contest_sessions_duel_idx").on(t.targetDuelId),
+    index("ide_contest_sessions_tournament_idx").on(t.targetTournamentId),
+  ],
+);
+
+export const ideContestParticipants = pgTable(
+  "ide_contest_participants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientInstanceIds: text("client_instance_ids").array().notNull().default([]),
+    ipHashes: text("ip_hashes").array().notNull().default([]),
+    deviceCount: integer("device_count").notNull().default(1),
+    hasRealContestFile: boolean("has_real_contest_file").notNull().default(false),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    suspicionScore: integer("suspicion_score").notNull().default(0),
+    verdict: text("verdict", { enum: ["green", "yellow", "red"] }).$type<IdeContestVerdict>().notNull().default("green"),
+    summary: jsonb("summary").$type<ParticipantAuditSummary | null>(),
+    reviewStatus: text("review_status", { enum: ["pending", "cleared", "confirmed"] }).notNull().default("pending"),
+    reviewNote: text("review_note"),
+    reviewedById: uuid("reviewed_by_id").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("ide_contest_participants_session_user_uidx").on(t.sessionId, t.userId),
+    index("ide_contest_participants_session_verdict_idx").on(t.sessionId, t.verdict, t.suspicionScore),
+    index("ide_contest_participants_user_idx").on(t.userId),
+  ],
+);
+
+export const ideContestEvents = pgTable(
+  "ide_contest_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+    participantId: uuid("participant_id")
+      .notNull()
+      .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    severity: text("severity", { enum: ["info", "low", "medium", "high", "critical"] }).notNull().default("info"),
+    points: integer("points").notNull().default(0),
+    meta: jsonb("meta").$type<IdeContestEventMeta>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ide_contest_events_participant_idx").on(t.participantId, t.createdAt),
+    index("ide_contest_events_session_idx").on(t.sessionId, t.createdAt),
+  ],
+);
+
+/** Periodic and event-triggered code snapshots for post-round replay slider & final-code similarity check. */
+export const ideContestSnapshots = pgTable(
+  "ide_contest_snapshots",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+    participantId: uuid("participant_id")
+      .notNull()
+      .references(() => ideContestParticipants.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fileName: text("file_name").notNull(),
+    language: text("language").notNull(),
+    code: text("code").notNull(),
+    charCount: integer("char_count").notNull().default(0),
+    reason: text("reason", { enum: ["periodic", "run", "paste", "final"] }).notNull().default("periodic"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ide_contest_snapshots_participant_idx").on(t.participantId, t.createdAt),
+    index("ide_contest_snapshots_session_idx").on(t.sessionId, t.createdAt),
+  ],
+);
+
+/** Compact gzipped audit archive stored after retentionDays elapses; granular events & snapshots are pruned to save space. */
+export const ideContestArchives = pgTable("ide_contest_archives", {
+  sessionId: uuid("session_id")
+    .primaryKey()
+    .references(() => ideContestSessions.id, { onDelete: "cascade" }),
+  archivedAt: timestamp("archived_at", { withTimezone: true }).notNull().defaultNow(),
+  participantCount: integer("participant_count").notNull().default(0),
+  eventCount: integer("event_count").notNull().default(0),
+  redCount: integer("red_count").notNull().default(0),
+  yellowCount: integer("yellow_count").notNull().default(0),
+  greenCount: integer("green_count").notNull().default(0),
+  rawBytes: integer("raw_bytes").notNull().default(0),
+  compressedBytes: integer("compressed_bytes").notNull().default(0),
+  payloadGzip: text("payload_gzip").notNull(),
+});
+
+/** Cross-device cloud workspace for signed-in PXL Arena members on ide.psutacm.com. */
+export const ideWorkspaces = pgTable("ide_workspaces", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  files: jsonb("files").$type<IdeCloudFile[]>().notNull().default([]),
+  folders: text("folders").array().notNull().default([]),
+  templates: jsonb("templates").$type<IdeCloudTemplate[]>().notNull().default([]),
+  version: integer("version").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** A member's private To-do list (/todo): blocks such as "Mid 1", each with a priority and an optional exam date. */
+export const todoBlocks = pgTable(
+  "todo_blocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    priority: text("priority", { enum: ["high", "medium", "low"] }).notNull().default("medium"),
+    // The tasks in this block are due then; the day-before reminder keys on it.
+    examAt: timestamp("exam_at", { withTimezone: true }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("todo_blocks_user_idx").on(t.userId), index("todo_blocks_exam_idx").on(t.examAt).where(sql`${t.archivedAt} is null`)],
+);
+
+/** A To-do task, in a block or loose (no block). `userId` is repeated so every query filters by owner without a join. */
+export const todoTasks = pgTable(
+  "todo_tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // Deleting a block deletes its tasks.
+    blockId: uuid("block_id").references(() => todoBlocks.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    status: text("status", { enum: ["todo", "doing", "done"] }).notNull().default("todo"),
+    notes: text("notes"),
+    // "Name | https://…" or "https://…", one per entry (todo-rules.ts parseLinks).
+    links: text("links").array().notNull().default([]),
+    estimateMin: integer("estimate_min"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("todo_tasks_user_block_idx").on(t.userId, t.blockId, t.position)],
+);
+
+// ---------------------------------------------------------------------------
+// PXL Rewind (Annual Wrapped): yearly editions, extra Codeforces roster
+// handles (non-Arena PSUT coders + deep CF year summaries), metadata-only
+// Discord server stats (linked + unlinked chatters), and frozen per-member
+// Wrapped snapshots.
+// ---------------------------------------------------------------------------
+
+/** One row per annual Wrapped edition (e.g. 2026). Draft = admins/devs only; live = public. */
+export const wrappedEditions = pgTable("wrapped_editions", {
+  year: integer("year").primaryKey(),
+  status: text("status").$type<WrappedEditionStatus>().notNull().default("draft"),
+  // Target Discord server (guild ID) to scan — defaults to the main bot guild, or any server the bot is in!
+  discordGuildId: text("discord_guild_id"),
+  // When true, scans ALL readable public channels + VC text chats in the selected Discord server.
+  discordScanAll: boolean("discord_scan_all").notNull().default(false),
+  // Public Discord text channel IDs (and VC text chats) opted into this year's scan (never private/mod channels).
+  discordChannelIds: text("discord_channel_ids").array().notNull().default([]),
+  // Optional legacy bot (e.g. TLE) channel IDs, bot user ID, and command prefix (default ";").
+  legacyBotChannelIds: text("legacy_bot_channel_ids").array().notNull().default([]),
+  legacyBotId: text("legacy_bot_id"),
+  legacyBotPrefix: text("legacy_bot_prefix").notNull().default(";"),
+  // Optional #pets channel ID for pet tax & reaction analytics.
+  petsChannelId: text("pets_channel_id"),
+  discordSyncedAt: timestamp("discord_synced_at", { withTimezone: true }),
+  // Cached PSUT Club Wrapped aggregate payload (rebuilt after syncs).
+  clubSnapshot: jsonb("club_snapshot").$type<ClubWrappedPayload>(),
+  clubBuiltAt: timestamp("club_built_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Deep Codeforces year summaries keyed by (year, handleLower).
+ * Holds BOTH admin-imported extra PSUT handles (non-Arena coders for Club Wrapped
+ * & the Claim-Your-Card funnel) AND deep-synced Arena members' full CF submissions
+ * (teams, verdicts, persistent problem, heartbreak, languages, etc.).
+ * Never touches `users` or `/leaderboard`.
+ */
+export const wrappedCfRoster = pgTable(
+  "wrapped_cf_roster",
+  {
+    year: integer("year").notNull(),
+    handleLower: text("handle_lower").notNull(),
+    handle: text("handle").notNull(),
+    // true = admin-added external roster handle; false = cached deep CF scan for an Arena member.
+    isExtra: boolean("is_extra").notNull().default(true),
+    label: text("label"),
+    batch: integer("batch"),
+    summary: jsonb("summary").$type<CfYearSummary>(),
+    syncedAt: timestamp("synced_at", { withTimezone: true }),
+    syncError: text("sync_error"),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.year, t.handleLower] }),
+    index("wrapped_cf_roster_year_synced_idx").on(t.year, t.syncedAt),
+  ],
+);
+
+/**
+ * Metadata-only aggregated Discord server stats per user per year (zero message text stored).
+ * Covers ALL Discord server members (linked Arena members + unlinked chatters).
+ */
+export const wrappedDiscordStats = pgTable(
+  "wrapped_discord_stats",
+  {
+    year: integer("year").notNull(),
+    discordId: text("discord_id").notNull(),
+    username: text("username").notNull(),
+    messageCount: integer("message_count").notNull().default(0),
+    attachmentCount: integer("attachment_count").notNull().default(0),
+    reactionsReceived: integer("reactions_received").notNull().default(0),
+    repliesReceived: integer("replies_received").notNull().default(0),
+    activeDays: integer("active_days").notNull().default(0),
+    longestStreak: integer("longest_streak").notNull().default(0),
+    helpChannelMessages: integer("help_channel_messages").notNull().default(0),
+    topEmoji: text("top_emoji"),
+    topEmojiCount: integer("top_emoji_count").notNull().default(0),
+    channelCounts: jsonb("channel_counts").$type<Record<string, number>>().notNull().default({}),
+    hourCounts: integer("hour_counts").array().notNull().default([]),
+    weekdayCounts: integer("weekday_counts").array().notNull().default([]),
+    dayCounts: jsonb("day_counts").$type<Record<string, number>>().notNull().default({}),
+    replyPartners: jsonb("reply_partners").$type<DiscordReplyPartner[]>().notNull().default([]),
+    topMessageUrl: text("top_message_url"),
+    topMessageReactions: integer("top_message_reactions").notNull().default(0),
+    topMessageChannel: text("top_message_channel"),
+    busiestDay: text("busiest_day"),
+    busiestDayCount: integer("busiest_day_count").notNull().default(0),
+    // Legacy TLE / previous bot era stats
+    legacyBotCommands: integer("legacy_bot_commands").notNull().default(0),
+    legacyBotTopCommands: jsonb("legacy_bot_top_commands").$type<{ cmd: string; count: number }[]>().notNull().default([]),
+    legacyBotNogudCount: integer("legacy_bot_nogud_count").notNull().default(0),
+    // Detailed TLE bot command breakdown, ChristmasFarewell lore & #pets channel stats
+    botDetails: jsonb("bot_details").$type<DiscordBotAndPetsDetails | null>(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.year, t.discordId] }),
+    index("wrapped_discord_year_msgs_idx").on(t.year, t.messageCount),
+  ],
+);
+
+/** Frozen Personal Wrapped snapshot per Arena member per year, plus share toggle & next-year goal pledge. */
+export const wrappedSnapshots = pgTable(
+  "wrapped_snapshots",
+  {
+    year: integer("year").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    payload: jsonb("payload").$type<PersonalWrappedPayload>().notNull(),
+    isPublic: boolean("is_public").notNull().default(true),
+    goalPledge: text("goal_pledge"),
+    viewedAt: timestamp("viewed_at", { withTimezone: true }),
+    builtAt: timestamp("built_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.year, t.userId] }),
+    index("wrapped_snapshots_year_idx").on(t.year),
+  ],
 );

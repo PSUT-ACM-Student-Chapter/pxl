@@ -3,7 +3,7 @@
 | File | What |
 | --- | --- |
 | `schema.ts` | Every table, enum and index (53 tables), defined with Drizzle. **The source of truth** for the database: change it, then generate a migration (see [`drizzle/`](../../drizzle/README.md)) |
-| `index.ts` | Creates the `db` client (postgres.js, `prepare: false`, pool size via `DATABASE_POOL_MAX`, default 5 prod / 1 dev) and re-exports the schema, so code imports both from `@/db`. When `APP_ENV=preview` (or `VERCEL_ENV=preview`), enforces `PREVIEW_DATABASE_URL` and never falls back to production |
+| `index.ts` | Creates the `db` client (postgres.js, `prepare: false`, pool size via `DATABASE_POOL_MAX`, default 5 prod / 1 dev) and re-exports the schema, so code imports both from `@/db`. When `APP_ENV=preview`, enforces `PREVIEW_DATABASE_URL` and never falls back to production |
 
 ## Tables
 
@@ -21,7 +21,7 @@
 | `semesters`, `semester_heads`, `tracks`, `track_trainers`, `track_students`, `track_items`, `track_lecture_done`, `track_problems`, `track_problem_checks`, `track_templates` | Semester archive, heads of training, 3 tracks, draft/scheduled/live/published lectures & resources, attached problems/hints/checks, completion ticks, and Markdown templates |
 | `coaches`, `coach_pool`, `coach_stars`, `coach_offers`, `coachings`, `coaching_renewals`, `coach_blocks`, `coach_submissions`, `coach_rules`, `coach_assignments`, `coach_hints`, `coach_goals`, `coach_topics`, `trainee_notes`, `coach_feedback`, `coach_charts`, `coach_sessions` | Full coaching subsystem: roster, pool/stars/offers, pairs & semester renewals, 2–4 week blocks, cached trainee submissions, training rules, problem assignments & hints, goals, learning-plan topics, trainee notebook, feedback, custom dashboard charts, and timed study sessions |
 | `code_files`, `problem_samples`, `code_runs`, `public_runs` | PXL IDE saved files (with 30-day soft-delete `deleted_at` and club `template_kind`), shared problem samples, member run logs, and anonymous `ide.psutacm.com` public run counts |
-| `forms`, `form_responses`, `form_templates` | Custom event/registration forms, responses, and reusable form templates |
+| `forms`, `form_responses`, `form_templates`, `form_nudges` | Custom event/registration forms, responses, reusable form templates, and recommendation/connection nudges |
 | `notifications`, `notification_batches`, `reminder_rules` | In-app notifications, admin broadcast delivery batches, and smart reminder automation rules |
 | `feedback`, `admin_log`, `test_reactions`, `kv` | `/help` reports, admin audit log, sandboxed test-account intercepted side effects, and key/value settings/locks/caches |
 

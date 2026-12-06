@@ -78,7 +78,7 @@ export async function requireAdmin() {
  * test accounts and help reports. Everything else (members, allowlist,
  * training, club, Discord, the members CSV) stays admins only.
  */
-export const DEVELOPER_SECTIONS = ["overview", "test-accounts", "data", "ide", "log", "feedback"] as const;
+export const DEVELOPER_SECTIONS = ["overview", "feedback", "system"] as const;
 
 /** A signed-in admin or developer; anyone else is sent home. Call in the panel AND in actions developers may use. */
 export async function requireDeveloper() {
@@ -155,7 +155,7 @@ function adminEmails() {
 
 /**
  * Who may sign in: any @std.psut.edu.jo student (unless ALLOWLIST_ONLY=1, e.g.
- * on dev.arena), anyone on the admin allowlist (until its expiry date, if any),
+ * on dev-arena), anyone on the admin allowlist (until its expiry date, if any),
  * existing admins, and the bootstrap admins in ADMIN_EMAILS.
  * Returns the account to sign in as, or why not.
  */

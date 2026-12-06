@@ -1,9 +1,7 @@
-# Free scheduler for PXL Arena's light Codeforces sync: Vercel's Hobby plan only
-# runs cron jobs once a day, so GitHub pings /api/cron/sync every 3 hours during
-# active Amman hours (09:00–00:00 Amman = 06:00–21:00 UTC, at :11 since GitHub
-# delays or drops runs at :00/:30). Skipping overnight hours avoids waking
-# serverless Postgres when nobody is online.
-# Secrets: ARENA_URL and CRON_SECRET (the same value as in Vercel). Skipped until set.
+# Fallback scheduler for PXL Arena's light Codeforces sync: pings /api/cron/sync
+# every 3 hours during active Amman hours (09:00–00:00 Amman = 06:00–21:00 UTC,
+# at :11 since GitHub delays or drops runs at :00/:30).
+# Secrets: ARENA_URL and CRON_SECRET (must match the app's CRON_SECRET). Skipped until set.
 name: arena codeforces sync
 
 on:
@@ -14,6 +12,8 @@ on:
 concurrency:
   group: arena-sync
   cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   sync:
@@ -31,3 +31,23 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail-with-body --max-time 125 -sS -H "Authorization: Bearer $CRON_SECRET" "$ARENA_URL/api/cron/sync"
+
+  notify-failure:
+    needs: sync
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify sync failure
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Arena Codeforces sync failed"
+          description: "The GitHub Actions Codeforces sync request to `/api/cron/sync` failed."
+          app_url: "https://arena.psutacm.com"

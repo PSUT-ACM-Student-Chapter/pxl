@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { agoShort, dateTimeFmt, dateTimeSecFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
-import { Heatmap } from "@/components/Heatmap";
+import { RatingHeatmap } from "@/components/RatingHeatmap";
 import { Meter } from "@/components/Meter";
 import { monthLabel } from "@/components/MonthNav";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
@@ -14,12 +14,13 @@ import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { PAIR_MENU as MENU } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { Tabs } from "@/components/Tabs";
+import { TleProgress } from "@/components/TleProgress";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult } from "@/lib/coach-stats";
+import { activity, assignmentState, chartRows, type ChartBy, type ChartCount, type ChartItem, CONTEST_TYPES, FRAME_LABELS, FRAMES, type Frame, frameNumbers, frameWindow, assignmentSummary, isLetterRule, sessionTotal, solveTimeByRating, type AssignmentState, blockState, byBlock, goalProgress, roadmap, submissionUrl, assignmentUrl, type RuleName, type RuleNumbers, type RuleResult, isLink } from "@/lib/coach-stats";
 import { chartData, charts } from "@/lib/coach-charts";
 import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
@@ -29,13 +30,18 @@ import { blocks, coachingAccess, goals, hintsFor, memberForPage, myTrainees, not
 import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
 import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
+import { sheetSummary } from "@/lib/sheet";
+import { tleRangeSummary, type TleSummary } from "@/lib/tle-sheet";
 import { ConfirmSubmit } from "../../training/forms";
-import { deleteGoalAction, deleteNoteAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
+import { deleteGoalAction, deleteNoteAction, markLinkAction, openHintAction, startAssignmentAction, tickGoalAction } from "../actions";
+import { CoachNudge } from "../CoachNudges";
 import { AssignForm, AssignListForm, AssignSuggestion, CheckNow, FeedbackForm, GoalForm, NoteForm, RuleForm, TopicForm } from "../forms";
 import { BlockHeading, BlockPlan, MoveTo, TOPIC_STATUS } from "./blocks";
 import { CoachProblemsEditor, HideRatingsScope } from "./CoachProblemsEditor";
 import { Bars, Dashboard } from "./dashboard";
 import { FeedbackList, Notebook } from "./notebook";
+import { PastCoachesHistory } from "./past-history";
+import { RuleConformanceCharts, RuleConformanceStrip } from "./rule-charts";
 import { type Running, type Session, SessionClock, SessionControl, StillThere, StopButton } from "./sessions";
 import { SessionLog, TopicCard, TopicPlan } from "./topics";
 import { TraineeSwitcher } from "./trainee-switcher";
@@ -76,7 +82,7 @@ function HintList({ a, hints, self }: { a: Assignment; hints: Hint[]; self: bool
     return a.solvedAt ? null : (
       <form action={startAssignmentAction} className="flex flex-wrap items-center gap-2">
         <input type="hidden" name="assignment" value={a.id} />
-        <button className="chip">▶ START</button>
+        <button className="chip">💡 START HINTS</button>
         <span className="text-ink/70">
           {hints.length} hint{hints.length === 1 ? "" : "s"} from your coach, unlocking over time once you start.
         </span>
@@ -118,9 +124,14 @@ const RESULT_BADGE: Record<RuleResult, { label: string; className: string }> = {
 const RULE_LABELS: Record<RuleName, string> = { stretch: "STRETCH", minimum: "BARE MINIMUM" };
 const plus = (n: number) => (n < 0 ? `peak − ${-n}` : n ? `peak + ${n}` : "their peak");
 
-/** A rule in a sentence, with its numbers. */
+/** A rule in a sentence, with its rating bar or letter target mode. */
 function ruleText(r: RuleNumbers & { rule: RuleName }) {
   const within = `within ${r.days} day${r.days === 1 ? "" : "s"} of the contest`;
+  if (isLetterRule(r)) {
+    return r.rule === "stretch"
+      ? `Solve at least ${r.count} problem${r.count === 1 ? "" : "s"} at or past the target letter, ${within}.`
+      : `Solve every problem from A up to the target letter, ${within}.`;
+  }
   return r.rule === "stretch"
     ? `Solve at least ${r.count} problem${r.count === 1 ? "" : "s"} from each contest rated ${plus(r.offset)} or more, ${within}.`
     : `Solve every problem from each contest they submitted to during it and rated up to ${plus(r.offset)}, ${within}.`;
@@ -186,6 +197,7 @@ function SetList({
   return (
     <ul className="divide-y-2 divide-ink/10">
       {set.map((a) => {
+        const link = isLink(a.problemKey);
         const state = STATE_BADGE[assignmentState(a, now)];
         const mine = hints.filter((h) => h.assignmentId === a.id);
         const said = feedback.filter((f) => f.assignmentId === a.id);
@@ -196,7 +208,8 @@ function SetList({
             <span className={`${badge} ${state.className}`}>{state.label}</span>
             <div className="min-w-0 flex-1">
               <a href={assignmentUrl(a)} target="_blank" rel="noreferrer" className="hover:underline">
-                {a.problemKey.replace("-", "")} · <UserText as="span" text={a.name} />
+                {!link && `${a.problemKey.replace("-", "")} · `}
+                <UserText as="span" text={a.name} />
               </a>
               {a.groupCode && (
                 <>
@@ -245,6 +258,13 @@ function SetList({
               )}
               <FeedbackList list={said} edit={false} bare />
             </div>
+            {self && link && (
+              <form action={markLinkAction}>
+                <input type="hidden" name="assignment" value={a.id} />
+                <input type="hidden" name="done" value={a.solvedAt ? "0" : "1"} />
+                <button className="chip">{a.solvedAt ? "↺ NOT DONE" : "✓ MARK DONE"}</button>
+              </form>
+            )}
             {!a.solvedAt && <SessionControl what="assignment" id={a.id} running={running} self={self} serverNow={now.getTime()} />}
           </li>
         );
@@ -254,19 +274,47 @@ function SetList({
 }
 
 /** A pair's goals with their progress; `edit` gives TICK directly and tucks MOVE / DELETE into Manage. */
-function GoalList({ list, ratingNow, now, edit, move = [], none = "no goals yet." }: { list: Goal[]; ratingNow: number | null; now: Date; edit: boolean; move?: Block[]; none?: string }) {
+function GoalList({
+  list,
+  ratingNow,
+  now,
+  edit,
+  self = false,
+  tle = null,
+  move = [],
+  none = "no goals yet.",
+}: {
+  list: Goal[];
+  ratingNow: number | null;
+  now: Date;
+  edit: boolean;
+  self?: boolean;
+  tle?: TleSummary | null;
+  move?: Block[];
+  none?: string;
+}) {
   if (!list.length) return empty(none);
   return (
     <ul className="space-y-3">
       {list.map((g) => {
-        const p = goalProgress(g, { ratingThen: g.ratingThen, ratingNow, solvesSince: g.solvesSince });
+        const tleRange = g.kind === "tle" && g.tleFrom !== null && g.tleTo !== null && tle ? tleRangeSummary(tle.levels, g.tleFrom, g.tleTo) : null;
+        const p = goalProgress(g, { ratingThen: g.ratingThen, ratingNow, solvesSince: g.solvesSince, tleSolved: tleRange?.done ?? 0 });
         const late = !p.done && g.dueAt && g.dueAt <= now;
+        const firstUnsolved = tleRange?.levels.find((l) => l.done < l.total)?.rating ?? g.tleFrom;
         return (
-          <li key={g.id} className="space-y-1.5 text-sm">
+          <li key={g.id} className={`space-y-2 text-sm ${g.kind === "tle" ? "border-2 border-line bg-surface p-2.5" : ""}`}>
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-0 flex-1">
                 <Meter label={`${p.done ? "✓ " : ""}${cleanText(g.title)}`} value={Math.round(p.fraction * 100)} max={100} color={late ? "bg-signal" : "bg-phosphor"}>
-                  {g.kind === "rating" ? `${p.from} → ${p.now} / ${p.target}` : g.kind === "solves" ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}` : p.done ? "done" : "to do"}
+                  {g.kind === "rating"
+                    ? `${p.from} → ${p.now} / ${p.target}`
+                    : g.kind === "solves"
+                      ? `${p.now}/${p.target} since ${dateTimeFmt.format(g.createdAt)}`
+                      : g.kind === "tle"
+                        ? `${p.now}/${p.target} solved`
+                        : p.done
+                          ? "done"
+                          : "to do"}
                   {g.dueAt && ` · due ${dateTimeFmt.format(g.dueAt)}`}
                 </Meter>
               </div>
@@ -278,9 +326,36 @@ function GoalList({ list, ratingNow, now, edit, move = [], none = "no goals yet.
                 </form>
               )}
             </div>
+            {tleRange && tleRange.levels.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {tleRange.levels.map((l) => {
+                  const full = l.done === l.total;
+                  return (
+                    <span
+                      key={l.rating}
+                      className={`inline-flex items-center gap-1 border border-line px-1.5 py-0.5 font-term text-sm ${
+                        full ? "bg-phosphor/40" : l.done > 0 ? "bg-panel" : "bg-panel text-ink/65"
+                      }`}
+                      style={{ fontVariantNumeric: "tabular-nums" }}
+                    >
+                      <span className="font-pixel text-[8px]">{l.rating}</span>
+                      <span>{full ? "✓" : `${l.done}/${l.total}`}</span>
+                    </span>
+                  );
+                })}
+                {self && !p.done && g.tleFrom !== null && g.tleTo !== null && firstUnsolved !== null && (
+                  <Link
+                    href={`/gitgud?tab=sheet&r=${firstUnsolved}&from=${g.tleFrom}&to=${g.tleTo}`}
+                    className="chip ml-auto"
+                  >
+                    PRACTICE ▶
+                  </Link>
+                )}
+              </div>
+            )}
             {edit && (
               <details>
-                <summary className="cursor-pointer text-xs text-ink/70 hover:text-ink">Manage</summary>
+                <summary className="chip cursor-pointer list-none">⚙ MANAGE</summary>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 border-2 border-line bg-panel p-2">
                   <MoveTo what="goal" id={g.id} current={g.blockId} list={move} />
                   <form action={deleteGoalAction}>
@@ -379,10 +454,11 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
   const roster = myList.flatMap((t) => (t.handle ? [{ handle: t.handle, rating: t.rating }] : []));
   const hintIds = pair && (tab === "plan" || tab === "next") ? set.map((a) => a.id) : [];
-  const [tracker, hints, ruleList, reminderRulesMap, notifyPair, tries, running, sessionList] = await Promise.all([
+  const [tracker, tleSummary, hints, ruleList, reminderRulesMap, notifyPair, tries, running, sessionList] = await Promise.all([
     (tab === "progress" && access.role !== "past") || needsPlanTracker ? trackerData(trainee.id) : null,
+    tab === "progress" || tab === "targets" ? sheetSummary(trainee.id) : null,
     access.role === "self" ? traineeHints(hintIds) : hintsFor(hintIds),
-    pair && (tab === "targets" || tab === "next") ? ruleResults(pair.id, trainee.id, now) : [],
+    pair && (tab === "targets" || tab === "next" || (tab === "progress" && access.role !== "past")) ? ruleResults(pair.id, trainee.id, now) : [],
     pair && edit && tab === "targets" ? getReminderRulesForScope(pair.id) : null,
     pair && edit && (tab === "targets" || tab === "plan") ? Promise.all([previewAudienceReach([trainee.id], { category: "coaching" }), getNotifyConfig()]) : [null, null] as const,
     pair && edit && tab === "plan" ? unsolvedTries(trainee.id, pair.id) : [],
@@ -520,7 +596,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         )}
         {edit && (
           <details className="pt-1">
-            <summary className="cursor-pointer text-xs font-semibold text-acm-dark hover:underline">+ Add problem to this topic</summary>
+            <summary className="chip cursor-pointer list-none">+ ADD PROBLEM</summary>
             <div className="mt-2 border-2 border-line bg-panel p-2.5">
               <AssignForm key={t.id} pair={pair!.id} choice={choice} topics={topicList} defaultTopic={t.id} />
             </div>
@@ -538,12 +614,35 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const stale = !trainee.syncedAt || now.getTime() - trainee.syncedAt.getTime() > 5 * 60_000;
   const noCoach = empty(`no coach right now${access.role === "self" ? ": join the pool on the coaching page." : "."}`);
 
+  const hasUnstartedHints = set.some((a) => !a.solvedAt && !a.startedAt && hints.some((h) => h.assignmentId === a.id));
+  const anyRuleOn = ruleList.some((r) => Boolean(r.onSince));
+
   const body = (
     <>
       {tab === "next" && (
         <Window title="NEXT.EXE">
           {road ? (
             <div className="space-y-4">
+              {edit && topicList.length === 0 && set.length === 0 && (
+                <CoachNudge
+                  id="coach-next-start-plan"
+                  text="Get started by creating a 2–4 week Training Block, adding Topics, or pasting a list of Codeforces problems on PLAN."
+                  action={{ label: "OPEN PLAN ▶", href: href("plan") }}
+                />
+              )}
+              {edit && (topicList.length > 0 || set.length > 0) && !anyRuleOn && (
+                <CoachNudge
+                  id="coach-next-targets"
+                  text="Automate follow-ups: set a Goal, enable Stretch / Bare Minimum contest rules, or turn on Smart Reminders on TARGETS."
+                  action={{ label: "OPEN TARGETS ▶", href: href("targets") }}
+                />
+              )}
+              {access.role === "self" && !running && (road.next || road.overdue.length > 0) && (
+                <CoachNudge
+                  id="trainee-next-timer"
+                  text="Press ⏱ STUDY TIMER when working on a problem to build your Time-to-Solve chart, or 🙈 HIDE RATINGS to practice without rating bias."
+                />
+              )}
               {running && (
                 <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-amber/30 p-2 text-sm">
                   <span className="label">Studying now</span>
@@ -603,8 +702,14 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                           <span className="text-ink/70">until {dateTimeFmt.format(w.deadline)}</span>
                         </div>
                         <p className="text-ink/80">
-                          {w.rule === "stretch" ? `Solve ${w.left} more rated ${w.bar} or more: ` : "Upsolve: "}
-                          {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none rated that high yet."}
+                          {w.rule === "stretch"
+                            ? w.targetLetter
+                              ? `Solve ${w.left} more at ${w.targetLetter}+: `
+                              : `Solve ${w.left} more rated ${w.bar} or more: `
+                            : w.targetLetter
+                              ? `Upsolve up to ${w.targetLetter}: `
+                              : "Upsolve: "}
+                          {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none matching yet."}
                         </p>
                       </li>
                     ))}
@@ -632,6 +737,35 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
             <div className="space-y-5">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
 
+              {edit && tries.length > 0 ? (
+                <CoachNudge
+                  id="coach-plan-unsolved-tries"
+                  text={`Your trainee has ${tries.length} unsolved Codeforces ${tries.length === 1 ? "try" : "tries"} — open UNSOLVED TRIES below to assign them for upsolving in one click.`}
+                />
+              ) : edit && blockList.length === 0 ? (
+                <CoachNudge
+                  id="coach-plan-blocks"
+                  text="Try + TRAINING BLOCK to organize 2–4 weeks at a time and get automatic before-vs-during progress reports."
+                />
+              ) : edit && set.length > 0 && hints.length === 0 ? (
+                <CoachNudge
+                  id="coach-plan-hints"
+                  text="Click ✎ EDIT & HINTS on any problem to add up to 3 timed hints that unlock step-by-step after your trainee starts."
+                />
+              ) : null}
+
+              {access.role === "self" && hasUnstartedHints ? (
+                <CoachNudge
+                  id="trainee-plan-hints"
+                  text="Your coach left timed hints on some problems — click 💡 START HINTS when you begin so clues unlock gradually if you get stuck."
+                />
+              ) : access.role === "self" && set.length > 0 ? (
+                <CoachNudge
+                  id="trainee-plan-check-now"
+                  text="Press ↻ CHECK NOW right after getting AC on Codeforces to tick off solved problems, and update topic statuses so your coach sees your pace."
+                />
+              ) : null}
+
               {edit && (
                 <div className="flex flex-wrap items-start gap-2">
                   <details className="w-full sm:w-auto">
@@ -639,7 +773,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     <div className="mt-2 space-y-3 border-2 border-line bg-surface p-3">
                       <AssignForm key={activeTopic ?? "all"} pair={pair.id} choice={choice} topics={topicList} defaultTopic={activeTopic} />
                       <details>
-                        <summary className="cursor-pointer text-xs text-ink/75 hover:text-ink">Paste a list of problems</summary>
+                        <summary className="chip cursor-pointer list-none">📋 PASTE A LIST</summary>
                         <div className="mt-2">
                           <AssignListForm key={activeTopic ?? "all"} pair={pair.id} choice={choice} topics={topicList} defaultTopic={activeTopic} />
                         </div>
@@ -694,7 +828,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
 
               {!edit && blockList.length > 0 && (
                 <details>
-                  <summary className="cursor-pointer text-sm font-semibold">Training block reports ({blockList.length})</summary>
+                  <summary className="chip cursor-pointer list-none">▤ BLOCK REPORTS ({blockList.length})</summary>
                   <div className="mt-2">
                     <BlockPlan pairId={pair.id} list={blockList} states={states} data={{ set, solves: tracker?.list ?? [], history: tracker?.history ?? [] }} now={now} edit={false} topics={topicList} />
                   </div>
@@ -771,12 +905,14 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           <Window title={pair ? `GOALS (${goalList.length})` : "GOALS.EXE"}>
             {pair ? (
               <div className="space-y-4">
-                {grouped(goalList, (items, none) => <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} move={blockList} none={none || undefined} />)}
+                {grouped(goalList, (items, none) => (
+                  <GoalList list={items} ratingNow={trainee.rating} now={now} edit={edit} self={access.role === "self"} tle={tleSummary} move={blockList} none={none || undefined} />
+                ))}
                 {edit && (
                   <details open={goalList.length === 0}>
                     <summary className="chip cursor-pointer list-none">+ ADD GOAL</summary>
                     <div className="mt-2 border-2 border-line bg-surface p-3">
-                      <GoalForm pair={pair.id} choice={choice} traineeReach={traineeReach} discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null} />
+                      <GoalForm pair={pair.id} choice={choice} tleLevels={tleSummary?.levels} traineeReach={traineeReach} discordInviteUrl={notifyGlobal?.discordInviteUrl ?? null} />
                     </div>
                   </details>
                 )}
@@ -789,50 +925,102 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
           <Window title="CONTEST_RULES.EXE">
             {pair ? (
               <div className="space-y-4">
+                {edit && !anyRuleOn && (
+                  <CoachNudge
+                    id="coach-targets-rules"
+                    text="Try turning on Stretch (push above peak rating) or Bare Minimum (upsolve problems they attempted) — both auto-judge every Codeforces contest."
+                  />
+                )}
+                {access.role === "self" && anyRuleOn && (
+                  <CoachNudge
+                    id="trainee-targets-rules"
+                    text="After every Codeforces contest you enter, check back here (or on NEXT) to see your open Stretch & Bare Minimum upsolve windows."
+                  />
+                )}
                 <p className="text-xs text-ink/75">
-                  Checked after every contest they take part in (rated or not), against their peak rating before it (at least 800). Problems without a rating yet don&apos;t count. Switching a rule on or changing its numbers counts contests from then on.
+                  Checked after every live contest they take part in (rated or not). Each rule can run by rating (against peak before the round, at least 800) or by Codeforces division letter (judged right away). Changing settings counts contests from then on.
                 </p>
-                {ruleList.map((r) => (
-                  <div key={r.rule} className="space-y-2 border-t-2 border-ink/10 pt-3">
-                    <h2 className="label">
-                      {RULE_LABELS[r.rule]} · {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
-                    </h2>
-                    <p className="text-sm">{ruleText(r)}</p>
-                    {r.onSince &&
-                      (r.contests.length === 0 ? (
-                        empty("no contests since it was switched on.")
-                      ) : (
-                        <ul className="divide-y-2 divide-ink/10">
-                          {r.contests.map((c) => (
-                            <li key={c.contestId} className="space-y-1 py-1.5 text-sm">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className={`${badge} ${RESULT_BADGE[c.result].className}`}>{RESULT_BADGE[c.result].label}</span>
-                                <span className="min-w-0 flex-1">{c.name}</span>
-                                <span className="text-ink/70">
-                                  bar {c.bar} · {c.result === "none" ? "nothing in it is that hard" : `${c.deadline > now ? "until" : "closed"} ${dateTimeFmt.format(c.deadline)}`}
-                                </span>
-                              </div>
-                              <p className="text-ink/80">
-                                {c.problems.length === 0
-                                  ? r.rule === "stretch"
-                                    ? "No problem in it is rated that high."
-                                    : "Nothing they tried during it is at or below the bar."
-                                  : <ProblemLinks list={c.problems} marks />}
-                              </p>
-                            </li>
+                {ruleList.map((r) => {
+                  const byLetter = isLetterRule(r);
+                  const letterPills = byLetter
+                    ? CONTEST_TYPES.flatMap((t) => (r.targets?.[t.id] ? [{ label: t.label, letter: r.targets[t.id]! }] : []))
+                    : [];
+                  return (
+                    <div key={r.rule} className="space-y-2.5 border-2 border-line bg-surface p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="label">{RULE_LABELS[r.rule]}</h2>
+                        <span className={`${badge} ${r.onSince ? "bg-phosphor text-ink" : "bg-panel text-ink/65"}`}>
+                          {r.onSince ? `ON SINCE ${fullDateFmt.format(r.onSince).toUpperCase()}` : "OFF"}
+                        </span>
+                        <span className={`${badge} bg-panel text-ink/80`}>{byLetter ? "BY LETTER" : "BY RATING"}</span>
+                      </div>
+                      <p className="text-sm">{ruleText(r)}</p>
+                      {letterPills.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {letterPills.map((p) => (
+                            <span key={p.label} className="border-2 border-line bg-panel px-2 py-0.5 font-term text-sm">
+                              {p.label} · {r.rule === "stretch" ? `${p.letter}+` : `A–${p.letter}`}
+                            </span>
                           ))}
-                        </ul>
-                      ))}
-                    {edit && (
-                      <details>
-                        <summary className="cursor-pointer text-xs text-ink/70 hover:text-ink">Configure {RULE_LABELS[r.rule].toLowerCase()}</summary>
-                        <div className="mt-2 border-2 border-line bg-surface p-3">
-                          <RuleForm pair={pair.id} rule={{ ...r, on: Boolean(r.onSince) }} />
                         </div>
-                      </details>
-                    )}
-                  </div>
-                ))}
+                      )}
+                      {edit && (
+                        <details>
+                          <summary className="chip cursor-pointer list-none">
+                            ⚙ {r.onSince ? `EDIT ${RULE_LABELS[r.rule]}` : `CONFIGURE ${RULE_LABELS[r.rule]}`}
+                          </summary>
+                          <div className="mt-2 border-2 border-line bg-panel p-3">
+                            <RuleForm
+                              pair={pair.id}
+                              rule={{ ...r, on: Boolean(r.onSince) }}
+                              minimumRule={
+                                r.rule === "stretch"
+                                  ? (() => {
+                                      const m = ruleList.find((x) => x.rule === "minimum");
+                                      return m ? { ...m, on: Boolean(m.onSince) } : undefined;
+                                    })()
+                                  : undefined
+                              }
+                            />
+                          </div>
+                        </details>
+                      )}
+                      {r.onSince && <RuleConformanceStrip contests={r.contests} />}
+                      {r.onSince &&
+                        (r.contests.length === 0 ? (
+                          empty(byLetter ? "no matching contests since it was switched on." : "no contests since it was switched on.")
+                        ) : (
+                          <ul className="divide-y-2 divide-ink/10">
+                            {r.contests.map((c) => (
+                              <li key={c.contestId} className="space-y-1 py-1.5 text-sm">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className={`${badge} ${RESULT_BADGE[c.result].className}`}>{RESULT_BADGE[c.result].label}</span>
+                                  <span className="min-w-0 flex-1">{c.name}</span>
+                                  <span className="text-ink/70">
+                                    {byLetter && c.targetLetter
+                                      ? r.rule === "stretch"
+                                        ? `${c.targetLetter}+`
+                                        : `up to ${c.targetLetter}`
+                                      : `bar ${c.bar}`}{" "}
+                                    · {c.result === "none" ? "not enough matching problems" : `${c.deadline > now ? "until" : "closed"} ${dateTimeFmt.format(c.deadline)}`}
+                                  </span>
+                                </div>
+                                <p className="text-ink/80">
+                                  {c.problems.length === 0
+                                    ? byLetter
+                                      ? "Problems not synced yet."
+                                      : r.rule === "stretch"
+                                        ? "No problem in it is rated that high."
+                                        : "Nothing they tried during it is at or below the bar."
+                                    : <ProblemLinks list={c.problems} marks />}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ))}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               noCoach
@@ -895,6 +1083,16 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               ))}
             </dl>
           </Window>
+          {tleSummary && (
+            <Window title="TLE_CP31.TXT">
+              <TleProgress summary={tleSummary} isMe={access.role === "self"} />
+            </Window>
+          )}
+          {pair && ruleList.some((r) => r.onSince && r.contests.some((c) => c.result !== "none")) && (
+            <Window title="UPSOLVE_CONFORMANCE.EXE">
+              <RuleConformanceCharts rules={ruleList} />
+            </Window>
+          )}
           <Window title="RATING.LOG">
             {tracker.history.length ? (
               <RatingChart history={tracker.history.map((h) => ({ at: h.at.toISOString(), newRating: h.newRating, oldRating: h.oldRating, contestName: h.contestName, contestId: h.contestId, rank: h.rank }))} />
@@ -915,8 +1113,8 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               ))}
             </ul>
           </Window>
-          <Window title="ACTIVITY.MAP">
-            <Heatmap perDay={act.perDay} />
+          <Window title="RATING_HEATMAP.MAP">
+            <RatingHeatmap days={[...act.ratingPerDay.entries()]} todayKey={today} />
           </Window>
           <Window title="DIFFICULTY.DAT">
             <DifficultyChart buckets={act.buckets} unrated={act.unrated} />
@@ -934,39 +1132,87 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
               <p className="mt-2 text-xs text-ink/70">Median minutes of study sessions per solved problem, in bands of 100 rating.</p>
             </Window>
           )}
-          {pair && <Window title={`CUSTOM_CHARTS (${saved.length})`}><Dashboard pairId={pair.id} list={saved} edit={edit} /></Window>}
+          {pair && (
+            <Window title={`CUSTOM_CHARTS (${saved.length})`}>
+              <div className="space-y-4">
+                {edit && saved.length === 0 && (
+                  <CoachNudge
+                    id="coach-progress-custom-charts"
+                    text="Build custom charts here — for example, submissions by verdict (to spot WA/TLE habits) or solves by tag."
+                  />
+                )}
+                <Dashboard pairId={pair.id} list={saved} edit={edit} />
+              </div>
+            </Window>
+          )}
         </>
       )}
 
-      {tab === "progress" && (access.role === "past" || history.length > 0) &&
-        (history.length === 0 ? (
-          <Window title="HISTORY.EXE">{empty("no past coaches yet.")}</Window>
-        ) : (
-          history.map((h) => (
-            <Window key={h.pair.id} title={`PAST · ${h.pair.coachHandle ?? "DELETED MEMBER"} · ${fullDateFmt.format(h.pair.startedAt)} – ${fullDateFmt.format(h.pair.endedAt!)}`}>
-              <div className="space-y-4">
-                <p className="text-sm">
-                  Coached by {h.pair.coachHandle ? <Handle handle={h.pair.coachHandle} rating={h.pair.coachRating} /> : "a deleted member"}.
-                </p>
-                <h2 className="label">Problem set</h2>
-                <SetList set={h.set} now={now} feedback={h.feedback} />
-                <h2 className="label">Goals</h2>
-                <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} />
-                <h2 className="label">Learning plan</h2>
-                <TopicPlan pairId={h.pair.id} list={h.topics} status={false} edit={false} />
-                {h.notes && (
-                  <>
-                    <h2 className="label">Notes</h2>
-                    <NoteList list={h.notes} edit={false} />
-                  </>
-                )}
-              </div>
-            </Window>
-          ))
-        ))}
+      {tab === "progress" && (access.role === "past" || history.length > 0) && (
+        <PastCoachesHistory
+          defaultOpen={access.role === "past"}
+          items={history.map((h) => {
+            const doneCount = h.set.filter((a) => a.solvedAt).length;
+            const summaryParts = [
+              h.set.length > 0 ? `${doneCount}/${h.set.length} problems` : null,
+              h.goals.length > 0 ? `${h.goals.length} goal${h.goals.length === 1 ? "" : "s"}` : null,
+              h.topics.length > 0 ? `${h.topics.length} topic${h.topics.length === 1 ? "" : "s"}` : null,
+              h.notes && h.notes.length > 0 ? `${h.notes.length} note${h.notes.length === 1 ? "" : "s"}` : null,
+            ].filter(Boolean);
+            const hasContent = summaryParts.length > 0;
+            return {
+              id: h.pair.id,
+              coachLabel: h.pair.coachHandle ? <Handle handle={h.pair.coachHandle} rating={h.pair.coachRating} /> : "deleted member",
+              period: `${fullDateFmt.format(h.pair.startedAt)} – ${fullDateFmt.format(h.pair.endedAt!)}`,
+              summary: hasContent ? summaryParts.join(" · ") : "no items recorded",
+              hasContent,
+              body: (
+                <>
+                  {h.set.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Problem set</h3>
+                      <SetList set={h.set} now={now} feedback={h.feedback} />
+                    </div>
+                  )}
+                  {h.goals.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Goals</h3>
+                      <GoalList list={h.goals} ratingNow={trainee.rating} now={now} edit={false} tle={tleSummary} />
+                    </div>
+                  )}
+                  {h.topics.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Learning plan</h3>
+                      <TopicPlan pairId={h.pair.id} list={h.topics} status={false} edit={false} />
+                    </div>
+                  )}
+                  {h.notes && h.notes.length > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="label">Notes</h3>
+                      <NoteList list={h.notes} edit={false} />
+                    </div>
+                  )}
+                </>
+              ),
+            };
+          })}
+        />
+      )}
 
       {tab === "notes" && (
         <>
+          {edit && feedback && feedback.length === 0 && (
+            <CoachNudge
+              id="coach-notes-feedback"
+              text="Private Notes stay hidden from your trainee. Use Coach Feedback below (or on any solved problem in PLAN) for takeaways they can read."
+            />
+          )}
+          {access.role === "self" && noteBook && noteBook.length === 0 && (
+            <CoachNudge
+              id="trainee-notes-cheatsheet"
+              text="Save formulas & templates in CHEAT_SHEET.TXT (exportable as a PDF for contests) and log key problem ideas in your NOTEBOOK."
+            />
+          )}
           {access.role !== "self" && (
             <Window title="PRIVATE_NOTES.EXE">
               {pair && notes ? (
@@ -1019,13 +1265,13 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
         // Wide screens: the SideMenu. Phones: one sideways row of tabs.
         <WithSideMenu
           menu={
-            <div className="hidden lg:block">
+            <div className="hidden lg:block" data-tour="coach-plan">
               <SideMenu label="Coaching" groups={menu} current={tab} href={(id) => href(id as Tab)} />
             </div>
           }
         >
           <div className="lg:hidden">
-            <Tabs label="Coaching" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
+            <Tabs label="Coaching" tour="coach-plan" tabs={items.map((t) => ({ href: href(t.id as Tab), icon: t.icon, label: t.label, current: t.id === tab }))} />
           </div>
           {body}
         </WithSideMenu>
