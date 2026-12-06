@@ -1,13 +1,17 @@
 import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
 import { dateTimeFmt, fullDateFmt } from "@/components/format";
+import { PaginationLinks } from "@/components/PaginationLinks";
 import { Window } from "@/components/Window";
 import { allowlistEntries, memberKindsWithUsage } from "@/lib/admin";
 import { baseUrl } from "@/lib/base-url";
 import { listInvitesWithStats } from "@/lib/invites";
+import { paginate } from "@/lib/pagination";
 import { dayKey } from "@/lib/scoring";
 import { deleteAllowlistInvite, removeFromAllowlist, toggleAllowlistInvite } from "../actions";
 import { AllowEditForm, AllowForm, ConfirmButton, InviteLinkForm, KindEditForm, KindForm } from "../forms";
+
+const ALLOWLIST_PER_PAGE = 25;
 
 const INVITE_STATUS_STYLE: Record<string, string> = {
   active: "bg-phosphor text-ink",
@@ -17,7 +21,7 @@ const INVITE_STATUS_STYLE: Record<string, string> = {
 };
 
 /** The allowlist & invite links: people without a @std.psut.edu.jo email who may sign in. */
-export async function Access({ kind }: { kind: string }) {
+export async function Access({ kind, page = 1 }: { kind: string; page?: number }) {
   const [entries, kinds, inviteStats, base] = await Promise.all([
     allowlistEntries(),
     memberKindsWithUsage(),
@@ -27,7 +31,14 @@ export async function Access({ kind }: { kind: string }) {
   const choices = kinds.filter((k) => k.slug !== "student");
   const label = (slug: string) => kinds.find((k) => k.slug === slug)?.label ?? slug;
   const shown = kind ? entries.filter((e) => e.kind === kind) : entries;
+  const paged = paginate(shown, page, ALLOWLIST_PER_PAGE);
   const now = new Date();
+  const pageHref = (p: number) => {
+    const q = new URLSearchParams({ section: "people", tab: "access" });
+    if (kind) q.set("kind", kind);
+    if (p > 1) q.set("page", String(p));
+    return `/admin?${q}`;
+  };
 
   return (
     <div className="space-y-6">
@@ -162,44 +173,53 @@ export async function Access({ kind }: { kind: string }) {
         {shown.length === 0 ? (
           <p className="font-term text-xl text-ink/70">&gt; nobody here yet.</p>
         ) : (
-          <ul className="divide-y-2 divide-ink/10">
-            {shown.map((e) => {
-              const expired = Boolean(e.expiresAt && e.expiresAt <= now);
-              return (
-                <li key={e.email} className="py-2.5">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                    <span className="min-w-0 flex-1 break-all font-semibold">{e.email}</span>
-                    <span className="flex flex-wrap gap-1.5 font-pixel text-[7px] leading-relaxed">
-                      <span className="bg-sky px-1.5 py-0.5">{label(e.kind).toUpperCase()}</span>
-                      {expired ? (
-                        <span className="bg-signal px-1.5 py-0.5 text-white">EXPIRED {fullDateFmt.format(e.expiresAt!).toUpperCase()}</span>
-                      ) : e.expiresAt ? (
-                        <span className="bg-amber px-1.5 py-0.5">UNTIL {fullDateFmt.format(e.expiresAt).toUpperCase()}</span>
-                      ) : (
-                        <span className="bg-panel px-1.5 py-0.5">NO END DATE</span>
-                      )}
-                      {e.joined ? (
-                        <span className="bg-phosphor px-1.5 py-0.5">JOINED{e.joinedHandle ? ` · ${e.joinedHandle}` : ""}</span>
-                      ) : (
-                        <span className="bg-beige px-1.5 py-0.5">NOT SIGNED IN YET</span>
-                      )}
-                    </span>
-                  </div>
-                  {e.note && <p className="text-xs text-ink/75">{e.note}</p>}
-                  <div className="mt-2 flex flex-wrap items-start gap-2">
-                    <details className="min-w-0 flex-1">
-                      <summary className="chip">EDIT</summary>
-                      <AllowEditForm entry={{ email: e.email, kind: e.kind, note: e.note, expires: e.expiresAt ? dayKey(e.expiresAt) : "" }} kinds={choices} />
-                    </details>
-                    <form action={removeFromAllowlist}>
-                      <input type="hidden" name="email" value={e.email} />
-                      <ConfirmButton message={`Remove ${e.email}? ${e.joined ? "They're signed out and can't sign back in." : ""}`}>REMOVE</ConfirmButton>
-                    </form>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            <ul className="divide-y-2 divide-ink/10">
+              {paged.items.map((e) => {
+                const expired = Boolean(e.expiresAt && e.expiresAt <= now);
+                return (
+                  <li key={e.email} className="py-2.5">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                      <span className="min-w-0 flex-1 break-all font-semibold">{e.email}</span>
+                      <span className="flex flex-wrap gap-1.5 font-pixel text-[7px] leading-relaxed">
+                        <span className="bg-sky px-1.5 py-0.5">{label(e.kind).toUpperCase()}</span>
+                        {expired ? (
+                          <span className="bg-signal px-1.5 py-0.5 text-white">EXPIRED {fullDateFmt.format(e.expiresAt!).toUpperCase()}</span>
+                        ) : e.expiresAt ? (
+                          <span className="bg-amber px-1.5 py-0.5">UNTIL {fullDateFmt.format(e.expiresAt).toUpperCase()}</span>
+                        ) : (
+                          <span className="bg-panel px-1.5 py-0.5">NO END DATE</span>
+                        )}
+                        {e.joined ? (
+                          <span className="bg-phosphor px-1.5 py-0.5">JOINED{e.joinedHandle ? ` · ${e.joinedHandle}` : ""}</span>
+                        ) : (
+                          <span className="bg-beige px-1.5 py-0.5">NOT SIGNED IN YET</span>
+                        )}
+                      </span>
+                    </div>
+                    {e.note && <p className="text-xs text-ink/75">{e.note}</p>}
+                    <div className="mt-2 flex flex-wrap items-start gap-2">
+                      <details className="min-w-0 flex-1">
+                        <summary className="chip">EDIT</summary>
+                        <AllowEditForm entry={{ email: e.email, kind: e.kind, note: e.note, expires: e.expiresAt ? dayKey(e.expiresAt) : "" }} kinds={choices} />
+                      </details>
+                      <form action={removeFromAllowlist}>
+                        <input type="hidden" name="email" value={e.email} />
+                        <ConfirmButton message={`Remove ${e.email}? ${e.joined ? "They're signed out and can't sign back in." : ""}`}>REMOVE</ConfirmButton>
+                      </form>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <PaginationLinks
+              page={paged.page}
+              total={paged.total}
+              pageSize={ALLOWLIST_PER_PAGE}
+              hrefFor={pageHref}
+              itemLabel="entries"
+            />
+          </>
         )}
       </Window>
     </div>

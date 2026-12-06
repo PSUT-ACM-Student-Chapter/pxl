@@ -236,49 +236,67 @@ function compareProblemIndex(a: string, b: string) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
-type CachedProblems = { checkedAt: number; problems: ContestProblem[] };
+type CachedProblems = { checkedAt: number; problems: ContestProblem[]; source?: "cf" | "fallback" };
 
 /**
  * Full official problem list for a contest, cached in KV.
- * Uses Codeforces contest.standings (from=1&count=1) so it works both during
- * live rounds and right after they end, falling back to the local problems table.
+ * Uses Codeforces contest.standings (from=1&count=1&showUnofficial=true) so it works
+ * both during live rounds and right after they end, falling back to the local problems
+ * table only temporarily (60s TTL) so a partial DB fallback never gets stuck for 7 days.
  */
 async function contestProblems(contestId: number, isLive: boolean): Promise<ContestProblem[]> {
   const key = `live:problems:${contestId}`;
   const raw = await getKv(key);
   const cached = raw ? (JSON.parse(raw) as CachedProblems) : null;
   const now = Date.now();
-  const ttl = cached?.problems.length ? (isLive ? 10 * 60_000 : 7 * 86400_000) : 60_000;
+  const authoritative = cached?.source === "cf" && cached.problems.length > 0;
+  const ttl = authoritative ? (isLive ? 10 * 60_000 : 7 * 86400_000) : 60_000;
   if (cached && now - cached.checkedAt < ttl) return cached.problems;
 
   const lockKey = `live:problems-lock:${contestId}`;
-  if (!(await tryLock(lockKey, 30_000))) return cached?.problems ?? [];
+  if (!(await tryLock(lockKey, 30_000))) {
+    if (cached?.problems.length) return cached.problems;
+    const dbRows = await db
+      .select({ index: problems.index, name: problems.name, rating: problems.rating })
+      .from(problems)
+      .where(eq(problems.contestId, contestId));
+    return dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
+  }
 
   try {
     let list: ContestProblem[] = [];
+    let fromCf = false;
     try {
-      const res = await cf.contestStandings(contestId, { from: 1, count: 1 });
+      const res = await cf.contestStandings(contestId, { from: 1, count: 1, showUnofficial: true });
       list = res.problems.map((p) => ({ index: p.index, name: p.name, rating: p.rating ?? null }));
+      fromCf = list.length > 0;
     } catch {
-      // Codeforces unavailable: fall through to local DB problems table.
+      // Codeforces unavailable: fall through to stale authoritative cache or local DB.
     }
 
-    if (!list.length) {
-      const dbRows = await db
-        .select({ index: problems.index, name: problems.name, rating: problems.rating })
-        .from(problems)
-        .where(eq(problems.contestId, contestId));
-      list = dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
-    }
-
-    if (list.length || !cached) {
-      await setKv(key, JSON.stringify({ checkedAt: now, problems: list } satisfies CachedProblems));
+    if (fromCf) {
+      await setKv(key, JSON.stringify({ checkedAt: now, problems: list, source: "cf" } satisfies CachedProblems));
       return list;
     }
 
-    // Back off 60s on failure when serving stale cached problems to prevent retry storms.
-    await setKv(key, JSON.stringify({ checkedAt: now - ttl + 60_000, problems: cached.problems } satisfies CachedProblems));
-    return cached.problems;
+    // Never downgrade an already-authoritative CF problem list to a partial DB fallback.
+    if (authoritative && cached) {
+      await setKv(
+        key,
+        JSON.stringify({ checkedAt: now - ttl + 60_000, problems: cached.problems, source: "cf" } satisfies CachedProblems),
+      );
+      return cached.problems;
+    }
+
+    const dbRows = await db
+      .select({ index: problems.index, name: problems.name, rating: problems.rating })
+      .from(problems)
+      .where(eq(problems.contestId, contestId));
+    list = dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
+
+    // Cache fallback with short TTL (60s) so the next request retries CF for the full problem list.
+    await setKv(key, JSON.stringify({ checkedAt: now, problems: list, source: "fallback" } satisfies CachedProblems));
+    return list;
   } finally {
     await unlock(lockKey);
   }
@@ -327,8 +345,8 @@ export async function liveView() {
       }
     }
     if (extras.length) {
-      extras.sort((a, b) => compareProblemIndex(a.index, b.index));
       list.push(...extras);
+      list.sort((a, b) => compareProblemIndex(a.index, b.index));
     }
     return { ...c, problems: list };
   });
@@ -374,7 +392,7 @@ export async function liveView() {
     isLive,
     contests,
     upcoming: state.upcoming,
-    feed: rows.slice(0, 120).map((r) => ({
+    feed: rows.slice(0, 500).map((r) => ({
       id: r.id,
       contestId: r.contestId,
       handle: r.handle!,

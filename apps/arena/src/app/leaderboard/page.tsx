@@ -5,10 +5,12 @@ import { Avatar } from "@/components/Avatar";
 import { BoardTable } from "@/components/BoardTable";
 import { Empty } from "@/components/Empty";
 import { formatValue, unitLabel } from "@/components/format";
+import { PaginationLinks } from "@/components/PaginationLinks";
 import { Podium } from "@/components/Podium";
 import { ScopeSelect } from "@/components/ScopeSelect";
 import { currentUser } from "@/lib/auth";
 import { arenaMembers, batches, board, type BoardId, lastSyncedLabel, rankMoves, resetsAt, seasonGains, semesterBoard } from "@/lib/boards";
+import { paginate, parsePageParam } from "@/lib/pagination";
 import { allSemesters } from "@/lib/semesters";
 import { rankInk } from "@/lib/scoring";
 import { syncIfStale } from "@/lib/sync";
@@ -109,7 +111,7 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
   const boardView: BoardView = view;
   const id: BoardId = boardView === "gp" ? PERIODS[period].board : boardView;
   const filters = { batch: scope.batch };
-  const showAll = sp.all === "1";
+  const requestedPage = parsePageParam(sp.page);
 
   // ?semester=<slug> on the GP and rating views: that semester's points or
   // rating gains, so every semester's scoreboard stays readable later on.
@@ -149,10 +151,13 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
   const myIndex = user ? rows.findIndex((r) => r.id === user.id) : -1;
   const me = myIndex >= 0 ? rows[myIndex] : null;
   const above = myIndex > 0 ? rows[myIndex - 1] : null;
-  const usePodium = rows.length > 0;
-  const tableStart = usePodium ? 3 : 0;
-  const tableRows = rows.slice(tableStart, showAll ? undefined : PAGE);
-  const meHiddenBelow = me && !showAll && myIndex >= PAGE;
+  const nonPodium = rows.slice(3);
+  const paged = paginate(nonPodium, requestedPage, PAGE);
+  const usePodium = rows.length > 0 && paged.page === 1;
+  const tableStart = 3 + (paged.page - 1) * PAGE;
+  const tableRows = paged.items;
+  const mePage = myIndex >= 3 ? Math.floor((myIndex - 3) / PAGE) + 1 : 1;
+  const meHiddenElsewhere = Boolean(me && mePage !== paged.page);
   const scopeOptions = [{ value: "all", label: "All PSUT" }, ...years.map((y) => ({ value: `batch:${y}`, label: `Batch ${y}`, group: "Batch" }))];
   const howToEnter =
     boardView === "gp" ? "Solve a gitgud to get on this board." : boardView === "rating" ? "Play a rated Codeforces round." : boardView === "streak" ? "Solve a problem today." : "Finish a duel.";
@@ -256,11 +261,14 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
           ) : (
             tableRows.length > 0 && <BoardTable rows={tableRows} unit={unit} highlight={user?.id} startRank={tableStart + 1} moves={moves} />
           )}
-          {!showAll && rows.length > PAGE && (
-            <Link href={href({ all: "1" })} className="chip mt-4">
-              SHOW ALL {rows.length} ▼
-            </Link>
-          )}
+          <PaginationLinks
+            page={paged.page}
+            total={paged.total}
+            pageSize={PAGE}
+            hrefFor={(p) => href({ page: p > 1 ? String(p) : undefined })}
+            rangeLabel={`Showing #${usePodium ? 1 : tableStart + 1}–#${tableStart + tableRows.length} of ${rows.length} players`}
+            itemLabel="players"
+          />
         </div>
 
         {/* Your standing, pinned to the bottom while you scroll the board. */}
@@ -292,9 +300,9 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
                     ? `tied with ${above.handle}`
                     : `${formatValue(above.value - me.value, unit)} ${unitLabel(unit)} behind ${above.handle}`}
               </span>
-              {meHiddenBelow && (
-                <Link href={`${href({ all: "1" })}#me`} className="chip chip-dark ml-auto">
-                  FIND ME ▼
+              {meHiddenElsewhere && (
+                <Link href={`${href({ page: mePage > 1 ? String(mePage) : undefined })}#me`} className="chip chip-dark ml-auto">
+                  FIND ME (PAGE {mePage}) ▼
                 </Link>
               )}
             </span>

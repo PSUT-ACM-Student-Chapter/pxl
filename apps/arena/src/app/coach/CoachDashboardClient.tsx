@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Meter } from "@/components/Meter";
+import { Pagination } from "@/components/Pagination";
 import type { TraineePulse } from "@/lib/coach-pulse";
+import { paginate } from "@/lib/pagination";
 import { signed } from "@/lib/rating-moves";
 import { rankInk } from "@/lib/scoring";
 import { ConfirmSubmit } from "../training/forms";
@@ -55,6 +57,8 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
   const [sort, setSort] = useState<Sort>("attention");
   const [view, setView] = useState<View>("cards");
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(12);
 
   const counts = useMemo(() => {
     let attention = 0;
@@ -91,6 +95,8 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
     });
   }, [trainees, filter, sort, query]);
 
+  const paged = paginate(shown, page, pageSize);
+
   if (trainees.length === 0) {
     return (
       <div className="space-y-3 border-2 border-dashed border-line/40 bg-surface/60 p-6 text-center">
@@ -108,13 +114,13 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
       {/* Toolbar: filters, search, sort, view mode */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface p-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter trainees">
-          <button type="button" onClick={() => setFilter("all")} className={pill(filter === "all")}>
+          <button type="button" onClick={() => { setFilter("all"); setPage(1); }} className={pill(filter === "all")}>
             ALL ({counts.all})
           </button>
-          <button type="button" onClick={() => setFilter("attention")} className={pill(filter === "attention")}>
+          <button type="button" onClick={() => { setFilter("attention"); setPage(1); }} className={pill(filter === "attention")}>
             NEEDS ATTENTION ({counts.attention})
           </button>
-          <button type="button" onClick={() => setFilter("ok")} className={pill(filter === "ok")}>
+          <button type="button" onClick={() => { setFilter("ok"); setPage(1); }} className={pill(filter === "ok")}>
             ON TRACK ({counts.ok})
           </button>
         </div>
@@ -123,14 +129,14 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
           <input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); }}
             placeholder="Filter by handle…"
             aria-label="Filter trainees by handle"
             className="field min-w-40 flex-1 py-1 text-sm sm:w-44 sm:flex-none"
           />
           <select
             value={sort}
-            onChange={(e) => setSort(e.target.value as Sort)}
+            onChange={(e) => { setSort(e.target.value as Sort); setPage(1); }}
             aria-label="Sort trainees"
             className="field w-auto py-1 text-sm"
           >
@@ -164,7 +170,7 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
         <p className="font-term text-xl text-ink/70">&gt; no trainees match that filter.</p>
       ) : view === "cards" ? (
         <div className="grid gap-4 xl:grid-cols-2">
-          {shown.map((t) => {
+          {paged.items.map((t) => {
             const f = flagsOf(t);
             const p = t.pulse;
             const s = t.summary;
@@ -332,28 +338,31 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
         </div>
       ) : (
         <div className="overflow-x-auto border-2 border-line bg-surface">
-          <table className="w-full min-w-[46rem] text-sm">
+          <table className="w-full min-w-[52rem] border-collapse text-sm">
             <thead>
               <tr className="border-b-2 border-line bg-panel text-left font-pixel text-[8px] text-ink/75">
-                <th className="px-3 py-2.5">TRAINEE</th>
-                <th className="px-2 py-2.5">STATUS</th>
-                <th className="px-2 py-2.5 text-right">SOLVES 30D</th>
-                <th className="px-2 py-2.5 text-right">SOLO</th>
-                <th className="px-2 py-2.5 text-right">OPEN / LATE</th>
-                <th className="px-2 py-2.5">ACTIVE BLOCK</th>
-                <th className="px-2 py-2.5 text-right">3 ROUNDS</th>
-                <th className="px-3 py-2.5 text-right">WORKSPACE</th>
+                <th className="whitespace-nowrap px-3 py-2.5 align-middle">TRAINEE</th>
+                <th className="whitespace-nowrap px-2.5 py-2.5 align-middle">STATUS</th>
+                <th className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">SOLVES 30D</th>
+                <th className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">SOLO</th>
+                <th className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">OPEN / LATE</th>
+                <th className="whitespace-nowrap px-2.5 py-2.5 align-middle">ACTIVE BLOCK</th>
+                <th className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">3 ROUNDS</th>
+                <th className="whitespace-nowrap px-3 py-2.5 text-right align-middle">WORKSPACE</th>
               </tr>
             </thead>
             <tbody className="divide-y-2 divide-ink/10">
-              {shown.map((t) => {
+              {paged.items.map((t) => {
                 const f = flagsOf(t);
                 const p = t.pulse;
                 const s = t.summary;
                 const base = t.handle ? `/coach/${encodeURIComponent(t.handle)}` : null;
+                const blockLabel = s?.activeBlock
+                  ? `${s.activeBlock.name} (${s.activeBlock.done}/${s.activeBlock.total})`
+                  : null;
                 return (
                   <tr key={t.pairId} className="hover:bg-sky/20">
-                    <td className="px-3 py-2">
+                    <td className="whitespace-nowrap px-3 py-2.5 align-middle">
                       {t.handle && base ? (
                         <Link href={base} className="font-semibold hover:underline" style={{ color: rankInk(t.rating ?? 0) }}>
                           {t.handle}
@@ -361,36 +370,38 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
                       ) : (
                         "deleted member"
                       )}
-                      <span className="ml-1.5 text-xs text-ink/65">{t.rating ?? "unrated"}</span>
+                      <span className="ml-1.5 text-xs tabular-nums text-ink/65">{t.rating ?? "unrated"}</span>
                     </td>
-                    <td className="px-2 py-2">
+                    <td className="whitespace-nowrap px-2.5 py-2.5 align-middle">
                       {f.needsAttention ? (
-                        <span className="border border-signal/70 bg-signal/15 px-1.5 py-0.5 font-pixel text-[8px] text-signal">
+                        <span className="inline-flex items-center whitespace-nowrap border border-signal/70 bg-signal/15 px-1.5 py-0.5 font-pixel text-[8px] leading-tight text-signal">
                           {f.overdue > 0 ? `${f.overdue} OVERDUE` : f.inactive ? (p?.daysSinceLast == null ? "NO SOLVES" : `${p.daysSinceLast}D IDLE`) : f.threeDrops ? "3× DROP" : "LOW SOLO"}
                         </span>
                       ) : (
-                        <span className="border border-phosphor/80 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
+                        <span className="inline-flex items-center whitespace-nowrap border border-phosphor/80 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] leading-tight text-acm-dark">
                           ✓ OK
                         </span>
                       )}
                     </td>
-                    <td className="px-2 py-2 text-right font-term text-lg">{p ? p.solves30d : "—"}</td>
-                    <td className={`px-2 py-2 text-right font-term text-lg ${f.lowSolo ? "text-signal" : ""}`}>
+                    <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums">
+                      {p ? p.solves30d : "—"}
+                    </td>
+                    <td className={`whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums ${f.lowSolo ? "text-signal" : ""}`}>
                       {p?.soloShare != null ? `${Math.round(p.soloShare * 100)}%` : "—"}
                     </td>
-                    <td className={`px-2 py-2 text-right font-term text-lg ${f.overdue > 0 ? "bg-signal/10 text-signal" : ""}`}>
+                    <td className={`whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums ${f.overdue > 0 ? "bg-signal/10 text-signal" : ""}`}>
                       {s ? `${s.open + s.overdue} / ${s.overdue}` : "—"}
                     </td>
-                    <td className="px-2 py-2 text-xs">
-                      {s?.activeBlock ? `${s.activeBlock.name} (${s.activeBlock.done}/${s.activeBlock.total})` : <span className="text-ink/55">—</span>}
+                    <td className="max-w-44 truncate px-2.5 py-2.5 align-middle text-xs" title={blockLabel ?? undefined}>
+                      {blockLabel ?? <span className="text-ink/55">—</span>}
                     </td>
-                    <td className={`px-2 py-2 text-right font-term text-lg ${p?.recentDelta != null ? (p.recentDelta >= 0 ? "text-acm-dark" : "text-signal") : ""}`}>
+                    <td className={`whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums ${p?.recentDelta != null ? (p.recentDelta >= 0 ? "text-acm-dark" : "text-signal") : ""}`}>
                       {p?.recentDelta != null ? signed(p.recentDelta) : "—"}
                     </td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right align-middle">
                       <div className="inline-flex items-center gap-1.5">
                         {base && (
-                          <Link href={base} className="chip">
+                          <Link href={base} className="chip whitespace-nowrap">
                             MANAGE ▶
                           </Link>
                         )}
@@ -402,6 +413,21 @@ export function CoachDashboardClient({ trainees }: { trainees: CoachTraineeItem[
             </tbody>
           </table>
         </div>
+      )}
+
+      {shown.length > 0 && (
+        <Pagination
+          page={paged.page}
+          total={paged.total}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+          pageSizeOptions={[12, 24, 50]}
+          itemLabel="trainees"
+        />
       )}
     </div>
   );

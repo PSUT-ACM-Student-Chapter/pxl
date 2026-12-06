@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { Pagination } from "@/components/Pagination";
 import type { NudgeCandidate } from "@/lib/form-nudge-engine";
+import { paginate } from "@/lib/pagination";
 import {
   buildAnalyticsClipboardSummary,
   type FormRegistrationAnalytics,
@@ -134,6 +136,8 @@ export function ResponsesView({
   const [query, setQuery] = useState("");
   const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
   const [indIdx, setIndIdx] = useState(0);
+  const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState(25);
   const [sheetsCopied, setSheetsCopied] = useState(false);
   const [summaryCopied, setSummaryCopied] = useState(false);
   const [velocityMetric, setVelocityMetric] = useState<"users" | "responses">(
@@ -227,6 +231,7 @@ export function ResponsesView({
   function jumpToFilteredTable(nextFilter: PartyFilter) {
     setPartyFilter(nextFilter);
     setIndIdx(0);
+    setTablePage(1);
     if (tab !== "table" && tab !== "individual") setTab("table");
   }
 
@@ -841,6 +846,7 @@ export function ResponsesView({
                   onChange={(e) => {
                     setQuery(e.target.value);
                     setIndIdx(0);
+                    setTablePage(1);
                   }}
                   placeholder="Search by name, team, handle, or answer..."
                   className="field min-w-48 flex-1 sm:max-w-xs !py-1.5 text-xs"
@@ -856,6 +862,7 @@ export function ResponsesView({
                     onClick={() => {
                       setPartyFilter("all");
                       setIndIdx(0);
+                      setTablePage(1);
                     }}
                     aria-pressed={partyFilter === "all"}
                     className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] ${
@@ -875,6 +882,7 @@ export function ResponsesView({
                           onClick={() => {
                             setPartyFilter(key);
                             setIndIdx(0);
+                            setTablePage(1);
                           }}
                           aria-pressed={active}
                           className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] uppercase ${
@@ -891,6 +899,7 @@ export function ResponsesView({
                       onClick={() => {
                         setPartyFilter("conflicts");
                         setIndIdx(0);
+                        setTablePage(1);
                       }}
                       aria-pressed={partyFilter === "conflicts"}
                       className={`border-2 border-signal px-2.5 py-1 font-pixel text-[8px] ${
@@ -911,6 +920,7 @@ export function ResponsesView({
                       setPartyFilter("all");
                       setQuery("");
                       setIndIdx(0);
+                      setTablePage(1);
                     }}
                     className="text-xs font-semibold text-acm-dark underline underline-offset-2 hover:opacity-80"
                   >
@@ -1068,84 +1078,102 @@ export function ResponsesView({
           )}
 
           {/* TABLE VIEW (Spreadsheet Preview) */}
-          {tab === "table" && (
-            <div className="overflow-x-auto border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
-              {filtered.length === 0 ? (
-                <p className="p-6 text-center text-sm text-ink/70">
-                  No responses match the current filter{query ? ` ("${query}")` : ""}.
-                </p>
-              ) : (
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b-2 border-line bg-navy text-paper">
-                      <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">VIEW</th>
-                      <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SUBMITTED</th>
-                      <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">ACCOUNT</th>
-                      {analytics.hasTeamStructure && (
-                        <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SIZE</th>
-                      )}
-                      {questions.map((q) => (
-                        <th key={q.id} className="min-w-36 px-3 py-2.5 font-pixel text-[8px]">
-                          {q.label}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-ink/15">
-                    {filtered.map((r, rowIdx) => {
-                      const enrich = analytics.byResponseId[r.id];
-                      const hasConflict = (enrich?.conflictReasons.length ?? 0) > 0;
-                      const size = enrich?.partySize ?? 1;
-                      return (
-                        <tr
-                          key={r.id}
-                          className={hasConflict ? "bg-signal/10 hover:bg-signal/15" : "hover:bg-sky/20"}
-                        >
-                          <td className="whitespace-nowrap px-3 py-2">
-                            <button
-                              type="button"
-                              onClick={() => openIndividualAt(rowIdx)}
-                              className="border border-line bg-panel px-2 py-0.5 font-pixel text-[7px] text-ink hover:bg-sky/40"
-                            >
-                              OPEN
-                            </button>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-ink/75">{r.submittedLabel}</td>
-                          <td className="whitespace-nowrap px-3 py-2 font-medium">
-                            <div className="flex items-center gap-1.5">
-                              <span>{r.accountHandle ? `@${r.accountHandle}` : r.accountName ?? "Public"}</span>
-                              {hasConflict && (
-                                <span
-                                  className="bg-signal px-1 py-0.5 font-pixel text-[7px] text-white"
-                                  title={enrich?.conflictReasons.join(" · ")}
-                                >
-                                  ⚠
-                                </span>
-                              )}
-                            </div>
-                          </td>
+          {tab === "table" && (() => {
+            const pagedTable = paginate(filtered, tablePage, tablePageSize);
+            return (
+              <div className="space-y-2">
+                <div className="overflow-x-auto border-2 border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">
+                  {filtered.length === 0 ? (
+                    <p className="p-6 text-center text-sm text-ink/70">
+                      No responses match the current filter{query ? ` ("${query}")` : ""}.
+                    </p>
+                  ) : (
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b-2 border-line bg-navy text-paper">
+                          <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">VIEW</th>
+                          <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SUBMITTED</th>
+                          <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">ACCOUNT</th>
                           {analytics.hasTeamStructure && (
-                            <td className="whitespace-nowrap px-3 py-2">
-                              <span
-                                className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${sizeBadgeClass(size)}`}
-                              >
-                                {size === 1 ? "SOLO" : `TEAM ×${size}`}
-                              </span>
-                            </td>
+                            <th className="whitespace-nowrap px-3 py-2.5 font-pixel text-[8px]">SIZE</th>
                           )}
                           {questions.map((q) => (
-                            <td key={q.id} className="max-w-xs whitespace-pre-line px-3 py-2 text-ink">
-                              {formatAnswerValue(r.answers[q.id]) || <span className="text-ink/35">—</span>}
-                            </td>
+                            <th key={q.id} className="min-w-36 px-3 py-2.5 font-pixel text-[8px]">
+                              {q.label}
+                            </th>
                           ))}
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
+                      </thead>
+                      <tbody className="divide-y divide-ink/15">
+                        {pagedTable.items.map((r, rowIdx) => {
+                          const enrich = analytics.byResponseId[r.id];
+                          const hasConflict = (enrich?.conflictReasons.length ?? 0) > 0;
+                          const size = enrich?.partySize ?? 1;
+                          const globalIdx = pagedTable.start - 1 + rowIdx;
+                          return (
+                            <tr
+                              key={r.id}
+                              className={hasConflict ? "bg-signal/10 hover:bg-signal/15" : "hover:bg-sky/20"}
+                            >
+                              <td className="whitespace-nowrap px-3 py-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openIndividualAt(globalIdx)}
+                                  className="border border-line bg-panel px-2 py-0.5 font-pixel text-[7px] text-ink hover:bg-sky/40"
+                                >
+                                  OPEN
+                                </button>
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-ink/75">{r.submittedLabel}</td>
+                              <td className="whitespace-nowrap px-3 py-2 font-medium">
+                                <div className="flex items-center gap-1.5">
+                                  <span>{r.accountHandle ? `@${r.accountHandle}` : r.accountName ?? "Public"}</span>
+                                  {hasConflict && (
+                                    <span
+                                      className="bg-signal px-1 py-0.5 font-pixel text-[7px] text-white"
+                                      title={enrich?.conflictReasons.join(" · ")}
+                                    >
+                                      ⚠
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              {analytics.hasTeamStructure && (
+                                <td className="whitespace-nowrap px-3 py-2">
+                                  <span
+                                    className={`inline-block px-1.5 py-0.5 font-pixel text-[7px] uppercase ${sizeBadgeClass(size)}`}
+                                  >
+                                    {size === 1 ? "SOLO" : `TEAM ×${size}`}
+                                  </span>
+                                </td>
+                              )}
+                              {questions.map((q) => (
+                                <td key={q.id} className="max-w-xs whitespace-pre-line px-3 py-2 text-ink">
+                                  {formatAnswerValue(r.answers[q.id]) || <span className="text-ink/35">—</span>}
+                                </td>
+                              ))}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                <Pagination
+                  page={pagedTable.page}
+                  total={pagedTable.total}
+                  pageSize={tablePageSize}
+                  onPageChange={setTablePage}
+                  onPageSizeChange={(sz) => {
+                    setTablePageSize(sz);
+                    setTablePage(1);
+                  }}
+                  pageSizeOptions={[25, 50, 100]}
+                  itemLabel="responses"
+                />
+              </div>
+            );
+          })()}
 
           {/* INDIVIDUAL VIEW (Google Forms Stepper) */}
           {tab === "individual" && (

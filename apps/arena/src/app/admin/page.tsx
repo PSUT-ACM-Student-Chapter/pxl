@@ -110,7 +110,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             )
           ) : section === "people" ? (
             tab === "access" ? (
-              <Access kind={str(sp.kind)} />
+              <Access kind={str(sp.kind)} page={page} />
             ) : tab === "kinds" ? (
               <Kinds />
             ) : (
@@ -148,7 +148,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             ) : tab === "test-accounts" ? (
               <TestAccounts />
             ) : tab === "log" ? (
-              <Log action={str(sp.action)} />
+              <Log action={str(sp.action)} page={page} />
             ) : (
               <Data admin={policy.isSuper} />
             )
