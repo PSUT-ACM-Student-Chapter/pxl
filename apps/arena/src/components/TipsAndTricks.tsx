@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { pickTipIndex, tipsForSurface, type TipBadge, type TipSurface } from "@/lib/tips";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { pickTipIndex, tipsForSurface, type ArenaTip, type TipBadge, type TipSurface } from "@/lib/tips";
 import { Pxl } from "./Pxl";
 import { useTourContext } from "./PxlTour";
 
@@ -27,29 +27,27 @@ function writeDisabled(disabled: boolean) {
   document.dispatchEvent(new Event(EVENT_PREF));
 }
 
+function subscribeTipsPref(onChange: () => void) {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === KEY_DISABLED) onChange();
+  };
+  document.addEventListener(EVENT_PREF, onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    document.removeEventListener(EVENT_PREF, onChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/** Reactive tips preference synced across tabs and SSR-safe (returns "ssr" on server). */
 function useTipsPreference() {
-  const [disabled, setDisabled] = useState(false);
-  const [hydrated, setHydrated] = useState(false);
-
-  useEffect(() => {
-    const sync = () => {
-      setDisabled(readDisabled());
-      setHydrated(true);
-    };
-    const t = window.setTimeout(sync, 0);
-    document.addEventListener(EVENT_PREF, sync);
-    return () => {
-      window.clearTimeout(t);
-      document.removeEventListener(EVENT_PREF, sync);
-    };
-  }, []);
-
-  const setPref = useCallback((next: boolean) => {
-    writeDisabled(next);
-    setDisabled(next);
-  }, []);
-
-  return { disabled, hydrated, setDisabled: setPref };
+  const snapshot = useSyncExternalStore<"ssr" | "on" | "off">(
+    subscribeTipsPref,
+    () => (readDisabled() ? "off" : "on"),
+    () => "ssr",
+  );
+  const setDisabled = useCallback((next: boolean) => writeDisabled(next), []);
+  return { hydrated: snapshot !== "ssr", disabled: snapshot === "off", setDisabled };
 }
 
 const BADGE_CLASS: Record<TipBadge, string> = {
@@ -61,6 +59,34 @@ const BADGE_CLASS: Record<TipBadge, string> = {
   MANAGER: "bg-beige text-ink",
   ADMIN: "bg-navy text-paper",
 };
+
+/**
+ * Shared link renderer for tips. Uses a plain `<a>` for `/auth/*` routes so Next.js
+ * never prefetches OAuth redirect handlers or clobbers OAuth state cookies.
+ */
+function TipLink({ tip }: { tip: ArenaTip }) {
+  if (!tip.href) return null;
+  const label = tip.hrefLabel ?? (tip.external ? "OPEN ↗" : "OPEN ▶");
+  if (tip.external) {
+    return (
+      <a href={tip.href} target="_blank" rel="noreferrer noopener" className="chip whitespace-nowrap">
+        {label}
+      </a>
+    );
+  }
+  if (tip.href.startsWith("/auth/")) {
+    return (
+      <a href={tip.href} className="chip whitespace-nowrap">
+        {label}
+      </a>
+    );
+  }
+  return (
+    <Link href={tip.href} className="chip whitespace-nowrap">
+      {label}
+    </Link>
+  );
+}
 
 /**
  * Homepage Tips & Tricks card/banner: rotates daily, lets visitors browse tips
@@ -152,16 +178,7 @@ export function HomeTipsBanner({ seed = 0 }: { seed?: number }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
-          {tip.href &&
-            (tip.external ? (
-              <a href={tip.href} target="_blank" rel="noreferrer noopener" className="chip whitespace-nowrap">
-                {tip.hrefLabel ?? "OPEN ↗"}
-              </a>
-            ) : (
-              <Link href={tip.href} className="chip whitespace-nowrap">
-                {tip.hrefLabel ?? "OPEN ▶"}
-              </Link>
-            ))}
+          <TipLink tip={tip} />
           {tips.length > 1 && (
             <div className="inline-flex items-center">
               <button
@@ -204,7 +221,7 @@ export function HomeTipsBanner({ seed = 0 }: { seed?: number }) {
 /**
  * Contextual tip shown after finishing a problem (GitGud / Daily Gud) or
  * submitting a form. Can render as a floating PXL pop-up or an inline card,
- * and can be dismissed or permanently disabled in 1 click.
+ * and can be dismissed (including via Escape) or permanently disabled in 1 click.
  */
 export function PostActionTip({
   surface,
@@ -222,6 +239,20 @@ export function PostActionTip({
   const tips = useMemo(() => tipsForSurface(ctx, surface), [ctx, surface]);
   const [dismissed, setDismissed] = useState(false);
   const [offset, setOffset] = useState(0);
+
+  useEffect(() => {
+    if (variant !== "popup" || dismissed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDismissed(true);
+    };
+    const onTourStart = () => setDismissed(true);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("pxl:tour", onTourStart);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("pxl:tour", onTourStart);
+    };
+  }, [variant, dismissed]);
 
   if (!hydrated || disabled || dismissed || tips.length === 0) return null;
 
@@ -245,16 +276,7 @@ export function PostActionTip({
         {tip.text}
       </p>
       <div className="flex flex-wrap items-center gap-1.5">
-        {tip.href &&
-          (tip.external ? (
-            <a href={tip.href} target="_blank" rel="noreferrer noopener" className="chip whitespace-nowrap">
-              {tip.hrefLabel ?? "OPEN ↗"}
-            </a>
-          ) : (
-            <Link href={tip.href} className="chip whitespace-nowrap">
-              {tip.hrefLabel ?? "OPEN ▶"}
-            </Link>
-          ))}
+        <TipLink tip={tip} />
         {tips.length > 1 && (
           <button
             type="button"
@@ -294,7 +316,7 @@ export function PostActionTip({
   return (
     <aside
       aria-label="PXL tip"
-      className="fixed right-3 bottom-20 left-3 z-50 flex items-start gap-3 border-2 border-line bg-panel p-3.5 shadow-[4px_4px_0_0_var(--color-shadow)] sm:left-auto sm:max-w-sm md:bottom-4"
+      className="fixed right-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 z-50 flex items-start gap-3 border-2 border-line bg-panel p-3.5 shadow-[4px_4px_0_0_var(--color-shadow)] sm:left-auto sm:max-w-sm md:bottom-4"
     >
       <Pxl size={44} mood="happy" />
       {body}

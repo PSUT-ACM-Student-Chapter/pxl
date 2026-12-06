@@ -80,6 +80,7 @@ export function GitGud({
   };
   const [result, setResult] = useState<ActionResult | null>(null);
   const [solvedCount, setSolvedCount] = useState(0);
+  const [justSolved, setJustSolved] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [pending, start] = useTransition();
   const [skew] = useState(() => serverNow - Date.now());
@@ -95,14 +96,19 @@ export function GitGud({
     start(async () => {
       const res = await action();
       setResult(res);
-      if (isSolve && res.ok) setSolvedCount((n) => n + 1);
+      if (isSolve && res.ok) {
+        setSolvedCount((n) => n + 1);
+        setJustSolved(true);
+      } else {
+        setJustSolved(false);
+      }
       setShowTags(false);
     });
 
   if (!quest) {
     return (
       <div className="space-y-4">
-        {solvedCount > 0 && (
+        {justSolved && solvedCount > 0 && (
           <PostActionTip
             key={solvedCount}
             surface="post-problem"

@@ -27,7 +27,7 @@ export const ARENA_TIPS: ArenaTip[] = [
     badge: "SETUP",
     title: "Finish setting up your account",
     text: "Link your Codeforces handle and pick your batch in Settings to unlock scoreboards, GitGud, Daily Gud, Duels, and Coach Mode.",
-    surfaces: ["home", "post-form"],
+    surfaces: ["home"],
     href: "/me",
     hrefLabel: "SETUP ACCOUNT ▶",
     when: (ctx) => ctx.signedIn && !ctx.member,
@@ -275,7 +275,7 @@ export function tipsForSurface(ctx: TourContext | null, surface: TipSurface): Ar
     return ctx ? tip.when(ctx) : false;
   }).map((tip) => {
     if (tip.id === "connect-discord" && ctx?.discordOAuthReady) {
-      return { ...tip, href: "/auth/discord?src=tip", hrefLabel: "1-CLICK CONNECT ▶", external: false };
+      return { ...tip, href: "/auth/discord?src=nudge", hrefLabel: "1-CLICK CONNECT ▶", external: false };
     }
     return tip;
   });
@@ -283,6 +283,6 @@ export function tipsForSurface(ctx: TourContext | null, surface: TipSurface): Ar
 
 /** Pick a deterministic tip index for a given day/seed so homepage tips rotate gently each day. */
 export function pickTipIndex(count: number, seed: number): number {
-  if (count <= 0) return 0;
+  if (count <= 0 || !Number.isFinite(seed)) return 0;
   return Math.abs(Math.floor(seed)) % count;
 }

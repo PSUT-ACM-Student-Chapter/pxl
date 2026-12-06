@@ -107,7 +107,6 @@ export default async function Home() {
 
   return (
     <div className="space-y-8">
-      <HomeTipsBanner seed={daySeed} />
       {today && user?.cfHandle ? (
         <TodayRetro
           handle={user.cfHandle}
@@ -261,6 +260,7 @@ export default async function Home() {
           )}
         </>
       )}
+      <HomeTipsBanner seed={daySeed} />
     </div>
   );
 }

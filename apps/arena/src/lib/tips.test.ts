@@ -45,7 +45,7 @@ describe("tips", () => {
     );
     const discordTip = unlinked.find((t) => t.id === "connect-discord");
     assert.ok(discordTip);
-    assert.equal(discordTip.href, "/auth/discord?src=tip");
+    assert.equal(discordTip.href, "/auth/discord?src=nudge");
     assert.ok(unlinked.some((t) => t.id === "join-coach-pool"));
     assert.ok(unlinked.some((t) => t.id === "notifications-control"));
     assert.ok(unlinked.some((t) => t.id === "live-standings"));
@@ -68,9 +68,11 @@ describe("tips", () => {
     assert.ok(adminTips.some((t) => t.id === "admin-test-accounts"));
   });
 
-  it("picks deterministic non-negative indices", () => {
+  it("picks deterministic non-negative indices and handles non-finite seeds", () => {
     assert.equal(pickTipIndex(0, 5), 0);
     assert.equal(pickTipIndex(5, 7), 2);
     assert.equal(pickTipIndex(5, -3), 3);
+    assert.equal(pickTipIndex(5, Number.NaN), 0);
+    assert.equal(pickTipIndex(5, Number.POSITIVE_INFINITY), 0);
   });
 });
