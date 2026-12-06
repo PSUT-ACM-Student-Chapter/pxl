@@ -7,11 +7,15 @@ import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
 import { googleAuthHref, sanitizeNextPath } from "@/lib/safe-next";
 
 const ERRORS: Record<string, string> = {
-  domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee to add your email.`,
+  domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee for an invite link or to add your email.`,
   banned: "This account has been suspended. Contact the PSUT ACM committee.",
   expired: "Your guest access has ended. Ask the committee to extend it.",
   google: "Google sign-in didn't finish. Try again.",
   setup: "Google sign-in isn't configured on this server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+  invite_invalid: "That invite link is invalid. Double-check the URL or ask the committee for a new one.",
+  invite_revoked: "That invite link has been revoked by an admin.",
+  invite_expired: "That invite link has expired. Ask the committee for a fresh one.",
+  invite_full: "That invite link has reached its maximum number of uses.",
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {

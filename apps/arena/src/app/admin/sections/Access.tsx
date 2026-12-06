@@ -1,15 +1,29 @@
 import Link from "next/link";
+import { CopyButton } from "@/components/CopyButton";
+import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { Window } from "@/components/Window";
 import { allowlistEntries, memberKindsWithUsage } from "@/lib/admin";
+import { baseUrl } from "@/lib/base-url";
+import { listInvitesWithStats } from "@/lib/invites";
 import { dayKey } from "@/lib/scoring";
-import { removeFromAllowlist } from "../actions";
-import { AllowEditForm, AllowForm, ConfirmButton, KindEditForm, KindForm } from "../forms";
-import { fullDateFmt } from "@/components/format";
+import { deleteAllowlistInvite, removeFromAllowlist, toggleAllowlistInvite } from "../actions";
+import { AllowEditForm, AllowForm, ConfirmButton, InviteLinkForm, KindEditForm, KindForm } from "../forms";
 
+const INVITE_STATUS_STYLE: Record<string, string> = {
+  active: "bg-phosphor text-ink",
+  revoked: "bg-signal text-white",
+  expired: "bg-amber text-ink",
+  full: "bg-panel text-ink/80",
+};
 
-/** The allowlist: people without a @std.psut.edu.jo email who may sign in, by type and with an optional end date. */
+/** The allowlist & invite links: people without a @std.psut.edu.jo email who may sign in. */
 export async function Access({ kind }: { kind: string }) {
-  const [entries, kinds] = await Promise.all([allowlistEntries(), memberKindsWithUsage()]);
+  const [entries, kinds, inviteStats, base] = await Promise.all([
+    allowlistEntries(),
+    memberKindsWithUsage(),
+    listInvitesWithStats(),
+    baseUrl(),
+  ]);
   const choices = kinds.filter((k) => k.slug !== "student");
   const label = (slug: string) => kinds.find((k) => k.slug === slug)?.label ?? slug;
   const shown = kind ? entries.filter((e) => e.kind === kind) : entries;
@@ -17,10 +31,110 @@ export async function Access({ kind }: { kind: string }) {
 
   return (
     <div className="space-y-6">
+      {/* Insights KPI Strip */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <p className="font-pixel text-[8px] text-ink/70">ACTIVE INVITE LINKS</p>
+          <p className="mt-1.5 font-pixel text-xl text-acm-dark">{inviteStats.activeCount}</p>
+          <p className="mt-1 text-xs text-ink/70">{inviteStats.rows.length} total created</p>
+        </div>
+        <div className="border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <p className="font-pixel text-[8px] text-ink/70">JOINED VIA INVITES</p>
+          <p className="mt-1.5 font-pixel text-xl text-title">{inviteStats.totalRedemptions}</p>
+          <p className="mt-1 text-xs text-ink/70">{inviteStats.linkedAccounts} linked Codeforces</p>
+        </div>
+        <div className="border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <p className="font-pixel text-[8px] text-ink/70">ALLOWLISTED EMAILS</p>
+          <p className="mt-1.5 font-pixel text-xl text-title">{entries.length}</p>
+          <p className="mt-1 text-xs text-ink/70">{entries.filter((e) => e.joined).length} signed in</p>
+        </div>
+      </div>
+
+      {/* Shareable Invite Links */}
+      <Window title={`INVITE_LINKS.EXE (${inviteStats.rows.length})`}>
+        <p className="mb-3 text-sm text-ink/85">
+          Generate a shareable link so alumni, trainers, or visiting guests can allowlist themselves with one Google sign-in — no need to collect emails manually.
+        </p>
+        <InviteLinkForm kinds={choices} />
+
+        {inviteStats.rows.length > 0 && (
+          <ul className="mt-5 divide-y-2 divide-ink/10 border-t-2 border-line/20 pt-2">
+            {inviteStats.rows.map((inv) => {
+              const url = `${base}/invite/${inv.code}`;
+              const pct = inv.maxUses ? Math.min(100, Math.round((inv.usesCount / inv.maxUses) * 100)) : null;
+              return (
+                <li key={inv.id} className="space-y-2 py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-title">{inv.label}</span>
+                        <span className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${INVITE_STATUS_STYLE[inv.status]}`}>
+                          {inv.status}
+                        </span>
+                        <span className="bg-sky px-1.5 py-0.5 font-pixel text-[7px] uppercase">
+                          {inv.kindLabel}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink/75">
+                        <span className="font-semibold text-ink">
+                          {inv.maxUses ? `${inv.usesCount} / ${inv.maxUses} uses (${pct}%)` : `${inv.usesCount} uses · unlimited`}
+                        </span>
+                        {inv.expiresAt && <span>link until {fullDateFmt.format(inv.expiresAt)}</span>}
+                        {inv.accessExpiresAt && <span>access until {fullDateFmt.format(inv.accessExpiresAt)}</span>}
+                        {inv.creatorLabel && <span>by {inv.creatorLabel}</span>}
+                      </div>
+                      {inv.note && <p className="text-xs text-ink/75">{inv.note}</p>}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <CopyButton text={url} label="COPY LINK" />
+                      <form action={toggleAllowlistInvite}>
+                        <input type="hidden" name="id" value={inv.id} />
+                        <input type="hidden" name="revoke" value={inv.revokedAt ? "0" : "1"} />
+                        <button className="chip">{inv.revokedAt ? "REACTIVATE" : "REVOKE"}</button>
+                      </form>
+                      <form action={deleteAllowlistInvite}>
+                        <input type="hidden" name="id" value={inv.id} />
+                        <ConfirmButton message={`Delete invite link "${inv.label}"? People who already joined keep their access.`}>
+                          DELETE
+                        </ConfirmButton>
+                      </form>
+                    </div>
+                  </div>
+
+                  {inv.redemptions.length > 0 && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer font-semibold text-acm-dark hover:underline">
+                        View {inv.redemptions.length} redeemed account{inv.redemptions.length === 1 ? "" : "s"}
+                      </summary>
+                      <ul className="mt-2 divide-y divide-ink/10 border border-line/30 bg-panel/60 px-3 py-1">
+                        {inv.redemptions.map((r) => (
+                          <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                            <span className="break-all font-medium">
+                              {r.email}
+                              {r.handle && (
+                                <Link href={`/u/${encodeURIComponent(r.handle)}`} className="ml-2 font-semibold text-acm-dark hover:underline">
+                                  @{r.handle}
+                                </Link>
+                              )}
+                            </span>
+                            <span className="text-ink/65">{dateTimeFmt.format(r.redeemedAt)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Window>
+
       <Window title="ALLOW_SOMEONE.EXE">
         <p className="mb-3 text-sm">
-          PSUT students sign in with their @std.psut.edu.jo Google account. Anyone else (graduates, trainers, guests from other universities…) needs to be
-          added here first, with a type. Need a type that isn&apos;t listed?{" "}
+          PSUT students sign in with their @std.psut.edu.jo Google account. Anyone else (graduates, trainers, guests from other universities…) can either use an
+          invite link above or be added manually here. Need a type that isn&apos;t listed?{" "}
           <Link href="/admin?section=people&tab=kinds" className="chip align-middle">
             + CREATE A TYPE
           </Link>
