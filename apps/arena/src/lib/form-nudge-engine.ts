@@ -1,4 +1,12 @@
-import type { FormAnswers, FormQuestion, FormSchema } from "./form-schema";
+import {
+  deriveTeamFinderStatusFromMode,
+  resolveTeamPolicy,
+  TEAM_FINDER_STATUS_KEY,
+  type FormAnswers,
+  type FormQuestion,
+  type FormSchema,
+  type TeamFinderStatus,
+} from "./form-schema";
 
 // Pure recommendation, group-pairing, and nudge-message helpers for connecting
 // people from form responses (and optionally across the Arena community).
@@ -10,6 +18,7 @@ export type NudgeMode = "mutual" | "one_way";
 export type FormNudgeRecommendedSnapshot = {
   userId: string;
   name: string;
+  studentId?: string | null;
   handle: string | null;
   rating: number | null;
   batch: number | null;
@@ -46,6 +55,8 @@ export const MATCH_STRATEGIES: Record<MatchStrategy, { label: string; hint: stri
 export type NudgeCandidate = {
   userId: string;
   name: string;
+  /** PSUT Student ID (extracted from form answer or PSUT email when available). */
+  studentId?: string | null;
   handle: string | null;
   rating: number | null;
   maxRating: number | null;
@@ -64,6 +75,12 @@ export type NudgeCandidate = {
   answers: FormAnswers;
   /** Number of nudges this user has already received/been part of in this form. */
   nudgeCount: number;
+  /** Team Finder / team registration status on team-structured forms. */
+  teamStatus?: TeamFinderStatus | null;
+  /** Registered party headcount (1 for solo, 2 for a pair, 3 for a full trio). */
+  partySize?: number;
+  /** False when the respondent already has a full team or opted out of looking for teammates. */
+  lookingForTeammates?: boolean;
 };
 
 export type MatchReason = {
@@ -151,9 +168,42 @@ const VALID_BATCH_MIN = 2015;
 const VALID_BATCH_MAX = 2035;
 
 /**
+ * Extract a student's PSUT Student ID (7–9 digits starting with 201x/202x)
+ * from their form answers (preferring primary student-id keys over member 2/3)
+ * or from their PSUT email address.
+ */
+export function extractCandidateStudentId(
+  email?: string | null,
+  answers?: FormAnswers,
+): string | null {
+  if (answers) {
+    const primaryKeys = ["q_sid", "q_student_id", "student_id", "sid"];
+    for (const k of primaryKeys) {
+      const raw = answers[k];
+      if (typeof raw !== "string" && typeof raw !== "number") continue;
+      const s = String(raw).trim();
+      if (/^(20[12][0-9])\d{3,5}$/.test(s)) return s;
+    }
+    for (const [k, raw] of Object.entries(answers)) {
+      if (/_m[23]|member[_\s]?[23]|teammate/i.test(k)) continue;
+      if (typeof raw !== "string" && typeof raw !== "number") continue;
+      const s = String(raw).trim();
+      if (/^(20[12][0-9])\d{3,5}$/.test(s)) return s;
+    }
+  }
+
+  if (email) {
+    const local = email.split("@")[0] ?? "";
+    const m = local.match(/(?:^|[^0-9])((20[12][0-9])\d{3,5})(?:$|[^0-9])/);
+    if (m) return m[1];
+  }
+
+  return null;
+}
+
+/**
  * Resolve a member's intake batch year: uses their profile `batch` first, and
- * falls back to inferring from a PSUT student email (e.g. `20240123@std.psut.edu.jo`)
- * or a Student ID answer on the form (e.g. `20240123`) when profile data is empty.
+ * falls back to inferring from their Student ID (PSUT email or primary Student ID answer).
  */
 export function inferBatchYear(
   explicitBatch: number | null | undefined,
@@ -169,27 +219,10 @@ export function inferBatchYear(
     return { batch: explicitBatch, inferred: false };
   }
 
-  // Try PSUT student email local part (e.g. ahm20240123@std.psut.edu.jo or 20240123@...)
-  if (email) {
-    const local = email.split("@")[0] ?? "";
-    const m = local.match(/(?:^|[^0-9])(20[12][0-9])\d{3,5}(?:$|[^0-9])/);
-    if (m) {
-      const y = Number(m[1]);
-      if (y >= VALID_BATCH_MIN && y <= VALID_BATCH_MAX) return { batch: y, inferred: true };
-    }
-  }
-
-  // Try Student ID answers on the form (7–9 digit numeric strings starting with 201x/202x)
-  if (answers) {
-    for (const raw of Object.values(answers)) {
-      if (typeof raw !== "string" && typeof raw !== "number") continue;
-      const s = String(raw).trim();
-      const m = s.match(/^(20[12][0-9])\d{3,5}$/);
-      if (m) {
-        const y = Number(m[1]);
-        if (y >= VALID_BATCH_MIN && y <= VALID_BATCH_MAX) return { batch: y, inferred: true };
-      }
-    }
+  const sid = extractCandidateStudentId(email, answers);
+  if (sid) {
+    const y = Number(sid.slice(0, 4));
+    if (y >= VALID_BATCH_MIN && y <= VALID_BATCH_MAX) return { batch: y, inferred: true };
   }
 
   return { batch: null, inferred: false };
@@ -321,7 +354,139 @@ export function scoreRecommendation(
   return { candidate, score, reasons: reasons.slice(0, 4), sharedAnswers };
 }
 
-/** Rank candidate matches for a single target user. */
+/**
+ * Canonical check for whether a form has team registration structure
+ * (Team Finder enabled, a `q_mode` question, or explicit Member 2/3 teammate fields).
+ * Shared by server actions and client UI so both enforce identical team caps.
+ */
+export function formHasTeamStructure(schema: FormSchema): boolean {
+  if (schema.teamFinder?.enabled) return true;
+  for (const sec of schema.sections) {
+    for (const q of sec.questions) {
+      if (q.id === "q_mode" || /^q_m[23]_/i.test(q.id) || /\bmember\s*[23]\b/i.test(q.label)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Estimate a single submission's party headcount from its answers (1 for solo, 2 for pair, 3 for trio). */
+export function estimateAnswerPartySize(answers: FormAnswers, schema?: FormSchema): number {
+  const isFilled = (v: unknown) =>
+    (typeof v === "string" && v.trim().length > 0) ||
+    (typeof v === "number" && Number.isFinite(v));
+
+  let hasM2 = Object.entries(answers).some(
+    ([k, v]) => /^q_m2_|member[_\s]?2/i.test(k) && isFilled(v),
+  );
+  let hasM3 = Object.entries(answers).some(
+    ([k, v]) => /^q_m3_|member[_\s]?3/i.test(k) && isFilled(v),
+  );
+
+  if (schema && (!hasM2 || !hasM3)) {
+    for (const sec of schema.sections) {
+      const blockTitleById = new Map((sec.blocks ?? []).map((b) => [b.id, b.title]));
+      for (const q of sec.questions) {
+        if (!isFilled(answers[q.id])) continue;
+        const blockTitle = q.blockId ? (blockTitleById.get(q.blockId) ?? "") : "";
+        const hay = `${q.label} ${blockTitle}`;
+        if (!hasM2 && /\bmember\s*2\b/i.test(hay)) hasM2 = true;
+        if (!hasM3 && /\bmember\s*3\b/i.test(hay)) hasM3 = true;
+      }
+    }
+  }
+
+  let count = 1;
+  if (hasM2) count++;
+  if (hasM3) count++;
+  if (count === 1 && answers[TEAM_FINDER_STATUS_KEY] === "need_1") return 2;
+  return count;
+}
+
+/**
+ * Determine whether a respondent is looking for teammates or already on a full /
+ * non-seeking team, using Team Finder status, choice-based registration-mode answers,
+ * and computed party headcount.
+ */
+export function resolveCandidateTeamStatus(opts: {
+  schema: FormSchema;
+  answers: FormAnswers;
+  partySize: number;
+  hasTeamStructure: boolean;
+}): {
+  teamStatus: TeamFinderStatus | null;
+  partySize: number;
+  lookingForTeammates: boolean;
+} {
+  const { schema, answers, hasTeamStructure } = opts;
+  const teamFinderEnabled = Boolean(schema.teamFinder?.enabled);
+  const policy = resolveTeamPolicy(schema.teamFinder);
+  const maxTeamSize = policy.maxTeamSize;
+  const partySize = Math.max(1, opts.partySize);
+
+  // Non-team forms (no Team Finder and no team structure): everyone is eligible to connect.
+  if (!teamFinderEnabled && !hasTeamStructure) {
+    return { teamStatus: null, partySize: 1, lookingForTeammates: true };
+  }
+
+  // 1. Explicit Team Finder status takes top precedence.
+  const rawTf = answers[TEAM_FINDER_STATUS_KEY];
+  if (rawTf === "full") {
+    return { teamStatus: "full", partySize, lookingForTeammates: false };
+  }
+  if (rawTf === "solo" || rawTf === "need_1") {
+    if (partySize >= maxTeamSize) {
+      return { teamStatus: "full", partySize, lookingForTeammates: false };
+    }
+    return { teamStatus: rawTf, partySize, lookingForTeammates: true };
+  }
+
+  // 2. Infer from registration-mode choice questions ONLY (never free-text team names or notes).
+  const modeValues: string[] = [];
+  if (typeof answers.q_mode === "string") modeValues.push(answers.q_mode);
+  for (const sec of schema.sections) {
+    for (const q of sec.questions) {
+      if (q.id === "q_mode") continue;
+      if (q.type !== "single_choice" && q.type !== "dropdown") continue;
+      const v = answers[q.id];
+      if (typeof v === "string") modeValues.push(v);
+    }
+  }
+  for (const val of modeValues) {
+    const derived = deriveTeamFinderStatusFromMode(val);
+    if (derived === "full") {
+      return { teamStatus: "full", partySize, lookingForTeammates: false };
+    }
+    if (derived === "solo" || derived === "need_1") {
+      if (partySize >= maxTeamSize) {
+        return { teamStatus: "full", partySize, lookingForTeammates: false };
+      }
+      return { teamStatus: derived, partySize, lookingForTeammates: true };
+    }
+  }
+
+  // 3. Fallback: already at max capacity, registered a team of 2+ without asking for more,
+  //    or Team Finder is enabled and they didn't opt into solo / need_1.
+  if (partySize >= maxTeamSize || partySize >= 2 || teamFinderEnabled) {
+    return { teamStatus: "full", partySize, lookingForTeammates: false };
+  }
+
+  return { teamStatus: "solo", partySize: 1, lookingForTeammates: true };
+}
+
+function isEligibleForRecommendations(c: NudgeCandidate): boolean {
+  if (c.lookingForTeammates === false) return false;
+  if (c.teamStatus === "full") return false;
+  return true;
+}
+
+export function partyHeadcount(c: NudgeCandidate): number {
+  if (typeof c.partySize === "number" && c.partySize >= 1) return c.partySize;
+  return c.teamStatus === "need_1" ? 2 : 1;
+}
+
+/** Rank candidate matches for a single target user (skips full / non-seeking teams & over-capacity pairs). */
 export function rankRecommendations(
   target: NudgeCandidate,
   pool: NudgeCandidate[],
@@ -329,9 +494,20 @@ export function rankRecommendations(
   strategy: MatchStrategy = "well_rounded",
   alreadyConnectedIds?: Set<string>,
   limit = 8,
+  maxTeamSize = 3,
 ): ScoredRecommendation[] {
+  if (maxTeamSize < 2 || !isEligibleForRecommendations(target)) return [];
+  const targetSize = partyHeadcount(target);
+
   return pool
-    .filter((c) => c.userId !== target.userId)
+    .filter((c) => {
+      if (c.userId === target.userId) return false;
+      if (!isEligibleForRecommendations(c)) return false;
+      const candSize = partyHeadcount(c);
+      // Never pair two parties whose combined size exceeds the form's max team size (e.g. 2 + 2 > 3).
+      if (targetSize + candSize > maxTeamSize) return false;
+      return true;
+    })
     .map((c) => scoreRecommendation(target, c, questions, strategy, alreadyConnectedIds))
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -344,8 +520,9 @@ export function rankRecommendations(
 }
 
 /**
- * Greedily form disjoint suggested pairs or trios from a pool of respondents
- * so managers can connect whole batches of solo registrants in a few clicks.
+ * Greedily form disjoint suggested pairs or trios from eligible (team-seeking)
+ * respondents so managers can connect solo/open registrants without ever
+ * recommending full or non-seeking teams.
  */
 export function suggestConnectionGroups(
   respondents: NudgeCandidate[],
@@ -354,15 +531,20 @@ export function suggestConnectionGroups(
   groupSize: 2 | 3 = 2,
   alreadyConnectedPairs?: Set<string>,
   maxGroups = 12,
+  maxTeamSize = 3,
 ): SuggestedGroup[] {
-  if (respondents.length < 2) return [];
+  const eligible = respondents.filter(isEligibleForRecommendations);
+  const targetHeadcount = Math.min(groupSize, maxTeamSize);
+  if (eligible.length < 2 || targetHeadcount < 2) return [];
 
-  // Precompute pairwise scores (symmetric average of A→B and B→A).
+  // Single O(N^2) pass: score only pairs whose combined headcount fits within targetHeadcount.
   const pairScore = new Map<string, { score: number; reasons: MatchReason[] }>();
-  for (let i = 0; i < respondents.length; i++) {
-    for (let j = i + 1; j < respondents.length; j++) {
-      const a = respondents[i];
-      const b = respondents[j];
+  const sortedPairs: { a: NudgeCandidate; b: NudgeCandidate; score: number; reasons: MatchReason[] }[] = [];
+  for (let i = 0; i < eligible.length; i++) {
+    for (let j = i + 1; j < eligible.length; j++) {
+      const a = eligible[i];
+      const b = eligible[j];
+      if (partyHeadcount(a) + partyHeadcount(b) > targetHeadcount) continue;
       const k = pairKey(a.userId, b.userId);
       const connectedA = alreadyConnectedPairs?.has(k) ? new Set([b.userId]) : undefined;
       const connectedB = alreadyConnectedPairs?.has(k) ? new Set([a.userId]) : undefined;
@@ -377,27 +559,18 @@ export function suggestConnectionGroups(
           mergedReasons.push(r);
         }
       }
-      pairScore.set(k, { score: avg, reasons: mergedReasons.slice(0, 4) });
+      const entry = { score: avg, reasons: mergedReasons.slice(0, 4) };
+      pairScore.set(k, entry);
+      sortedPairs.push({ a, b, ...entry });
     }
   }
+  sortedPairs.sort((x, y) => y.score - x.score);
 
   const used = new Set<string>();
   const groups: SuggestedGroup[] = [];
 
-  if (groupSize === 2) {
-    // Sort all candidate pairs by score desc, pick greedily.
-    const allPairs: { a: NudgeCandidate; b: NudgeCandidate; score: number; reasons: MatchReason[] }[] = [];
-    for (let i = 0; i < respondents.length; i++) {
-      for (let j = i + 1; j < respondents.length; j++) {
-        const a = respondents[i];
-        const b = respondents[j];
-        const info = pairScore.get(pairKey(a.userId, b.userId))!;
-        allPairs.push({ a, b, score: info.score, reasons: info.reasons });
-      }
-    }
-    allPairs.sort((x, y) => y.score - x.score);
-
-    for (const p of allPairs) {
+  if (targetHeadcount <= 2) {
+    for (const p of sortedPairs) {
       if (groups.length >= maxGroups) break;
       if (used.has(p.a.userId) || used.has(p.b.userId)) continue;
       used.add(p.a.userId);
@@ -412,30 +585,37 @@ export function suggestConnectionGroups(
     return groups;
   }
 
-  // Group size 3: seed from best unused pair, then pick the best 3rd unused member.
-  const sortedPairs: { a: NudgeCandidate; b: NudgeCandidate; score: number }[] = [];
-  for (let i = 0; i < respondents.length; i++) {
-    for (let j = i + 1; j < respondents.length; j++) {
-      const a = respondents[i];
-      const b = respondents[j];
-      const info = pairScore.get(pairKey(a.userId, b.userId))!;
-      sortedPairs.push({ a, b, score: info.score });
-    }
-  }
-  sortedPairs.sort((x, y) => y.score - x.score);
-
+  // Group size 3: seed from best unused compatible pair.
+  // If a pair of 2 (`need_1`) + a solo (1) already equals 3 people, form that complete trio directly;
+  // otherwise pick the best 3rd unused solo member.
   for (const seed of sortedPairs) {
     if (groups.length >= maxGroups) break;
     if (used.has(seed.a.userId) || used.has(seed.b.userId)) continue;
 
+    const seedHeadcount = partyHeadcount(seed.a) + partyHeadcount(seed.b);
+    if (seedHeadcount === targetHeadcount) {
+      // e.g. a pair of 2 (`need_1`) + 1 solo already makes a complete team of 3!
+      used.add(seed.a.userId);
+      used.add(seed.b.userId);
+      groups.push({
+        id: `grp_${seed.a.userId.slice(0, 6)}_${seed.b.userId.slice(0, 6)}`,
+        members: [seed.a, seed.b],
+        score: seed.score,
+        reasons: seed.reasons,
+      });
+      continue;
+    }
+
     let bestThird: NudgeCandidate | null = null;
     let bestAvg = -1;
     let bestReasons: MatchReason[] = [];
-    for (const c of respondents) {
+    for (const c of eligible) {
       if (used.has(c.userId) || c.userId === seed.a.userId || c.userId === seed.b.userId) continue;
-      const ac = pairScore.get(pairKey(seed.a.userId, c.userId))!;
-      const bc = pairScore.get(pairKey(seed.b.userId, c.userId))!;
-      const ab = pairScore.get(pairKey(seed.a.userId, seed.b.userId))!;
+      if (seedHeadcount + partyHeadcount(c) > targetHeadcount) continue;
+      const ac = pairScore.get(pairKey(seed.a.userId, c.userId));
+      const bc = pairScore.get(pairKey(seed.b.userId, c.userId));
+      const ab = pairScore.get(pairKey(seed.a.userId, seed.b.userId));
+      if (!ac || !bc || !ab) continue;
       const avg = Math.round((ab.score + ac.score + bc.score) / 3);
       if (avg > bestAvg) {
         bestAvg = avg;
@@ -501,34 +681,79 @@ export function buildNudgeTitle(formTitle: string, mode: NudgeMode): string {
   return mode === "mutual" ? `Connection Match · ${clean}` : `Recommended Connection · ${clean}`;
 }
 
+function firstNameOf(fullName?: string | null): string | null {
+  const clean = fullName?.trim();
+  if (!clean) return null;
+  return clean.split(/\s+/)[0] || null;
+}
+
+function formatPeerInline(p: FormNudgeRecommendedSnapshot, shareEmail: boolean): string {
+  const idPart = p.studentId ? ` (ID ${p.studentId})` : "";
+  const handlePart = p.handle ? ` @${p.handle}` : "";
+  const meta: string[] = [];
+  if (p.rating != null) meta.push(`CF ${p.rating}`);
+  if (p.tracks.length > 0) meta.push(p.tracks[0]);
+  if (p.batch != null) meta.push(`Batch ${p.batch}`);
+  const metaPart = meta.length ? ` · ${meta.join(" · ")}` : "";
+  const emailPart = shareEmail && p.email ? ` — ${p.email}` : "";
+  return `${p.name}${idPart}${handlePart}${metaPart}${emailPart}`;
+}
+
 export function buildNudgeBody(opts: {
   formTitle: string;
   mode: NudgeMode;
   recommended: FormNudgeRecommendedSnapshot[];
+  recipientName?: string | null;
   customNote?: string | null;
   shareEmail: boolean;
+  discordInviteUrl?: string | null;
 }): string {
   const lines: string[] = [];
+  const first = firstNameOf(opts.recipientName);
+  const greeting = first ? `Hey ${first}! ` : "";
   const note = opts.customNote?.trim();
-  if (note) {
-    lines.push(note);
-  } else if (opts.mode === "mutual") {
-    lines.push(`You've been connected with ${opts.recommended.length === 1 ? "a peer" : "peers"} from "${opts.formTitle}"!`);
-  } else {
-    lines.push(`Here ${opts.recommended.length === 1 ? "is a recommended person" : "are recommended people"} to connect with for "${opts.formTitle}":`);
-  }
 
-  lines.push("");
-  for (const p of opts.recommended) {
-    const parts: string[] = [p.name];
-    if (p.handle) parts.push(`@${p.handle}`);
+  if (note) {
+    lines.push(`${greeting}${note}`);
+    lines.push("");
+    for (const p of opts.recommended) {
+      lines.push(`• ${formatPeerInline(p, opts.shareEmail)}`);
+    }
+  } else if (opts.recommended.length === 1) {
+    const p = opts.recommended[0];
+    const idPhrase = p.studentId ? ` (ID ${p.studentId})` : "";
+    const emailPhrase = opts.shareEmail && p.email ? ` — ${p.email}` : "";
+    if (opts.mode === "mutual") {
+      lines.push(
+        `${greeting}We think ${p.name}${idPhrase}${emailPhrase} is a great fit for you for "${opts.formTitle}" — maybe shoot them a message and say hi!`,
+      );
+    } else {
+      lines.push(
+        `${greeting}We think ${p.name}${idPhrase}${emailPhrase} could be a great connection for "${opts.formTitle}" — reach out and say hi!`,
+      );
+    }
     const meta: string[] = [];
+    if (p.handle) meta.push(`@${p.handle}`);
     if (p.rating != null) meta.push(`CF ${p.rating}`);
     if (p.tracks.length > 0) meta.push(p.tracks[0]);
     if (p.batch != null) meta.push(`Batch ${p.batch}`);
-    const metaStr = meta.length ? ` (${meta.join(" · ")})` : "";
-    const emailStr = opts.shareEmail && p.email ? ` — ${p.email}` : "";
-    lines.push(`• ${parts.join(" ")}${metaStr}${emailStr}`);
+    if (meta.length > 0) {
+      lines.push(`• ${meta.join(" · ")}`);
+    }
+  } else {
+    if (opts.mode === "mutual") {
+      lines.push(
+        `${greeting}We think you'd be a great fit with these ${opts.recommended.length} teammates for "${opts.formTitle}" — maybe shoot them a message to connect:`,
+      );
+    } else {
+      lines.push(
+        `${greeting}Here are ${opts.recommended.length} recommended peers for "${opts.formTitle}" — reach out and say hi:`,
+      );
+    }
+    lines.push("");
+    for (const p of opts.recommended) {
+      lines.push(`• ${formatPeerInline(p, opts.shareEmail)}`);
+    }
   }
 
   lines.push("");

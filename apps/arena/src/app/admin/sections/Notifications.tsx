@@ -4,15 +4,32 @@ import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { Window } from "@/components/Window";
 import { db, hiitEditions, tournaments, tracks, users } from "@/db";
 import { pct } from "@/lib/analytics-math";
-import { discordConfigured } from "@/lib/discord";
+import { discordConfigured, listTrackedDiscordInvites } from "@/lib/discord";
 import { emailConfigured, emailFrom } from "@/lib/email";
 import { getNotifyConfig, lastEmailError, previewScopeReach, recentNotificationBatches } from "@/lib/notify";
 import { isNotifyCategory, NOTIFICATION_CATEGORIES } from "@/lib/notify-rules";
 import { getReminderRulesForKinds } from "@/lib/reminders";
-import { BroadcastForm, NotifyConfigForm, RunRemindersButton, TestEmailButton } from "./NotificationsForms";
+import {
+  BroadcastForm,
+  NotifyConfigForm,
+  RunRemindersButton,
+  TestEmailButton,
+  TrackedDiscordInvitesManager,
+} from "./NotificationsForms";
 
 export async function Notifications() {
-  const [config, batchesRaw, trackList, history, openTournaments, activeHiit, initialReach, [memberReach], emailErr] = await Promise.all([
+  const [
+    config,
+    batchesRaw,
+    trackList,
+    history,
+    openTournaments,
+    activeHiit,
+    initialReach,
+    [memberReach],
+    emailErr,
+    trackedInvites,
+  ] = await Promise.all([
     getNotifyConfig(),
     db
       .selectDistinct({ batch: users.batch })
@@ -42,6 +59,7 @@ export async function Notifications() {
       .from(users)
       .where(and(isNull(users.testExpiresAt), eq(users.banned, false))),
     lastEmailError(),
+    listTrackedDiscordInvites(),
   ]);
 
   const ruleMap = await getReminderRulesForKinds(
@@ -160,66 +178,73 @@ export async function Notifications() {
         )}
       </Window>
 
-      {/* Secondary Setup Panels: Collapsible */}
+      {/* Discord Invite Tracking + Channels & Social Links */}
       <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
-        <Window title="GLOBAL_CHANNEL_SWITCHES">
-          <details>
-            <summary className="chip cursor-pointer">CONFIGURE CHANNELS &amp; CATEGORIES ▾</summary>
-            <div className="mt-3 border-t-2 border-ink/10 pt-3">
-              <p className="mb-3 text-sm text-ink/80">
-                Master switches for the whole platform. Turning a channel or category off here pauses it for everyone (unless Critical is checked).
-              </p>
-              <NotifyConfigForm config={config} />
-            </div>
-          </details>
+        <Window title={`DISCORD_INVITES_&_TRACKING (${trackedInvites.length})`}>
+          <p className="mb-3 text-sm text-ink/80">
+            Generate tracked Discord invite links via the Arena bot, monitor how many students join each link, and pick which link is included in notification emails so members join Discord and run <code>/link</code>.
+          </p>
+          <TrackedDiscordInvitesManager
+            invites={trackedInvites}
+            activeInviteUrl={config.discordInviteUrl ?? null}
+            botReady={hasDiscord}
+          />
         </Window>
 
-        <Window title={`SMART_REMINDERS (${activeReminderCount})`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-ink/80">
-              {activeReminderCount > 0
-                ? `${openTournaments.length} open tournament${openTournaments.length === 1 ? "" : "s"} · ${activeHiit.length} active HIIT`
-                : "No open tournaments or active HIIT campaigns right now."}
-            </p>
-            <RunRemindersButton />
-          </div>
-          {activeReminderCount > 0 && (
-            <details className="mt-3 border-t-2 border-ink/10 pt-3">
-              <summary className="chip cursor-pointer">EDIT REMINDER RULES ▾</summary>
-              <div className="mt-3 space-y-4">
-                {openTournaments.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="font-pixel text-[8px] text-ink/75">OPEN TOURNAMENTS</p>
-                    {openTournaments.map((t) => (
-                      <ReminderRuleForm
-                        key={t.id}
-                        kind="tournament_unregistered"
-                        scopeId={t.id}
-                        title={`Tournament registration reminder · ${t.title}`}
-                        initial={ruleMap.get(`tournament_unregistered:${t.id}`)}
-                      />
-                    ))}
-                  </div>
-                )}
-                {activeHiit.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="font-pixel text-[8px] text-ink/75">ACTIVE HIIT CAMPAIGNS</p>
-                    {activeHiit.map((h) => (
-                      <ReminderRuleForm
-                        key={h.id}
-                        kind="hiit_streak_risk"
-                        scopeId={h.id}
-                        title={`HIIT streak protection · ${h.name}`}
-                        initial={ruleMap.get(`hiit_streak_risk:${h.id}`)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </details>
-          )}
+        <Window title="CHANNELS_&_SOCIAL_MEDIA_LINKS">
+          <p className="mb-3 text-sm text-ink/80">
+            Configure club social media links (Instagram, LinkedIn, Website) shown in notification emails, plus global channel switches.
+          </p>
+          <NotifyConfigForm config={config} />
         </Window>
       </div>
+
+      {/* Smart Reminders */}
+      <Window title={`SMART_REMINDERS (${activeReminderCount})`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-ink/80">
+            {activeReminderCount > 0
+              ? `${openTournaments.length} open tournament${openTournaments.length === 1 ? "" : "s"} · ${activeHiit.length} active HIIT`
+              : "No open tournaments or active HIIT campaigns right now."}
+          </p>
+          <RunRemindersButton />
+        </div>
+        {activeReminderCount > 0 && (
+          <details className="mt-3 border-t-2 border-ink/10 pt-3">
+            <summary className="chip cursor-pointer">EDIT REMINDER RULES ▾</summary>
+            <div className="mt-3 space-y-4">
+              {openTournaments.length > 0 && (
+                <div className="space-y-2">
+                  <p className="font-pixel text-[8px] text-ink/75">OPEN TOURNAMENTS</p>
+                  {openTournaments.map((t) => (
+                    <ReminderRuleForm
+                      key={t.id}
+                      kind="tournament_unregistered"
+                      scopeId={t.id}
+                      title={`Tournament registration reminder · ${t.title}`}
+                      initial={ruleMap.get(`tournament_unregistered:${t.id}`)}
+                    />
+                  ))}
+                </div>
+              )}
+              {activeHiit.length > 0 && (
+                <div className="space-y-2">
+                  <p className="font-pixel text-[8px] text-ink/75">ACTIVE HIIT CAMPAIGNS</p>
+                  {activeHiit.map((h) => (
+                    <ReminderRuleForm
+                      key={h.id}
+                      kind="hiit_streak_risk"
+                      scopeId={h.id}
+                      title={`HIIT streak protection · ${h.name}`}
+                      initial={ruleMap.get(`hiit_streak_risk:${h.id}`)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </details>
+        )}
+      </Window>
     </div>
   );
 }
