@@ -5,6 +5,7 @@ import { db, handleChecks } from "@/db";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
+import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
@@ -129,7 +130,10 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
     ) : null,
     settings: (
       <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
-        <SettingsForm batch={user.batch} hidden={user.hidden} />
+        <div className="space-y-4">
+          <SettingsForm batch={user.batch} hidden={user.hidden} />
+          <TipsPreferenceToggle />
+        </div>
       </Window>
     ),
     notifications: (

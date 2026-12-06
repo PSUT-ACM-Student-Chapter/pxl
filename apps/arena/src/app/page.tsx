@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
+import { HomeTipsBanner } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
@@ -57,13 +58,15 @@ export default async function Home() {
   const user = await currentUser();
   const isVerifiedMember = Boolean(user?.cfHandle);
 
-  const [look, globalLayout, todoGate] = await Promise.all([
+  const [look, globalLayout, todoGate, nowMs] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
     isVerifiedMember ? checkFeature("todo") : null,
+    serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
+  const daySeed = Math.floor(nowMs / 86_400_000);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
 
@@ -257,6 +260,7 @@ export default async function Home() {
           )}
         </>
       )}
+      <HomeTipsBanner seed={daySeed} />
     </div>
   );
 }

@@ -42,6 +42,11 @@ export function TourProvider({ context, children }: { context: TourContext; chil
   return <TourCtx.Provider value={context}>{children}</TourCtx.Provider>;
 }
 
+/** Read the viewer's TourContext (roles, Discord, coaching state) from RootLayout. */
+export function useTourContext(): TourContext | null {
+  return useContext(TourCtx);
+}
+
 function readFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) === "1";
