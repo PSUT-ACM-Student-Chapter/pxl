@@ -3,7 +3,12 @@ import { notFound } from "next/navigation";
 import { dateTimeFmt } from "@/components/format";
 import { serverNow } from "@/lib/clock";
 import { computeFormAnalytics } from "@/lib/form-analytics";
-import { inferBatchYear, type NudgeCandidate } from "@/lib/form-nudge-engine";
+import {
+  extractCandidateStudentId,
+  inferBatchYear,
+  resolveCandidateTeamStatus,
+  type NudgeCandidate,
+} from "@/lib/form-nudge-engine";
 import { FORM_CATEGORIES } from "@/lib/form-schema";
 import {
   formAcceptingState,
@@ -15,6 +20,7 @@ import {
   requireFormManager,
 } from "@/lib/forms";
 import { getNotifyConfig } from "@/lib/notify";
+import { checkFeature } from "@/lib/policy";
 import { dayKey } from "@/lib/scoring";
 import { setFormStatusAction } from "../../actions";
 import { ConfirmActionButton, CopyShareButton } from "../../_components/CopyShareButton";
@@ -27,18 +33,30 @@ export const metadata = {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export default async function FormResponsesPage({ params }: { params: Promise<{ slug: string }> }) {
-  await requireFormManager();
+  const actor = await requireFormManager();
   const { slug } = await params;
   const found = await getFormBySlug(slug);
   if (!found) notFound();
 
   const { form, responseCount } = found;
+  const [formsPolicy, nudgesPolicy] = await Promise.all([
+    checkFeature("forms"),
+    checkFeature("form_nudges"),
+  ]);
+  const nudgesVisible = nudgesPolicy.visible;
+  const nudgesWritable = formsPolicy.writable && nudgesPolicy.writable;
+  const nudgesReadOnlyMessage = !nudgesWritable
+    ? (nudgesPolicy.message || formsPolicy.message || "Form connection nudges are currently in read-only mode by policy.")
+    : null;
+
   const [responses, engagements, teamSeekers, nudgeCtx, notifyCfg, nowMs] = await Promise.all([
     listFormResponses(form.id),
     listFormEngagements(form.id),
     form.schema.teamFinder?.enabled ? listTeamSeekers(form.id, { includeTeammateContacts: true }) : Promise.resolve([]),
-    listFormNudgeContext(form.id),
-    getNotifyConfig(),
+    nudgesVisible
+      ? listFormNudgeContext(form.id)
+      : Promise.resolve({ tracksByUser: new Map<string, string[]>(), directory: [], nudges: [] }),
+    nudgesVisible ? getNotifyConfig() : Promise.resolve({ discordInviteUrl: null }),
     serverNow(),
   ]);
   const now = new Date(nowMs);
@@ -76,6 +94,11 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     answers: r.answers,
   }));
 
+  const analytics = computeFormAnalytics(form.schema, serialized, {
+    category: form.category,
+    nowMs,
+  });
+
   // Count how many nudges each user has already received in this form
   const nudgeCountByUser = new Map<string, number>();
   for (const n of nudgeCtx.nudges) {
@@ -99,9 +122,17 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     seenRespondents.add(r.userId);
     const email = r.userEmail ?? r.respondentEmail;
     const resolvedBatch = inferBatchYear(r.userBatch, email, r.answers);
+    const enrich = analytics.byResponseId[r.id];
+    const teamInfo = resolveCandidateTeamStatus({
+      schema: form.schema,
+      answers: r.answers,
+      partySize: enrich?.partySize ?? 1,
+      hasTeamStructure: analytics.hasTeamStructure,
+    });
     respondentCandidates.push({
       userId: r.userId,
       name: r.userName ?? r.respondentName ?? "Member",
+      studentId: extractCandidateStudentId(email, r.answers),
       handle: r.userHandle,
       rating: r.userRating,
       maxRating: r.userMaxRating,
@@ -117,31 +148,37 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
       submittedLabel: dateTimeFmt.format(r.submittedAt),
       answers: r.answers,
       nudgeCount: nudgeCountByUser.get(r.userId) ?? 0,
+      teamStatus: teamInfo.teamStatus,
+      partySize: teamInfo.partySize,
+      lookingForTeammates: teamInfo.lookingForTeammates,
     });
   }
 
-  const directoryCandidates: NudgeCandidate[] = nudgeCtx.directory.map((u) => {
-    const resolvedBatch = inferBatchYear(u.batch, u.email);
-    return {
-      userId: u.id,
-      name: u.name,
-      handle: u.cfHandle,
-      rating: u.cfRating,
-      maxRating: u.cfMaxRating,
-      rank: u.cfRank,
-      batch: resolvedBatch.batch,
-      batchInferred: resolvedBatch.inferred,
-      email: u.email,
-      hasDiscord: Boolean(u.discordId),
-      tracks: nudgeCtx.tracksByUser.get(u.id) ?? [],
-      lastSolvedDaysAgo: daysSince(u.lastSolvedAt),
-      isRespondent: seenRespondents.has(u.id),
-      responseId: null,
-      submittedLabel: null,
-      answers: {},
-      nudgeCount: nudgeCountByUser.get(u.id) ?? 0,
-    };
-  });
+  const directoryCandidates: NudgeCandidate[] = nudgeCtx.directory
+    .filter((u) => !seenRespondents.has(u.id))
+    .map((u) => {
+      const resolvedBatch = inferBatchYear(u.batch, u.email);
+      return {
+        userId: u.id,
+        name: u.name,
+        studentId: extractCandidateStudentId(u.email),
+        handle: u.cfHandle,
+        rating: u.cfRating,
+        maxRating: u.cfMaxRating,
+        rank: u.cfRank,
+        batch: resolvedBatch.batch,
+        batchInferred: resolvedBatch.inferred,
+        email: u.email,
+        hasDiscord: Boolean(u.discordId),
+        tracks: nudgeCtx.tracksByUser.get(u.id) ?? [],
+        lastSolvedDaysAgo: daysSince(u.lastSolvedAt),
+        isRespondent: false,
+        responseId: null,
+        submittedLabel: null,
+        answers: {},
+        nudgeCount: nudgeCountByUser.get(u.id) ?? 0,
+      };
+    });
 
   const serializedNudges = nudgeCtx.nudges.map((n) => ({
     id: n.id,
@@ -160,11 +197,6 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     senderHandle: n.senderHandle,
     createdLabel: dateTimeFmt.format(n.createdAt),
   }));
-
-  const analytics = computeFormAnalytics(form.schema, serialized, {
-    category: form.category,
-    nowMs,
-  });
 
   const submittedUserIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
   const serializedEngagements = engagements.map((e) => ({
@@ -244,6 +276,10 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
           latestLabel: responses[0] ? dateTimeFmt.format(responses[0].submittedAt) : null,
         }}
         nudgeData={{
+          visible: nudgesVisible,
+          writable: nudgesWritable,
+          readOnlyMessage: nudgesReadOnlyMessage,
+          canForceEmail: actor.isAdmin || actor.isCommittee,
           respondents: respondentCandidates,
           directory: directoryCandidates,
           publicResponseCount,

@@ -8,8 +8,10 @@ import {
   cfRatingBadge,
   detectAnswerFilterOptions,
   formatActivityLabel,
+  formHasTeamStructure,
   MATCH_STRATEGIES,
   pairKey,
+  partyHeadcount,
   rankRecommendations,
   suggestConnectionGroups,
   type FormNudgeRecommendedSnapshot,
@@ -18,7 +20,13 @@ import {
   type NudgeMode,
   type NudgeSource,
 } from "@/lib/form-nudge-engine";
-import { allQuestions, formatAnswerValue, type FormSchema } from "@/lib/form-schema";
+import {
+  allQuestions,
+  formatAnswerValue,
+  resolveTeamPolicy,
+  type FormSchema,
+  type TeamSeeker,
+} from "@/lib/form-schema";
 import { sendFormNudgeAction } from "../actions";
 
 export type SerializedFormNudge = {
@@ -63,6 +71,7 @@ function candidateToSnapshot(
   return {
     userId: c.userId,
     name: c.name,
+    ...(c.studentId ? { studentId: c.studentId } : {}),
     handle: c.handle,
     rating: c.rating,
     batch: c.batch,
@@ -72,6 +81,21 @@ function candidateToSnapshot(
   };
 }
 
+const NOTE_PRESETS = [
+  {
+    label: "🎯 Contest Team",
+    text: "Hey! You're both looking for teammates — say hi, compare schedules, and pick a team name!",
+  },
+  {
+    label: "📚 Study Buddy",
+    text: "We think you'd make great study partners based on your level and track — reach out and say hi!",
+  },
+  {
+    label: "👋 Friendly Intro",
+    text: "Here's someone from the form we thought you'd enjoy connecting with!",
+  },
+] as const;
+
 export function ConnectNudgePanel({
   formId,
   formTitle,
@@ -80,7 +104,12 @@ export function ConnectNudgePanel({
   directory,
   publicResponseCount,
   nudges,
+  teamSeekers = [],
+  hasTeamStructure = false,
   discordInviteUrl,
+  canForceEmail = false,
+  readOnly = false,
+  readOnlyMessage = null,
   initialFocusUserId,
 }: {
   formId: string;
@@ -90,7 +119,12 @@ export function ConnectNudgePanel({
   directory: NudgeCandidate[];
   publicResponseCount: number;
   nudges: SerializedFormNudge[];
+  teamSeekers?: TeamSeeker[];
+  hasTeamStructure?: boolean;
   discordInviteUrl: string | null;
+  canForceEmail?: boolean;
+  readOnly?: boolean;
+  readOnlyMessage?: string | null;
   initialFocusUserId?: string | null;
 }) {
   const questions = useMemo(() => allQuestions(schema), [schema]);
@@ -122,6 +156,7 @@ export function ConnectNudgePanel({
   const [forceEmail, setForceEmail] = useState(false);
   const [showPreview, setShowPreview] = useState(true);
   const [previewTab, setPreviewTab] = useState<"message" | "email">("message");
+  const [previewRecipientIdx, setPreviewRecipientIdx] = useState(0);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -178,9 +213,31 @@ export function ConnectNudgePanel({
       .map(([batch, count]) => ({ batch, count }));
   }, [respondents]);
 
-  // Filtered respondents for Smart Suggestions
+  const maxTeamSize = useMemo(() => resolveTeamPolicy(schema.teamFinder).maxTeamSize, [schema.teamFinder]);
+  const hasTeamForm = useMemo(() => formHasTeamStructure(schema) || hasTeamStructure, [schema, hasTeamStructure]);
+  const maxConnections = hasTeamForm ? maxTeamSize : 6;
+  const maxOneWayRecs = hasTeamForm ? Math.max(0, maxConnections - 1) : 5;
+  const effectiveGroupSize: 2 | 3 = maxTeamSize < 3 ? 2 : groupSize;
+
+  // Map Team Finder seeker profiles (notes, Member 2 partner info, Discord username) by userId
+  const seekerByUserId = useMemo(() => {
+    const map = new Map<string, TeamSeeker>();
+    for (const s of teamSeekers) {
+      if (s.userId) map.set(s.userId, s);
+    }
+    return map;
+  }, [teamSeekers]);
+
+  // Exclude respondents who already have a full team or are not looking for teammates
+  const eligibleRespondents = useMemo(
+    () => respondents.filter((r) => r.lookingForTeammates !== false && r.teamStatus !== "full"),
+    [respondents],
+  );
+  const excludedFullCount = respondents.length - eligibleRespondents.length;
+
+  // Filtered eligible respondents for Smart Suggestions
   const filteredAutoRespondents = useMemo(() => {
-    let list = respondents;
+    let list = eligibleRespondents;
     if (onlyUnnudged) {
       list = list.filter((r) => r.nudgeCount === 0);
     }
@@ -201,7 +258,7 @@ export function ConnectNudgePanel({
       }
     }
     return list;
-  }, [respondents, onlyUnnudged, batchFilter, answerFilter]);
+  }, [eligibleRespondents, onlyUnnudged, batchFilter, answerFilter]);
 
   // Website-generated suggested groups
   const suggestedGroups = useMemo(
@@ -210,16 +267,22 @@ export function ConnectNudgePanel({
         filteredAutoRespondents,
         questions,
         strategy,
-        groupSize,
+        effectiveGroupSize,
         alreadyConnectedPairs,
         12,
+        maxTeamSize,
       ),
-    [filteredAutoRespondents, questions, strategy, groupSize, alreadyConnectedPairs],
+    [filteredAutoRespondents, questions, strategy, effectiveGroupSize, alreadyConnectedPairs, maxTeamSize],
   );
 
-  // Website-generated matches for a single focused respondent
-  const activeFocusedUser =
-    (focusedUserId ? candidateById.get(focusedUserId) : null) ?? respondents[0] ?? null;
+  // Website-generated matches for a single focused respondent (must be looking for teammates)
+  const activeFocusedUser = useMemo(() => {
+    const picked = focusedUserId ? candidateById.get(focusedUserId) : null;
+    if (picked && picked.lookingForTeammates !== false && picked.teamStatus !== "full") {
+      return picked;
+    }
+    return eligibleRespondents[0] ?? null;
+  }, [focusedUserId, candidateById, eligibleRespondents]);
 
   const focusedAlreadyConnected = useMemo(() => {
     const set = new Set<string>();
@@ -236,7 +299,7 @@ export function ConnectNudgePanel({
 
   const rankedForFocused = useMemo(() => {
     if (!activeFocusedUser) return [];
-    const pool = includeAllArenaInAuto ? mergedDirectory : respondents;
+    const pool = includeAllArenaInAuto ? mergedDirectory : eligibleRespondents;
     return rankRecommendations(
       activeFocusedUser,
       pool,
@@ -244,8 +307,18 @@ export function ConnectNudgePanel({
       strategy,
       focusedAlreadyConnected,
       10,
+      maxTeamSize,
     );
-  }, [activeFocusedUser, includeAllArenaInAuto, mergedDirectory, respondents, questions, strategy, focusedAlreadyConnected]);
+  }, [
+    activeFocusedUser,
+    includeAllArenaInAuto,
+    mergedDirectory,
+    eligibleRespondents,
+    questions,
+    strategy,
+    focusedAlreadyConnected,
+    maxTeamSize,
+  ]);
 
   // Filtered list for Manual Connect
   const manualCandidates = useMemo(() => {
@@ -255,11 +328,15 @@ export function ConnectNudgePanel({
       .filter((c) => {
         if (manualOnlyUnnudged && c.nudgeCount > 0) return false;
         if (!q) return true;
+        const seeker = seekerByUserId.get(c.userId);
         const hay = [
           c.name,
+          c.studentId,
           c.handle,
           c.email,
           c.batch != null ? String(c.batch) : "",
+          seeker?.note,
+          seeker?.teammate?.name,
           ...c.tracks,
           ...Object.values(c.answers).map((v) => formatAnswerValue(v)),
         ]
@@ -269,7 +346,7 @@ export function ConnectNudgePanel({
         return hay.includes(q);
       })
       .slice(0, 60);
-  }, [manualPool, respondents, mergedDirectory, manualOnlyUnnudged, manualQuery]);
+  }, [manualPool, respondents, mergedDirectory, manualOnlyUnnudged, manualQuery, seekerByUserId]);
 
   // Stats for top overview strip
   const connectedRespondentCount = useMemo(
@@ -283,15 +360,17 @@ export function ConnectNudgePanel({
 
   // Helpers to populate composer
   function loadSuggestedGroup(members: NudgeCandidate[], reasons: string[]) {
+    const capped = members.slice(0, maxConnections);
     const reasonsByUserId: Record<string, string[]> = {};
-    for (const m of members) reasonsByUserId[m.userId] = reasons;
+    for (const m of capped) reasonsByUserId[m.userId] = reasons;
     setComposer({
       mode: "mutual",
       source: "auto",
-      recipientIds: members.map((m) => m.userId),
+      recipientIds: capped.map((m) => m.userId),
       recommendedIds: [],
       reasonsByUserId,
     });
+    setPreviewRecipientIdx(0);
     setFeedback(null);
   }
 
@@ -301,7 +380,7 @@ export function ConnectNudgePanel({
       const nextRecs = isSameTarget
         ? prev.recommendedIds.includes(match.userId)
           ? prev.recommendedIds
-          : [...prev.recommendedIds, match.userId].slice(0, 6)
+          : [...prev.recommendedIds, match.userId].slice(0, maxOneWayRecs)
         : [match.userId];
       const nextSource: NudgeSource = isSameTarget && prev.source === "manual" ? "mixed" : "auto";
       return {
@@ -315,6 +394,7 @@ export function ConnectNudgePanel({
         },
       };
     });
+    setPreviewRecipientIdx(0);
     setFeedback(null);
   }
 
@@ -329,38 +409,72 @@ export function ConnectNudgePanel({
         [match.userId]: reasons,
       },
     });
+    setPreviewRecipientIdx(0);
     setFeedback(null);
   }
 
   function toggleManualMember(userId: string) {
+    const candidate = candidateById.get(userId);
+    if (hasTeamForm && candidate && (candidate.lookingForTeammates === false || candidate.teamStatus === "full")) {
+      return;
+    }
     setComposer((prev) => {
       const nextSource: NudgeSource = prev.source === "auto" ? "mixed" : prev.source;
       if (prev.mode === "mutual") {
         const exists = prev.recipientIds.includes(userId);
+        if (!exists) {
+          const currentHeadcount = prev.recipientIds.reduce((sum, id) => {
+            const c = candidateById.get(id);
+            return sum + (c ? partyHeadcount(c) : 1);
+          }, 0);
+          const addHeadcount = candidate ? partyHeadcount(candidate) : 1;
+          if (currentHeadcount + addHeadcount > maxConnections) return prev;
+        }
         const nextIds = exists
           ? prev.recipientIds.filter((id) => id !== userId)
-          : [...prev.recipientIds, userId].slice(0, 6);
+          : [...prev.recipientIds, userId].slice(0, maxConnections);
         return { ...prev, source: nextIds.length ? nextSource : "manual", recipientIds: nextIds };
       }
       // In one_way mode, add/remove from recommendedIds (unless it's the recipient)
       if (prev.recipientIds[0] === userId) return prev;
       const exists = prev.recommendedIds.includes(userId);
+      if (!exists) {
+        if (prev.recommendedIds.length >= maxOneWayRecs) return prev;
+        const rec = prev.recipientIds[0] ? candidateById.get(prev.recipientIds[0]) : null;
+        if (hasTeamForm && rec && candidate && partyHeadcount(rec) + partyHeadcount(candidate) > maxConnections) {
+          return prev;
+        }
+      }
       const nextRecs = exists
         ? prev.recommendedIds.filter((id) => id !== userId)
-        : [...prev.recommendedIds, userId].slice(0, 6);
+        : [...prev.recommendedIds, userId].slice(0, maxOneWayRecs);
       return { ...prev, source: nextSource, recommendedIds: nextRecs };
     });
     setFeedback(null);
   }
 
   function setOneWayRecipient(userId: string) {
+    const rec = candidateById.get(userId);
+    if (hasTeamForm && rec && (rec.lookingForTeammates === false || rec.teamStatus === "full")) {
+      return;
+    }
+    const recSize = rec ? partyHeadcount(rec) : 1;
     setComposer((prev) => ({
       mode: "one_way",
       source: prev.source === "auto" ? "mixed" : "manual",
       recipientIds: [userId],
-      recommendedIds: prev.recommendedIds.filter((id) => id !== userId),
+      recommendedIds: prev.recommendedIds
+        .filter((id) => {
+          if (id === userId) return false;
+          if (!hasTeamForm) return true;
+          const peer = candidateById.get(id);
+          if (!peer || peer.lookingForTeammates === false || peer.teamStatus === "full") return false;
+          return recSize + partyHeadcount(peer) <= maxConnections;
+        })
+        .slice(0, maxOneWayRecs),
       reasonsByUserId: prev.reasonsByUserId,
     }));
+    setPreviewRecipientIdx(0);
     setFeedback(null);
   }
 
@@ -368,16 +482,39 @@ export function ConnectNudgePanel({
     setComposer((prev) => {
       if (prev.mode === nextMode) return prev;
       if (nextMode === "mutual") {
-        const merged = [...new Set([...prev.recipientIds, ...prev.recommendedIds])].slice(0, 6);
-        return { ...prev, mode: "mutual", recipientIds: merged, recommendedIds: [] };
+        const merged = [...new Set([...prev.recipientIds, ...prev.recommendedIds])];
+        const kept: string[] = [];
+        let headcount = 0;
+        for (const id of merged) {
+          const c = candidateById.get(id);
+          if (hasTeamForm && c && (c.lookingForTeammates === false || c.teamStatus === "full")) continue;
+          const sz = c ? partyHeadcount(c) : 1;
+          if (headcount + sz <= maxConnections) {
+            kept.push(id);
+            headcount += sz;
+          }
+        }
+        return { ...prev, mode: "mutual", recipientIds: kept, recommendedIds: [] };
       }
+      const nextRecId = prev.recipientIds[0];
+      const nextRec = nextRecId ? candidateById.get(nextRecId) : null;
+      const nextRecSize = nextRec ? partyHeadcount(nextRec) : 1;
+      const nextRecs = prev.recipientIds
+        .slice(1)
+        .filter((id) => {
+          if (!hasTeamForm) return true;
+          const peer = candidateById.get(id);
+          return peer != null && nextRecSize + partyHeadcount(peer) <= maxConnections;
+        })
+        .slice(0, maxOneWayRecs);
       return {
         ...prev,
         mode: "one_way",
-        recipientIds: prev.recipientIds.slice(0, 1),
-        recommendedIds: prev.recipientIds.slice(1, 6),
+        recipientIds: nextRecId ? [nextRecId] : [],
+        recommendedIds: nextRecs,
       };
     });
+    setPreviewRecipientIdx(0);
   }
 
   // Resolve selected candidates for preview & sending
@@ -389,22 +526,43 @@ export function ConnectNudgePanel({
     .map((id) => candidateById.get(id))
     .filter((c): c is NudgeCandidate => Boolean(c));
 
-  const canSend =
-    composer.mode === "mutual"
-      ? selectedRecipients.length >= 2
-      : selectedRecipients.length === 1 && selectedRecommended.length >= 1;
+  const selectedHeadcount = selectedRecipients.reduce((sum, c) => sum + partyHeadcount(c), 0);
 
-  // Live preview of what the first recipient will receive
+  const oneWayValid =
+    selectedRecipients.length === 1 &&
+    selectedRecommended.length >= 1 &&
+    selectedRecommended.length <= maxOneWayRecs &&
+    (!hasTeamForm ||
+      (selectedRecipients[0].lookingForTeammates !== false &&
+        selectedRecipients[0].teamStatus !== "full" &&
+        selectedRecommended.every(
+          (peer) =>
+            peer.lookingForTeammates !== false &&
+            peer.teamStatus !== "full" &&
+            partyHeadcount(selectedRecipients[0]) + partyHeadcount(peer) <= maxConnections,
+        )));
+
+  const canSend =
+    (!hasTeamForm || maxConnections >= 2) &&
+    (composer.mode === "mutual"
+      ? selectedRecipients.length >= 2 && selectedHeadcount <= maxConnections
+      : oneWayValid);
+
+  // Per-recipient live preview (each person in a mutual group receives a distinct personalized message)
+  const safePreviewIdx = Math.min(previewRecipientIdx, Math.max(0, selectedRecipients.length - 1));
+  const previewRecipient = selectedRecipients[safePreviewIdx] ?? null;
+
   const previewPeers = useMemo(() => {
     if (composer.mode === "mutual") {
+      if (!previewRecipient) return [];
       return selectedRecipients
-        .slice(1)
+        .filter((c) => c.userId !== previewRecipient.userId)
         .map((c) => candidateToSnapshot(c, shareEmail, composer.reasonsByUserId[c.userId]));
     }
     return selectedRecommended.map((c) =>
       candidateToSnapshot(c, shareEmail, composer.reasonsByUserId[c.userId]),
     );
-  }, [composer.mode, composer.reasonsByUserId, selectedRecipients, selectedRecommended, shareEmail]);
+  }, [composer.mode, composer.reasonsByUserId, previewRecipient, selectedRecipients, selectedRecommended, shareEmail]);
 
   const previewTitle = buildNudgeTitle(formTitle, composer.mode);
   const previewBody = useMemo(() => {
@@ -413,10 +571,12 @@ export function ConnectNudgePanel({
       formTitle,
       mode: composer.mode,
       recommended: previewPeers,
+      recipientName: previewRecipient?.name ?? null,
       customNote,
       shareEmail,
+      discordInviteUrl,
     });
-  }, [formTitle, composer.mode, previewPeers, customNote, shareEmail]);
+  }, [formTitle, composer.mode, previewPeers, previewRecipient, customNote, shareEmail, discordInviteUrl]);
 
   function handleSend() {
     if (!canSend || isPending) return;
@@ -430,7 +590,7 @@ export function ConnectNudgePanel({
         recommendedUserIds: composer.mode === "one_way" ? composer.recommendedIds : [],
         customNote: customNote.trim() || undefined,
         shareEmail,
-        forceEmail,
+        forceEmail: canForceEmail && forceEmail,
         reasonsByUserId: composer.reasonsByUserId,
       });
 
@@ -456,14 +616,24 @@ export function ConnectNudgePanel({
 
   return (
     <div className="space-y-5">
+      {readOnly && (
+        <div className="border-2 border-amber bg-amber/20 px-4 py-3 text-xs font-semibold text-ink">
+          🔒 READ-ONLY POLICY: {readOnlyMessage || "Form connection nudges are currently in read-only mode."} You can
+          browse suggestions and history, but sending new nudges is disabled.
+        </div>
+      )}
+
       {/* Top Useful Data Strip */}
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <p className="font-pixel text-[8px] text-ink/70">CONNECTABLE RESPONDENTS</p>
-          <p className="mt-1.5 font-pixel text-lg text-title">{respondents.length}</p>
+          <p className="font-pixel text-[8px] text-ink/70">READY TO CONNECT</p>
+          <p className="mt-1.5 font-pixel text-lg text-title">{eligibleRespondents.length}</p>
           <p className="mt-1 text-xs text-ink/75">
-            {respondents.filter((r) => r.hasDiscord).length} with Discord DM ·{" "}
-            {publicResponseCount > 0 ? `${publicResponseCount} public (no account)` : "all signed in"}
+            {excludedFullCount > 0
+              ? `${excludedFullCount} full team${excludedFullCount === 1 ? "" : "s"} skipped`
+              : publicResponseCount > 0
+                ? `${publicResponseCount} public (no account)`
+                : "all signed-in respondents"}
           </p>
         </div>
 
@@ -476,6 +646,19 @@ export function ConnectNudgePanel({
           <div className="mt-2 h-2 w-full border border-line bg-panel">
             <div className="h-full bg-phosphor transition-all" style={{ width: `${connectedPct}%` }} />
           </div>
+        </div>
+
+        <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
+          <p className="font-pixel text-[8px] text-ink/70">REACHABILITY</p>
+          <p className="mt-1.5 text-sm font-semibold text-title">
+            💬 {eligibleRespondents.filter((r) => r.hasDiscord).length} Discord · ✉{" "}
+            {eligibleRespondents.filter((r) => !r.hasDiscord).length} Email only
+          </p>
+          <p className="mt-1 text-xs text-ink/75">
+            {eligibleRespondents.some((r) => !r.hasDiscord)
+              ? "Emails invite unlinked members to /link"
+              : "Everyone linked on Discord!"}
+          </p>
         </div>
 
         <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
@@ -492,13 +675,16 @@ export function ConnectNudgePanel({
         {/* LEFT COLUMN: Smart Recommendations OR Manual Connect */}
         <div className="space-y-4 lg:col-span-7">
           {/* Workflow Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-panel p-2">
-            <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-2 border-line bg-surface p-2.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => setWorkflow("auto")}
-                className={`px-3 py-2 font-pixel text-[9px] transition-colors ${
-                  workflow === "auto" ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-sky/40"
+                aria-pressed={workflow === "auto"}
+                className={`cursor-pointer border-2 border-line px-3.5 py-2 font-pixel text-[9px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                  workflow === "auto"
+                    ? "bg-acm text-white"
+                    : "bg-panel text-ink hover:bg-sky/35"
                 }`}
               >
                 ✨ WEBSITE RECOMMENDATIONS
@@ -506,18 +692,28 @@ export function ConnectNudgePanel({
               <button
                 type="button"
                 onClick={() => setWorkflow("manual")}
-                className={`px-3 py-2 font-pixel text-[9px] transition-colors ${
-                  workflow === "manual" ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-sky/40"
+                aria-pressed={workflow === "manual"}
+                className={`cursor-pointer border-2 border-line px-3.5 py-2 font-pixel text-[9px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                  workflow === "manual"
+                    ? "bg-acm text-white"
+                    : "bg-panel text-ink hover:bg-sky/35"
                 }`}
               >
                 🤝 MANUAL CONNECT
               </button>
             </div>
-            <span className="px-2 text-xs text-ink/70">
-              {workflow === "auto"
-                ? "Auto-matched via CF rating, tracks & answers"
-                : "Pick anyone from responses or Arena"}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasTeamForm && (
+                <span className="border border-line/50 bg-panel px-2 py-0.5 font-pixel text-[7px] text-title">
+                  MAX {maxConnections} / TEAM
+                </span>
+              )}
+              <span className="text-xs text-ink/75">
+                {workflow === "auto"
+                  ? "Auto-matched via CF rating, tracks & batch"
+                  : "Pick anyone from responses or Arena"}
+              </span>
+            </div>
           </div>
 
           {/* WORKFLOW A: WEBSITE SMART RECOMMENDATIONS */}
@@ -526,12 +722,15 @@ export function ConnectNudgePanel({
               {/* Strategy & Filters Card */}
               <div className="space-y-3 border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex border-2 border-line bg-panel">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
                       onClick={() => setAutoView("groups")}
-                      className={`px-3 py-1.5 font-pixel text-[8px] ${
-                        autoView === "groups" ? "bg-acm text-white" : "text-ink hover:bg-sky/40"
+                      aria-pressed={autoView === "groups"}
+                      className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                        autoView === "groups"
+                          ? "bg-navy text-paper"
+                          : "bg-panel text-ink hover:bg-sky/35"
                       }`}
                     >
                       SUGGESTED GROUPS
@@ -539,8 +738,11 @@ export function ConnectNudgePanel({
                     <button
                       type="button"
                       onClick={() => setAutoView("person")}
-                      className={`px-3 py-1.5 font-pixel text-[8px] ${
-                        autoView === "person" ? "bg-acm text-white" : "text-ink hover:bg-sky/40"
+                      aria-pressed={autoView === "person"}
+                      className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                        autoView === "person"
+                          ? "bg-navy text-paper"
+                          : "bg-panel text-ink hover:bg-sky/35"
                       }`}
                     >
                       MATCH ONE PERSON
@@ -553,21 +755,29 @@ export function ConnectNudgePanel({
                       <button
                         type="button"
                         onClick={() => setGroupSize(2)}
-                        className={`border border-line px-2 py-0.5 font-pixel text-[8px] ${
-                          groupSize === 2 ? "bg-navy text-paper" : "bg-panel text-ink"
+                        aria-pressed={effectiveGroupSize === 2}
+                        className={`cursor-pointer border-2 border-line px-2.5 py-1 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                          effectiveGroupSize === 2
+                            ? "bg-navy text-paper"
+                            : "bg-panel text-ink hover:bg-sky/35"
                         }`}
                       >
                         PAIRS (2)
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setGroupSize(3)}
-                        className={`border border-line px-2 py-0.5 font-pixel text-[8px] ${
-                          groupSize === 3 ? "bg-navy text-paper" : "bg-panel text-ink"
-                        }`}
-                      >
-                        TRIOS (3)
-                      </button>
+                      {maxTeamSize >= 3 && (
+                        <button
+                          type="button"
+                          onClick={() => setGroupSize(3)}
+                          aria-pressed={effectiveGroupSize === 3}
+                          className={`cursor-pointer border-2 border-line px-2.5 py-1 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                            effectiveGroupSize === 3
+                              ? "bg-navy text-paper"
+                              : "bg-panel text-ink hover:bg-sky/35"
+                          }`}
+                        >
+                          TRIOS (3)
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -582,10 +792,11 @@ export function ConnectNudgePanel({
                           key={key}
                           type="button"
                           onClick={() => setStrategy(key)}
-                          className={`border-2 px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          aria-pressed={strategy === key}
+                          className={`cursor-pointer border-2 px-2.5 py-1 text-xs font-semibold transition-all ${
                             strategy === key
-                              ? "border-acm bg-sky/50 text-title"
-                              : "border-ink/20 bg-panel/60 text-ink/80 hover:border-line"
+                              ? "border-acm bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                              : "border-line/60 bg-panel text-ink hover:border-line hover:bg-sky/30"
                           }`}
                         >
                           {meta.label}
@@ -606,7 +817,7 @@ export function ConnectNudgePanel({
                           checked={onlyUnnudged}
                           onChange={(e) => setOnlyUnnudged(e.target.checked)}
                         />
-                        Only unnudged ({respondents.filter((r) => r.nudgeCount === 0).length})
+                        Only unnudged ({eligibleRespondents.filter((r) => r.nudgeCount === 0).length})
                       </label>
 
                       {batchFilterOptions.length > 1 && (
@@ -632,7 +843,7 @@ export function ConnectNudgePanel({
                           className="field min-w-48 flex-1 !py-1 text-xs"
                           aria-label="Filter respondents by form answer"
                         >
-                          <option value="">All form answers ({respondents.length})</option>
+                          <option value="">All form answers ({eligibleRespondents.length})</option>
                           {answerFilterOptions.map((opt) => (
                             <optgroup key={opt.questionId} label={opt.questionLabel}>
                               {opt.values.map((v) => (
@@ -655,10 +866,11 @@ export function ConnectNudgePanel({
                         className="field min-w-48 flex-1 !py-1 text-xs"
                         aria-label="Select respondent to find matches for"
                       >
-                        {respondents.map((r) => (
+                        {eligibleRespondents.map((r) => (
                           <option key={r.userId} value={r.userId}>
                             {r.name}
                             {r.handle ? ` (@${r.handle})` : ""}
+                            {r.teamStatus === "need_1" ? " · Pair (needs 1)" : ""}
                             {r.rating != null ? ` · CF ${r.rating}` : r.batch != null ? ` · Batch ${r.batch}` : ""}
                             {r.nudgeCount > 0 ? " · ✔ nudged" : ""}
                           </option>
@@ -676,6 +888,21 @@ export function ConnectNudgePanel({
                     </>
                   )}
                 </div>
+
+                {excludedFullCount > 0 && (
+                  <p className="border-t border-ink/10 pt-2 text-[11px] text-ink/70">
+                    ℹ Skipping <strong>{excludedFullCount}</strong> full or non-seeking team
+                    {excludedFullCount === 1 ? "" : "s"} from smart recommendations (still searchable in{" "}
+                    <button
+                      type="button"
+                      onClick={() => setWorkflow("manual")}
+                      className="font-semibold text-acm-dark underline"
+                    >
+                      Manual Connect
+                    </button>
+                    ).
+                  </p>
+                )}
               </div>
 
               {/* SUB-VIEW 1: SUGGESTED GROUPS */}
@@ -701,6 +928,7 @@ export function ConnectNudgePanel({
                   ) : (
                     <div className="space-y-3">
                       {suggestedGroups.map((group) => {
+                        const totalPeople = group.members.reduce((sum, m) => sum + (m.partySize ?? 1), 0);
                         const isLoaded =
                           composer.mode === "mutual" &&
                           composer.recipientIds.length === group.members.length &&
@@ -716,6 +944,9 @@ export function ConnectNudgePanel({
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="bg-phosphor px-2 py-0.5 font-pixel text-[8px] text-ink">
                                   {group.score}% MATCH
+                                </span>
+                                <span className="bg-navy px-1.5 py-0.5 font-pixel text-[7px] text-paper">
+                                  {totalPeople} PEOPLE
                                 </span>
                                 {group.reasons.map((r) => (
                                   <span
@@ -749,7 +980,13 @@ export function ConnectNudgePanel({
 
                             <div className="mt-3 grid gap-2 sm:grid-cols-2">
                               {group.members.map((m) => (
-                                <PersonDataCard key={m.userId} person={m} questions={questions} compact />
+                                <PersonDataCard
+                                  key={m.userId}
+                                  person={m}
+                                  seeker={seekerByUserId.get(m.userId)}
+                                  questions={questions}
+                                  compact
+                                />
                               ))}
                             </div>
                           </div>
@@ -771,7 +1008,11 @@ export function ConnectNudgePanel({
                     <div className="space-y-3">
                       <div className="border-2 border-acm bg-sky/15 p-3.5">
                         <p className="mb-1.5 font-pixel text-[8px] text-acm-dark">FINDING MATCHES FOR</p>
-                        <PersonDataCard person={activeFocusedUser} questions={questions} />
+                        <PersonDataCard
+                          person={activeFocusedUser}
+                          seeker={seekerByUserId.get(activeFocusedUser.userId)}
+                          questions={questions}
+                        />
                       </div>
 
                       {rankedForFocused.length === 0 ? (
@@ -832,7 +1073,12 @@ export function ConnectNudgePanel({
                                   </div>
                                 </div>
 
-                                <PersonDataCard person={c} questions={questions} compact />
+                                <PersonDataCard
+                                  person={c}
+                                  seeker={seekerByUserId.get(c.userId)}
+                                  questions={questions}
+                                  compact
+                                />
                               </div>
                             );
                           })}
@@ -849,21 +1095,27 @@ export function ConnectNudgePanel({
           {workflow === "manual" && (
             <div className="space-y-3 border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex border-2 border-line bg-panel">
+                <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => switchComposerMode("mutual")}
-                    className={`px-3 py-1.5 font-pixel text-[8px] ${
-                      composer.mode === "mutual" ? "bg-acm text-white" : "text-ink hover:bg-sky/40"
+                    aria-pressed={composer.mode === "mutual"}
+                    className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                      composer.mode === "mutual"
+                        ? "bg-navy text-paper"
+                        : "bg-panel text-ink hover:bg-sky/35"
                     }`}
                   >
-                    MUTUAL GROUP (2–6)
+                    MUTUAL GROUP (2–{maxConnections})
                   </button>
                   <button
                     type="button"
                     onClick={() => switchComposerMode("one_way")}
-                    className={`px-3 py-1.5 font-pixel text-[8px] ${
-                      composer.mode === "one_way" ? "bg-acm text-white" : "text-ink hover:bg-sky/40"
+                    aria-pressed={composer.mode === "one_way"}
+                    className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                      composer.mode === "one_way"
+                        ? "bg-navy text-paper"
+                        : "bg-panel text-ink hover:bg-sky/35"
                     }`}
                   >
                     NUDGE 1 PERSON
@@ -874,8 +1126,11 @@ export function ConnectNudgePanel({
                   <button
                     type="button"
                     onClick={() => setManualPool("respondents")}
-                    className={`border border-line px-2 py-0.5 font-pixel text-[8px] ${
-                      manualPool === "respondents" ? "bg-navy text-paper" : "bg-panel text-ink"
+                    aria-pressed={manualPool === "respondents"}
+                    className={`cursor-pointer border-2 border-line px-2.5 py-1 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                      manualPool === "respondents"
+                        ? "bg-navy text-paper"
+                        : "bg-panel text-ink hover:bg-sky/35"
                     }`}
                   >
                     RESPONDENTS ({respondents.length})
@@ -883,8 +1138,11 @@ export function ConnectNudgePanel({
                   <button
                     type="button"
                     onClick={() => setManualPool("all")}
-                    className={`border border-line px-2 py-0.5 font-pixel text-[8px] ${
-                      manualPool === "all" ? "bg-navy text-paper" : "bg-panel text-ink"
+                    aria-pressed={manualPool === "all"}
+                    className={`cursor-pointer border-2 border-line px-2.5 py-1 font-pixel text-[8px] shadow-[2px_2px_0_0_var(--color-shadow)] transition-all ${
+                      manualPool === "all"
+                        ? "bg-navy text-paper"
+                        : "bg-panel text-ink hover:bg-sky/35"
                     }`}
                   >
                     ALL ARENA ({mergedDirectory.length})
@@ -897,7 +1155,7 @@ export function ConnectNudgePanel({
                   type="search"
                   value={manualQuery}
                   onChange={(e) => setManualQuery(e.target.value)}
-                  placeholder="Search by name, @handle, batch, track, or answer..."
+                  placeholder="Search by name, Student ID, @handle, batch, track, or note..."
                   className="field min-w-48 flex-1 !py-1.5 text-xs"
                 />
                 <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium">
@@ -912,8 +1170,8 @@ export function ConnectNudgePanel({
 
               <p className="text-xs text-ink/70">
                 {composer.mode === "mutual"
-                  ? "Pick 2–6 people below. Everyone selected will receive a nudge introducing the rest of the group."
-                  : "Pick 1 person to nudge (Recipient), then pick 1–6 people to recommend to them."}
+                  ? `Pick 2–${maxConnections} people below. Each person receives a personalized message introducing the other teammate${maxConnections > 2 ? "s" : ""} (with their Student ID & email).`
+                  : `Pick 1 person to nudge (Recipient), then pick up to ${maxOneWayRecs} ${maxOneWayRecs === 1 ? "person" : "people"} to recommend to them.`}
               </p>
 
               {manualCandidates.length === 0 ? (
@@ -925,6 +1183,16 @@ export function ConnectNudgePanel({
                   {manualCandidates.map((c) => {
                     const isRecipient = composer.recipientIds.includes(c.userId);
                     const isRecommended = composer.recommendedIds.includes(c.userId);
+                    const isFullOnTeamForm = hasTeamForm && (c.lookingForTeammates === false || c.teamStatus === "full");
+                    const mutualAtCap =
+                      !isRecipient && (isFullOnTeamForm || selectedHeadcount + partyHeadcount(c) > maxConnections);
+                    const oneWayAtCap =
+                      !isRecommended &&
+                      (isFullOnTeamForm ||
+                        composer.recommendedIds.length >= maxOneWayRecs ||
+                        (hasTeamForm &&
+                          selectedRecipients[0] != null &&
+                          partyHeadcount(selectedRecipients[0]) + partyHeadcount(c) > maxConnections));
                     return (
                       <div
                         key={c.userId}
@@ -937,35 +1205,49 @@ export function ConnectNudgePanel({
                         }`}
                       >
                         <div className="min-w-48 flex-1">
-                          <PersonDataCard person={c} questions={questions} compact inline />
+                          <PersonDataCard
+                            person={c}
+                            seeker={seekerByUserId.get(c.userId)}
+                            questions={questions}
+                            compact
+                            inline
+                          />
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">
                           {composer.mode === "mutual" ? (
                             <button
                               type="button"
+                              disabled={mutualAtCap}
                               onClick={() => toggleManualMember(c.userId)}
-                              className={isRecipient ? "btn !px-2.5 !py-1 !text-[8px]" : "chip !min-h-7 text-xs"}
+                              title={mutualAtCap ? `Max ${maxConnections} members per team` : undefined}
+                              className={
+                                isRecipient
+                                  ? "btn !px-2.5 !py-1 !text-[8px]"
+                                  : "chip !min-h-7 text-xs disabled:opacity-40"
+                              }
                             >
-                              {isRecipient ? "✔ IN GROUP" : "+ ADD"}
+                              {isRecipient ? "✔ IN GROUP" : mutualAtCap ? `MAX ${maxConnections}` : "+ ADD"}
                             </button>
                           ) : (
                             <>
                               <button
                                 type="button"
+                                disabled={isFullOnTeamForm}
                                 onClick={() => setOneWayRecipient(c.userId)}
-                                className={`border border-line px-2 py-1 font-pixel text-[7px] ${
-                                  isRecipient ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/40"
+                                title={isFullOnTeamForm ? "Already on a full or non-seeking team" : undefined}
+                                className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] disabled:opacity-40 ${
+                                  isRecipient ? "bg-acm text-white" : "bg-panel text-ink hover:bg-sky/40"
                                 }`}
                               >
-                                {isRecipient ? "★ RECIPIENT" : "NUDGE"}
+                                {isRecipient ? "★ RECIPIENT" : isFullOnTeamForm ? "FULL" : "NUDGE"}
                               </button>
                               <button
                                 type="button"
-                                disabled={isRecipient}
+                                disabled={isRecipient || oneWayAtCap}
                                 onClick={() => toggleManualMember(c.userId)}
-                                className={`border border-line px-2 py-1 font-pixel text-[7px] disabled:opacity-40 ${
-                                  isRecommended ? "bg-phosphor text-ink" : "bg-surface text-ink hover:bg-phosphor/30"
+                                className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] disabled:opacity-40 ${
+                                  isRecommended ? "bg-phosphor text-ink" : "bg-panel text-ink hover:bg-phosphor/30"
                                 }`}
                               >
                                 {isRecommended ? "✔ RECOMMENDED" : "+ RECOMMEND"}
@@ -1031,13 +1313,24 @@ export function ConnectNudgePanel({
               {composer.mode === "mutual" ? (
                 <div className="space-y-2">
                   <p className="font-pixel text-[8px] text-ink/70">
-                    PEOPLE TO CONNECT ({selectedRecipients.length}/6)
+                    PEOPLE TO CONNECT ({hasTeamForm ? selectedHeadcount : selectedRecipients.length}/{maxConnections}
+                    {hasTeamForm ? " PEOPLE" : ""})
                   </p>
                   {selectedRecipients.length === 0 ? (
-                    <p className="border-2 border-dashed border-ink/25 bg-panel/40 p-3 text-xs text-ink/70">
-                      Click <strong>⚡ CONNECT &amp; NUDGE</strong> on a website suggestion, or pick 2+ people in{" "}
-                      <strong>Manual Connect</strong>.
-                    </p>
+                    <ol className="space-y-1.5 border-2 border-dashed border-ink/25 bg-panel/40 p-3 text-xs text-ink/75">
+                      <li>
+                        <strong className="text-title">1.</strong> Click <strong>⚡ CONNECT &amp; NUDGE</strong> on a
+                        website suggestion, or pick 2–{maxConnections} people in <strong>Manual Connect</strong>.
+                      </li>
+                      <li>
+                        <strong className="text-title">2.</strong> Preview each member&apos;s personalized message
+                        below (with teammate Student IDs &amp; emails).
+                      </li>
+                      <li>
+                        <strong className="text-title">3.</strong> Toggle <strong>Force Email</strong> if needed &amp;
+                        click Send!
+                      </li>
+                    </ol>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {selectedRecipients.map((c) => (
@@ -1047,7 +1340,7 @@ export function ConnectNudgePanel({
                         >
                           <span>
                             {c.name}
-                            {c.handle ? ` (@${c.handle})` : ""}
+                            {c.studentId ? ` · ID ${c.studentId}` : c.handle ? ` (@${c.handle})` : ""}
                           </span>
                           <span title={c.hasDiscord ? "Discord DM linked" : "Email fallback"}>
                             {c.hasDiscord ? "💬" : "✉"}
@@ -1078,7 +1371,11 @@ export function ConnectNudgePanel({
                       <div className="mt-1.5 flex items-center justify-between border-2 border-acm bg-sky/25 px-2.5 py-1.5 text-xs font-medium">
                         <span>
                           {selectedRecipients[0].name}
-                          {selectedRecipients[0].handle ? ` (@${selectedRecipients[0].handle})` : ""}{" "}
+                          {selectedRecipients[0].studentId
+                            ? ` · ID ${selectedRecipients[0].studentId}`
+                            : selectedRecipients[0].handle
+                              ? ` (@${selectedRecipients[0].handle})`
+                              : ""}{" "}
                           {selectedRecipients[0].hasDiscord ? "💬" : "✉"}
                         </span>
                         <button
@@ -1096,7 +1393,7 @@ export function ConnectNudgePanel({
 
                   <div>
                     <p className="font-pixel text-[8px] text-ink/70">
-                      RECOMMENDED PEOPLE ({selectedRecommended.length}/6)
+                      RECOMMENDED PEOPLE ({selectedRecommended.length}/{maxOneWayRecs})
                     </p>
                     {selectedRecommended.length === 0 ? (
                       <p className="mt-1 text-xs text-ink/65">Add 1 or more people to recommend.</p>
@@ -1109,7 +1406,7 @@ export function ConnectNudgePanel({
                           >
                             <span>
                               {c.name}
-                              {c.handle ? ` (@${c.handle})` : ""}
+                              {c.studentId ? ` · ID ${c.studentId}` : c.handle ? ` (@${c.handle})` : ""}
                             </span>
                             <button
                               type="button"
@@ -1132,19 +1429,35 @@ export function ConnectNudgePanel({
                 </div>
               )}
 
-              {/* Optional Personal Note */}
-              <div className="space-y-1">
-                <label htmlFor="nudge-note" className="block font-pixel text-[8px] text-ink/70">
-                  PERSONAL NOTE (OPTIONAL)
-                </label>
+              {/* Optional Personal Note + Quick Presets */}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label htmlFor="nudge-note" className="block font-pixel text-[8px] text-ink/70">
+                    PERSONAL NOTE (OPTIONAL)
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {NOTE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() => setCustomNote(preset.text)}
+                        className="cursor-pointer border border-line/50 bg-panel px-1.5 py-0.5 text-[10px] font-medium text-ink hover:border-acm hover:bg-sky/30 disabled:opacity-40"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <textarea
                   id="nudge-note"
                   rows={3}
                   maxLength={1000}
+                  disabled={readOnly}
                   value={customNote}
                   onChange={(e) => setCustomNote(e.target.value)}
-                  placeholder="e.g. Hey! You both signed up solo — say hi and form a team before Friday!"
-                  className="field text-xs"
+                  placeholder="Leave blank to use the personalized intro (names each teammate's Student ID & email), or add a custom note..."
+                  className="field text-xs disabled:opacity-60"
                 />
               </div>
 
@@ -1165,28 +1478,30 @@ export function ConnectNudgePanel({
                   </span>
                 </label>
 
-                <label
-                  className={`flex cursor-pointer items-start gap-2 border-2 p-2.5 transition-colors ${
-                    forceEmail ? "border-acm bg-sky/25" : "border-ink/15 bg-panel/45 hover:border-line"
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={forceEmail}
-                    onChange={(e) => {
-                      setForceEmail(e.target.checked);
-                      if (e.target.checked) setPreviewTab("email");
-                    }}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong className="font-semibold text-title">✉ Force Email delivery</strong>
-                    <span className="block text-[11px] text-ink/75">
-                      Send an email to everyone selected (even if Discord DM is linked). Emails also invite them to join
-                      the Discord server &amp; run <code>/link</code> with Arena for faster push notifications.
+                {canForceEmail && (
+                  <label
+                    className={`flex cursor-pointer items-start gap-2 border-2 p-2.5 transition-colors ${
+                      forceEmail ? "border-acm bg-sky/25" : "border-ink/15 bg-panel/45 hover:border-line"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={forceEmail}
+                      onChange={(e) => {
+                        setForceEmail(e.target.checked);
+                        if (e.target.checked) setPreviewTab("email");
+                      }}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <strong className="font-semibold text-title">✉ Force Email delivery</strong>
+                      <span className="block text-[11px] text-ink/75">
+                        Send an email to everyone selected (even if Discord DM is linked). Emails also invite them to join
+                        the Discord server &amp; run <code>/link</code> with Arena for faster push notifications.
+                      </span>
                     </span>
-                  </span>
-                </label>
+                  </label>
+                )}
 
                 {/* Live Delivery Reach Strip */}
                 {selectedRecipients.length > 0 && (
@@ -1199,13 +1514,13 @@ export function ConnectNudgePanel({
                     </span>
                     <span
                       className={`border px-1.5 py-0.5 font-medium ${
-                        forceEmail
+                        canForceEmail && forceEmail
                           ? "border-acm bg-sky/35 text-title"
                           : "border-ink/20 bg-surface text-ink/85"
                       }`}
                     >
                       ✉{" "}
-                      {forceEmail
+                      {canForceEmail && forceEmail
                         ? `${selectedRecipients.filter((r) => Boolean(r.email)).length} Email (forced)`
                         : `${selectedRecipients.filter((r) => !r.hasDiscord && Boolean(r.email)).length} Backup Email`}
                     </span>
@@ -1213,19 +1528,20 @@ export function ConnectNudgePanel({
                 )}
               </div>
 
-              {/* Live Message & Email Preview */}
+              {/* Live Per-Recipient Message & Email Preview */}
               {canSend && (
-                <div className="border-2 border-ink/20 bg-beige/40 p-3 text-xs">
+                <div className="border-2 border-line/60 bg-panel/45 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex border border-line bg-surface">
+                    <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
                           setPreviewTab("message");
                           setShowPreview(true);
                         }}
-                        className={`px-2 py-1 font-pixel text-[7px] ${
-                          previewTab === "message" ? "bg-navy text-paper" : "text-ink hover:bg-sky/30"
+                        aria-pressed={previewTab === "message"}
+                        className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] shadow-[1px_1px_0_0_var(--color-shadow)] ${
+                          previewTab === "message" ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-sky/30"
                         }`}
                       >
                         💬 MESSAGE
@@ -1236,8 +1552,9 @@ export function ConnectNudgePanel({
                           setPreviewTab("email");
                           setShowPreview(true);
                         }}
-                        className={`px-2 py-1 font-pixel text-[7px] ${
-                          previewTab === "email" ? "bg-navy text-paper" : "text-ink hover:bg-sky/30"
+                        aria-pressed={previewTab === "email"}
+                        className={`cursor-pointer border-2 border-line px-2 py-1 font-pixel text-[7px] shadow-[1px_1px_0_0_var(--color-shadow)] ${
+                          previewTab === "email" ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-sky/30"
                         }`}
                       >
                         ✉ EMAIL PREVIEW
@@ -1246,16 +1563,42 @@ export function ConnectNudgePanel({
                     <button
                       type="button"
                       onClick={() => setShowPreview((v) => !v)}
-                      className="font-pixel text-[7px] text-acm-dark underline"
+                      className="cursor-pointer font-pixel text-[7px] text-acm-dark underline"
                     >
                       {showPreview ? "HIDE ▴" : "SHOW ▾"}
                     </button>
                   </div>
 
+                  {/* Per-Recipient Selector Tabs (shows each person gets a unique personalized notification) */}
+                  {showPreview && composer.mode === "mutual" && selectedRecipients.length > 1 && (
+                    <div className="mt-2.5 space-y-1 border-t border-ink/15 pt-2">
+                      <p className="text-[10px] font-medium text-ink/70">
+                        Each member receives their own personalized notification:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedRecipients.map((r, idx) => (
+                          <button
+                            key={r.userId}
+                            type="button"
+                            onClick={() => setPreviewRecipientIdx(idx)}
+                            aria-pressed={safePreviewIdx === idx}
+                            className={`cursor-pointer border-2 px-2 py-0.5 text-[11px] font-semibold transition-all ${
+                              safePreviewIdx === idx
+                                ? "border-acm bg-acm text-white"
+                                : "border-line/50 bg-surface text-ink hover:border-line"
+                            }`}
+                          >
+                            To: {r.name.split(" ")[0]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {showPreview && previewTab === "message" && (
                     <div className="mt-2.5 space-y-1 border-t border-ink/15 pt-2">
                       <p className="font-semibold text-title">{previewTitle}</p>
-                      <p className="whitespace-pre-line text-ink/85">{previewBody}</p>
+                      <p className="whitespace-pre-line text-ink/90">{previewBody}</p>
                       <p className="pt-1 text-[11px] text-ink/60">
                         Delivered via In-App + Discord DM{forceEmail ? " + Forced Email" : " (or Email backup)"} and
                         saved on their form receipt.
@@ -1271,7 +1614,7 @@ export function ConnectNudgePanel({
                       </div>
                       <div className="space-y-2 p-3">
                         <p className="text-xs font-semibold text-title">{previewTitle}</p>
-                        <p className="whitespace-pre-line text-ink/85">{previewBody}</p>
+                        <p className="whitespace-pre-line text-ink/90">{previewBody}</p>
                         <span className="inline-block border border-line bg-navy px-2 py-1 font-pixel text-[7px] text-paper">
                           OPEN IN PXL ARENA ▶
                         </span>
@@ -1308,15 +1651,17 @@ export function ConnectNudgePanel({
               {/* Send CTA */}
               <button
                 type="button"
-                disabled={!canSend || isPending}
+                disabled={readOnly || !canSend || isPending}
                 onClick={handleSend}
                 className="btn w-full justify-center disabled:opacity-50"
               >
-                {isPending
-                  ? "SENDING NUDGE…"
-                  : composer.mode === "mutual"
-                    ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
-                    : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
+                {readOnly
+                  ? "🔒 READ-ONLY BY POLICY"
+                  : isPending
+                    ? "SENDING NUDGE…"
+                    : composer.mode === "mutual"
+                      ? `⚡ SEND MUTUAL NUDGE (${selectedRecipients.length})`
+                      : `⚡ SEND NUDGE TO ${selectedRecipients[0]?.name.split(" ")[0].toUpperCase() ?? "RECIPIENT"}`}
               </button>
             </div>
           </div>
@@ -1410,18 +1755,21 @@ export function ConnectNudgePanel({
   );
 }
 
-/** Compact rich person card showing useful Arena + Form data. */
+/** Compact rich person card showing useful Arena + Form + Team Finder data. */
 function PersonDataCard({
   person,
+  seeker,
   questions,
   compact = false,
   inline = false,
 }: {
   person: NudgeCandidate;
+  seeker?: TeamSeeker;
   questions: ReturnType<typeof allQuestions>;
   compact?: boolean;
   inline?: boolean;
 }) {
+  const [copiedEmail, setCopiedEmail] = useState(false);
   const ratingBadge = cfRatingBadge(person.rating);
   // Pick up to 2 short choice/text answers to preview on the card
   const answerSnippets = useMemo(() => {
@@ -1436,6 +1784,16 @@ function PersonDataCard({
     }
     return out;
   }, [person, questions]);
+
+  async function copyEmail(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedEmail(true);
+      setTimeout(() => setCopiedEmail(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
 
   return (
     <div
@@ -1456,7 +1814,27 @@ function PersonDataCard({
               person.name
             )}
           </span>
+          {person.studentId && (
+            <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-title">
+              ID {person.studentId}
+            </span>
+          )}
           {person.handle && <span className="text-ink/70">@{person.handle}</span>}
+          {person.teamStatus === "full" && (
+            <span className="bg-console px-1.5 py-0.5 font-pixel text-[7px] text-paper">
+              FULL TEAM
+            </span>
+          )}
+          {person.teamStatus === "need_1" && (
+            <span className="bg-acm px-1.5 py-0.5 font-pixel text-[7px] text-white">
+              PAIR ({person.partySize ?? 2}) · NEEDS 1
+            </span>
+          )}
+          {person.teamStatus === "solo" && (
+            <span className="bg-amber/50 px-1.5 py-0.5 font-pixel text-[7px] text-ink">
+              SOLO · SEEKING
+            </span>
+          )}
           {person.nudgeCount > 0 && (
             <span className="bg-phosphor/40 px-1.5 py-0.5 font-pixel text-[7px] text-ink">
               NUDGED ×{person.nudgeCount}
@@ -1464,12 +1842,35 @@ function PersonDataCard({
           )}
         </div>
 
-        <span
-          className="text-[11px] text-ink/70"
-          title={person.hasDiscord ? "Discord DM linked" : "No Discord linked — will use Email backup"}
-        >
-          {person.hasDiscord ? "💬 Discord" : "✉ Email"}
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink/75">
+          {seeker?.discordId ? (
+            <a
+              href={`https://discord.com/users/${seeker.discordId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="border border-line/40 bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink hover:border-acm hover:text-acm-dark"
+              title="Open Discord profile"
+            >
+              💬 Discord ↗
+            </a>
+          ) : (
+            <span
+              title={person.hasDiscord ? "Discord DM linked" : "No Discord linked — will use Email backup"}
+            >
+              {person.hasDiscord ? "💬 Discord" : "✉ Email"}
+            </span>
+          )}
+          {person.email && (
+            <button
+              type="button"
+              onClick={() => copyEmail(person.email!)}
+              className="cursor-pointer border border-line/40 bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink hover:border-acm hover:text-acm-dark"
+              title={`Copy email: ${person.email}`}
+            >
+              {copiedEmail ? "✔ Copied Email" : "✉ Copy Email"}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Useful Arena Metadata */}
@@ -1498,6 +1899,20 @@ function PersonDataCard({
         )}
         <span className="text-[11px] text-ink/65">{formatActivityLabel(person.lastSolvedDaysAgo)}</span>
       </div>
+
+      {/* Team Finder note & Member 2 partner info (merged from Team Finder) */}
+      {seeker?.note && (
+        <p className="border-l-2 border-acm bg-surface/70 px-2 py-1 text-[11px] italic text-ink/85">
+          &ldquo;{seeker.note}&rdquo;
+        </p>
+      )}
+      {seeker?.teammate && (
+        <p className="text-[11px] text-ink/75">
+          <strong className="font-medium text-title">Partner:</strong> {seeker.teammate.name}
+          {seeker.teammate.handle ? ` (@${seeker.teammate.handle})` : ""}
+          {seeker.teammate.rating != null ? ` · CF ${seeker.teammate.rating}` : ""}
+        </p>
+      )}
 
       {/* Useful Form Answer Snippets */}
       {answerSnippets.length > 0 && (

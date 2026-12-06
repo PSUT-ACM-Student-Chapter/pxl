@@ -1,7 +1,7 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
-import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
@@ -21,6 +21,11 @@ import { currentUser } from "@/lib/auth";
 import {
   buildNudgeBody,
   buildNudgeTitle,
+  estimateAnswerPartySize,
+  extractCandidateStudentId,
+  formHasTeamStructure,
+  inferBatchYear,
+  resolveCandidateTeamStatus,
   type FormNudgeRecommendedSnapshot,
   type NudgeMode,
   type NudgeSource,
@@ -56,7 +61,8 @@ import {
   requireFormManager,
   uniqueFormSlug,
 } from "@/lib/forms";
-import { notifyMany, resolveAudienceIds } from "@/lib/notify";
+import { getNotifyConfig, notifyMany, resolveAudienceIds } from "@/lib/notify";
+import { guardFeatureWrite } from "@/lib/policy";
 import { upsertReminderRule } from "@/lib/reminders";
 import { ammanDateTime } from "@/lib/track-input";
 
@@ -797,6 +803,13 @@ export type SendFormNudgeResult =
 
 export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<SendFormNudgeResult> {
   const actor = await requireFormManager();
+  const [formsGate, nudgesGate] = await Promise.all([
+    guardFeatureWrite("forms"),
+    guardFeatureWrite("form_nudges"),
+  ]);
+  if (!formsGate.ok) return { ok: false, error: formsGate.error };
+  if (!nudgesGate.ok) return { ok: false, error: nudgesGate.error };
+
   const parsed = sendNudgeSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check your selection and try again." };
@@ -804,10 +817,17 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
   const data = parsed.data;
 
   const [form] = await db
-    .select({ id: forms.id, slug: forms.slug, title: forms.title })
+    .select({ id: forms.id, slug: forms.slug, title: forms.title, schema: forms.schema })
     .from(forms)
     .where(eq(forms.id, data.formId));
   if (!form) return { ok: false, error: "This form no longer exists." };
+
+  const hasTeamForm = formHasTeamStructure(form.schema);
+  const maxConnections = hasTeamForm ? resolveTeamPolicy(form.schema.teamFinder).maxTeamSize : 6;
+
+  if (hasTeamForm && maxConnections < 2) {
+    return { ok: false, error: "This form is configured for solo-only participation (max team size is 1)." };
+  }
 
   const recipientIds = [...new Set(data.recipientUserIds)];
   const recommendedIds = [...new Set(data.recommendedUserIds)];
@@ -815,12 +835,27 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
   if (data.mode === "mutual" && recipientIds.length < 2) {
     return { ok: false, error: "Select at least 2 people to connect mutually." };
   }
+  if (data.mode === "mutual" && recipientIds.length > maxConnections) {
+    return {
+      ok: false,
+      error: `This form allows at most ${maxConnections} members per team connection.`,
+    };
+  }
+  if (data.mode === "one_way" && recipientIds.length !== 1) {
+    return { ok: false, error: "Select exactly 1 recipient for a one-way recommendation." };
+  }
   if (data.mode === "one_way" && recommendedIds.length < 1) {
     return { ok: false, error: "Select at least 1 person to recommend." };
   }
+  if (data.mode === "one_way" && recommendedIds.length > Math.max(1, maxConnections - 1)) {
+    return {
+      ok: false,
+      error: `You can recommend up to ${Math.max(1, maxConnections - 1)} teammate${maxConnections - 1 === 1 ? "" : "s"} at once for this form's team size (${maxConnections}).`,
+    };
+  }
 
   const allInvolvedIds = [...new Set([...recipientIds, ...recommendedIds])];
-  const [userRows, tracksByUser] = await Promise.all([
+  const [userRows, tracksByUser, recentFormResponses, notifyCfg] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -833,8 +868,21 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
       })
       .from(users)
       .where(inArray(users.id, allInvolvedIds)),
-    getCurrentSemesterTracksByUser(),
+    getCurrentSemesterTracksByUser(allInvolvedIds),
+    db
+      .select({ userId: formResponses.userId, answers: formResponses.answers })
+      .from(formResponses)
+      .where(and(eq(formResponses.formId, form.id), inArray(formResponses.userId, allInvolvedIds)))
+      .orderBy(desc(formResponses.submittedAt)),
+    getNotifyConfig(),
   ]);
+
+  const answersByUser = new Map<string, FormAnswers>();
+  for (const r of recentFormResponses) {
+    if (r.userId && !answersByUser.has(r.userId)) {
+      answersByUser.set(r.userId, r.answers);
+    }
+  }
 
   const userMap = new Map(userRows.filter((u) => !u.banned).map((u) => [u.id, u]));
   const validRecipients = recipientIds.map((id) => userMap.get(id)).filter((u): u is NonNullable<typeof u> => Boolean(u));
@@ -846,62 +894,133 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     return { ok: false, error: "No valid recipients found." };
   }
 
-  const toSnapshot = (u: (typeof userRows)[number]): FormNudgeRecommendedSnapshot => ({
-    userId: u.id,
-    name: u.name,
-    handle: u.cfHandle,
-    rating: u.cfRating,
-    batch: u.batch,
-    tracks: tracksByUser.get(u.id) ?? [],
-    ...(data.shareEmail ? { email: u.email } : {}),
-    ...(data.reasonsByUserId?.[u.id]?.length ? { reasons: data.reasonsByUserId[u.id] } : {}),
-  });
+  // Enforce full-team exclusion and combined partySize headcount cap on team forms.
+  if (hasTeamForm) {
+    const partySizeByUser = new Map<string, number>();
+    for (const uid of allInvolvedIds) {
+      const ans = answersByUser.get(uid);
+      if (!ans) {
+        partySizeByUser.set(uid, 1);
+        continue;
+      }
+      const status = resolveCandidateTeamStatus({
+        schema: form.schema,
+        answers: ans,
+        partySize: estimateAnswerPartySize(ans, form.schema),
+        hasTeamStructure: true,
+      });
+      if (!status.lookingForTeammates || status.teamStatus === "full") {
+        const who = userMap.get(uid)?.name ?? "A selected member";
+        return {
+          ok: false,
+          error: `${who} is already on a full or non-seeking team and cannot be matched.`,
+        };
+      }
+      partySizeByUser.set(uid, status.partySize);
+    }
+
+    if (data.mode === "mutual") {
+      const totalHeadcount = validRecipients.reduce((sum, u) => sum + (partySizeByUser.get(u.id) ?? 1), 0);
+      if (totalHeadcount > maxConnections) {
+        return {
+          ok: false,
+          error: `Selected parties total ${totalHeadcount} people, which exceeds this form's max team size (${maxConnections}).`,
+        };
+      }
+    } else {
+      const recSize = partySizeByUser.get(validRecipients[0].id) ?? 1;
+      for (const peerId of recommendedIds) {
+        const peerSize = partySizeByUser.get(peerId) ?? 1;
+        if (recSize + peerSize > maxConnections) {
+          const peerName = userMap.get(peerId)?.name ?? "Selected peer";
+          return {
+            ok: false,
+            error: `Connecting ${validRecipients[0].name} (${recSize}) with ${peerName} (${peerSize}) exceeds max team size (${maxConnections}).`,
+          };
+        }
+      }
+    }
+  }
+
+  const toSnapshot = (u: (typeof userRows)[number]): FormNudgeRecommendedSnapshot => {
+    const ans = answersByUser.get(u.id);
+    const sid = extractCandidateStudentId(u.email, ans);
+    const resolvedBatch = inferBatchYear(u.batch, u.email, ans).batch;
+    return {
+      userId: u.id,
+      name: u.name,
+      ...(sid ? { studentId: sid } : {}),
+      handle: u.cfHandle,
+      rating: u.cfRating,
+      batch: resolvedBatch,
+      tracks: tracksByUser.get(u.id) ?? [],
+      ...(data.shareEmail ? { email: u.email } : {}),
+      ...(data.reasonsByUserId?.[u.id]?.length ? { reasons: data.reasonsByUserId[u.id] } : {}),
+    };
+  };
 
   const groupId = data.mode === "mutual" ? randomUUID() : null;
-  const allowForceEmail = Boolean(data.forceEmail);
+  const allowForceEmail = Boolean(data.forceEmail) && (actor.isAdmin || actor.isCommittee);
   const title = buildNudgeTitle(form.title, data.mode);
+  const dedupeBucket = Math.floor(Date.now() / 300_000); // 5-minute idempotency window
+
+  const deliveries = await Promise.all(
+    validRecipients.map(async (recipient) => {
+      const peerUsers =
+        data.mode === "mutual"
+          ? validRecipients.filter((u) => u.id !== recipient.id)
+          : recommendedIds
+              .filter((id) => id !== recipient.id)
+              .map((id) => userMap.get(id))
+              .filter((u): u is NonNullable<typeof u> => Boolean(u));
+
+      if (peerUsers.length === 0) return null;
+
+      const snapshots = peerUsers.map(toSnapshot);
+      const body = buildNudgeBody({
+        formTitle: form.title,
+        mode: data.mode,
+        recommended: snapshots,
+        recipientName: recipient.name,
+        customNote: data.customNote,
+        shareEmail: data.shareEmail,
+        discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
+      });
+
+      const peerKey = peerUsers.map((u) => u.id).sort().join(",");
+      const delivery = await notifyMany([recipient.id], {
+        category: "events",
+        title,
+        body,
+        url: `/forms/${form.slug}`,
+        actorId: actor.id,
+        forceEmail: allowForceEmail,
+        dedupeKey: `form-nudge:${form.id}:${recipient.id}:${peerKey}:${dedupeBucket}`,
+      });
+
+      return { recipient, peerUsers, snapshots, body, delivery };
+    }),
+  );
 
   let sentCount = 0;
   let totalInApp = 0;
   let totalDiscord = 0;
   let totalEmail = 0;
   let totalThrottled = 0;
+  const nudgeRows: (typeof formNudges.$inferInsert)[] = [];
 
-  for (const recipient of validRecipients) {
-    const peerUsers =
-      data.mode === "mutual"
-        ? validRecipients.filter((u) => u.id !== recipient.id)
-        : recommendedIds
-            .filter((id) => id !== recipient.id)
-            .map((id) => userMap.get(id))
-            .filter((u): u is NonNullable<typeof u> => Boolean(u));
-
-    if (peerUsers.length === 0) continue;
-
-    const snapshots = peerUsers.map(toSnapshot);
-    const body = buildNudgeBody({
-      formTitle: form.title,
-      mode: data.mode,
-      recommended: snapshots,
-      customNote: data.customNote,
-      shareEmail: data.shareEmail,
-    });
-
-    const delivery = await notifyMany([recipient.id], {
-      category: "events",
-      title,
-      body,
-      url: `/forms/${form.slug}`,
-      actorId: actor.id,
-      forceEmail: allowForceEmail,
-    });
+  for (const item of deliveries) {
+    if (!item) continue;
+    const { recipient, peerUsers, snapshots, body, delivery } = item;
+    totalThrottled += delivery.throttled ?? 0;
+    if (delivery.reached === 0) continue;
 
     const deliveredChannels: string[] = [];
     if (delivery.inApp > 0) deliveredChannels.push("in_app");
     if (delivery.discord > 0) deliveredChannels.push("discord");
     if (delivery.email > 0) deliveredChannels.push("email");
 
-    await db.insert(formNudges).values({
+    nudgeRows.push({
       formId: form.id,
       recipientUserId: recipient.id,
       source: data.source,
@@ -919,11 +1038,20 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
     totalInApp += delivery.inApp;
     totalDiscord += delivery.discord;
     totalEmail += delivery.email;
-    totalThrottled += delivery.throttled ?? 0;
+  }
+
+  if (nudgeRows.length > 0) {
+    await db.insert(formNudges).values(nudgeRows);
   }
 
   if (sentCount === 0) {
-    return { ok: false, error: "Could not match any recommended people for the selected recipient." };
+    return {
+      ok: false,
+      error:
+        totalThrottled > 0
+          ? "This connection was already nudged recently (rate-limited). Try again in a few minutes."
+          : "Could not deliver notifications to the selected recipient(s).",
+    };
   }
 
   await logAdmin(

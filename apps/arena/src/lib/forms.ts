@@ -230,9 +230,15 @@ export async function getFormTemplateById(id: string) {
 }
 
 /** Map of userId -> current-semester training track names (ordered by track position). */
-export async function getCurrentSemesterTracksByUser(): Promise<Map<string, string[]>> {
+export async function getCurrentSemesterTracksByUser(userIds?: string[]): Promise<Map<string, string[]>> {
   const [sem] = await db.select({ id: semesters.id }).from(semesters).where(eq(semesters.isCurrent, true)).limit(1);
   if (!sem) return new Map();
+  if (userIds && userIds.length === 0) return new Map();
+
+  const whereCond =
+    userIds && userIds.length > 0
+      ? and(eq(trackStudents.semesterId, sem.id), inArray(trackStudents.userId, userIds))
+      : eq(trackStudents.semesterId, sem.id);
 
   const rows = await db
     .select({
@@ -241,7 +247,7 @@ export async function getCurrentSemesterTracksByUser(): Promise<Map<string, stri
     })
     .from(trackStudents)
     .innerJoin(tracks, eq(tracks.slug, trackStudents.trackSlug))
-    .where(eq(trackStudents.semesterId, sem.id))
+    .where(whereCond)
     .orderBy(asc(tracks.position), asc(tracks.name));
 
   const map = new Map<string, string[]>();

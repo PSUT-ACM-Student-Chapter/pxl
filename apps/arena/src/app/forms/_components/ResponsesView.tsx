@@ -21,7 +21,6 @@ import { ConnectNudgePanel, type SerializedFormNudge } from "./ConnectNudgePanel
 import { ConfirmActionButton } from "./CopyShareButton";
 import { hasParticipantInsights, ParticipantInsightsCard } from "./ParticipantInsightsCard";
 import { EngagementPanel, type SerializedEngagement } from "./EngagementPanel";
-import { TeamFinderBoard } from "./TeamFinderBoard";
 
 export type SerializedResponse = {
   id: string;
@@ -51,6 +50,10 @@ export type ResponseDashboardStats = {
 };
 
 export type NudgeWorkspaceData = {
+  visible: boolean;
+  writable: boolean;
+  readOnlyMessage: string | null;
+  canForceEmail?: boolean;
   respondents: NudgeCandidate[];
   directory: NudgeCandidate[];
   publicResponseCount: number;
@@ -126,7 +129,7 @@ export function ResponsesView({
   stats: ResponseDashboardStats;
   nudgeData: NudgeWorkspaceData;
 }) {
-  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "team_finder" | "nudge">("summary");
+  const [tab, setTab] = useState<"summary" | "table" | "individual" | "activity" | "nudge">("summary");
   const [nudgeFocusUserId, setNudgeFocusUserId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [partyFilter, setPartyFilter] = useState<PartyFilter>("all");
@@ -646,27 +649,29 @@ export function ResponsesView({
 
       {responses.length === 0 ? (
         <div className="space-y-5">
-          <div className="flex flex-wrap border-2 border-line bg-surface w-fit">
-            <button
-              type="button"
-              onClick={() => setTab("summary")}
-              className={`px-3.5 py-2 font-pixel text-[9px] ${
-                tab !== "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
-              }`}
-            >
-              ▤ RESPONSES (0)
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("nudge")}
-              className={`px-3.5 py-2 font-pixel text-[9px] ${
-                tab === "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
-              }`}
-            >
-              ⚡ CONNECT &amp; NUDGE{nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}
-            </button>
-          </div>
-          {tab === "nudge" ? (
+          {nudgeData.visible && (
+            <div className="flex flex-wrap border-2 border-line bg-surface w-fit">
+              <button
+                type="button"
+                onClick={() => setTab("summary")}
+                className={`px-3.5 py-2 font-pixel text-[9px] ${
+                  tab !== "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                }`}
+              >
+                ▤ RESPONSES (0)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("nudge")}
+                className={`px-3.5 py-2 font-pixel text-[9px] ${
+                  tab === "nudge" ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                }`}
+              >
+                ⚡ CONNECT &amp; NUDGE{nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}
+              </button>
+            </div>
+          )}
+          {nudgeData.visible && tab === "nudge" ? (
             <ConnectNudgePanel
               formId={formId}
               formTitle={formTitle}
@@ -675,7 +680,12 @@ export function ResponsesView({
               directory={nudgeData.directory}
               publicResponseCount={nudgeData.publicResponseCount}
               nudges={nudgeData.nudges}
+              teamSeekers={teamSeekers}
+              hasTeamStructure={analytics.hasTeamStructure}
               discordInviteUrl={nudgeData.discordInviteUrl}
+              canForceEmail={Boolean(nudgeData.canForceEmail)}
+              readOnly={!nudgeData.writable}
+              readOnlyMessage={nudgeData.readOnlyMessage}
               initialFocusUserId={nudgeFocusUserId}
             />
           ) : (
@@ -787,19 +797,24 @@ export function ResponsesView({
           {/* View Tabs + Filters + Search */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap border-2 border-line bg-surface">
+              <div className="flex flex-wrap gap-1.5">
                 {(
                   [
                     ["summary", "▤ SUMMARY"],
                     ["table", `⊞ TABLE (${filtered.length})`],
                     ["individual", `≡ INDIVIDUAL (${filtered.length})`],
-                    [
-                      "nudge",
-                      `⚡ CONNECT & NUDGE${nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`,
-                    ],
-                    ["activity", `👁 UNFINISHED (${unfinishedCount})`],
-                    ...(schema.teamFinder?.enabled
-                      ? ([["team_finder", `🤝 TEAM FINDER (${teamSeekers.length})`]] as const)
+                    ...(nudgeData.visible
+                      ? ([
+                          [
+                            "nudge",
+                            analytics.hasTeamStructure || schema.teamFinder?.enabled
+                              ? `🤝 CONNECT & TEAMS${teamSeekers.length > 0 ? ` (${teamSeekers.length})` : nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`
+                              : `⚡ CONNECT & NUDGE${nudgeData.nudges.length > 0 ? ` (${nudgeData.nudges.length})` : ""}`,
+                          ],
+                        ] as const)
+                      : []),
+                    ...(unfinishedCount > 0
+                      ? ([["activity", `👁 UNFINISHED (${unfinishedCount})`]] as const)
                       : []),
                   ] as const
                 ).map(([id, label]) => (
@@ -807,8 +822,11 @@ export function ResponsesView({
                     key={id}
                     type="button"
                     onClick={() => setTab(id)}
-                    className={`px-3.5 py-2 font-pixel text-[9px] ${
-                      tab === id ? "bg-navy text-paper" : "text-ink hover:bg-sky/40"
+                    aria-pressed={tab === id}
+                    className={`cursor-pointer border-2 border-line px-3.5 py-2 font-pixel text-[9px] transition-all ${
+                      tab === id
+                        ? "bg-navy text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "bg-panel text-ink shadow-[2px_2px_0_0_var(--color-shadow)] hover:bg-sky/35"
                     }`}
                   >
                     {label}
@@ -909,16 +927,6 @@ export function ResponsesView({
               formTitle={formTitle}
               formCategory={formCategory}
               engagements={engagements}
-            />
-          )}
-
-          {tab === "team_finder" && schema.teamFinder?.enabled && (
-            <TeamFinderBoard
-              seekers={teamSeekers}
-              teamSize={schema.teamFinder.teamSize ?? 3}
-              pairingMode={schema.teamFinder.pairingMode ?? "similar"}
-              autoSuggest={schema.teamFinder.autoSuggest !== false}
-              managerView
             />
           )}
 
@@ -1176,7 +1184,7 @@ export function ResponsesView({
                           </button>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          {currentInd.userId && (
+                          {nudgeData.visible && currentInd.userId && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1265,8 +1273,8 @@ export function ResponsesView({
             </div>
           )}
 
-          {/* CONNECT & NUDGE VIEW */}
-          {tab === "nudge" && (
+          {/* CONNECT & TEAMS / NUDGE VIEW */}
+          {nudgeData.visible && tab === "nudge" && (
             <ConnectNudgePanel
               formId={formId}
               formTitle={formTitle}
@@ -1275,7 +1283,12 @@ export function ResponsesView({
               directory={nudgeData.directory}
               publicResponseCount={nudgeData.publicResponseCount}
               nudges={nudgeData.nudges}
+              teamSeekers={teamSeekers}
+              hasTeamStructure={analytics.hasTeamStructure}
               discordInviteUrl={nudgeData.discordInviteUrl}
+              canForceEmail={Boolean(nudgeData.canForceEmail)}
+              readOnly={!nudgeData.writable}
+              readOnlyMessage={nudgeData.readOnlyMessage}
               initialFocusUserId={nudgeFocusUserId}
             />
           )}

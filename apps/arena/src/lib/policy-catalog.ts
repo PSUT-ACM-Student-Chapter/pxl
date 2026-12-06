@@ -36,7 +36,7 @@ export const ARENA_CAPABILITIES = [
   { key: "training.manage_all", label: "Training & Semesters", group: "TRAINING & COMMUNITY", description: "Manage semesters, tracks, trainers, and heads of training" },
   { key: "hiit.manage", label: "HIIT Campaigns", group: "TRAINING & COMMUNITY", description: "Create and edit HIIT editions, days, and editorials" },
   { key: "coaching.manage", label: "Coaching Manager", group: "TRAINING & COMMUNITY", description: "Approve coaches, pair trainees, and monitor red flags" },
-  { key: "forms.manage", label: "Forms & Events", group: "TRAINING & COMMUNITY", description: "Build event/registration forms and export responses" },
+  { key: "forms.manage", label: "Forms & Events", group: "TRAINING & COMMUNITY", description: "Build event/registration forms, export responses, and send connection nudges" },
   { key: "tournaments.manage", label: "Tournaments", group: "TRAINING & COMMUNITY", description: "Create, seed, and moderate chapter tournaments" },
 ] as const satisfies readonly CapabilityDefinition[];
 
@@ -89,6 +89,7 @@ export const ARENA_FEATURES = [
 
   { key: "wrapped", label: "PXL Rewind (Wrapped)", group: "COMMUNITY", description: "Annual personal & club wrapped slideshows, PXL Champions, and trading cards", defaultMode: "enabled", supportsReadOnly: true },
   { key: "forms", label: "Forms & Events", group: "COMMUNITY", description: "Event registrations, memberships, and custom forms", defaultMode: "enabled", supportsReadOnly: true },
+  { key: "form_nudges", label: "Form Connection Nudges", group: "COMMUNITY", description: "Smart & manual recommendation nudges to connect form respondents", defaultMode: "enabled", supportsReadOnly: true, navVisible: false },
   { key: "leaderboard", label: "Scoreboards & Stats", group: "COMMUNITY", description: "Scoreboards, weekly wrapups, round results, and player search", defaultMode: "enabled", supportsReadOnly: false },
   { key: "todo", label: "To-do list", group: "COMMUNITY", description: "Each member's private study to-do list, exam reminders and /todo on Discord", defaultMode: "enabled", defaultAudience: { requiresAuth: true }, supportsReadOnly: true },
   { key: "notifications", label: "Notifications", group: "COMMUNITY", description: "In-app inbox and home-page updates feed", defaultMode: "enabled", defaultAudience: { requiresAuth: true }, supportsReadOnly: true },

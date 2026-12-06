@@ -7,7 +7,22 @@ import { after } from "next/server";
 import { z } from "zod";
 import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
 import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin } from "@/lib/admin";
-import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
+import {
+  botGuilds,
+  createTrackedDiscordInvite,
+  discordConfigured,
+  DISCORD_EVENTS,
+  DISCORD_PINGS,
+  type DiscordEvent,
+  type DiscordPing,
+  getDiscordConfig,
+  md,
+  postToDiscord,
+  removeTrackedDiscordInvite,
+  saveDiscordConfig,
+  setupChannels,
+  syncTrackedDiscordInvites,
+} from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
@@ -28,14 +43,15 @@ import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
 import { sendEmail } from "@/lib/email";
 import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { requireCapability } from "@/lib/policy";
 import {
   ACTIVE_NOTIFY_CATEGORY_KEYS,
   isNotifyCategory,
-  type NotifyCategory,
   type NotifyChannel,
   readNotifyOverrides,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeSocialUrl,
 } from "@/lib/notify-rules";
 
 // Every admin action: checks the caller is an admin, does one thing, writes
@@ -872,7 +888,9 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
 // ---------------------------------------------------------------------------
 
 export async function saveNotifySettings(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  const sim = await testIntercept(admin, "admin", "notifications.config", "Save notification & social links config");
+  if (sim) return sim;
   const current = await getNotifyConfig();
   const channels = {
     inApp: form.get("ch:inApp") === "on",
@@ -884,17 +902,128 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
   const rawInvite = String(form.get("discordInviteUrl") ?? "").trim();
   const discordInviteUrl = rawInvite ? sanitizeDiscordInviteUrl(rawInvite) : null;
   if (rawInvite && !discordInviteUrl) {
-    return { error: "Discord invite link must be a valid https:// URL (e.g. https://discord.gg/...)." };
+    return { error: "Discord invite link must be a valid https://discord.gg/<code> URL." };
   }
-  await saveNotifyConfig({ channels, categories, discordInviteUrl });
+
+  const rawInstagram = String(form.get("social:instagram") ?? "").trim();
+  const rawLinkedin = String(form.get("social:linkedin") ?? "").trim();
+  const rawWebsite = String(form.get("social:website") ?? "").trim();
+  const instagram = rawInstagram ? sanitizeSocialUrl(rawInstagram) : null;
+  const linkedin = rawLinkedin ? sanitizeSocialUrl(rawLinkedin) : null;
+  const website = rawWebsite ? sanitizeSocialUrl(rawWebsite) : null;
+  if (rawInstagram && !instagram) return { error: "Instagram link must be a valid https:// URL." };
+  if (rawLinkedin && !linkedin) return { error: "LinkedIn link must be a valid https:// URL." };
+  if (rawWebsite && !website) return { error: "Website / Linktree link must be a valid https:// URL." };
+
+  await saveNotifyConfig({
+    channels,
+    categories,
+    discordInviteUrl,
+    socialLinks: { instagram, linkedin, website },
+  });
   await logAdmin(
     admin,
     "notifications.config",
     null,
-    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"}`,
+    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"} socials=${[instagram && "ig", linkedin && "li", website && "web"].filter(Boolean).join(",") || "none"}`,
   );
   done();
-  return { ok: "Notification settings saved." };
+  return { ok: "Notification & social links saved." };
+}
+
+/** Generate a bot-tracked Discord invite link and optionally make it the active global notification invite. */
+export async function generateTrackedDiscordInviteAction(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  const sim = await testIntercept(admin, "discord", "discord.invite.create", "Generate tracked Discord invite link");
+  if (sim) return sim;
+  const label = String(form.get("label") ?? "").trim();
+  if (label.length < 2) return { error: "Give this invite a short label (e.g. Form Nudges or Instagram Bio)." };
+  const maxAgeSeconds = Number(form.get("maxAgeSeconds") ?? 0);
+  const maxUses = Number(form.get("maxUses") ?? 0);
+  const setAsDefault = form.get("setAsDefault") === "on";
+
+  const res = await createTrackedDiscordInvite({
+    label,
+    maxAgeSeconds: Number.isFinite(maxAgeSeconds) ? maxAgeSeconds : 0,
+    maxUses: Number.isFinite(maxUses) ? maxUses : 0,
+    createdBy: admin.cfHandle ?? admin.name,
+  });
+  if (!res.ok) return { error: res.error };
+
+  if (setAsDefault) {
+    await saveNotifyConfig({ discordInviteUrl: res.invite.url });
+  }
+  await logAdmin(
+    admin,
+    "discord.invite.create",
+    res.invite.code,
+    `${res.invite.label} (${res.invite.url})${setAsDefault ? " [active in emails]" : ""}`,
+  );
+  done();
+  return {
+    ok: `Created tracked invite ${res.invite.url}${setAsDefault ? " and set as active in notifications & emails" : ""}.`,
+  };
+}
+
+/** Refresh live join counts (`uses`) for all bot-tracked Discord invites. */
+export async function syncTrackedDiscordInvitesAction(): Promise<AdminState> {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  const sim = await testIntercept(admin, "discord", "discord.invite.sync", "Sync tracked Discord invite join counts");
+  if (sim) return sim;
+  const res = await syncTrackedDiscordInvites();
+  if (!res.ok) {
+    done();
+    return { error: res.error };
+  }
+  let clearedExpiredActive = false;
+  const cfg = await getNotifyConfig();
+  if (cfg.discordInviteUrl && res.invites.some((inv) => inv.expired && inv.url === cfg.discordInviteUrl)) {
+    await saveNotifyConfig({ discordInviteUrl: null });
+    clearedExpiredActive = true;
+  }
+  done();
+  return {
+    ok: `Synced ${res.invites.length} tracked invite${res.invites.length === 1 ? "" : "s"} (${res.updated} updated).${clearedExpiredActive ? " Cleared expired active email invite — pick a new active link." : ""}`,
+  };
+}
+
+/** Switch which tracked Discord invite is used in notification emails & form nudges. */
+export async function setActiveDiscordInviteAction(form: FormData) {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  if (await testIntercept(admin, "admin", "discord.invite.activate", "Set active notification Discord invite")) return;
+  const raw = String(form.get("url") ?? "").trim();
+  const url = sanitizeDiscordInviteUrl(raw);
+  if (!url) return;
+  await saveNotifyConfig({ discordInviteUrl: url });
+  await logAdmin(admin, "discord.invite.activate", url, "Set active notification Discord invite");
+  done();
+}
+
+/** Remove a tracked invite (and optionally revoke it on Discord). */
+export async function deleteTrackedDiscordInviteAction(form: FormData) {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  if (await testIntercept(admin, "discord", "discord.invite.delete", "Remove/revoke tracked Discord invite")) return;
+  const code = String(form.get("code") ?? "").trim();
+  const revoke = form.get("revoke") === "1";
+  if (!code) return;
+  const { removedUrl, revokedOnDiscord } = await removeTrackedDiscordInvite(code, revoke);
+  if (removedUrl) {
+    const cfg = await getNotifyConfig();
+    if (cfg.discordInviteUrl === removedUrl) {
+      await saveNotifyConfig({ discordInviteUrl: null });
+    }
+  }
+  await logAdmin(
+    admin,
+    "discord.invite.delete",
+    code,
+    revokedOnDiscord
+      ? "Revoked on Discord & removed"
+      : revoke
+        ? "Removed from tracking (Discord revoke skipped/already expired)"
+        : "Removed from tracking",
+  );
+  done();
 }
 
 /** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
@@ -910,6 +1039,7 @@ export async function sendTestEmailAction(): Promise<AdminState> {
     body: "If you can read this, Resend email delivery is configured and working properly.",
     url: "/admin?section=notifications",
     discordInviteUrl: config.discordInviteUrl ?? null,
+    socialLinks: config.socialLinks,
   });
   await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
   done();

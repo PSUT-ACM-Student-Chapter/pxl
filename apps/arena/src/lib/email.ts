@@ -1,10 +1,12 @@
 import { hmac, safeEqual } from "./crypto";
 import {
+  type ClubSocialLinks,
   isNotifyCategory,
   NOTIFICATION_CATEGORIES,
   type NotifyCategory,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeSocialLinks,
 } from "./notify-rules";
 
 // Outbound email via Resend's REST API (zero extra npm dependencies).
@@ -72,6 +74,7 @@ export type NotificationEmailInput = {
   body: string;
   url?: string | null;
   discordInviteUrl?: string | null;
+  socialLinks?: ClubSocialLinks | null;
   /** True when the sender explicitly forced email delivery (in addition to Discord DM). */
   forced?: boolean;
 };
@@ -87,6 +90,13 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
   const settingsUrl = `${SITE()}/me?src=email#notifications`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
+  const socials = sanitizeSocialLinks(input.socialLinks);
+  const socialEntries = [
+    socials.instagram ? { label: "Instagram", url: socials.instagram } : null,
+    socials.linkedin ? { label: "LinkedIn", url: socials.linkedin } : null,
+    socials.website ? { label: "Website", url: socials.website } : null,
+  ].filter((x): x is { label: string; url: string } => Boolean(x));
+
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
 
@@ -116,6 +126,13 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
       </td>
     </tr>`;
 
+  const socialFooterHtml =
+    socialEntries.length > 0
+      ? `<div style="margin-top:8px;">Follow PSUT ACM: ${socialEntries
+          .map((s) => `<a href="${escapeHtml(s.url)}" style="color:#1b2447;font-weight:700;">${escapeHtml(s.label)}</a>`)
+          .join(" · ")}</div>`
+      : "";
+
   const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
   const emailReasonLabel = input.forced ? "this email" : "this backup email";
   const html = `<!doctype html>
@@ -141,7 +158,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
       <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
         You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.<br />
         <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
-        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>
+        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>${socialFooterHtml}
       </td>
     </tr>
   </table>
@@ -151,6 +168,11 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const discordCalloutText = discordInvite
     ? `Get faster alerts & push notifications: join the PSUT ACM Discord server (${discordInvite}) and run /link to connect with PXL Arena (${settingsUrl}).`
     : `Get faster alerts & push notifications: join the PSUT ACM Discord server and run /link to connect with PXL Arena (${settingsUrl}).`;
+
+  const socialText =
+    socialEntries.length > 0
+      ? [`Follow PSUT ACM: ${socialEntries.map((s) => `${s.label} (${s.url})`).join(" · ")}`]
+      : [];
 
   const text = [
     `PSUT ACM // PXL ARENA — ${meta.label}`,
@@ -162,6 +184,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     `Open in PXL Arena: ${ctaUrl}`,
     "",
     discordCalloutText,
+    ...socialText,
     "",
     "---",
     `Manage settings: ${settingsUrl}`,

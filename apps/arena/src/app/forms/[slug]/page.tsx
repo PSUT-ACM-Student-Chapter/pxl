@@ -24,6 +24,7 @@ import {
   recordFormOpen,
 } from "@/lib/forms";
 import { googleConfigured } from "@/lib/google";
+import { checkFeature } from "@/lib/policy";
 import { googleAuthHref, loginHref } from "@/lib/safe-next";
 import { ArenaPromoCard } from "../_components/ArenaPromoCard";
 import { CopyShareButton } from "../_components/CopyShareButton";
@@ -62,8 +63,12 @@ export default async function FormViewPage({
 
   const now = new Date(await serverNow());
   const state = formAcceptingState(form, responseCount, now);
+  const nudgesFeature = await checkFeature("form_nudges");
   const [existingResponse, receivedNudges] = user
-    ? await Promise.all([getUserLatestResponse(form.id, user.id), listUserFormNudges(form.id, user.id)])
+    ? await Promise.all([
+        getUserLatestResponse(form.id, user.id),
+        nudgesFeature.visible ? listUserFormNudges(form.id, user.id) : Promise.resolve([]),
+      ])
     : [null, []];
   const canEditExisting = Boolean(
     existingResponse &&
@@ -187,6 +192,11 @@ export default async function FormViewPage({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {person.studentId && (
+                              <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-title">
+                                ID {person.studentId}
+                              </span>
+                            )}
                             <span className={`px-1.5 py-0.5 font-pixel text-[7px] ${badge.cls}`}>{badge.label}</span>
                             {person.tracks.map((t) => (
                               <span key={t} className="bg-grape/15 px-1.5 py-0.5 text-[11px] font-medium text-grape">

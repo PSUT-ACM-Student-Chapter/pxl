@@ -146,6 +146,7 @@ const isNotFound = (e: unknown) => e instanceof DiscordError && e.status === 404
 // (tsconfig targets ES2017, so no 1n literals.)
 const bit = (n: number) => BigInt(2) ** BigInt(n);
 const P = {
+  CREATE_INSTANT_INVITE: bit(0),
   MANAGE_CHANNELS: bit(4),
   ADD_REACTIONS: bit(6),
   VIEW_CHANNEL: bit(10),
@@ -1235,5 +1236,220 @@ export async function notifyTournamentFinished(t: {
     "tournaments",
   );
 }
+
+// ---------------------------------------------------------------------------
+// Bot-generated Tracked Discord Invites (used in Comms & Notification Emails)
+// ---------------------------------------------------------------------------
+
+const TRACKED_INVITES_KEY = "discord:tracked-invites";
+
+export type TrackedDiscordInvite = {
+  code: string;
+  url: string;
+  label: string;
+  channelId: string;
+  channelName: string | null;
+  uses: number;
+  maxUses: number;
+  maxAgeSeconds: number;
+  createdBy: string | null;
+  createdAt: string;
+  lastSyncedAt: string | null;
+  /** Set true when Discord no longer returns this invite in GET /guilds/{id}/invites. */
+  expired?: boolean;
+};
+
+const VALID_INVITE_CODE = /^[A-Za-z0-9-]{2,64}$/;
+
+export async function listTrackedDiscordInvites(): Promise<TrackedDiscordInvite[]> {
+  const raw = await getKv(TRACKED_INVITES_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as TrackedDiscordInvite[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function updateTrackedDiscordInvites<T>(
+  mutator: (current: TrackedDiscordInvite[]) => { next: TrackedDiscordInvite[]; result: T },
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${TRACKED_INVITES_KEY}))`);
+    const [row] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, TRACKED_INVITES_KEY)).limit(1);
+    let current: TrackedDiscordInvite[] = [];
+    if (row?.value) {
+      try {
+        const parsed = JSON.parse(row.value);
+        if (Array.isArray(parsed)) current = parsed as TrackedDiscordInvite[];
+      } catch {
+        current = [];
+      }
+    }
+    const { next, result } = mutator(current);
+    const serialized = JSON.stringify(next.slice(0, 50));
+    await tx
+      .insert(kv)
+      .values({ key: TRACKED_INVITES_KEY, value: serialized, updatedAt: new Date() })
+      .onConflictDoUpdate({ target: kv.key, set: { value: serialized, updatedAt: new Date() } });
+    return result;
+  });
+}
+
+/**
+ * Generate a unique tracked Discord invite via the PXL bot (`POST /channels/{id}/invites`)
+ * so committee members can track how many students joined from notifications, emails, or socials.
+ */
+export async function createTrackedDiscordInvite(opts: {
+  label: string;
+  maxAgeSeconds?: number;
+  maxUses?: number;
+  createdBy?: string | null;
+}): Promise<{ ok: true; invite: TrackedDiscordInvite } | { ok: false; error: string }> {
+  if (!discordConfigured()) {
+    return { ok: false, error: "Discord bot is not configured (DISCORD_BOT_TOKEN missing)." };
+  }
+  const existingCount = (await listTrackedDiscordInvites()).length;
+  if (existingCount >= 50) {
+    return { ok: false, error: "Maximum of 50 tracked invites reached. Remove an old invite first." };
+  }
+  const cfg = await getDiscordConfig();
+  const channelId = cfg.arenaChannelId ?? cfg.announceChannelId ?? cfg.guideChannelId ?? cfg.contestsChannelId;
+  if (!channelId) {
+    return {
+      ok: false,
+      error: "No Discord channel is linked yet. Configure a server & channel under Admin → Discord first.",
+    };
+  }
+
+  const maxAge = Math.max(0, Math.min(604800, Math.floor(opts.maxAgeSeconds ?? 0)));
+  const maxUses = Math.max(0, Math.min(100, Math.floor(opts.maxUses ?? 0)));
+  const label = opts.label.trim().slice(0, 80) || "Arena Invite";
+
+  try {
+    const created = await api<{
+      code: string;
+      uses?: number;
+      max_uses?: number;
+      max_age?: number;
+      channel?: { id: string; name?: string | null };
+    }>(`/channels/${channelId}/invites`, {
+      method: "POST",
+      body: {
+        max_age: maxAge,
+        max_uses: maxUses,
+        temporary: false,
+        unique: true,
+      },
+    });
+
+    const nowIso = new Date().toISOString();
+    const invite: TrackedDiscordInvite = {
+      code: created.code,
+      url: `https://discord.gg/${created.code}`,
+      label,
+      channelId: created.channel?.id ?? channelId,
+      channelName: created.channel?.name ?? null,
+      uses: created.uses ?? 0,
+      maxUses: created.max_uses ?? maxUses,
+      maxAgeSeconds: created.max_age ?? maxAge,
+      createdBy: opts.createdBy ?? null,
+      createdAt: nowIso,
+      lastSyncedAt: nowIso,
+      expired: false,
+    };
+
+    await updateTrackedDiscordInvites((current) => ({
+      next: [invite, ...current.filter((i) => i.code !== invite.code)],
+      result: undefined,
+    }));
+    return { ok: true, invite };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Failed to create Discord invite.";
+    return { ok: false, error: msg };
+  }
+}
+
+/** Sync live join counts (`uses`) for all tracked invites from Discord (`GET /guilds/{id}/invites`). */
+export async function syncTrackedDiscordInvites(): Promise<
+  { ok: true; invites: TrackedDiscordInvite[]; updated: number } | { ok: false; error: string }
+> {
+  if (!discordConfigured()) {
+    return { ok: false, error: "Discord bot is not configured (DISCORD_BOT_TOKEN missing)." };
+  }
+  const cfg = await getDiscordConfig();
+  if (!cfg.guildId) {
+    return { ok: false, error: "No Discord server linked yet. Set up your server under Admin → Discord first." };
+  }
+  const initial = await listTrackedDiscordInvites();
+  if (initial.length === 0) return { ok: true, invites: [], updated: 0 };
+
+  try {
+    const fetchStartedMs = Date.now();
+    const guildInvites = await api<Array<{ code: string; uses?: number }>>(`/guilds/${cfg.guildId}/invites`);
+    const usesByCode = new Map<string, number>();
+    for (const gi of guildInvites) {
+      if (gi.code) usesByCode.set(gi.code, gi.uses ?? 0);
+    }
+
+    const nowIso = new Date().toISOString();
+    const { invites, updated } = await updateTrackedDiscordInvites((current) => {
+      let changed = 0;
+      const next = current.map((inv) => {
+        const liveUses = usesByCode.get(inv.code);
+        if (liveUses !== undefined) {
+          if (liveUses !== inv.uses || inv.expired) changed++;
+          return { ...inv, uses: liveUses, expired: false, lastSyncedAt: nowIso };
+        }
+        // Avoid falsely marking invites created while the Discord fetch was in flight as expired.
+        const createdMs = Date.parse(inv.createdAt);
+        if (Number.isFinite(createdMs) && createdMs >= fetchStartedMs) {
+          return inv;
+        }
+        if (!inv.expired) changed++;
+        return { ...inv, expired: true, lastSyncedAt: nowIso };
+      });
+      return { next, result: { invites: next, updated: changed } };
+    });
+
+    return { ok: true, invites, updated };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Could not fetch invite stats from Discord.";
+    return { ok: false, error: msg };
+  }
+}
+
+/**
+ * Remove a tracked invite from Arena (and optionally revoke it on Discord).
+ * Only revokes on Discord if `code` was actually tracked by Arena (prevents revoking arbitrary guild invites).
+ */
+export async function removeTrackedDiscordInvite(
+  code: string,
+  revokeOnDiscord = false,
+): Promise<{ removedUrl: string | null; revokedOnDiscord: boolean }> {
+  const cleanCode = code.trim();
+  if (!VALID_INVITE_CODE.test(cleanCode)) return { removedUrl: null, revokedOnDiscord: false };
+
+  const removed = await updateTrackedDiscordInvites((current) => {
+    const found = current.find((i) => i.code === cleanCode) ?? null;
+    return {
+      next: current.filter((i) => i.code !== cleanCode),
+      result: found,
+    };
+  });
+
+  let revoked = false;
+  if (removed && revokeOnDiscord && discordConfigured()) {
+    try {
+      await api(`/invites/${encodeURIComponent(cleanCode)}`, { method: "DELETE" });
+      revoked = true;
+    } catch {
+      revoked = false;
+    }
+  }
+  return { removedUrl: removed?.url ?? null, revokedOnDiscord: revoked };
+}
+
 
 
