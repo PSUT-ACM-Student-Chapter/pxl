@@ -15,6 +15,7 @@ import { getUserNotifyContext, recordNotificationEvent, sanitizeNotifySource, up
 import { type NotifyCategory, visibleCategoriesForRoles } from "@/lib/notify-rules";
 import { importMember } from "@/lib/sync";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
+import { onMemberWrappedProfileChanged, syncNewMemberIntoWrapped } from "@/lib/wrapped";
 
 export type FormState = { error?: string; ok?: string } | undefined;
 
@@ -38,6 +39,11 @@ export async function confirmCheck(): Promise<FormState> {
     } catch (e) {
       console.error("[me] import failed", e);
     }
+    try {
+      await syncNewMemberIntoWrapped(user.id);
+    } catch (e) {
+      console.error("[me] wrapped sync failed", e);
+    }
   });
   revalidatePath("/", "layout");
   return { ok: "Handle verified! PXL is importing your Codeforces history — refresh in a few seconds." };
@@ -60,6 +66,13 @@ export async function saveSettings(_prev: FormState, form: FormData): Promise<Fo
   if (!parsed.success) return { error: "Pick your batch (the year you joined PSUT)." };
   await db.update(users).set({ batch: parsed.data.batch, hidden: parsed.data.hidden }).where(eq(users.id, user.id));
   bustTag("boards");
+  after(async () => {
+    try {
+      await onMemberWrappedProfileChanged(user.id);
+    } catch (e) {
+      console.error("[me] wrapped profile refresh failed", e);
+    }
+  });
   revalidatePath("/", "layout");
   // Straight to your batch's scoreboard: see who you're up against.
   if (user.cfHandle && !parsed.data.hidden) redirect(`/leaderboard?scope=batch:${parsed.data.batch}&joined=1`);

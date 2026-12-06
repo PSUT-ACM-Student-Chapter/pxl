@@ -5,7 +5,7 @@ import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureG
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { checkFeature, currentPolicy } from "@/lib/policy";
-import { canViewEdition, getWrappedEdition } from "@/lib/wrapped";
+import { canViewEdition, getFreshClubWrapped, getWrappedEdition } from "@/lib/wrapped";
 import { WrappedPxl } from "../_components/WrappedPxl";
 import { lookupWrappedHandleAction } from "./actions";
 import { ClubWrappedClient } from "./ClubWrappedClient";
@@ -37,7 +37,7 @@ export default async function ClubWrappedPage({ params }: { params: Promise<{ ye
   if (!canViewEdition(edition, viewer, policy.can("club.wrapped"))) notFound();
 
   const isDraft = edition!.status === "draft";
-  const club = edition!.clubSnapshot;
+  const club = await getFreshClubWrapped(edition!);
 
   return (
     <div className="space-y-8">

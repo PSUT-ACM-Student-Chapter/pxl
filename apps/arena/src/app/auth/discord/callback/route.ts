@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { after } from "next/server";
 import { db, users } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
@@ -7,6 +8,7 @@ import { finishDiscordConnect } from "@/lib/discord-oauth";
 import { setKv } from "@/lib/kv";
 import { recordNotificationEvent } from "@/lib/notify";
 import { loginHref } from "@/lib/safe-next";
+import { onMemberWrappedProfileChanged } from "@/lib/wrapped";
 
 export async function GET(request: Request) {
   const base = await baseUrl();
@@ -30,6 +32,13 @@ export async function GET(request: Request) {
   }
   await recordNotificationEvent(user.id, "discord_linked", result.src);
   bustTag("analytics");
+  after(async () => {
+    try {
+      await onMemberWrappedProfileChanged(user.id);
+    } catch (e) {
+      console.error("[discord-oauth] wrapped refresh failed", e);
+    }
+  });
 
   const dest = result.next ? new URL(result.next, base) : new URL("/me#discord", base);
   if (dest.pathname === "/me" || dest.pathname === "/notifications") {

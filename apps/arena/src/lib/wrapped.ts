@@ -26,10 +26,17 @@ import {
   wrappedSnapshots,
 } from "@/db";
 import { bustTag, cached } from "./cache";
+import { getKv, setKv, tryLock, unlock } from "./kv";
 import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
 import { buildClubBotAndPetsSummary, buildPersonalBotAndPetsInsights, leaderboardChecksCount } from "./wrapped-bot-parse";
 import { buildPersonalInsights, classifyArchetype, classifyClock, classifyTalkToSolve } from "./wrapped-archetypes";
-import { ensureHandleCfSummary } from "./wrapped-cf";
+import {
+  ensureHandleCfSummariesForYears,
+  ensureHandleCfSummary,
+  resetStaleTransientCfErrors,
+  seedArenaMembersIntoRoster,
+  syncWrappedCfBatch,
+} from "./wrapped-cf";
 import { ammanHour, ammanWeekday, rankNameFor, yearBounds } from "./wrapped-cf-stats";
 import type {
   ArenaYearSummary,
@@ -98,7 +105,7 @@ export async function upsertWrappedEdition(
     year,
     status: patch.status ?? "draft",
     discordGuildId: patch.discordGuildId ?? null,
-    discordScanAll: patch.discordScanAll ?? false,
+    discordScanAll: patch.discordScanAll ?? true,
     discordChannelIds: patch.discordChannelIds ?? [],
     legacyBotChannelIds: patch.legacyBotChannelIds ?? [],
     legacyBotId: patch.legacyBotId ?? null,
@@ -647,6 +654,18 @@ export async function getOrBuildPersonalWrapped(
   const u = uRow[0];
   if (!u || !u.cfHandle) return null;
 
+  // Check if this member is a #1 PXL Champion in any category of this edition (in-memory, 0 queries).
+  const championTitles: string[] = [];
+  if (edition?.clubSnapshot?.champions) {
+    const hl = u.cfHandle.toLowerCase();
+    for (const cat of edition.clubSnapshot.champions) {
+      const first = cat.podium[0];
+      if (first?.handle && first.handle.toLowerCase() === hl) {
+        championTitles.push(`${cat.icon} ${cat.title}`);
+      }
+    }
+  }
+
   if (!opts.forceRebuild) {
     const [existing] = await db
       .select()
@@ -654,13 +673,17 @@ export async function getOrBuildPersonalWrapped(
       .where(and(eq(wrappedSnapshots.year, year), eq(wrappedSnapshots.userId, userId)))
       .limit(1);
     if (existing) {
-      const staleAfterClub = Boolean(edition?.clubBuiltAt && existing.builtAt < edition.clubBuiltAt);
+      const prevTitles = existing.payload.championTitles ?? [];
+      const staleAfterChampions =
+        prevTitles.length !== championTitles.length || prevTitles.some((t, idx) => t !== championTitles[idx]);
       const staleAfterDiscord = Boolean(edition?.discordSyncedAt && existing.builtAt < edition.discordSyncedAt);
       const staleAfterLink = Boolean(
         (u.discordLinkedAt && existing.builtAt < u.discordLinkedAt) ||
           (existing.payload.discord && existing.payload.discord.discordId !== u.discordId),
       );
-      if (!staleAfterClub && !staleAfterDiscord && !staleAfterLink) {
+      const staleAfterProfile =
+        existing.payload.handle.toLowerCase() !== u.cfHandle.toLowerCase() || existing.payload.batch !== u.batch;
+      if (!staleAfterChampions && !staleAfterDiscord && !staleAfterLink && !staleAfterProfile) {
         return { snapshot: existing, payload: existing.payload };
       }
     }
@@ -687,18 +710,6 @@ export async function getOrBuildPersonalWrapped(
     loadArenaYearSummary(u.id, year),
     loadDiscordSummaryForUser(year, u.discordId, edition?.clubSnapshot?.botAndPets ?? null),
   ]);
-
-  // Check if this member is a #1 PXL Champion in any category of this edition!
-  const championTitles: string[] = [];
-  if (edition?.clubSnapshot?.champions) {
-    const hl = u.cfHandle.toLowerCase();
-    for (const cat of edition.clubSnapshot.champions) {
-      const first = cat.podium[0];
-      if (first?.handle && first.handle.toLowerCase() === hl) {
-        championTitles.push(`${cat.icon} ${cat.title}`);
-      }
-    }
-  }
 
   const archetype = classifyArchetype(cfSummary, arena, discord);
   const talkToSolve = classifyTalkToSolve(cfSummary, discord);
@@ -796,7 +807,8 @@ function makePodium<T>(
     .map((item, idx) => toEntry(item, (idx + 1) as 1 | 2 | 3));
 }
 
-export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload> {
+export async function buildClubWrapped(year: number, opts?: { bustCache?: boolean }): Promise<ClubWrappedPayload> {
+  const startedAt = new Date();
   const { startMs, endMs } = yearBounds(year);
   const start = new Date(startMs);
   const end = new Date(endMs);
@@ -911,6 +923,7 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
   for (const r of rosterRows) {
     if (!r.summary) continue;
     const m = memberByHandle.get(r.handleLower);
+    if (!m && !r.isExtra) continue;
     coders.set(r.handleLower, {
       handle: m?.cfHandle ?? r.handle,
       name: m?.name ?? r.handle,
@@ -1565,14 +1578,258 @@ export async function buildClubWrapped(year: number): Promise<ClubWrappedPayload
 
   await db
     .insert(wrappedEditions)
-    .values({ year, status: "draft", clubSnapshot: payload, clubBuiltAt: new Date() })
+    .values({ year, status: "draft", clubSnapshot: payload, clubBuiltAt: startedAt })
     .onConflictDoUpdate({
       target: wrappedEditions.year,
-      set: { clubSnapshot: payload, clubBuiltAt: new Date() },
+      set: { clubSnapshot: payload, clubBuiltAt: startedAt },
     });
 
-  bustTag("wrapped");
+  if (opts?.bustCache !== false) bustTag("wrapped");
   return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Automatic Inclusion & Freshness (zero-admin-intervention updates)
+// ---------------------------------------------------------------------------
+
+function clubDirtyKey(year: number) {
+  return `wrapped:club-dirty:${year}`;
+}
+
+/** Stamp the dirty timestamp so any rebuild started before `now` knows to run again (race-free). */
+export async function markClubWrappedDirty(year: number) {
+  await setKv(clubDirtyKey(year), String(Date.now()));
+}
+
+/** Fast O(1) staleness check for hot public routes (1 PK lookup in `kv`). */
+async function isClubDirtyKv(edition: {
+  year: number;
+  status: WrappedEditionStatus;
+  clubSnapshot: ClubWrappedPayload | null;
+  clubBuiltAt: Date | null;
+}): Promise<boolean> {
+  if (edition.status === "archived") return false;
+  if (!edition.clubSnapshot || !edition.clubBuiltAt) return edition.status === "live";
+  const dirty = await getKv(clubDirtyKey(edition.year));
+  return Number(dirty ?? 0) > edition.clubBuiltAt.getTime();
+}
+
+/** Full safety-net staleness check run by the 30-min cron (catches any missed mutations). */
+async function isClubWrappedStaleForCron(edition: {
+  year: number;
+  status: WrappedEditionStatus;
+  clubSnapshot: ClubWrappedPayload | null;
+  clubBuiltAt: Date | null;
+}): Promise<boolean> {
+  if (await isClubDirtyKv(edition)) return true;
+  if (edition.status === "archived" || !edition.clubBuiltAt) return false;
+
+  const [memberMaxRow, rosterMaxRow] = await Promise.all([
+    db
+      .select({
+        verifiedAt: sql<string | null>`max(${users.cfVerifiedAt})`,
+        linkedAt: sql<string | null>`max(${users.discordLinkedAt})`,
+      })
+      .from(users)
+      .where(and(isNotNull(users.cfHandleLower), eq(users.banned, false), isNull(users.testExpiresAt))),
+    db
+      .select({ syncedAt: sql<string | null>`max(${wrappedCfRoster.syncedAt})` })
+      .from(wrappedCfRoster)
+      .where(and(eq(wrappedCfRoster.year, edition.year), isNull(wrappedCfRoster.syncError))),
+  ]);
+
+  const builtMs = edition.clubBuiltAt.getTime();
+  const latestMemberMs = Math.max(
+    memberMaxRow[0]?.verifiedAt ? new Date(memberMaxRow[0].verifiedAt).getTime() : 0,
+    memberMaxRow[0]?.linkedAt ? new Date(memberMaxRow[0].linkedAt).getTime() : 0,
+  );
+  const latestRosterMs = rosterMaxRow[0]?.syncedAt ? new Date(rosterMaxRow[0].syncedAt).getTime() : 0;
+  return latestMemberMs > builtMs || latestRosterMs > builtMs;
+}
+
+/** Rebuild Club Wrapped under a short lock so concurrent signups/page loads don't stampede. */
+export async function rebuildClubWrappedDebounced(
+  year: number,
+  opts?: { bustCache?: boolean },
+): Promise<ClubWrappedPayload | null> {
+  const lockKey = `wrapped:club-rebuild:${year}`;
+  if (!(await tryLock(lockKey, 15_000))) return null;
+  try {
+    return await buildClubWrapped(year, opts);
+  } finally {
+    await unlock(lockKey);
+  }
+}
+
+/**
+ * Return an up-to-date Club Wrapped snapshot for `edition`, automatically rebuilding
+ * when a mutation stamped the dirty timestamp after `clubBuiltAt`.
+ * Archived editions remain frozen read-only snapshots.
+ */
+export async function getFreshClubWrapped(
+  edition: typeof wrappedEditions.$inferSelect,
+): Promise<ClubWrappedPayload | null> {
+  if (edition.status === "archived") return edition.clubSnapshot;
+  if (!edition.clubSnapshot && edition.status !== "live") return null;
+
+  if (await isClubDirtyKv(edition)) {
+    const fresh = await rebuildClubWrappedDebounced(edition.year, { bustCache: false });
+    if (fresh) return fresh;
+  }
+  return edition.clubSnapshot;
+}
+
+/**
+ * Automatically include a newly verified Arena member in all active (live / draft)
+ * Wrapped editions: fetches their CF history once, syncs deep stats for all active years,
+ * refreshes Club Wrapped, and pre-builds their Personal Wrapped snapshot.
+ */
+export async function syncNewMemberIntoWrapped(userId: string): Promise<void> {
+  const [u] = await db
+    .select({
+      id: users.id,
+      cfHandle: users.cfHandle,
+      cfHandleLower: users.cfHandleLower,
+      batch: users.batch,
+      banned: users.banned,
+      testExpiresAt: users.testExpiresAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (!u || !u.cfHandle || !u.cfHandleLower || u.banned || u.testExpiresAt) return;
+
+  const editions = await db
+    .select()
+    .from(wrappedEditions)
+    .where(inArray(wrappedEditions.status, ["live", "draft"]));
+  if (editions.length === 0) return;
+
+  // Fetch Codeforces history once and summarize across all active edition years in memory.
+  const summaries = await ensureHandleCfSummariesForYears(
+    editions.map((e) => e.year),
+    u.cfHandle,
+    { isExtra: false, batch: u.batch },
+  );
+
+  for (const ed of editions) {
+    if (!summaries.has(ed.year)) {
+      // CF was unreachable right now: queue the handle so the periodic cron sync picks it up automatically.
+      await db
+        .insert(wrappedCfRoster)
+        .values({
+          year: ed.year,
+          handle: u.cfHandle,
+          handleLower: u.cfHandleLower,
+          isExtra: false,
+          batch: u.batch,
+        })
+        .onConflictDoUpdate({
+          target: [wrappedCfRoster.year, wrappedCfRoster.handleLower],
+          set: {
+            handle: u.cfHandle,
+            isExtra: false,
+            ...(u.batch != null ? { batch: u.batch } : {}),
+          },
+        });
+    }
+
+    if (ed.status === "live" || ed.clubBuiltAt !== null) {
+      await markClubWrappedDirty(ed.year);
+      await rebuildClubWrappedDebounced(ed.year);
+    }
+
+    await getOrBuildPersonalWrapped(ed.year, u.id, { forceRebuild: true, allowOnDemandCf: false });
+  }
+}
+
+/**
+ * Refresh active Wrapped editions when an Arena member links/unlinks Discord
+ * or changes their batch / visibility settings.
+ */
+export async function onMemberWrappedProfileChanged(userId: string): Promise<void> {
+  const [u] = await db
+    .select({
+      cfHandleLower: users.cfHandleLower,
+      batch: users.batch,
+      banned: users.banned,
+      testExpiresAt: users.testExpiresAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!u || u.banned || u.testExpiresAt) return;
+
+  const editions = await db
+    .select()
+    .from(wrappedEditions)
+    .where(inArray(wrappedEditions.status, ["live", "draft"]));
+  if (editions.length === 0) return;
+
+  if (u.cfHandleLower && u.batch != null) {
+    await db
+      .update(wrappedCfRoster)
+      .set({ batch: u.batch })
+      .where(
+        and(
+          inArray(
+            wrappedCfRoster.year,
+            editions.map((e) => e.year),
+          ),
+          eq(wrappedCfRoster.handleLower, u.cfHandleLower),
+        ),
+      );
+  }
+
+  for (const ed of editions) {
+    if (ed.status === "live" || ed.clubBuiltAt !== null) {
+      await markClubWrappedDirty(ed.year);
+      await rebuildClubWrappedDebounced(ed.year);
+    }
+  }
+}
+
+/**
+ * Background safety-net called from /api/cron/sync: ensures every verified Arena
+ * member is queued & deep-synced for active Wrapped editions, retries stale transient
+ * CF errors, and keeps Club Wrapped fresh without any admin intervention.
+ */
+export async function autoSyncActiveWrapped(opts?: { maxHandles?: number; until?: number }): Promise<void> {
+  const editions = await db
+    .select()
+    .from(wrappedEditions)
+    .where(
+      or(
+        eq(wrappedEditions.status, "live"),
+        and(eq(wrappedEditions.status, "draft"), isNotNull(wrappedEditions.clubBuiltAt)),
+      ),
+    );
+  if (editions.length === 0) return;
+
+  const maxHandles = Math.min(10, Math.max(1, opts?.maxHandles ?? 4));
+  const until = opts?.until ?? Number.POSITIVE_INFINITY;
+
+  for (const ed of editions) {
+    if (Date.now() >= until) break;
+    await seedArenaMembersIntoRoster(ed.year);
+    await resetStaleTransientCfErrors(ed.year);
+
+    const [{ pending }] = await db
+      .select({ pending: sql<number>`count(*)::int` })
+      .from(wrappedCfRoster)
+      .where(and(eq(wrappedCfRoster.year, ed.year), isNull(wrappedCfRoster.syncedAt)));
+
+    let syncedAny = false;
+    if (pending > 0 && Date.now() < until) {
+      const res = await syncWrappedCfBatch(ed.year, { limit: maxHandles });
+      if (res.synced > 0) syncedAny = true;
+    }
+
+    if (syncedAny || (await isClubWrappedStaleForCron(ed))) {
+      await rebuildClubWrappedDebounced(ed.year);
+    }
+  }
 }
 
 /** Look up a handle in the extra CF roster for the Claim-Your-Card growth funnel. */
