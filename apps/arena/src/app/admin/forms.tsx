@@ -28,6 +28,7 @@ import {
   assignTrainers,
   type AdminState,
   awardClubBadge,
+  createAllowlistInvite,
   createClubBadge,
   createKind,
   deleteKind,
@@ -86,6 +87,37 @@ function KindSelect({ id, kinds, defaultValue }: { id: string; kinds: Kind[]; de
         </option>
       ))}
     </select>
+  );
+}
+
+/** Create a shareable invite link that allowlists non-PSUT visitors upon Google sign-in. */
+export function InviteLinkForm({ kinds }: { kinds: Kind[] }) {
+  const [state, action] = useActionState<AdminState, FormData>(createAllowlistInvite, {});
+  return (
+    <form action={action} className="space-y-3">
+      <FormResult state={state} />
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <Field label="Invite label" htmlFor="inv-label" hint="Shown on the invite page & in admin logs">
+          <input id="inv-label" name="label" required maxLength={80} className="field" placeholder="ACPC 2026 Guests" />
+        </Field>
+        <Field label="Member type" htmlFor="inv-kind">
+          <KindSelect id="inv-kind" kinds={kinds} />
+        </Field>
+        <Field label="Max uses (optional)" htmlFor="inv-max" hint="Blank = unlimited">
+          <input id="inv-max" name="maxUses" type="number" min={1} max={10000} className="field" placeholder="e.g. 25" />
+        </Field>
+        <Field label="Link expires (optional)" htmlFor="inv-expires" hint="When the link stops working">
+          <input id="inv-expires" name="expires" type="date" className="field" />
+        </Field>
+        <Field label="Member access until (optional)" htmlFor="inv-access-expires" hint="Blank = permanent access">
+          <input id="inv-access-expires" name="accessExpires" type="date" className="field" />
+        </Field>
+        <Field label="Note (optional)" htmlFor="inv-note" hint="Shown to invited visitors & copied to allowlist">
+          <input id="inv-note" name="note" maxLength={200} className="field" placeholder="Visiting coaches from JU" />
+        </Field>
+      </div>
+      <SubmitButton pendingText="CREATING…">+ CREATE INVITE LINK</SubmitButton>
+    </form>
   );
 }
 
