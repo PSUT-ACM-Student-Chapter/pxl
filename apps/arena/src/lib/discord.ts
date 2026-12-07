@@ -70,6 +70,8 @@ export type DiscordConfig = {
   guideChannelId: string | null;
   guideMessageIds: string[];
   welcomeMessageId: string | null;
+  // Private channel where /ops, /issue and the ops control panel are allowed (overridden by DISCORD_OPS_CHANNEL_ID).
+  opsChannelId: string | null;
   events: Record<DiscordEvent, boolean>;
   pings: Record<DiscordPing, boolean>;
 };
@@ -84,6 +86,7 @@ const DEFAULT_CONFIG: DiscordConfig = {
   guideChannelId: null,
   guideMessageIds: [],
   welcomeMessageId: null,
+  opsChannelId: null,
   events: { daily: true, firstBlood: true, results: true, duels: true, minidivs: true, contests: true, ratings: true, tournaments: true },
   pings: { announcements: true, daily: true, results: true, contests: true, contestHour: true, ratings: false, minidivs: true, tournaments: true },
 };

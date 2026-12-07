@@ -54,6 +54,41 @@ async function ensureDailyFor(now: Date) {
   return { day, problems: sortTiers(await db.select().from(dailyProblems).where(eq(dailyProblems.day, day))) };
 }
 
+/**
+ * Atomically replace today's Daily Gud problem for one tier. Picks a fresh
+ * replacement (excluding the current problem) before touching today's rows so a
+ * failure or empty pool never wipes the tier.
+ */
+export async function rerollDailyTier(tier: number, now = new Date()) {
+  const { day } = dailyWindow(now);
+  const [old] = await db.select().from(dailyProblems).where(and(eq(dailyProblems.day, day), eq(dailyProblems.tier, tier)));
+  const solvedByAnyone = db.selectDistinct({ k: solves.problemKey }).from(solves);
+  const recentDailies = db.select({ k: dailyProblems.problemKey }).from(dailyProblems);
+  const fresh = pickRandom(
+    await db
+      .select()
+      .from(problems)
+      .where(
+        and(
+          eq(problems.rating, tier),
+          notInArray(problems.key, solvedByAnyone),
+          notInArray(problems.key, recentDailies),
+          ...(old ? [sql`${problems.key} <> ${old.problemKey}`] : []),
+          normalProblem,
+        ),
+      )
+      .orderBy(desc(problems.contestId))
+      .limit(NEWEST_POOL),
+  );
+  if (!fresh) return { day, old: old ?? null, fresh: null };
+  await db.transaction(async (tx) => {
+    await tx.delete(dailySolves).where(and(eq(dailySolves.day, day), eq(dailySolves.tier, tier)));
+    await tx.delete(dailyProblems).where(and(eq(dailyProblems.day, day), eq(dailyProblems.tier, tier)));
+    await tx.insert(dailyProblems).values({ day, tier, problemKey: fresh.key, problemName: fresh.name, problemRating: fresh.rating ?? tier });
+  });
+  return { day, old: old ?? null, fresh: { problemKey: fresh.key, problemName: fresh.name } };
+}
+
 function sortTiers<T extends { tier: number }>(rows: T[]) {
   return [...rows].sort((a, b) => a.tier - b.tier);
 }
