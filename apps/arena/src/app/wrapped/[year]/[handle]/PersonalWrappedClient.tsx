@@ -284,6 +284,28 @@ export function PersonalWrappedClient({
                 )}
               </div>
             )}
+            {p.codingTwin && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-grape/15 p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+                <div className="space-y-1">
+                  <div className="font-pixel text-[8px] text-grape">
+                    👯 YOUR {p.year} PSUT TRAINING TWIN · {p.codingTwin.matchPct}% SYNC
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="font-pixel text-sm text-title" style={{ color: rankInk(p.codingTwin.rating) }}>
+                      @{p.codingTwin.handle}
+                    </span>
+                    {p.codingTwin.rating && <span className="font-mono text-xs text-ink/75">({p.codingTwin.rating})</span>}
+                  </div>
+                  <div className="text-xs text-ink/80">{p.codingTwin.reasons.join(" · ")}</div>
+                </div>
+                <Link
+                  href={`/wrapped/${p.year}/${encodeURIComponent(p.codingTwin.handle)}`}
+                  className="btn bg-grape text-white"
+                >
+                  VIEW TWIN&apos;S REWIND →
+                </Link>
+              </div>
+            )}
           </div>
         );
       }

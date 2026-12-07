@@ -773,6 +773,102 @@ export async function getOrBuildPersonalWrapped(
   const clockArchetype = classifyClock(cfSummary.hourCounts);
   const insights = buildPersonalInsights(cfSummary, arena, discord);
 
+  let codingTwin: PersonalCodingTwin | null = edition?.clubSnapshot?.twinByHandle?.[u.cfHandleLower!] ?? null;
+  if (!codingTwin && cfSummary.uniqueSolves > 0) {
+    // On-demand fallback for hidden users viewing their own Rewind, newly synced handles,
+    // or editions where Club Wrapped hasn't been rebuilt yet (matches public peers only).
+    const [rosterCandidates, hiddenRows] = await Promise.all([
+      db
+        .select({ handle: wrappedCfRoster.handle, handleLower: wrappedCfRoster.handleLower, summary: wrappedCfRoster.summary })
+        .from(wrappedCfRoster)
+        .where(and(eq(wrappedCfRoster.year, year), isNotNull(wrappedCfRoster.summary))),
+      db
+        .select({ cfHandleLower: users.cfHandleLower })
+        .from(users)
+        .where(or(eq(users.hidden, true), eq(users.banned, true), isNotNull(users.testExpiresAt))),
+    ]);
+    const blocked = new Set(hiddenRows.map((r) => r.cfHandleLower).filter((h): h is string => Boolean(h)));
+    blocked.add(u.cfHandleLower!);
+
+    const myTags = new Map(cfSummary.topTags.map((t) => [t.tag, t.count]));
+    let myTagNorm = 0;
+    for (const v of myTags.values()) myTagNorm += v * v;
+    myTagNorm = Math.sqrt(myTagNorm);
+    let myClkNorm = 0;
+    let myPeak = 0;
+    for (let h = 0; h < 24; h++) {
+      const v = cfSummary.hourCounts[h] ?? 0;
+      myClkNorm += v * v;
+      if (v > (cfSummary.hourCounts[myPeak] ?? 0)) myPeak = h;
+    }
+    myClkNorm = Math.sqrt(myClkNorm);
+    const myDiff = cfSummary.avgSolvedRating ?? cfSummary.rating ?? 1000;
+    const fmtH = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h < 12 ? "AM" : "PM"}`;
+
+    let bestScore = -1;
+    let bestCand: { handle: string; summary: CfYearSummary; matchPct: number; peak: number; diff: number } | null = null;
+    for (const r of rosterCandidates) {
+      if (blocked.has(r.handleLower) || !r.summary || r.summary.uniqueSolves < 1) continue;
+      const s = r.summary;
+      let tagSim = 0;
+      if (myTagNorm > 0 && s.topTags.length > 0) {
+        let dot = 0;
+        let nb = 0;
+        for (const t of s.topTags) {
+          nb += t.count * t.count;
+          const va = myTags.get(t.tag);
+          if (va) dot += va * t.count;
+        }
+        if (nb > 0) tagSim = dot / (myTagNorm * Math.sqrt(nb));
+      }
+      let clockSim = 0;
+      let bClkNorm = 0;
+      let bPeak = 0;
+      if (myClkNorm > 0) {
+        let dot = 0;
+        for (let h = 0; h < 24; h++) {
+          const v = s.hourCounts[h] ?? 0;
+          bClkNorm += v * v;
+          dot += (cfSummary.hourCounts[h] ?? 0) * v;
+          if (v > (s.hourCounts[bPeak] ?? 0)) bPeak = h;
+        }
+        if (bClkNorm > 0) clockSim = dot / (myClkNorm * Math.sqrt(bClkNorm));
+      }
+      const bDiff = s.avgSolvedRating ?? s.rating ?? 1000;
+      const diffSim = 1 - Math.min(1, Math.abs(myDiff - bDiff) / 800);
+      const score = tagSim * 0.45 + clockSim * 0.35 + diffSim * 0.2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCand = {
+          handle: r.handle,
+          summary: s,
+          matchPct: Math.min(99, Math.max(52, Math.round(45 + score * 54))),
+          peak: bPeak,
+          diff: bDiff,
+        };
+      }
+    }
+    if (bestCand) {
+      const bTagSet = new Set(bestCand.summary.topTags.map((t) => t.tag));
+      const sharedTags = cfSummary.topTags
+        .filter((t) => bTagSet.has(t.tag))
+        .slice(0, 2)
+        .map((t) => `#${t.tag}`);
+      const reasons: string[] = [];
+      if (sharedTags.length > 0) reasons.push(`Shared ${sharedTags.join(" & ")} DNA`);
+      const hourDiff = Math.min(Math.abs(myPeak - bestCand.peak), 24 - Math.abs(myPeak - bestCand.peak));
+      if (hourDiff <= 2) reasons.push(`Both peak around ${fmtH(myPeak)} Amman`);
+      if (Math.abs(myDiff - bestCand.diff) <= 220) reasons.push(`Similar ~${Math.round((myDiff + bestCand.diff) / 200) * 100} difficulty tier`);
+      if (reasons.length === 0) reasons.push("Matching Codeforces grind rhythm");
+      codingTwin = {
+        handle: bestCand.handle,
+        rating: bestCand.summary.rating ?? null,
+        matchPct: bestCand.matchPct,
+        reasons: reasons.slice(0, 2),
+      };
+    }
+  }
+
   const payload: PersonalWrappedPayload = {
     year,
     userId: u.id,
@@ -789,7 +885,7 @@ export async function getOrBuildPersonalWrapped(
     clockArchetype,
     insights,
     championTitles,
-    codingTwin: edition?.clubSnapshot?.twinByHandle?.[u.cfHandleLower!] ?? null,
+    codingTwin,
     cp31,
     builtAt: new Date().toISOString(),
   };
@@ -1189,8 +1285,8 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     .slice(0, 6)
     .map(([rank, count]) => ({ rank, count }));
 
-  // Compute PSUT Coding Twins (public coders with >= 5 solves) via tag + 24h clock + difficulty similarity
-  const twinPool = [...coders.values()].filter((c) => c.isPublicMember && c.summary.uniqueSolves >= 5);
+  // Compute PSUT Training Twins (all public coders with >= 1 solve) via tag + 24h clock + difficulty similarity
+  const twinPool = [...coders.values()].filter((c) => c.isPublicMember && c.summary.uniqueSolves >= 1);
   const fmtAmmanHour = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h < 12 ? "AM" : "PM"}`;
   const tagMaps = twinPool.map((c) => new Map(c.summary.topTags.map((t) => [t.tag, t.count])));
   const tagNorms = tagMaps.map((m) => {

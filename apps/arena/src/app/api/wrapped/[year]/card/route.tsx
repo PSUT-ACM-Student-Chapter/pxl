@@ -99,6 +99,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
   const upsolveCount = p.cf.modes.practice + p.cf.modes.outOfComp;
   const upsolvePct = totalModes > 0 ? Math.round((upsolveCount / totalModes) * 100) : 0;
 
+  const yearPeakRating =
+    p.cf.ratedContests > 0 && p.cf.ratingPeak != null
+      ? Math.max(p.cf.ratingPeak, p.cf.ratingStart ?? 0)
+      : null;
+
   let headerSub = "PSUT ACM STUDENT CHAPTER · TRADING CARD";
   let primaryBadge = `${p.archetype.icon} ${p.archetype.title}`;
   let tagline = p.archetype.tagline;
@@ -108,17 +113,29 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
       value: p.cf.uniqueSolves.toLocaleString(),
       sub: `${p.cf.activeDays} active days`,
     },
-    p.cf.ratingPeak || p.cf.maxRating
+    yearPeakRating != null
       ? {
-          label: p.cf.ratedContests > 0 ? `${year} PEAK RATING` : "MAX RATING",
-          value: String(p.cf.ratingPeak ?? p.cf.maxRating),
-          sub: p.cf.ratedContests > 0 ? `${p.cf.ratedContests} rated rounds` : p.cf.rank ?? "Codeforces",
+          label: `${year} PEAK RATING`,
+          value: String(yearPeakRating),
+          sub: `${p.cf.ratedContests} rated rounds`,
         }
-      : {
-          label: "UPSOLVE SHARE",
-          value: `${upsolvePct}%`,
-          sub: `${upsolveCount} practice ACs`,
-        },
+      : p.cf.rating != null
+        ? {
+            label: "CF RATING",
+            value: String(p.cf.rating),
+            sub: p.cf.maxRating && p.cf.maxRating > p.cf.rating ? `Peak ${p.cf.maxRating}` : p.cf.rank ?? "Codeforces",
+          }
+        : p.cf.maxRating != null
+          ? {
+              label: "MAX RATING",
+              value: String(p.cf.maxRating),
+              sub: p.cf.rank ?? "Codeforces",
+            }
+          : {
+              label: "UPSOLVE SHARE",
+              value: `${upsolvePct}%`,
+              sub: `${upsolveCount} practice ACs`,
+            },
     {
       label: p.cf.longestStreak >= 3 ? "BEST STREAK" : "1ST-TRY AC",
       value: p.cf.longestStreak >= 3 ? `${p.cf.longestStreak} DAYS` : `${p.cf.firstTryRate}%`,
@@ -130,11 +147,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
           value: p.discord.messageCount.toLocaleString(),
           sub: `${p.discord.reactionsReceived.toLocaleString()} reacts`,
         }
-      : p.cp31 && p.cp31.totalAllTime > 0
+      : p.cp31 && p.cp31.solvedInYear > 0
         ? {
             label: "CP-31 SHEET",
-            value: String(p.cp31.totalAllTime),
-            sub: `${p.cp31.solvedInYear} in ${year}`,
+            value: String(p.cp31.solvedInYear),
+            sub: `solved in ${year}`,
           }
         : p.arena.gpEarned > 0
           ? {
@@ -170,7 +187,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
     const deltaStr = p.cf.ratingDelta != null ? `${p.cf.ratingDelta >= 0 ? "+" : ""}${p.cf.ratingDelta}` : "—";
     stats = [
       { label: "RATED ROUNDS", value: String(p.cf.ratedContests), sub: "official CF" },
-      { label: `${year} PEAK`, value: String(p.cf.ratingPeak ?? p.cf.maxRating ?? "—"), sub: p.cf.rank ?? "Codeforces" },
+      { label: `${year} PEAK`, value: String(yearPeakRating ?? p.cf.rating ?? p.cf.maxRating ?? "—"), sub: p.cf.rank ?? "Codeforces" },
       { label: "NET DELTA", value: deltaStr, sub: `${p.cf.rankUps.length} rank-up${p.cf.rankUps.length === 1 ? "" : "s"}` },
       {
         label: "BIGGEST GAIN",
