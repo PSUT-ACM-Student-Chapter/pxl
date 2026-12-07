@@ -7,6 +7,8 @@ import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
+import { opsCommand } from "./discord-ops";
+import type { ModalSubmitRow } from "./discord-ops-ui";
 import { DIVISIONS, LETTERS } from "./gitgud";
 import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
@@ -152,6 +154,15 @@ export const COMMANDS = [
   { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
+  {
+    name: "ops",
+    description: "Arena ops control panel: prod rollout, freeze, backup, sync, banner, issues (admins & devs)",
+    options: [{ type: BOOLEAN, name: "post", description: "Post the persistent panel to this channel (default: only visible to you)", required: false }],
+  },
+  {
+    name: "issue",
+    description: "Open a GitHub issue on PSUT-ACM-Student-Chapter/pxl (admins & devs)",
+  },
 ];
 
 /** Register (replace) the commands on the club server. Server commands show up instantly. */
@@ -203,7 +214,9 @@ export type Interaction = {
   token: string;
   application_id: string;
   guild_id?: string;
-  data?: { name?: string; custom_id?: string; options?: Option[] };
+  channel_id?: string;
+  message?: { id: string };
+  data?: { name?: string; custom_id?: string; options?: Option[]; components?: ModalSubmitRow[] };
   member?: { user: { id: string; username: string; global_name?: string | null }; roles: string[] };
   user?: { id: string; username: string; global_name?: string | null };
 };
@@ -271,6 +284,7 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
 
+  if (name === "ops") return opsCommand(self.id, opt(i, "post") === "true", i.channel_id, i.guild_id);
   if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"), opt(i, "div"), opt(i, "letter"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"), opt(i, "div"), opt(i, "letter"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
