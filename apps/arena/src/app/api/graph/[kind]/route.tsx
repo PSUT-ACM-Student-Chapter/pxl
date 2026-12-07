@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { ImageResponse } from "next/og";
 import { db, problems, quests, ratingChanges, solves, users } from "@/db";
+import { LEGACY_QUEST_KEY } from "@/lib/tle-legacy-rules";
 import { profile } from "@/lib/boards";
 import { cached } from "@/lib/cache";
 import * as cf from "@/lib/cf";
@@ -336,7 +337,8 @@ export async function GET(request: Request, ctx: RouteContext<"/api/graph/[kind]
     const done = await db
       .select({ problemRating: quests.problemRating, ratingAtRoll: quests.ratingAtRoll })
       .from(quests)
-      .where(and(eq(quests.userId, p.member.id), eq(quests.status, "solved")));
+      // The old-bot GP quest (rating 0) isn't a real problem: keep it out of the chart.
+      .where(and(eq(quests.userId, p.member.id), eq(quests.status, "solved"), ne(quests.problemKey, LEGACY_QUEST_KEY)));
     const deltas = gitgudDeltas(done);
     return new ImageResponse(
       <Frame title={`${name} · gitgud history`} subtitle={`${done.length} gitgud${done.length === 1 ? "" : "s"} solved · problem rating − your rating`}>

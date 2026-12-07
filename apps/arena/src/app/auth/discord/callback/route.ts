@@ -7,6 +7,7 @@ import { finishDiscordConnect } from "@/lib/discord-oauth";
 import { setKv } from "@/lib/kv";
 import { recordNotificationEvent } from "@/lib/notify";
 import { loginHref } from "@/lib/safe-next";
+import { claimTleFor } from "@/lib/tle-legacy";
 
 export async function GET(request: Request) {
   const base = await baseUrl();
@@ -28,6 +29,8 @@ export async function GET(request: Request) {
   if (result.username) {
     await setKv(`discord:name:${result.discordId}`, JSON.stringify({ name: result.username, at: Date.now() })).catch(() => {});
   }
+  // Points from the old TLE bot, if this Discord account had any.
+  await claimTleFor(user.id).catch((e) => console.error("tle claim failed", e));
   await recordNotificationEvent(user.id, "discord_linked", result.src);
   bustTag("analytics");
 

@@ -53,6 +53,7 @@ database or network access and are safe to import from client components and uni
 | `semesters.ts` | Training semesters, archive, heads of training, `canAnnounce`, `startSemester()` |
 | `tracks.ts`, `track-input.ts` | Training tracks v2: draft/scheduled/live/published lectures, attached problems/hints/checks, templates, cloning, homework matrix, and **pure** input parser |
 | `todo.ts`, `todo-rules.ts` | The To-do list (`/todo`): owner-scoped blocks and tasks, the sort choice (kv), the day-before exam reminder, and **pure** sorting, badge, time-left, link and estimate rules (`todo-rules.test.ts`) |
+| `tle-legacy.ts`, `tle-legacy-rules.ts` | GIT GUD points from the retired TLE Discord bot: the admin import (People → OLD BOT GP), claiming by Discord id or handle as one solved quest dated 2000-01-01, and **pure** export parsing and GP conversion (`tle-legacy-rules.test.ts`) |
 | `coaching.ts`, `coach-topics.ts`, `coach-stats.ts`, `coach-charts.ts`, `coach-notebook.ts`, `coach-sessions.ts` | Full coaching subsystem: roster/pool/offers/pairs/blocks/rules/DMs, learning-plan topics, **pure** stats & unified problem parser, custom dashboard charts, trainee notebook & cheat sheet export, and timed study sessions |
 | `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and tag list |
 | `tle-sheet.ts`, `sheet.ts` | TLE Eliminators CP-31 sheet (800–1900) progress, picker and board |

@@ -1,8 +1,9 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, ne, or } from "drizzle-orm";
 import Link from "next/link";
 import { Tabs } from "@/components/Tabs";
 import { notFound } from "next/navigation";
 import { db, duels, memberKinds, problems, quests, solves, users } from "@/db";
+import { LEGACY_QUEST_KEY } from "@/lib/tle-legacy-rules";
 import { Avatar } from "@/components/Avatar";
 import { CopyButton } from "@/components/CopyButton";
 import { agoShort } from "@/components/format";
@@ -191,7 +192,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
     ]),
     tab === "overview" ? rarity() : Promise.resolve({ holders: new Map<string, number>(), members: 0 }),
     needBadges ? clubCatalog() : Promise.resolve([]),
-    tab === "progress" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"))) : [],
+    // Charts skip the old-bot GP quest: rating 0 and solved in 0 hours would skew them.
+    tab === "progress" ? db.select().from(quests).where(and(eq(quests.userId, member.id), eq(quests.status, "solved"), ne(quests.problemKey, LEGACY_QUEST_KEY))) : [],
     tab === "progress"
       ? db
           .select({ at: solves.solvedAt, rating: problems.rating })

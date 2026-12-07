@@ -4,6 +4,7 @@ import { db, handleChecks, problems, ratingChanges, solves, users } from "@/db";
 import * as cf from "./cf";
 import { clearAutoBadges } from "./badges";
 import { handleTaken, syncProblems } from "./sync";
+import { claimTleFor } from "./tle-legacy";
 
 // Proving you own a Codeforces handle: we pick a problem, you submit anything
 // that fails to compile to it within 10 minutes, we see it via user.status.
@@ -108,5 +109,7 @@ export async function confirmHandleCheck(userId: string): Promise<CheckResult> {
     await tx.delete(ratingChanges).where(eq(ratingChanges.userId, userId));
   });
   await clearAutoBadges(userId);
+  // Points from the old TLE bot, if this handle had any.
+  await claimTleFor(userId).catch((e) => console.error("tle claim failed", e));
   return { ok: true };
 }
