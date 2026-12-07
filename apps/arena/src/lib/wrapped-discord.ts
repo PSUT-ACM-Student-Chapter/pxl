@@ -351,52 +351,56 @@ export async function syncWrappedDiscordBatch(
 
     const { startMs, endMs } = yearBounds(year);
     const endSnowflake = msToSnowflake(endMs);
-    const maxPages = Math.min(40, Math.max(5, opts.maxPages ?? 15));
+    const maxPages = Math.min(40, Math.max(5, opts.maxPages ?? 24));
+    const deadlineMs = Date.now() + 18_000;
     const prefix = (edition.legacyBotPrefix || ";").trim();
     const legacyBotId = edition.legacyBotId?.trim() || null;
 
     let pagesUsed = 0;
     let scannedMessages = 0;
-    let hitTransientError = false;
     const dirtyIds = new Set<string>();
     const countedLegacyMsgIds = new Set<string>();
     let sawHumanContent = Boolean(state.sawHumanContent);
 
-    for (const channelId of allChannelIds) {
-      if (state.cursors[channelId] === "done") continue;
-      if (pagesUsed >= maxPages || hitTransientError) break;
+    const pendingChannels = allChannelIds.filter((id) => state.cursors[id] !== "done");
+    let queueIdx = 0;
+    const concurrency = Math.min(4, Math.max(1, pendingChannels.length));
 
-      let before = state.cursors[channelId] ?? endSnowflake;
-      const chName = channelNameById.get(channelId) ?? channelId;
-      const isHelp = isHelpChannelName(chName);
-      const isLegacyChannel = legacySet.has(channelId);
-      const isPetsChannel = petsChannelId === channelId;
+    const runChannelWorker = async () => {
+      while (pagesUsed < maxPages && Date.now() < deadlineMs) {
+        const channelId = pendingChannels[queueIdx++];
+        if (!channelId) break;
 
-      while (pagesUsed < maxPages) {
-        pagesUsed++;
-        const fetched = await fetchChannelMessagesPage(channelId, before);
-        if (fetched.kind === "permanent") {
-          // 403 Forbidden / 404 Not Found — permanently unreadable channel.
-          state.cursors[channelId] = "done";
-          break;
-        }
-        if (fetched.kind === "transient") {
-          // 429 / 5xx / timeout — preserve exact cursor and resume on next batch!
-          state.cursors[channelId] = before;
-          hitTransientError = true;
-          break;
-        }
-        const { msgs, pauseMs } = fetched;
+        let before = state.cursors[channelId] ?? endSnowflake;
+        const chName = channelNameById.get(channelId) ?? channelId;
+        const isHelp = isHelpChannelName(chName);
+        const isLegacyChannel = legacySet.has(channelId);
+        const isPetsChannel = petsChannelId === channelId;
 
-        if (!msgs.length) {
-          state.cursors[channelId] = "done";
-          break;
-        }
+        while (pagesUsed < maxPages && Date.now() < deadlineMs) {
+          pagesUsed++;
+          const fetched = await fetchChannelMessagesPage(channelId, before);
+          if (fetched.kind === "permanent") {
+            // 403 Forbidden / 404 Not Found — permanently unreadable channel.
+            state.cursors[channelId] = "done";
+            break;
+          }
+          if (fetched.kind === "transient") {
+            // 429 / 5xx / timeout — preserve exact cursor and resume on next batch!
+            state.cursors[channelId] = before;
+            break;
+          }
+          const { msgs, pauseMs } = fetched;
 
-        if (!sawHumanContent && msgs.some((m) => !m.author.bot && Boolean(m.content?.trim()))) {
-          sawHumanContent = true;
-          state.sawHumanContent = true;
-        }
+          if (!msgs.length) {
+            state.cursors[channelId] = "done";
+            break;
+          }
+
+          if (!sawHumanContent && msgs.some((m) => !m.author.bot && Boolean(m.content?.trim()))) {
+            sawHumanContent = true;
+            state.sawHumanContent = true;
+          }
 
         let reachedBeforeYear = false;
         // Scan chronologically (oldest -> newest within each page) so human commands are seen before bot replies.
@@ -548,10 +552,14 @@ export async function syncWrappedDiscordBatch(
         before = msgs[msgs.length - 1].id;
         state.cursors[channelId] = before;
         if (pauseMs > 0 && pagesUsed < maxPages) {
+          if (Date.now() + pauseMs >= deadlineMs) break;
           await sleep(pauseMs);
         }
       }
-    }
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => runChannelWorker()));
 
     // Batch-upsert only users touched in this batch (avoids O(batches × allUsers) DB writes).
     const now = new Date();
