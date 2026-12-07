@@ -145,3 +145,44 @@ test("summarizeCfYear extracts teams, persistence, heartbreak, verdicts, first-t
   assert.equal(res.rankUps[1].to, "Expert");
   assert.equal(res.topLanguages[0].lang, "C++");
 });
+
+test("summarizeCfYear merges teams with identical members under different names and ignores PRACTICE for contests", () => {
+  const { startMs } = yearBounds(2026);
+  const day = (d: number, hour = 12) => Math.floor(startMs / 1000) + d * 86400 + hour * 3600;
+  const roster = [{ handle: "Alice" }, { handle: "Bob" }, { handle: "Carol" }];
+
+  const subs: CfSubmission[] = [
+    mkSub({
+      id: 1,
+      sec: day(10),
+      key: "104500-A",
+      author: { participantType: "VIRTUAL", teamName: "PSUT Falcons", members: roster },
+    }),
+    mkSub({
+      id: 2,
+      sec: day(20),
+      key: "104501-A",
+      author: { participantType: "VIRTUAL", teamName: "Falcons V2", members: roster },
+    }),
+    mkSub({
+      id: 3,
+      sec: day(30),
+      key: "104502-B",
+      author: { participantType: "CONTESTANT", teamName: "Falcons V2", members: [...roster].reverse() },
+    }),
+    // Practice upsolve in a different contest should NOT add a 4th team contest
+    mkSub({
+      id: 4,
+      sec: day(40),
+      key: "104599-C",
+      author: { participantType: "PRACTICE", teamName: "Falcons V2", members: roster },
+    }),
+  ];
+
+  const res = summarizeCfYear("Alice", 2026, subs, [], { handle: "Alice" });
+  assert.equal(res.teams.length, 1);
+  assert.equal(res.teams[0].teamName, "Falcons V2");
+  assert.deepEqual(res.teams[0].teammates, ["Bob", "Carol"]);
+  assert.equal(res.teams[0].contests, 3);
+  assert.equal(res.teams[0].solves, 3);
+});

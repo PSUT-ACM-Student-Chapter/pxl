@@ -1123,17 +1123,55 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     for (const l of s.topLanguages) langMap.set(l.lang, (langMap.get(l.lang) ?? 0) + l.count);
     if (s.busiestDay) cfDayMap.set(s.busiestDay.day, (cfDayMap.get(s.busiestDay.day) ?? 0) + s.busiestDay.solves);
 
+    // Merge same-member teams per coder first (handles legacy cached summaries where
+    // the same teammates competed under multiple team names), then take max across teammates.
+    const coderRosterMap = new Map<
+      string,
+      { members: Map<string, string>; contests: number; solves: number; bestName: string; bestNameContests: number }
+    >();
     for (const tm of s.teams) {
-      const tk = tm.teamName.toLowerCase();
-      const existing = teamMap.get(tk) ?? { teamName: tm.teamName, members: new Map<string, string>(), contests: 0, solves: 0 };
-      existing.members.set(c.handle.toLowerCase(), c.handle);
+      if (tm.contests <= 0) continue;
+      const memberMap = new Map<string, string>();
+      memberMap.set(c.handle.toLowerCase(), c.handle);
       for (const mate of tm.teammates) {
         const mk = mate.toLowerCase();
-        if (!existing.members.has(mk)) existing.members.set(mk, mate);
+        if (!memberMap.has(mk)) memberMap.set(mk, mate);
       }
-      existing.contests = Math.max(existing.contests, tm.contests);
-      existing.solves = Math.max(existing.solves, tm.solves);
-      teamMap.set(tk, existing);
+      const rosterKey =
+        memberMap.size > 1
+          ? [...memberMap.keys()].sort().join("|")
+          : `solo:${c.handle.toLowerCase()}:${tm.teamName.toLowerCase()}`;
+      const cur = coderRosterMap.get(rosterKey) ?? {
+        members: memberMap,
+        contests: 0,
+        solves: 0,
+        bestName: tm.teamName,
+        bestNameContests: -1,
+      };
+      cur.contests += tm.contests;
+      cur.solves += tm.solves;
+      if (tm.contests >= cur.bestNameContests) {
+        cur.bestName = tm.teamName;
+        cur.bestNameContests = tm.contests;
+      }
+      coderRosterMap.set(rosterKey, cur);
+    }
+    for (const [rosterKey, cr] of coderRosterMap) {
+      const existing = teamMap.get(rosterKey) ?? {
+        teamName: cr.bestName,
+        members: new Map<string, string>(),
+        contests: 0,
+        solves: 0,
+      };
+      for (const [mk, mv] of cr.members) {
+        if (!existing.members.has(mk)) existing.members.set(mk, mv);
+      }
+      if (cr.contests > existing.contests) {
+        existing.teamName = cr.bestName;
+      }
+      existing.contests = Math.max(existing.contests, cr.contests);
+      existing.solves = Math.max(existing.solves, cr.solves);
+      teamMap.set(rosterKey, existing);
     }
 
     if (c.batch && s.uniqueSolves > 0) {
