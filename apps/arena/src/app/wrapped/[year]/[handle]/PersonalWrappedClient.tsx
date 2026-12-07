@@ -104,6 +104,12 @@ export function PersonalWrappedClient({
   const [cardCostume, setCardCostume] = useState<PxlCostume>(defaultCostume);
   const [cardTheme, setCardTheme] = useState<CardThemeId>("crt");
   const [personalTab, setPersonalTab] = useState<"card" | "codeforces" | "community" | "next" | "all">("card");
+  const selectPersonalTab = (next: "card" | "codeforces" | "community" | "next" | "all", scroll = false) => {
+    setPersonalTab(next);
+    if (scroll) {
+      requestAnimationFrame(() => document.getElementById("personal-wrapped-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+  };
   const shareKinds = useMemo(() => availableShareKinds(p), [p]);
   const [shareKind, setShareKind] = useState<WrappedShareKind>("overview");
   const siteBaseUrl = useMemo(() => shareUrl.replace(/\/wrapped\/.*$/, "") || "https://arena.psutacm.com", [shareUrl]);
@@ -1783,7 +1789,12 @@ export function PersonalWrappedClient({
             </div>
 
             {/* Retro OS Tab Bar */}
-            <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel p-2 shadow-[4px_4px_0_0_var(--color-shadow)]" role="tablist" aria-label="Personal Rewind sections">
+            <div
+              id="personal-wrapped-tabs"
+              className="flex flex-wrap items-center gap-1.5 scroll-mt-4 border-2 border-line bg-panel p-2 shadow-[4px_4px_0_0_var(--color-shadow)]"
+              role="tablist"
+              aria-label="Personal Rewind sections"
+            >
               {personalTabs.map((tab) => {
                 const active = personalTab === tab.id;
                 return (
@@ -1792,7 +1803,7 @@ export function PersonalWrappedClient({
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setPersonalTab(tab.id)}
+                    onClick={() => selectPersonalTab(tab.id)}
                     className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] transition-colors ${
                       active
                         ? "bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
@@ -1814,6 +1825,44 @@ export function PersonalWrappedClient({
                 </Window>
               ))}
             </div>
+
+            {/* Bottom Section Navigator for Effortless Category Discovery */}
+            {personalTab !== "all" && (() => {
+              const ordered = personalTabs.filter((t) => t.id !== "all");
+              const curIdx = ordered.findIndex((t) => t.id === personalTab);
+              const prevTab = curIdx > 0 ? ordered[curIdx - 1] : null;
+              const nextTab = curIdx >= 0 && curIdx < ordered.length - 1 ? ordered[curIdx + 1] : null;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel p-3 shadow-[4px_4px_0_0_var(--color-shadow)]">
+                  {prevTab ? (
+                    <button
+                      type="button"
+                      onClick={() => selectPersonalTab(prevTab.id, true)}
+                      className="btn bg-surface text-ink"
+                    >
+                      ← {prevTab.label}
+                    </button>
+                  ) : (
+                    <span className="font-pixel text-[8px] text-ink/60">EXPLORE MORE CHAPTERS →</span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {nextTab ? (
+                      <button
+                        type="button"
+                        onClick={() => selectPersonalTab(nextTab.id, true)}
+                        className="btn bg-acm text-white"
+                      >
+                        NEXT: {nextTab.label} →
+                      </button>
+                    ) : (
+                      <Link href={`/wrapped/${p.year}`} className="btn bg-phosphor text-ink">
+                        🏆 EXPLORE PSUT GLOBAL REWIND →
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         );
       })() : (
