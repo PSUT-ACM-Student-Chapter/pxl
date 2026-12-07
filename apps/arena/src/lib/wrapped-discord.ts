@@ -184,6 +184,84 @@ export type DiscordSyncResult = {
   error?: string;
 };
 
+const DISCORD_API_BASE = "https://discord.com/api/v10";
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+type PageFetchResult =
+  | { kind: "ok"; msgs: RawDiscordMessage[]; pauseMs: number }
+  | { kind: "permanent" } // 403 / 404 — unreadable or deleted channel
+  | { kind: "transient" }; // 429 / 5xx / timeout — keep cursor and resume on next batch
+
+/**
+ * Fetch one 100-message page from Discord with full bucket rate-limit awareness.
+ * Retries 429 Too Many Requests (honoring Retry-After) and transient 5xx errors
+ * instead of falsely marking a busy channel "done".
+ */
+async function fetchChannelMessagesPage(channelId: string, before: string): Promise<PageFetchResult> {
+  const token = process.env.DISCORD_BOT_TOKEN;
+  if (!token) return { kind: "transient" };
+  const url = `${DISCORD_API_BASE}/channels/${channelId}/messages?limit=100&before=${encodeURIComponent(before)}`;
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bot ${token}`,
+          "User-Agent": "PXL Arena (https://arena.psutacm.com, 1)",
+        },
+        signal: AbortSignal.timeout(10_000),
+        cache: "no-store",
+      });
+
+      if (res.ok) {
+        const msgs = (await res.json()) as RawDiscordMessage[];
+        const remaining = Number(res.headers.get("x-ratelimit-remaining"));
+        const resetAfterSec = Number(res.headers.get("x-ratelimit-reset-after"));
+        const pauseMs =
+          Number.isFinite(remaining) && remaining <= 0 && Number.isFinite(resetAfterSec) && resetAfterSec > 0
+            ? Math.min(5000, Math.ceil(resetAfterSec * 1000) + 120)
+            : 0;
+        return { kind: "ok", msgs, pauseMs };
+      }
+
+      if (res.status === 403 || res.status === 404) {
+        return { kind: "permanent" };
+      }
+
+      if (res.status === 429) {
+        const body = (await res.json().catch(() => ({}))) as { retry_after?: number };
+        const headerRetry = Number(res.headers.get("retry-after"));
+        const waitSec =
+          typeof body.retry_after === "number" && Number.isFinite(body.retry_after)
+            ? body.retry_after
+            : Number.isFinite(headerRetry) && headerRetry > 0
+              ? headerRetry
+              : 1.5;
+        if (attempt < 3) {
+          await sleep(Math.min(5000, Math.ceil(waitSec * 1000) + 150));
+          continue;
+        }
+        return { kind: "transient" };
+      }
+
+      if (res.status >= 500 && attempt < 2) {
+        await sleep(600 * (attempt + 1));
+        continue;
+      }
+      return { kind: "transient" };
+    } catch {
+      if (attempt < 2) {
+        await sleep(600 * (attempt + 1));
+        continue;
+      }
+      return { kind: "transient" };
+    }
+  }
+  return { kind: "transient" };
+}
+
 /**
  * Resumable metadata-only Discord REST sync for `year`.
  * Scans up to `maxPages` (100 msgs/page) per invocation so it stays fast and
@@ -273,19 +351,20 @@ export async function syncWrappedDiscordBatch(
 
     const { startMs, endMs } = yearBounds(year);
     const endSnowflake = msToSnowflake(endMs);
-    const maxPages = Math.min(40, Math.max(5, opts.maxPages ?? 20));
+    const maxPages = Math.min(40, Math.max(5, opts.maxPages ?? 15));
     const prefix = (edition.legacyBotPrefix || ";").trim();
     const legacyBotId = edition.legacyBotId?.trim() || null;
 
     let pagesUsed = 0;
     let scannedMessages = 0;
+    let hitTransientError = false;
     const dirtyIds = new Set<string>();
     const countedLegacyMsgIds = new Set<string>();
     let sawHumanContent = Boolean(state.sawHumanContent);
 
     for (const channelId of allChannelIds) {
       if (state.cursors[channelId] === "done") continue;
-      if (pagesUsed >= maxPages) break;
+      if (pagesUsed >= maxPages || hitTransientError) break;
 
       let before = state.cursors[channelId] ?? endSnowflake;
       const chName = channelNameById.get(channelId) ?? channelId;
@@ -295,14 +374,19 @@ export async function syncWrappedDiscordBatch(
 
       while (pagesUsed < maxPages) {
         pagesUsed++;
-        let msgs: RawDiscordMessage[];
-        try {
-          msgs = await api<RawDiscordMessage[]>(`/channels/${channelId}/messages?limit=100&before=${before}`);
-        } catch {
-          // Missing permission on this channel — mark done so we don't spin forever.
+        const fetched = await fetchChannelMessagesPage(channelId, before);
+        if (fetched.kind === "permanent") {
+          // 403 Forbidden / 404 Not Found — permanently unreadable channel.
           state.cursors[channelId] = "done";
           break;
         }
+        if (fetched.kind === "transient") {
+          // 429 / 5xx / timeout — preserve exact cursor and resume on next batch!
+          state.cursors[channelId] = before;
+          hitTransientError = true;
+          break;
+        }
+        const { msgs, pauseMs } = fetched;
 
         if (!msgs.length) {
           state.cursors[channelId] = "done";
@@ -463,6 +547,9 @@ export async function syncWrappedDiscordBatch(
         }
         before = msgs[msgs.length - 1].id;
         state.cursors[channelId] = before;
+        if (pauseMs > 0 && pagesUsed < maxPages) {
+          await sleep(pauseMs);
+        }
       }
     }
 
