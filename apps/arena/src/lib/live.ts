@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { after } from "next/server";
-import { db, liveEvents, users } from "@/db";
+import { db, liveEvents, problems, users } from "@/db";
 import * as cf from "./cf";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
@@ -22,6 +22,7 @@ const MEMBERS_EVERY_MS = 60_000;
 const IDLE_REPOLL_MS = 45_000;
 
 export type ContestInfo = { id: number; name: string; phase: string; start: number; durationSec: number };
+export type ContestProblem = { index: string; name: string; rating: number | null };
 type ContestsState = { checkedAt: number; live: ContestInfo[]; upcoming: ContestInfo[]; recent: ContestInfo[] };
 
 function toInfo(c: cf.CfContest): ContestInfo {
@@ -231,32 +232,124 @@ export async function sweepFinishedRounds(budgetMs = 15_000) {
 // What /live shows
 // ---------------------------------------------------------------------------
 
+function compareProblemIndex(a: string, b: string) {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+type CachedProblems = { checkedAt: number; problems: ContestProblem[]; source?: "cf" | "fallback" };
+
+/**
+ * Full official problem list for a contest, cached in KV.
+ * Uses Codeforces contest.standings (from=1&count=1&showUnofficial=true) so it works
+ * both during live rounds and right after they end, falling back to the local problems
+ * table only temporarily (60s TTL) so a partial DB fallback never gets stuck for 7 days.
+ */
+async function contestProblems(contestId: number, isLive: boolean): Promise<ContestProblem[]> {
+  const key = `live:problems:${contestId}`;
+  const raw = await getKv(key);
+  const cached = raw ? (JSON.parse(raw) as CachedProblems) : null;
+  const now = Date.now();
+  const authoritative = cached?.source === "cf" && cached.problems.length > 0;
+  const ttl = authoritative ? (isLive ? 10 * 60_000 : 7 * 86400_000) : 60_000;
+  if (cached && now - cached.checkedAt < ttl) return cached.problems;
+
+  const lockKey = `live:problems-lock:${contestId}`;
+  if (!(await tryLock(lockKey, 30_000))) {
+    if (cached?.problems.length) return cached.problems;
+    const dbRows = await db
+      .select({ index: problems.index, name: problems.name, rating: problems.rating })
+      .from(problems)
+      .where(eq(problems.contestId, contestId));
+    return dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
+  }
+
+  try {
+    let list: ContestProblem[] = [];
+    let fromCf = false;
+    try {
+      const res = await cf.contestStandings(contestId, { from: 1, count: 1, showUnofficial: true });
+      list = res.problems.map((p) => ({ index: p.index, name: p.name, rating: p.rating ?? null }));
+      fromCf = list.length > 0;
+    } catch {
+      // Codeforces unavailable: fall through to stale authoritative cache or local DB.
+    }
+
+    if (fromCf) {
+      await setKv(key, JSON.stringify({ checkedAt: now, problems: list, source: "cf" } satisfies CachedProblems));
+      return list;
+    }
+
+    // Never downgrade an already-authoritative CF problem list to a partial DB fallback.
+    if (authoritative && cached) {
+      await setKv(
+        key,
+        JSON.stringify({ checkedAt: now - ttl + 60_000, problems: cached.problems, source: "cf" } satisfies CachedProblems),
+      );
+      return cached.problems;
+    }
+
+    const dbRows = await db
+      .select({ index: problems.index, name: problems.name, rating: problems.rating })
+      .from(problems)
+      .where(eq(problems.contestId, contestId));
+    list = dbRows.sort((a, b) => compareProblemIndex(a.index, b.index));
+
+    // Cache fallback with short TTL (60s) so the next request retries CF for the full problem list.
+    await setKv(key, JSON.stringify({ checkedAt: now, problems: list, source: "fallback" } satisfies CachedProblems));
+    return list;
+  } finally {
+    await unlock(lockKey);
+  }
+}
+
 export type LiveView = Awaited<ReturnType<typeof liveView>>;
 
 export async function liveView() {
   const state = await contestsState();
-  const focus = state.live.length ? state.live : state.recent;
+  const isLive = state.live.length > 0;
+  const focus = isLive ? state.live : state.recent;
   const ids = focus.map((c) => c.id);
-  const rows = ids.length
-    ? await db
-        .select({
-          id: liveEvents.submissionId,
-          contestId: liveEvents.contestId,
-          userId: liveEvents.userId,
-          handle: users.cfHandle,
-          rating: users.cfRating,
-          index: liveEvents.problemIndex,
-          name: liveEvents.problemName,
-          verdict: liveEvents.verdict,
-          passedTests: liveEvents.passedTests,
-          sec: liveEvents.relativeSec,
-          at: liveEvents.at,
-        })
-        .from(liveEvents)
-        .innerJoin(users, eq(users.id, liveEvents.userId))
-        .where(and(inArray(liveEvents.contestId, ids), eq(users.hidden, false)))
-        .orderBy(desc(liveEvents.at))
-    : [];
+  const [rows, officialLists] = await Promise.all([
+    ids.length
+      ? db
+          .select({
+            id: liveEvents.submissionId,
+            contestId: liveEvents.contestId,
+            userId: liveEvents.userId,
+            handle: users.cfHandle,
+            rating: users.cfRating,
+            index: liveEvents.problemIndex,
+            name: liveEvents.problemName,
+            verdict: liveEvents.verdict,
+            passedTests: liveEvents.passedTests,
+            sec: liveEvents.relativeSec,
+            at: liveEvents.at,
+          })
+          .from(liveEvents)
+          .innerJoin(users, eq(users.id, liveEvents.userId))
+          .where(and(inArray(liveEvents.contestId, ids), visibleMember))
+          .orderBy(desc(liveEvents.at))
+      : Promise.resolve([]),
+    Promise.all(focus.map((c) => contestProblems(c.id, isLive))),
+  ]);
+
+  // Ensure every problem seen in liveEvents is present even if CF + DB missed it.
+  const contests = focus.map((c, i) => {
+    const list = [...officialLists[i]];
+    const seen = new Set(list.map((p) => p.index));
+    const extras: ContestProblem[] = [];
+    for (const r of rows) {
+      if (r.contestId === c.id && !seen.has(r.index)) {
+        seen.add(r.index);
+        extras.push({ index: r.index, name: r.name, rating: null });
+      }
+    }
+    if (extras.length) {
+      list.push(...extras);
+      list.sort((a, b) => compareProblemIndex(a.index, b.index));
+    }
+    return { ...c, problems: list };
+  });
 
   // First PSUT accepted submission on each problem.
   const firstBlood = new Map<string, number>();
@@ -296,10 +389,10 @@ export async function liveView() {
 
   return {
     serverNow: Date.now(),
-    isLive: state.live.length > 0,
-    contests: focus,
+    isLive,
+    contests,
     upcoming: state.upcoming,
-    feed: rows.slice(0, 120).map((r) => ({
+    feed: rows.slice(0, 500).map((r) => ({
       id: r.id,
       contestId: r.contestId,
       handle: r.handle!,
@@ -314,3 +407,4 @@ export async function liveView() {
     standings,
   };
 }
+

@@ -42,7 +42,7 @@ export function SessionControl({ what, id, running, self, serverNow }: { what: "
       <input type="hidden" name="what" value={what} />
       <input type="hidden" name="id" value={id} />
       <SubmitButton className="chip" pendingText="STARTING…">
-        ▶ START SESSION
+        ⏱ STUDY TIMER
       </SubmitButton>
     </form>
   );

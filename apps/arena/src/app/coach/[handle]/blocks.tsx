@@ -121,7 +121,7 @@ export function BlockPlan({
             )}
             {edit && (
               <details>
-                <summary className="cursor-pointer text-sm">Edit</summary>
+                <summary className="chip cursor-pointer list-none">✎ EDIT BLOCK</summary>
                 <div className="mt-2 space-y-2">
                   <BlockForm pair={pairId} block={b} traineeReach={traineeReach} discordInviteUrl={discordInviteUrl} />
                   {state === "upcoming" && (

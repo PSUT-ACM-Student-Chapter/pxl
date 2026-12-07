@@ -12,7 +12,17 @@ import {
   type NotifyChannel,
   type NotifyGlobalConfig,
 } from "@/lib/notify-rules";
-import { type AdminState, saveNotifySettings, sendAdminBroadcast, sendTestEmailAction } from "../actions";
+import type { TrackedDiscordInvite } from "@/lib/discord";
+import {
+  type AdminState,
+  deleteTrackedDiscordInviteAction,
+  generateTrackedDiscordInviteAction,
+  saveNotifySettings,
+  sendAdminBroadcast,
+  sendTestEmailAction,
+  setActiveDiscordInviteAction,
+  syncTrackedDiscordInvitesAction,
+} from "../actions";
 import { type ReminderFormState, runRemindersNowAction } from "@/app/notifications/actions";
 
 export function TestEmailButton() {
@@ -72,6 +82,7 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
       <fieldset className="space-y-2 border-2 border-ink/15 bg-surface p-3">
         <legend className="px-1 font-pixel text-[8px] uppercase text-ink/75">DISCORD SERVER INVITE LINK (GLOBAL)</legend>
         <input
+          key={config.discordInviteUrl ?? ""}
           type="url"
           name="discordInviteUrl"
           defaultValue={config.discordInviteUrl ?? ""}
@@ -80,7 +91,49 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
           className="field"
         />
         <p className="text-xs text-ink/70">
-          Included in every backup email (and on member settings) so students can join the Discord server and switch to instant Discord DMs.
+          Included alongside the 1-click Connect Discord button in notification emails so students can join the server and get instant DMs &amp; push alerts.
+        </p>
+      </fieldset>
+
+      <fieldset className="space-y-2.5 border-2 border-ink/15 bg-surface p-3">
+        <legend className="px-1 font-pixel text-[8px] uppercase text-ink/75">CLUB SOCIAL MEDIA LINKS</legend>
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          <label className="space-y-1 text-xs">
+            <span className="font-semibold text-title">Instagram</span>
+            <input
+              type="url"
+              name="social:instagram"
+              defaultValue={config.socialLinks?.instagram ?? ""}
+              placeholder="https://instagram.com/psutacm"
+              maxLength={240}
+              className="field !py-1.5 text-xs"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-semibold text-title">LinkedIn</span>
+            <input
+              type="url"
+              name="social:linkedin"
+              defaultValue={config.socialLinks?.linkedin ?? ""}
+              placeholder="https://linkedin.com/company/psutacm"
+              maxLength={240}
+              className="field !py-1.5 text-xs"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-semibold text-title">Website / Linktree</span>
+            <input
+              type="url"
+              name="social:website"
+              defaultValue={config.socialLinks?.website ?? ""}
+              placeholder="https://psutacm.com"
+              maxLength={240}
+              className="field !py-1.5 text-xs"
+            />
+          </label>
+        </div>
+        <p className="text-xs text-ink/70">
+          Shown in notification emails so students can follow PSUT ACM on Instagram, LinkedIn, and the club site.
         </p>
       </fieldset>
 
@@ -105,6 +158,218 @@ export function NotifyConfigForm({ config }: { config: NotifyGlobalConfig }) {
       <SubmitButton pending={pending}>SAVE GLOBAL SETTINGS</SubmitButton>
       <FormResult state={state} />
     </form>
+  );
+}
+
+export function TrackedDiscordInvitesManager({
+  invites,
+  activeInviteUrl,
+  botReady,
+}: {
+  invites: TrackedDiscordInvite[];
+  activeInviteUrl: string | null;
+  botReady: boolean;
+}) {
+  const [genState, genAction, genPending] = useActionState<AdminState, FormData>(
+    generateTrackedDiscordInviteAction,
+    undefined,
+  );
+  const [syncState, syncAction, syncPending] = useActionState<AdminState, FormData>(
+    syncTrackedDiscordInvitesAction,
+    undefined,
+  );
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const totalJoins = invites.reduce((sum, i) => sum + (i.uses ?? 0), 0);
+
+  async function copyUrl(code: string, url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedCode(code);
+      setTimeout(() => setCopiedCode((c) => (c === code ? null : c)), 2000);
+    } catch {
+      window.prompt("Copy Discord invite link:", url);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {!botReady && (
+        <div className="border-2 border-amber bg-amber/20 px-3 py-2 text-xs text-ink">
+          <strong>Discord bot not connected locally:</strong> Set <code>DISCORD_BOT_TOKEN</code> and link a server under
+          Admin → Discord to generate &amp; track live Discord invite links. You can still paste a manual invite URL in
+          Global Settings below.
+        </div>
+      )}
+
+      {/* Generate New Tracked Invite */}
+      <form
+        action={genAction}
+        className="space-y-3 border-2 border-line bg-surface p-3.5 shadow-[2px_2px_0_0_var(--color-shadow)]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-pixel text-[8px] text-title">GENERATE TRACKED DISCORD INVITE (VIA BOT)</p>
+          <span className="text-xs text-ink/70">
+            Total tracked joins: <strong className="text-title">{totalJoins}</strong>
+          </span>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-4">
+          <label className="space-y-1 text-xs sm:col-span-2">
+            <span className="font-semibold text-title">Campaign / Label</span>
+            <input
+              type="text"
+              name="label"
+              required
+              maxLength={80}
+              placeholder="e.g. Form Nudges, Instagram Bio, Spring 2026"
+              className="field !py-1.5 text-xs"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-semibold text-title">Expires</span>
+            <select name="maxAgeSeconds" defaultValue="0" className="field !py-1.5 text-xs">
+              <option value="0">Never</option>
+              <option value="604800">7 days</option>
+              <option value="86400">24 hours</option>
+            </select>
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-semibold text-title">Max Uses</span>
+            <select name="maxUses" defaultValue="0" className="field !py-1.5 text-xs">
+              <option value="0">Unlimited</option>
+              <option value="25">25 joins</option>
+              <option value="50">50 joins</option>
+              <option value="100">100 joins</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
+            <input type="checkbox" name="setAsDefault" defaultChecked className="h-4 w-4 accent-acm" />
+            <span>Use this invite in all notifications, emails &amp; form nudges</span>
+          </label>
+          <button
+            type="submit"
+            disabled={genPending || !botReady}
+            className="btn disabled:opacity-50"
+          >
+            {genPending ? "GENERATING…" : "+ GENERATE INVITE LINK"}
+          </button>
+        </div>
+        <FormResult state={genState} />
+      </form>
+
+      {/* Tracked Invites Table + Sync */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-pixel text-[8px] text-ink/75">TRACKED INVITE LINKS ({invites.length})</p>
+          <form action={syncAction}>
+            <button
+              type="submit"
+              disabled={syncPending || !botReady || invites.length === 0}
+              className="chip text-xs disabled:opacity-50"
+            >
+              {syncPending ? "SYNCING…" : "↻ REFRESH JOIN COUNTS"}
+            </button>
+          </form>
+        </div>
+        <FormResult state={syncState} />
+
+        {invites.length === 0 ? (
+          <p className="border-2 border-dashed border-ink/25 bg-surface p-4 text-center text-xs text-ink/70">
+            No bot-generated invite links yet. Generate one above to track how many students join Discord from emails,
+            form nudges, or Instagram!
+          </p>
+        ) : (
+          <div className="overflow-x-auto border-2 border-line bg-surface">
+            <table className="w-full min-w-[540px] text-left text-xs">
+              <thead className="border-b-2 border-line bg-navy text-paper font-pixel text-[8px]">
+                <tr>
+                  <th className="p-2.5">LABEL</th>
+                  <th className="p-2.5">INVITE LINK</th>
+                  <th className="p-2.5 text-center">JOINS</th>
+                  <th className="p-2.5 text-right">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink/15">
+                {invites.map((inv) => {
+                  const isActive = activeInviteUrl === inv.url;
+                  return (
+                    <tr key={inv.code} className={isActive ? "bg-sky/15" : ""}>
+                      <td className="p-2.5">
+                        <div className="font-semibold text-title">{inv.label}</div>
+                        <div className="text-[11px] text-ink/65">
+                          {inv.channelName ? `#${inv.channelName}` : "Server invite"}
+                          {inv.createdBy ? ` · by ${inv.createdBy}` : ""}
+                        </div>
+                      </td>
+                      <td className="p-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <code className="bg-panel px-1.5 py-0.5 text-[11px]">{inv.url}</code>
+                          <button
+                            type="button"
+                            onClick={() => copyUrl(inv.code, inv.url)}
+                            className="border border-line bg-panel px-1.5 py-0.5 font-pixel text-[7px] hover:bg-sky/30"
+                          >
+                            {copiedCode === inv.code ? "✔ COPIED" : "COPY"}
+                          </button>
+                        </div>
+                      </td>
+                      <td className="p-2.5 text-center">
+                        <span className="inline-block bg-phosphor px-2 py-0.5 font-pixel text-[9px] text-ink">
+                          {inv.uses}
+                          {inv.maxUses > 0 ? ` / ${inv.maxUses}` : ""}
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {inv.expired ? (
+                            <span className="bg-signal/20 px-2 py-1 font-pixel text-[7px] text-signal">
+                              {isActive ? "⚠ ACTIVE · EXPIRED" : "EXPIRED"}
+                            </span>
+                          ) : isActive ? (
+                            <span className="bg-acm px-2 py-1 font-pixel text-[7px] text-white">
+                              ★ ACTIVE IN EMAILS
+                            </span>
+                          ) : (
+                            <form action={setActiveDiscordInviteAction}>
+                              <input type="hidden" name="url" value={inv.url} />
+                              <button
+                                type="submit"
+                                className="cursor-pointer border-2 border-line bg-panel px-2 py-1 font-pixel text-[7px] hover:bg-sky/30"
+                              >
+                                USE IN EMAILS
+                              </button>
+                            </form>
+                          )}
+                          <form action={deleteTrackedDiscordInviteAction}>
+                            <input type="hidden" name="code" value={inv.code} />
+                            <input type="hidden" name="revoke" value="1" />
+                            <button
+                              type="submit"
+                              onClick={(e) => {
+                                if (!window.confirm(`Revoke "${inv.label}" (${inv.url}) on Discord and remove it from tracking?`)) {
+                                  e.preventDefault();
+                                }
+                              }}
+                              className="cursor-pointer border-2 border-signal bg-surface px-2 py-1 font-pixel text-[7px] text-signal hover:bg-signal/15"
+                            >
+                              REVOKE
+                            </button>
+                          </form>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -31,3 +31,23 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail-with-body --max-time 125 -sS -H "Authorization: Bearer $CRON_SECRET" "$ARENA_URL/api/cron/sync"
+
+  notify-failure:
+    needs: sync
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify sync failure
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Arena Codeforces sync failed"
+          description: "The GitHub Actions Codeforces sync request to `/api/cron/sync` failed."
+          app_url: "https://arena.psutacm.com"

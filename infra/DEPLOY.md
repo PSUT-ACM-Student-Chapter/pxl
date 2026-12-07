@@ -7,7 +7,7 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 1. **Docker `output: "standalone"` per app:** Zero provider lock-in — moving servers later is just deploying the same Dockerfiles.
 2. **Container-startup migrations (`scripts/migrate.mjs` with Postgres advisory lock):** Postgres stays 100% private on the internal Docker network (never exposed to the public internet). If a migration fails, the new container exits before `/api/health` passes and Traefik keeps serving the previous healthy container with zero downtime.
 3. **GitHub Actions as the deploy gatekeeper:** Turn **Auto Deploy OFF** on every Coolify app. GitHub Actions runs `lint`, `typecheck`, and tests first, then triggers Coolify’s deploy webhook.
-4. **Arena `dev` → `prod` promotion (4x daily):** Every merge to `main` touching `apps/arena` deploys immediately to `dev-arena.psutacm.com`. Four times daily at 01:17, 07:17, 13:17, 19:17 UTC / 04:17, 10:17, 16:17, 22:17 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions reads the exact healthy commit live on `dev-arena` (`/api/health`), runs a full build on that commit, advances `arena-prod` to it, triggers Coolify to deploy `arena-prod`, and waits for the rollout to go live.
+4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` deploys immediately to `dev-arena.psutacm.com`. Once daily at 12:00 UTC / 15:00 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions reads the exact healthy commit live on `dev-arena` (`/api/health`), runs a full build on that commit, advances `arena-prod` to it, triggers Coolify to deploy `arena-prod`, and waits for the rollout to go live.
 
 ---
 
@@ -84,6 +84,8 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
   * `COOLIFY_SITE_WEBHOOK` — Deploy webhook URL from `site`
   * `COOLIFY_IDE_WEBHOOK` — Deploy webhook URL from `ide`
   * `ARENA_DEV_URL` — `https://dev-arena.psutacm.com` *(optional: lets the scheduled release verify dev health before promoting to prod)*
+  * `DISCORD_ALERTS_WEBHOOK` — Discord webhook URL for failure alerts, uptime outages, and rollout notifications
+  * `DISCORD_DEPLOYS_WEBHOOK` — *(optional)* separate Discord webhook URL for rollout notifications; falls back to `DISCORD_ALERTS_WEBHOOK` if unset
 * **Variables (optional):**
   * `ARENA_PROD_PAUSED` — set to `true` to temporarily freeze the scheduled Arena prod auto-releases.
 
@@ -157,3 +159,9 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
   * Remove any unused `ARENA_DATABASE_URL` / `REVIEWS_DATABASE_URL` repository secrets.
   * Review open PRs and Issues for anything that shouldn't be public.
 
+---
+
+## 9. Monitoring & Discord Alerts
+
+* **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, DB backup failures, and server disk warnings directly from the VPS.
+* **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, `arena-sync.yml`, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.

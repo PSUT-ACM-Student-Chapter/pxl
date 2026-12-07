@@ -168,7 +168,7 @@ Locally, `IDE_LOCAL_RUNNER=1` runs code on your machine instead (development onl
 
 | Layer | What | Version / where |
 | --- | --- | --- |
-| Framework | **Next.js** (App Router, `output: "standalone"`, Server Components, Server Actions, `proxy.ts`) | 16.3.8 |
+| Framework | **Next.js** (App Router, `output: "standalone"`, Server Components, Server Actions, `proxy.ts`) | 16.5.0 |
 | UI | **React** | 19.2.8 |
 | Styling | **Tailwind CSS v4** (theme tokens in `src/app/globals.css`), pixel fonts | 4.x |
 | Language | **TypeScript** (strict) | 5.x |
@@ -357,7 +357,7 @@ Arena uses a two-stage **`dev` → `prod`** pipeline gated by GitHub Actions (Co
 ```
 PR to main (apps/arena/**)            ->  arena.yml: npm ci, lint, typecheck, test
 merge to main (apps/arena/**)         ->  arena.yml: check, then POST COOLIFY_ARENA_DEV_WEBHOOK -> dev-arena.psutacm.com
-4x daily (01:17,07:17,13:17,19:17 UTC)->  arena-prod.yml: resolves healthy dev-arena commit, runs lint/typecheck/test/build,
+daily 12:00 UTC / 15:00 Amman         ->  arena-prod.yml: resolves healthy dev-arena commit, runs lint/typecheck/test/build,
   (or manual workflow_dispatch)           fast-forwards arena-prod branch, POST COOLIFY_ARENA_PROD_WEBHOOK -> arena.psutacm.com
 ```
 
@@ -367,7 +367,7 @@ The workflow for collaborators:
 2. Make the change, run `npm run lint && npm run typecheck && npm test` locally.
 3. Push the branch and open a pull request on GitHub. Wait for the **arena / check** job to pass.
 4. Get review, then **merge** (only when approved). `arena.yml` deploys `dev-arena.psutacm.com` within a few minutes.
-5. `arena-prod.yml` automatically promotes tested changes to `arena.psutacm.com` 4 times daily (`01:17, 07:17, 13:17, 19:17 UTC`) —
+5. `arena-prod.yml` automatically promotes tested changes to `arena.psutacm.com` daily at **12:00 UTC (15:00 Amman)** —
    or trigger an immediate/emergency release via Actions → **arena prod release** → **Run workflow** (with optional
    `force` and `skip_dev_health` inputs). Set repo variable `ARENA_PROD_PAUSED=true` to freeze scheduled prod releases.
 
@@ -392,7 +392,7 @@ Codeforces; see [`infra/DEPLOY.md`](../../infra/DEPLOY.md) for exact commands):
 | Codeforces sync | `*/30 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync` (light sync, duels/Mini Divs/tournaments, Discord, notifications, reminders, coaching DMs, test-account cleanup) |
 | Daily full sync | `0 1 * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/sync?daily=1` (problemset refresh, everyone's badges, old live events cleanup) |
 | 1-hour round reminders & tournament slots | `*/5 * * * *` | Coolify Scheduled Task (`arena-prod`) | Calls `/api/cron/reminders` |
-| Arena prod release | `17 1,7,13,19 * * *` | `.github/workflows/arena-prod.yml` | Promotes healthy `dev-arena` commit to `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
+| Arena prod release | `0 12 * * *` | `.github/workflows/arena-prod.yml` | Promotes healthy `dev-arena` commit to `arena-prod` branch and deploys `arena.psutacm.com` if `apps/arena/` changed |
 | Legacy fallback sync | `11 6,9,12,15,18,21 * * *` | `.github/workflows/arena-sync.yml` | Disable once Coolify's `*/30` task is active |
 | Database backup | Daily (`0 2 * * *`) | Coolify `pxl-postgres` → private S3/R2 | Scheduled `pg_dump` backups |
 
@@ -458,7 +458,7 @@ Forms use a server action in an `actions.ts` next to the page (start it with the
 | --- | --- |
 | CI deploy step fails calling Coolify webhook | `COOLIFY_TOKEN` or `COOLIFY_ARENA_*_WEBHOOK` is missing/revoked → check GitHub Actions secrets |
 | Container fails on startup / `/api/health` never passes | Check Coolify logs — `scripts/migrate.mjs` failed on a migration or `pxl-postgres` is unreachable on the Docker network. Previous healthy container stays live |
-| `arena-prod` didn't update after merging to `main` | Merging to `main` deploys `dev-arena.psutacm.com` immediately; `arena-prod.yml` promotes daily at 01:00 UTC (or run it manually in Actions). Check `ARENA_PROD_PAUSED` isn't `true` |
+| `arena-prod` didn't update after merging to `main` | Merging to `main` deploys `dev-arena.psutacm.com` immediately; `arena-prod.yml` promotes daily at 12:00 UTC (15:00 Amman) (or run it manually in Actions). Check `ARENA_PROD_PAUSED` isn't `true` |
 | PXL IDE says runner unavailable / language missing | Ensure `pxl-piston` is running on the same Coolify Docker network (`IDE_RUNNER_URL=http://pxl-piston:2000`) and press **Prepare Runner** in `/admin?section=ide` |
 | Site live but data stale | Check Coolify Scheduled Tasks on `arena-prod` (`*/30` sync, `0 1 * * *` daily, `*/5` reminders) and verify `CRON_SECRET` |
 | "Codeforces didn't answer" | Codeforces is down or rate-limiting; the app retries on the next sync. Nothing to fix |

@@ -4,6 +4,7 @@ import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
 import { TourButton, TourHub } from "@/components/PxlTour";
+import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { HelpForm } from "./HelpForm";
 import { Empty } from "@/components/Empty";
 import { fullDateFmt } from "@/components/format";
@@ -35,7 +36,10 @@ export default async function Help({ searchParams }: PageProps<"/help">) {
       </div>
 
       <Window title="TOURS_WITH_PXL.EXE" tour="help-tours">
-        <TourHub />
+        <div className="space-y-4">
+          <TipsPreferenceToggle />
+          <TourHub />
+        </div>
       </Window>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] [&>*]:min-w-0">

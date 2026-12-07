@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
+import { HomeTipsBanner } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
@@ -13,13 +14,17 @@ import { serverNow } from "@/lib/clock";
 import { normalizeHomeLayout } from "@/lib/home-blocks";
 import { LOOKS } from "@/lib/looks";
 import { listNotifications, unreadNotificationCount } from "@/lib/notify";
+import { checkFeature } from "@/lib/policy";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
 import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
+import { latestLiveWrappedYear } from "@/lib/wrapped";
 import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
+import { TodoCardBody } from "./_home/TodoCard";
+import { WrappedHomeButton } from "./_home/WrappedHomeButton";
 
 async function LiveFeedBody() {
   const [ticker, unlocks, now] = await Promise.all([recentSolves(20), recentUnlocks(8), serverNow()]);
@@ -55,12 +60,18 @@ export default async function Home() {
   const user = await currentUser();
   const isVerifiedMember = Boolean(user?.cfHandle);
 
-  const [look, globalLayout] = await Promise.all([
+  const [look, globalLayout, todoGate, wrappedGate, liveWrappedYear, nowMs] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
+    isVerifiedMember ? checkFeature("todo") : null,
+    checkFeature("wrapped"),
+    latestLiveWrappedYear().catch(() => null),
+    serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
+  const wrappedYear = wrappedGate.visible ? liveWrappedYear : null;
+  const daySeed = Math.floor(nowMs / 86_400_000);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
 
@@ -72,6 +83,7 @@ export default async function Home() {
       ? todayFor(user!.id, {
           skipDuels: hiddenSet.has("duels"),
           skipTraining: hiddenSet.has("training"),
+          rating: user!.cfRating,
         })
       : null,
     isVerifiedMember ? 0 : memberCount(),
@@ -105,9 +117,25 @@ export default async function Home() {
           handle={user.cfHandle}
           t={today}
           greeting={greeting}
+          wrappedYear={wrappedYear}
           globalLayout={globalLayout}
           userLayout={user.homeLayout}
           isAdmin={user.isAdmin}
+          todoBlock={
+            todoGate?.visible
+              ? {
+                  title: "📝 TO-DO LIST",
+                  bodyClassName: "p-3.5 sm:p-5 bg-amber/15",
+                  content: hiddenSet.has("todo") ? (
+                    <BlockSkeleton />
+                  ) : (
+                    <Suspense fallback={<BlockSkeleton />}>
+                      <TodoCardBody userId={user.id} readOnly={!todoGate.writable} />
+                    </Suspense>
+                  ),
+                }
+              : undefined
+          }
           updatesBlock={{
             title: "LATEST UPDATES",
             content: hiddenSet.has("updates") ? (
@@ -140,7 +168,7 @@ export default async function Home() {
                 The PSUT scoreboard for Codeforces. Roll a GIT GUD quest and earn points for every problem you crack, race
                 the Daily Gud, then challenge a friend to a 1v1 with real CPC scoring.
               </p>
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {user ? (
                   user.cfHandle ? (
                     <>
@@ -161,6 +189,7 @@ export default async function Home() {
                     <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
                   </>
                 )}
+                {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={user?.cfHandle} />}
               </div>
               <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
             </div>
@@ -238,6 +267,7 @@ export default async function Home() {
           )}
         </>
       )}
+      <HomeTipsBanner seed={daySeed} />
     </div>
   );
 }

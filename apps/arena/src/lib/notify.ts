@@ -34,6 +34,7 @@ import {
   resolveChannels,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeSocialLinks,
 } from "./notify-rules";
 import { SENDER_RATE_LIMIT } from "./reminder-messages";
 import { sendWebPushToUsers } from "./web-push";
@@ -62,6 +63,7 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
       channels: { ...base.channels, ...parsed.channels },
       categories: { ...base.categories, ...parsed.categories },
       discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
+      socialLinks: sanitizeSocialLinks(parsed.socialLinks),
     };
   } catch {
     return base;
@@ -69,17 +71,43 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
 }
 
 export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Promise<NotifyGlobalConfig> {
-  const current = await getNotifyConfig();
-  const next: NotifyGlobalConfig = {
-    channels: { ...current.channels, ...patch.channels },
-    categories: { ...current.categories, ...patch.categories },
-    discordInviteUrl:
-      patch.discordInviteUrl !== undefined
-        ? sanitizeDiscordInviteUrl(patch.discordInviteUrl)
-        : (current.discordInviteUrl ?? null),
-  };
-  await setKv(CONFIG_KEY, JSON.stringify(next));
-  return next;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${CONFIG_KEY}))`);
+    const base = defaultGlobalConfig();
+    const [row] = await tx.select({ value: kv.value }).from(kv).where(eq(kv.key, CONFIG_KEY)).limit(1);
+    let current: NotifyGlobalConfig = base;
+    if (row?.value) {
+      try {
+        const parsed = JSON.parse(row.value) as Partial<NotifyGlobalConfig>;
+        current = {
+          channels: { ...base.channels, ...parsed.channels },
+          categories: { ...base.categories, ...parsed.categories },
+          discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
+          socialLinks: sanitizeSocialLinks(parsed.socialLinks),
+        };
+      } catch {
+        current = base;
+      }
+    }
+    const next: NotifyGlobalConfig = {
+      channels: { ...current.channels, ...patch.channels },
+      categories: { ...current.categories, ...patch.categories },
+      discordInviteUrl:
+        patch.discordInviteUrl !== undefined
+          ? sanitizeDiscordInviteUrl(patch.discordInviteUrl)
+          : (current.discordInviteUrl ?? null),
+      socialLinks:
+        patch.socialLinks !== undefined
+          ? sanitizeSocialLinks({ ...current.socialLinks, ...patch.socialLinks })
+          : sanitizeSocialLinks(current.socialLinks),
+    };
+    const serialized = JSON.stringify(next);
+    await tx
+      .insert(kv)
+      .values({ key: CONFIG_KEY, value: serialized, updatedAt: new Date() })
+      .onConflictDoUpdate({ target: kv.key, set: { value: serialized, updatedAt: new Date() } });
+    return next;
+  });
 }
 
 export type NotifyInput = {
@@ -311,6 +339,8 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       body: input.body,
       url: safeUrl,
       discordInviteUrl: global.discordInviteUrl ?? null,
+      socialLinks: global.socialLinks,
+      forced: Boolean(input.forceEmail),
     }));
 
     let emailError: string | undefined;

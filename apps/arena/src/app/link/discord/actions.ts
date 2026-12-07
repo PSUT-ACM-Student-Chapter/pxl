@@ -2,12 +2,14 @@
 
 import { eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { db, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
 import { readLinkToken } from "@/lib/discord-bot";
 import { recordNotificationEvent } from "@/lib/notify";
 import { claimTleFor } from "@/lib/tle-legacy";
+import { onMemberWrappedProfileChanged } from "@/lib/wrapped";
 
 /** Connect the Discord account in the token to the signed-in Arena member. */
 export async function linkDiscord(form: FormData) {
@@ -24,11 +26,25 @@ export async function linkDiscord(form: FormData) {
   await claimTleFor(me.id).catch((e) => console.error("tle claim failed", e));
   await recordNotificationEvent(me.id, "discord_linked", "bot");
   bustTag("analytics");
+  after(async () => {
+    try {
+      await onMemberWrappedProfileChanged(me.id);
+    } catch (e) {
+      console.error("[link-discord] wrapped refresh failed", e);
+    }
+  });
   redirect("/me?discord=linked#discord");
 }
 
 export async function unlinkDiscord() {
   const me = await requireUser();
   await db.update(users).set({ discordId: null, discordLinkedAt: null }).where(eq(users.id, me.id));
+  after(async () => {
+    try {
+      await onMemberWrappedProfileChanged(me.id);
+    } catch (e) {
+      console.error("[unlink-discord] wrapped refresh failed", e);
+    }
+  });
   redirect("/me?discord=unlinked");
 }

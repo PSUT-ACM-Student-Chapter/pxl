@@ -439,8 +439,50 @@
     {
       "idx": 62,
       "version": "7",
-      "when": 1796677116001,
-      "tag": "0062_tle_legacy",
+      "when": 1796582400000,
+      "tag": "0062_ensure_todo_list",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796668800000,
+      "tag": "0063_coach_goal_tle",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796755200000,
+      "tag": "0064_pxl_rewind_wrapped",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796841600000,
+      "tag": "0065_wrapped_bot_and_pets",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796928000000,
+      "tag": "0066_form_nudges",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797014400000,
+      "tag": "0067_allowlist_invites",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797100800000,
+      "tag": "0068_tle_legacy",
       "breakpoints": true
     }
   ]

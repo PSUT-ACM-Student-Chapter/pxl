@@ -7,6 +7,7 @@ import { DIVISIONS, type DivisionId, GIT_GUD_TAGS, type Letter, LETTERS, MAX_POS
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
+import { PostActionTip } from "./TipsAndTricks";
 
 export type QuestProps = {
   problemKey: string;
@@ -78,6 +79,8 @@ export function GitGud({
     savePicks([...picks, { div, letter }]);
   };
   const [result, setResult] = useState<ActionResult | null>(null);
+  const [solvedCount, setSolvedCount] = useState(0);
+  const [justSolved, setJustSolved] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [pending, start] = useTransition();
   const [skew] = useState(() => serverNow - Date.now());
@@ -89,15 +92,31 @@ export function GitGud({
   }, [skew]);
   const doubleWeek = isDoubleWeek(new Date(now));
 
-  const run = (action: () => Promise<ActionResult>) =>
+  const run = (action: () => Promise<ActionResult>, isSolve = false) =>
     start(async () => {
-      setResult(await action());
+      const res = await action();
+      setResult(res);
+      if (isSolve && res.ok) {
+        setSolvedCount((n) => n + 1);
+        setJustSolved(true);
+      } else {
+        setJustSolved(false);
+      }
       setShowTags(false);
     });
 
   if (!quest) {
     return (
       <div className="space-y-4">
+        {justSolved && solvedCount > 0 && (
+          <PostActionTip
+            key={solvedCount}
+            surface="post-problem"
+            variant="popup"
+            heading="PROBLEM CRACKED! TIP"
+            seed={solvedCount}
+          />
+        )}
         <div role="radiogroup" aria-label="How to pick" className="inline-flex border-[3px] border-line shadow-[3px_3px_0_0_var(--color-shadow)]">
           {(
             [
@@ -304,7 +323,7 @@ export function GitGud({
       </div>
 
       <div className="flex flex-wrap gap-3">
-        <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => run(solvedIt)}>
+        <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => run(solvedIt, true)}>
           {pending ? "CHECKING…" : "✔ I SOLVED IT"}
         </button>
         <button

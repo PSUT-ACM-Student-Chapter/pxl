@@ -4,13 +4,14 @@ import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isN
 import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, users } from "@/db";
 import type { User } from "./auth";
-import { assignmentState, blockProblem, blockState, classifyContestType, contestsTaken, decidingProblems, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockState, classifyContestType, contestsTaken, decidingProblems, type GoalKind, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { notifyUser } from "./notify";
 import { hasCapabilityByUserId } from "./policy";
 import { addDaysKey, dayKey } from "./scoring";
 import { currentSemester } from "./semesters";
+import { isSheetRating, tleGoalTitle, tleRangeTotal } from "./tle-sheet";
 import { cleanText } from "./user-text";
 
 // Coaching (see the coaching tables in schema.ts): members coach
@@ -493,10 +494,18 @@ export async function myTrainees(coachId: string) {
     .orderBy(asc(coachings.startedAt));
 }
 
-/** For the menus and search: whether they have a coach, and their trainees' handles (whether they run coaching comes from trainingMenu). */
+/** For the menus and search: whether they have a coach, their trainees' handles, and pending offers/renewals needing attention. */
 export const coachingMenu = cache(async function coachingMenu(userId: string) {
   const [coach, trainees] = await Promise.all([myCoach(userId), myTrainees(userId)]);
-  return { hasCoach: Boolean(coach), trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])) };
+  const [offers, renewals] = await Promise.all([
+    coach ? [] : offersFor(userId),
+    coach || trainees.length > 0 ? renewalQuestions(userId) : [],
+  ]);
+  return {
+    hasCoach: Boolean(coach),
+    trainees: trainees.flatMap((t) => (t.handle ? [t.handle] : [])),
+    pending: offers.length + renewals.length,
+  };
 });
 
 /** A public member by Codeforces handle (any case). */
@@ -1120,13 +1129,31 @@ export async function openHint(trainee: Who, hintId: string): Promise<Result> {
 
 /**
  * The current coach sets a goal: a rating to reach (≤4000), a number of solves
- * from now on, or a custom one they tick by hand. Rating and solves goals get
- * a title if the coach leaves it blank.
+ * from now on, a TLE CP-31 rating range to clear (or solve N from), or a custom
+ * one they tick by hand. Rating, solves and TLE goals get a title if blank.
  */
-export async function addGoal(coach: Who, pairId: string, input: { kind: "rating" | "solves" | "custom"; title: string; target: number | null; dueAt: Date | null; blockId?: string | null }): Promise<Result> {
+export async function addGoal(
+  coach: Who,
+  pairId: string,
+  input: { kind: GoalKind; title: string; target: number | null; tleFrom?: number | null; tleTo?: number | null; dueAt: Date | null; blockId?: string | null },
+): Promise<Result> {
   if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set goals." };
   if (!(await inPair(pairId, input.blockId))) return { error: "That block isn't in their plan." };
-  const { kind, target } = input;
+  const { kind } = input;
+  if (kind === "tle") {
+    const from = input.tleFrom ?? null;
+    const to = input.tleTo ?? null;
+    if (from === null || to === null || !isSheetRating(from) || !isSheetRating(to) || from > to) {
+      return { error: "Pick a valid TLE rating range (800–1900)." };
+    }
+    const maxProblems = tleRangeTotal(from, to);
+    const target = input.target ?? maxProblems;
+    if (target < 1 || target > maxProblems) return { error: `Pick between 1 and ${maxProblems} problems for that range.` };
+    const title = input.title || tleGoalTitle(from, to, target);
+    await db.insert(coachGoals).values({ coachingId: pairId, kind, title, target, tleFrom: from, tleTo: to, dueAt: input.dueAt, blockId: input.blockId ?? null });
+    return { ok: "Goal set." };
+  }
+  const { target } = input;
   if (kind === "custom" ? !input.title : !target) return { error: kind === "custom" ? "Say what the goal is." : "Pick a target." };
   if (kind === "rating" && target! > 4000) return { error: "Pick a rating up to 4000." };
   const title = input.title || (kind === "rating" ? `Reach ${target}` : `Solve ${target} problems`);
@@ -1140,7 +1167,7 @@ async function goalOfCoach(coach: Who, goalId: string) {
   return g && (await pairOfCoach(coach, g.coachingId)) ? g : null;
 }
 
-/** The current coach ticks (or unticks) a custom goal; rating and solves goals tick themselves. */
+/** The current coach ticks (or unticks) a custom goal; rating, solves and TLE goals tick themselves. */
 export async function tickGoal(coach: Who, goalId: string, done: boolean): Promise<Result> {
   const g = await goalOfCoach(coach, goalId);
   if (!g || g.kind !== "custom") return { error: "Only their current coach can tick custom goals." };
@@ -1167,6 +1194,8 @@ export async function goals(pairId: string, traineeId: string | null) {
       kind: coachGoals.kind,
       title: coachGoals.title,
       target: coachGoals.target,
+      tleFrom: coachGoals.tleFrom,
+      tleTo: coachGoals.tleTo,
       dueAt: coachGoals.dueAt,
       createdAt: coachGoals.createdAt,
       doneAt: coachGoals.doneAt,

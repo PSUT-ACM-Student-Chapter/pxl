@@ -114,6 +114,8 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
   };
 }
 
+import { latestLiveWrappedYear } from "@/lib/wrapped";
+
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
   live: "bg-signal text-white",
@@ -126,7 +128,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
-  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
@@ -141,6 +143,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     member && !user?.discordId && !discordOAuthReady ? getNotifyConfig().catch(() => null) : null,
     user && !user.isAdmin ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     user ? listNotifications(user.id, { limit: 5 }) : [],
+    latestLiveWrappedYear().catch(() => null),
     isTest ? serverNow() : 0,
     isTest ? hasReturnSession() : false,
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
@@ -169,7 +172,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     adminLabel: adminPanelLabel(policy),
     features: featureNav,
     training,
-    coaching: { hasCoach: false, trainees: [], ...coaching, manager: policy.can("coaching.manage") },
+    coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
     formsManager: policy.can("forms.manage"),
     contestModeManager,
     activeContestModes: contestModeManager ? activeContestModes : 0,
@@ -179,6 +182,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     replies,
     unreadNotifications,
     dailyDot,
+    wrappedYear,
     hiit: hiit
       ? {
           name: hiit.name,
@@ -432,7 +436,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           tabs={[
             { href: "/", label: "Home", icon: "⌂", match: ["/"] },
             { href: "/daily", label: "Practice", icon: "▶", match: section("practice"), dot: dailyDot },
-            { href: "/training", label: "Learn", icon: "📚", match: section("learn") },
+            { href: "/training", label: "Learn", icon: "📚", match: section("learn"), dot: Boolean(coaching?.pending) },
             { href: "/contests", label: "Compete", icon: "⚔", match: section("compete"), dot: incoming > 0 || live.length > 0 },
           ]}
           moreDot={replies > 0 || unreadNotifications > 0}

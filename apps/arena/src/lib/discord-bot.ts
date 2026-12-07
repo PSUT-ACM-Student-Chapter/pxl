@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db, minidivs, users } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { board, type BoardId, profile, seasonGains } from "./boards";
@@ -7,6 +7,8 @@ import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
+import { opsCommand } from "./discord-ops";
+import type { ModalSubmitRow } from "./discord-ops-ui";
 import { DIVISIONS, LETTERS } from "./gitgud";
 import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
@@ -17,6 +19,7 @@ import { weekStart } from "./scoring";
 import { addTask, getSort, setTaskStatus, todoList } from "./todo";
 import { DISCORD_BUDGET, findBlock, fitLines, LIMITS, oneLine, openInOrder } from "./todo-rules";
 import { wrapup } from "./wrapup";
+import { getOrBuildPersonalWrapped, latestLiveWrappedYear, loadDiscordSummaryForUser } from "./wrapped";
 
 // The PXL bot, phase 2: slash commands. Discord sends each command to
 // /api/discord/interactions (set as the app's "Interactions Endpoint URL");
@@ -111,6 +114,14 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
+  {
+    name: "wrapped",
+    description: "Your annual PXL Rewind trading card (Arena + Codeforces + Discord)",
+    options: [
+      { type: USER, name: "member", description: "Someone else (leave empty for you)", required: false },
+      { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
+    ],
+  },
   { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption, divOption, letterOption] },
   { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption, divOption, letterOption] },
   {
@@ -143,6 +154,15 @@ export const COMMANDS = [
   { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
+  {
+    name: "ops",
+    description: "Arena ops control panel: prod rollout, freeze, backup, sync, banner, issues (admins & devs)",
+    options: [{ type: BOOLEAN, name: "post", description: "Post the persistent panel to this channel (default: only visible to you)", required: false }],
+  },
+  {
+    name: "issue",
+    description: "Open a GitHub issue on PSUT-ACM-Student-Chapter/pxl (admins & devs)",
+  },
 ];
 
 /** Register (replace) the commands on the club server. Server commands show up instantly. */
@@ -194,7 +214,9 @@ export type Interaction = {
   token: string;
   application_id: string;
   guild_id?: string;
-  data?: { name?: string; custom_id?: string; options?: Option[] };
+  channel_id?: string;
+  message?: { id: string };
+  data?: { name?: string; custom_id?: string; options?: Option[]; components?: ModalSubmitRow[] };
   member?: { user: { id: string; username: string; global_name?: string | null }; roles: string[] };
   user?: { id: string; username: string; global_name?: string | null };
 };
@@ -262,11 +284,116 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
 
+  if (name === "ops") return opsCommand(self.id, opt(i, "post") === "true", i.channel_id, i.guild_id);
   if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"), opt(i, "div"), opt(i, "letter"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"), opt(i, "div"), opt(i, "letter"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
 
   if (name === "todo") return todoCommand(self.id, subcommand(i));
+
+  if (name === "wrapped") {
+    const caller = await memberByDiscord(self.id);
+    const callerPolicy = await policyForUser(caller ?? null);
+    const gate = callerPolicy.feature("wrapped");
+    if (!gate.visible) {
+      return { flags: EPHEMERAL, content: gate.message ?? "✨ **PXL Rewind** is currently unavailable." };
+    }
+
+    const year = await latestLiveWrappedYear();
+    if (!year) {
+      return { content: "✨ **PXL Rewind** isn't live yet — stay tuned for the launch!" };
+    }
+
+    const handleOpt = opt(i, "handle")?.trim();
+    const targetDiscordId = opt(i, "member") ?? self.id;
+    let member: { id: string; cfHandle: string | null; hidden: boolean } | null = null;
+
+    if (handleOpt) {
+      const [m] = await db
+        .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
+        .from(users)
+        .where(and(eq(users.cfHandleLower, handleOpt.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
+        .limit(1);
+      member = m ?? null;
+    } else {
+      const m = await memberByDiscord(targetDiscordId);
+      member = m ? { id: m.id, cfHandle: m.cfHandle, hidden: m.hidden } : null;
+    }
+
+    // Linked Arena member → show their Trading Card image + full Rewind button!
+    if (member?.cfHandle) {
+      const isSelf = !opt(i, "member") && !handleOpt;
+      const built = await getOrBuildPersonalWrapped(year, member.id, { allowOnDemandCf: isSelf });
+      if (built && (built.snapshot.isPublic || isSelf)) {
+        const p = built.payload;
+        const isPublicCard = built.snapshot.isPublic;
+        const v = Math.floor(Date.now() / 300_000);
+        const champLine = p.championTitles.length ? `\n👑 **${year} PXL CHAMPION:** ${p.championTitles.join(" · ")}` : "";
+        return {
+          ...(isPublicCard ? {} : { flags: EPHEMERAL }),
+          embeds: [
+            {
+              title: `✨ ${p.handle} · PXL Rewind ${year}`,
+              url: `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`,
+              color: COLOR.acm,
+              description: `**${p.archetype.icon} ${p.archetype.title}** — *${p.archetype.tagline}*${champLine}${isPublicCard ? "" : "\n\n*🔒 Only you can see this — switch your Rewind to Shareable to show your Trading Card in Discord.*"}`,
+              ...(isPublicCard
+                ? { image: { url: `${SITE}/api/wrapped/${year}/card?handle=${encodeURIComponent(p.handle)}&format=og&v=${v}` } }
+                : {}),
+              footer: { text: `PSUT ACM · PXL Rewind ${year}` },
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [
+                linkButton(`Open ${p.handle}'s ${year} Rewind`, `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`, "✨"),
+                linkButton(`PSUT Club Wrapped ${year}`, `${SITE}/wrapped/${year}`, "🏆"),
+              ],
+            },
+          ],
+        };
+      }
+      if (built && !built.snapshot.isPublic) {
+        return { flags: EPHEMERAL, content: `🔒 **${md(member.cfHandle)}**'s ${year} PXL Rewind is set to private.` };
+      }
+    }
+
+    // Unlinked Discord member (Growth Hook!) → show Discord teaser + /link CTA!
+    if (!handleOpt) {
+      const dStats = await loadDiscordSummaryForUser(year, targetDiscordId);
+      if (dStats) {
+        const parts = [
+          `**${dStats.messageCount.toLocaleString()}** messages sent`,
+          dStats.reactionsReceived ? `**${dStats.reactionsReceived.toLocaleString()}** reactions earned${dStats.topEmoji ? ` (top: ${dStats.topEmoji})` : ""}` : null,
+          dStats.topChannel ? `Home channel: **#${md(dStats.topChannel.name)}**` : null,
+          dStats.legacyBotCommands ? `**${dStats.legacyBotCommands}** legacy TLE bot commands 📼` : null,
+        ].filter(Boolean);
+
+        return {
+          embeds: [
+            {
+              title: `✨ ${md(dStats.username)}'s ${year} Discord Teaser`,
+              color: COLOR.acm,
+              description: `${parts.join("\n")}\n\nWant your full **${year} PXL Rewind**, Codeforces stats, **16-bit Trading Card**, and \`REWIND '${String(year).slice(-2)}\` badge? Sign in to PXL Arena and run \`/link\`!`,
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [linkButton(`Explore PSUT Club Wrapped ${year}`, `${SITE}/wrapped/${year}`, "🏆")],
+            },
+          ],
+        };
+      }
+    }
+
+    return {
+      content: handleOpt
+        ? `No Arena member found for **${md(handleOpt)}**. Check if they're in PSUT's ${year} roster here: ${SITE}/wrapped/${year}/claim/${encodeURIComponent(handleOpt)}`
+        : `Link your Arena account with \`/link\` to unlock your **${year} PXL Rewind** & Trading Card!\n${SITE}/wrapped/${year}`,
+    };
+  }
 
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));

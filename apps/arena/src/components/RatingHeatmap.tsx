@@ -18,6 +18,19 @@ import {
 
 const MOBILE_WEEKS = 26;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const SOLVE_LEVELS = [
+  { cls: "bg-(--heat-0)", label: "0" },
+  { cls: "bg-(--heat-1)", label: "1" },
+  { cls: "bg-(--heat-2)", label: "2–3" },
+  { cls: "bg-(--heat-3)", label: "4–6" },
+  { cls: "bg-(--heat-4)", label: "7+" },
+];
+
+type Mode = "rating" | "solves";
+
+function solveLevel(n: number) {
+  return n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 6 ? 3 : 4;
+}
 
 const monthFmt = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
 const longFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -42,6 +55,7 @@ export function RatingHeatmap({
   const perDay = useMemo(() => new Map(entries), [entries]);
   const years = useMemo(() => availableYears(perDay.keys()), [perDay]);
   const [selected, setSelected] = useState<number | "last">("last");
+  const [mode, setMode] = useState<Mode>("rating");
 
   const columns = useMemo(() => buildHeatmapColumns(perDay, todayKey, selected), [perDay, todayKey, selected]);
 
@@ -94,7 +108,7 @@ export function RatingHeatmap({
         <p className="font-term text-xl">
           &gt; <strong>{summary.total}</strong> solve{summary.total === 1 ? "" : "s"} {rangeLabel} ·{" "}
           <strong>{summary.active}</strong> active day{summary.active === 1 ? "" : "s"}
-          {summary.peak ? (
+          {mode === "rating" && summary.peak ? (
             <>
               {" "}
               · peak <strong>{summary.peak.maxRating}</strong> ({longFmt.format(new Date(`${summary.peak.key}T00:00:00Z`))})
@@ -107,31 +121,52 @@ export function RatingHeatmap({
           ) : null}
         </p>
 
-        {years.length > 0 && (
-          <label className="flex items-center gap-2 font-term text-base text-ink/80">
-            <span className="sr-only">Heatmap year</span>
-            <select
-              aria-label="Heatmap year"
-              className="field py-1 pr-7 pl-2 font-term text-base"
-              value={selected === "last" ? "last" : String(selected)}
-              onChange={(e) => setSelected(e.target.value === "last" ? "last" : Number(e.target.value))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1" role="group" aria-label="Activity map color scale">
+            <button
+              type="button"
+              aria-pressed={mode === "rating"}
+              onClick={() => setMode("rating")}
+              className={mode === "rating" ? "btn !py-1 !text-[9px]" : "chip"}
             >
-              <option value="last">Last year</option>
-              {years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+              MAX RATING
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === "solves"}
+              onClick={() => setMode("solves")}
+              className={mode === "solves" ? "btn !py-1 !text-[9px]" : "chip"}
+            >
+              SOLVES
+            </button>
+          </div>
+
+          {years.length > 0 && (
+            <label className="flex items-center gap-2 font-term text-base text-ink/80">
+              <span className="sr-only">Heatmap year</span>
+              <select
+                aria-label="Heatmap year"
+                className="field py-1 pr-7 pl-2 font-term text-base"
+                value={selected === "last" ? "last" : String(selected)}
+                onChange={(e) => setSelected(e.target.value === "last" ? "last" : Number(e.target.value))}
+              >
+                <option value="last">Last year</option>
+                {years.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
       </div>
 
       <div className={isRolling ? "" : "overflow-x-auto pb-1"}>
         <div
           className={`flex gap-2 ${isRolling ? "" : "min-w-[640px] sm:min-w-0"}`}
           role="img"
-          aria-label={`Rating-based heatmap: ${summary.total} solves on ${summary.active} days ${rangeLabel}${summary.peak ? `, peak rating ${summary.peak.maxRating}` : ""}.`}
+          aria-label={`Activity heatmap: ${summary.total} solves on ${summary.active} days ${rangeLabel}${summary.peak ? `, peak rating ${summary.peak.maxRating}` : ""}.`}
         >
           {/* Weekday labels (Mon / Wed / Fri). Absolutely positioned so they follow
               the cells' height instead of stretching the row on small screens. */}
@@ -160,12 +195,15 @@ export function RatingHeatmap({
                     {showMonth ? monthFmt.format(new Date(`${colMonth}-01T00:00:00Z`)) : ""}
                   </span>
                   {col.map((c) => {
-                    const tier = ratingHeatTier(c.count > 0 ? { count: c.count, maxRating: c.maxRating } : undefined);
+                    const cls =
+                      mode === "rating"
+                        ? ratingHeatTier(c.count > 0 ? { count: c.count, maxRating: c.maxRating } : undefined).cls
+                        : SOLVE_LEVELS[solveLevel(c.count)].cls;
                     return (
                       <span
                         key={c.key}
                         title={c.hidden ? undefined : formatDayTooltip(c.key, c.count, c.maxRating)}
-                        className={`aspect-square w-full border border-ink/50 ${c.hidden ? "invisible" : tier.cls} ${!c.hidden && c.key === todayKey ? "outline-2 outline-amber" : ""}`}
+                        className={`aspect-square w-full border border-ink/50 ${c.hidden ? "invisible" : cls} ${!c.hidden && c.key === todayKey ? "outline-2 outline-amber" : ""}`}
                       />
                     );
                   })}
@@ -177,25 +215,37 @@ export function RatingHeatmap({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-term text-base text-ink/75">
-          <span>max rating/day:</span>
-          <span className="flex items-center gap-1" title={EMPTY_HEAT_TIER.rank}>
-            <span className={`inline-block h-3 w-3 border border-ink/50 ${EMPTY_HEAT_TIER.cls}`} />
-            <span>{EMPTY_HEAT_TIER.label}</span>
-          </span>
-          {summary.hasUnratedOnly && (
-            <span className="flex items-center gap-1" title={UNRATED_HEAT_TIER.rank}>
-              <span className={`inline-block h-3 w-3 border border-ink/50 ${UNRATED_HEAT_TIER.cls}`} />
-              <span>{UNRATED_HEAT_TIER.label}</span>
+        {mode === "rating" ? (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-term text-base text-ink/75">
+            <span>max rating/day:</span>
+            <span className="flex items-center gap-1" title={EMPTY_HEAT_TIER.rank}>
+              <span className={`inline-block h-3 w-3 border border-ink/50 ${EMPTY_HEAT_TIER.cls}`} />
+              <span>{EMPTY_HEAT_TIER.label}</span>
             </span>
-          )}
-          {RATING_HEAT_TIERS.map((t) => (
-            <span key={t.id} className="flex items-center gap-1" title={t.rank}>
-              <span className={`inline-block h-3 w-3 border border-ink/50 ${t.cls}`} />
-              <span>{t.label}</span>
-            </span>
-          ))}
-        </div>
+            {summary.hasUnratedOnly && (
+              <span className="flex items-center gap-1" title={UNRATED_HEAT_TIER.rank}>
+                <span className={`inline-block h-3 w-3 border border-ink/50 ${UNRATED_HEAT_TIER.cls}`} />
+                <span>{UNRATED_HEAT_TIER.label}</span>
+              </span>
+            )}
+            {RATING_HEAT_TIERS.map((t) => (
+              <span key={t.id} className="flex items-center gap-1" title={t.rank}>
+                <span className={`inline-block h-3 w-3 border border-ink/50 ${t.cls}`} />
+                <span>{t.label}</span>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1 font-term text-base text-ink/75">
+            <span>solves/day:</span>
+            {SOLVE_LEVELS.map((l) => (
+              <span key={l.label} className="flex items-center gap-1">
+                <span className={`inline-block h-3 w-3 border border-ink/50 ${l.cls}`} />
+                <span className="mr-1">{l.label}</span>
+              </span>
+            ))}
+          </div>
+        )}
 
         <details className="text-sm">
           <summary className="chip">VIEW AS TABLE</summary>

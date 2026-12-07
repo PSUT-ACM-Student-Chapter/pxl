@@ -72,6 +72,10 @@ test("renderNotificationEmail includes sanitized Discord server invite link", ()
   });
   assert.ok(withInvite.html.includes("https://discord.gg/psut-acm"));
   assert.ok(withInvite.text.includes("https://discord.gg/psut-acm"));
+  assert.ok(withInvite.html.includes("/auth/discord?src=email"));
+  assert.ok(withInvite.html.toLowerCase().includes("push"));
+  assert.ok(withInvite.text.includes("/auth/discord?src=email"));
+  assert.ok(withInvite.text.toLowerCase().includes("push"));
 
   const unsafeInvite = renderNotificationEmail({
     to: "student@std.psut.edu.jo",
@@ -82,6 +86,35 @@ test("renderNotificationEmail includes sanitized Discord server invite link", ()
     discordInviteUrl: "javascript:alert(1)",
   });
   assert.ok(!unsafeInvite.html.includes("javascript:"));
+
+  const nonInviteDiscord = renderNotificationEmail({
+    to: "student@std.psut.edu.jo",
+    userId: "user-123",
+    category: "coaching",
+    title: "New block",
+    body: "Solve 3 problems",
+    discordInviteUrl: "https://discord.com/channels/123/456",
+  });
+  assert.ok(!nonInviteDiscord.html.includes("discord.com/channels"));
+});
+
+test("renderNotificationEmail renders sanitized club social media links", () => {
+  const email = renderNotificationEmail({
+    to: "student@std.psut.edu.jo",
+    userId: "user-123",
+    category: "events",
+    title: "Cook the Code",
+    body: "See you Friday!",
+    socialLinks: {
+      instagram: "https://instagram.com/psutacm",
+      linkedin: "https://linkedin.com/company/psut-acm",
+      website: "javascript:alert(1)",
+    },
+  });
+  assert.ok(email.html.includes("https://instagram.com/psutacm"));
+  assert.ok(email.html.includes("https://linkedin.com/company/psut-acm"));
+  assert.ok(email.text.includes("Instagram (https://instagram.com/psutacm)"));
+  assert.ok(!email.html.includes("javascript:"));
 });
 
 test("emailConfigured and emailFrom ignore blank or whitespace-only env vars", () => {

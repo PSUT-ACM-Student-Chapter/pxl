@@ -35,6 +35,7 @@ import { ConfirmSubmit } from "../training/forms";
 import { answerRenewalAction, declineOfferAction, endPairAction, leavePoolAction, stopCoachingAction } from "./actions";
 import { CoachDashboardClient, type CoachTraineeItem } from "./CoachDashboardClient";
 import { CoachingModeSwitch } from "./CoachingModeSwitch";
+import { CoachGuide } from "./CoachNudges";
 import { CoachPoolClient, type PoolCandidate } from "./CoachPoolClient";
 import { AcceptOffer, PoolForm, VolunteerForm } from "./forms";
 import { TraineeCoachesClient } from "./TraineeCoachesClient";
@@ -396,6 +397,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                 </div>
               </Window>
             )}
+            <CoachGuide role="coach" defaultOpen={!volunteered || trainees.length === 0} />
           </div>
         )}
 
@@ -685,6 +687,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                 )}
               </>
             )}
+            <CoachGuide role="trainee" defaultOpen={!coach} />
           </div>
         )}
       </WithSideMenu>

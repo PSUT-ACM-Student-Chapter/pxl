@@ -2,6 +2,7 @@
 import { progress, type ProgressSolve } from "./progress-rules";
 import type { CfSubmission } from "./cf";
 import { addDaysKey, ammanMidnight, dayKey, isFreeVerdict, median, weekStart } from "./scoring";
+import type { DayRatingSummary } from "./rating-heatmap";
 import { parseProblemUrl, splitLabelled } from "./track-input";
 
 /**
@@ -214,19 +215,22 @@ export function assignmentSummary(list: { dueAt: Date | null; solvedAt: Date | n
   return n;
 }
 
+export type GoalKind = "rating" | "solves" | "tle" | "custom";
+
 /**
  * How far a goal is: a rating goal measures from the rating when it was set
  * (today's if there's no history), a solves goal counts solves since it was
- * set, and a custom goal is done once the coach ticks it.
+ * set, a TLE goal counts solved CP-31 problems in its rating range, and a
+ * custom goal is done once the coach ticks it.
  */
 export function goalProgress(
-  goal: { kind: "rating" | "solves" | "custom"; target: number | null; doneAt: Date | null },
-  n: { ratingThen: number | null; ratingNow: number | null; solvesSince: number },
+  goal: { kind: GoalKind; target: number | null; doneAt: Date | null },
+  n: { ratingThen: number | null; ratingNow: number | null; solvesSince: number; tleSolved?: number },
 ) {
   if (goal.kind === "custom") return { done: Boolean(goal.doneAt), from: 0, now: goal.doneAt ? 1 : 0, target: 1, fraction: goal.doneAt ? 1 : 0 };
   const target = goal.target ?? 0;
   const from = goal.kind === "rating" ? (n.ratingThen ?? n.ratingNow ?? 0) : 0;
-  const now = goal.kind === "rating" ? (n.ratingNow ?? from) : n.solvesSince;
+  const now = goal.kind === "rating" ? (n.ratingNow ?? from) : goal.kind === "tle" ? (n.tleSolved ?? 0) : n.solvesSince;
   const done = now >= target;
   const fraction = done ? 1 : target > from ? Math.max(0, (now - from) / (target - from)) : 0;
   return { done, from, now, target, fraction };
@@ -250,12 +254,23 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     return { month: d.toISOString().slice(0, 7), count: 0, sum: 0, rated: 0 };
   });
   const perDay = new Map<string, number>();
+  const ratingPerDay = new Map<string, DayRatingSummary>();
   const buckets = new Map<number, number>();
   let unrated = 0;
   let last: Date | null = null;
   for (const s of list) {
     const day = dayKey(s.solvedAt);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    const rating = s.rating && s.rating > 0 ? s.rating : null;
+    const prev = ratingPerDay.get(day);
+    if (!prev) {
+      ratingPerDay.set(day, { count: 1, maxRating: rating });
+    } else {
+      prev.count += 1;
+      if (rating != null && (prev.maxRating == null || rating > prev.maxRating)) {
+        prev.maxRating = rating;
+      }
+    }
     if (s.rating) buckets.set(s.rating, (buckets.get(s.rating) ?? 0) + 1);
     else unrated++;
     if (!last || s.solvedAt > last) last = s.solvedAt;
@@ -275,6 +290,7 @@ export function activity(list: { solvedAt: Date; rating: number | null }[], now:
     months: months.map((x) => ({ month: x.month, count: x.count, avg: x.rated ? Math.round(x.sum / x.rated) : null })),
     daysSinceLast: last ? daysBetween(dayKey(last), dayKey(now)) : null,
     perDay,
+    ratingPerDay,
     buckets,
     unrated,
   };

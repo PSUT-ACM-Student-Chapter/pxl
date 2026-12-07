@@ -3,6 +3,7 @@ import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { dailySolves, db, duels, quests, solves, users } from "@/db";
 import { board } from "./boards";
 import { dailyView } from "./daily";
+import { coachRow, coachingMenu, openCoaches, poolEntry } from "./coaching";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
 import { hidesRating } from "./gitgud";
@@ -52,7 +53,7 @@ async function firstSteps(userId: string) {
 
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
-export async function todayFor(userId: string, opts: { skipDuels?: boolean; skipTraining?: boolean } = {}) {
+export async function todayFor(userId: string, opts: { skipDuels?: boolean; skipTraining?: boolean; rating?: number | null } = {}) {
   const trainingPromise = opts.skipTraining
     ? currentSemester().then((semester) => ({
         semester,
@@ -67,7 +68,7 @@ export async function todayFor(userId: string, opts: { skipDuels?: boolean; skip
         return { semester, roles, next, recommendations };
       });
 
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, trainingData] = await Promise.all([
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, trainingData, coaching] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
@@ -80,7 +81,19 @@ export async function todayFor(userId: string, opts: { skipDuels?: boolean; skip
     hiitSpotlight(userId),
     opts.skipTraining ? Promise.resolve([]) : allTracks(),
     trainingPromise,
+    coachingMenu(userId),
   ]);
+  const streak = currentStreak(days);
+  const isActive = streak >= 3 || week.n >= 3;
+  let nudge: { kind: "volunteer" | "get-coach"; openCoaches: number } | null = null;
+  if (isActive && !coaching.hasCoach && coaching.trainees.length === 0 && coaching.pending === 0) {
+    const [pool, row, open] = await Promise.all([poolEntry(userId), coachRow(userId), openCoaches(userId)]);
+    const isCoach = Boolean(row && !row.leftAt);
+    if (!pool && !isCoach) {
+      if (opts.rating != null && opts.rating >= 1600) nudge = { kind: "volunteer", openCoaches: open.length };
+      else if (open.length > 0) nudge = { kind: "get-coach", openCoaches: open.length };
+    }
+  }
   const { semester, roles, next, recommendations } = trainingData;
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
   const rank = weekBoard.findIndex((r) => r.id === userId);
@@ -92,11 +105,12 @@ export async function todayFor(userId: string, opts: { skipDuels?: boolean; skip
     week: { gp: week.gp, solved: week.n, rank: rank >= 0 ? rank + 1 : null, players: weekBoard.length },
     gp,
     level: levelFor(gp),
-    streak: currentStreak(days),
+    streak,
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
     firstSteps: { ...steps, track: mine.length > 0 },
     hiit,
+    coaching: { ...coaching, nudge },
     training: {
       semester: semester.name,
       head: roles.head,

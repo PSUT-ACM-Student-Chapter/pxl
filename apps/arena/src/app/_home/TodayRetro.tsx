@@ -7,6 +7,8 @@ import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until 
 import { weekdayTimeFmt } from "@/components/format";
 import { type HomeBlockId, type HomeLayoutConfig, normalizeHomeLayout } from "@/lib/home-blocks";
 import { type HomeBlockEntry, HomeBlocks } from "./HomeBlocks";
+import { WrappedHomeButton } from "./WrappedHomeButton";
+import { CoachNudge } from "./CoachNudge";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
 function nextUp(t: Today) {
@@ -51,18 +53,22 @@ export function TodayRetro({
   handle,
   t,
   greeting,
+  wrappedYear,
   globalLayout,
   userLayout,
   isAdmin,
+  todoBlock,
   updatesBlock,
   liveFeedBlock,
 }: {
   handle: string;
   t: Today;
   greeting?: string;
+  wrappedYear?: number | null;
   globalLayout: HomeLayoutConfig;
   userLayout: { order: string[]; hidden: string[] } | null;
   isAdmin: boolean;
+  todoBlock?: HomeBlockEntry;
   updatesBlock: HomeBlockEntry;
   liveFeedBlock: HomeBlockEntry;
 }) {
@@ -150,8 +156,9 @@ export function TodayRetro({
     },
     training: {
       title: `TRAINING · ${t.training.semester.toUpperCase()}`,
-      content: <TrainingBox t={t} />,
+      content: <TrainingBox t={t} handle={handle} />,
     },
+    ...(todoBlock ? { todo: todoBlock } : {}),
     updates: updatesBlock,
     "live-feed": liveFeedBlock,
   };
@@ -166,12 +173,19 @@ export function TodayRetro({
           {greeting && <p className="text-sm text-ink/75">PXL: {greeting}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={handle} />}
           <TourButton />
           <Link href={next.href} className="btn btn-danger">
             {next.label}
           </Link>
         </div>
       </div>
+      <CoachNudge
+        pending={t.coaching.pending}
+        nudge={t.coaching.nudge}
+        streak={t.streak}
+        weekSolved={t.week.solved}
+      />
       {!(t.firstSteps.daily && t.firstSteps.gitgud) && <GettingStarted t={t} />}
       <HomeBlocks
         blocks={blocks}
@@ -186,7 +200,7 @@ export function TodayRetro({
 
 
 /** Your training level this semester: 1-click level picker if unset, plus recommended lecture, problem & resource. */
-function TrainingBox({ t }: { t: Today }) {
+function TrainingBox({ t, handle }: { t: Today; handle: string }) {
   const { tracks, availableTracks, recommendations } = t.training;
 
   if (!tracks.length) {
@@ -288,6 +302,9 @@ function TrainingBox({ t }: { t: Today }) {
 
       <div className="flex flex-wrap gap-2 pt-1">
         <Link href={`/training/${primary.slug}`} className="chip">OPEN TRACK ▶</Link>
+        <Link href={t.coaching.hasCoach ? `/coach/${encodeURIComponent(handle)}` : "/coach"} className="chip">
+          {t.coaching.hasCoach ? "🧑‍🏫 MY PLAN ▶" : "🧑‍🏫 COACHING ▶"}
+        </Link>
         <Link href="/hiit" className="chip">🌙 HIIT ▶</Link>
       </div>
     </div>

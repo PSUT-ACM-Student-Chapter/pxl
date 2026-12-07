@@ -1,10 +1,12 @@
 import { hmac, safeEqual } from "./crypto";
 import {
+  type ClubSocialLinks,
   isNotifyCategory,
   NOTIFICATION_CATEGORIES,
   type NotifyCategory,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeSocialLinks,
 } from "./notify-rules";
 
 // Outbound email via Resend's REST API (zero extra npm dependencies).
@@ -72,6 +74,9 @@ export type NotificationEmailInput = {
   body: string;
   url?: string | null;
   discordInviteUrl?: string | null;
+  socialLinks?: ClubSocialLinks | null;
+  /** True when the sender explicitly forced email delivery (in addition to Discord DM). */
+  forced?: boolean;
 };
 
 export function renderNotificationEmail(input: NotificationEmailInput): {
@@ -84,28 +89,49 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = unsubscribeUrl(input.userId, input.category);
   const settingsUrl = `${SITE()}/me?src=email#notifications`;
+  const discordConnectUrl = `${SITE()}/auth/discord?src=email`;
   const discordInvite = sanitizeDiscordInviteUrl(input.discordInviteUrl);
+  const socials = sanitizeSocialLinks(input.socialLinks);
+  const socialEntries = [
+    socials.instagram ? { label: "Instagram", url: socials.instagram } : null,
+    socials.linkedin ? { label: "LinkedIn", url: socials.linkedin } : null,
+    socials.website ? { label: "Website", url: socials.website } : null,
+  ].filter((x): x is { label: string; url: string } => Boolean(x));
+
   const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
   const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
 
-  const discordCalloutHtml = discordInvite
-    ? `
+  const discordCalloutHtml = `
     <tr>
-      <td style="padding:14px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.5;">
-        <strong>Get instant alerts on Discord instead of email:</strong>
-        We sent this email because Discord DM wasn't available for your account.
-        <a href="${escapeHtml(discordInvite)}" style="color:#1b2447;font-weight:700;">Join the PSUT ACM Discord server</a>
-        and link your Discord in <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">your PXL Arena profile</a>.
-      </td>
-    </tr>`
-    : `
-    <tr>
-      <td style="padding:12px 20px;background:#f7f3eb;border-top:2px solid #e6dfd3;font-size:12px;color:#4a4a5a;line-height:1.5;">
-        <strong>Prefer Discord DMs?</strong> Emails are only sent when Discord isn't linked or a DM can't reach you. Link Discord on <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">your PXL Arena profile</a>.
+      <td style="padding:16px 20px;background:#eef2ff;border-top:2px solid #c7d2fe;font-size:12px;color:#1b2447;line-height:1.6;">
+        <div style="font-weight:700;font-size:13px;margin-bottom:4px;">
+          ⚡ Get faster alerts &amp; push notifications on Discord
+        </div>
+        Connect your Discord account with PXL Arena in one click to receive instant DMs and mobile/desktop push alerts for teammate matches, contests, and club updates.<br />
+        <div style="margin-top:10px;">
+          <a href="${escapeHtml(discordConnectUrl)}" style="display:inline-block;background:#5865f2;color:#ffffff;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;margin-right:8px;">
+            CONNECT DISCORD →
+          </a>${
+            discordInvite
+              ? `
+          <a href="${escapeHtml(discordInvite)}" style="display:inline-block;background:#fffdf8;color:#1b2447;text-decoration:none;padding:7px 12px;border:2px solid #1b1b26;font-weight:700;font-size:12px;">
+            JOIN DISCORD SERVER →
+          </a>`
+              : ""
+          }
+        </div>
       </td>
     </tr>`;
 
+  const socialFooterHtml =
+    socialEntries.length > 0
+      ? `<div style="margin-top:8px;">Follow PSUT ACM: ${socialEntries
+          .map((s) => `<a href="${escapeHtml(s.url)}" style="color:#1b2447;font-weight:700;">${escapeHtml(s.label)}</a>`)
+          .join(" · ")}</div>`
+      : "";
+
   const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
+  const emailReasonLabel = input.forced ? "this email" : "this backup email";
   const html = `<!doctype html>
 <html lang="en">
 <body style="margin:0;padding:24px;background:#f4efe6;color:#1b1b26;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
@@ -127,9 +153,9 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     </tr>${discordCalloutHtml}
     <tr>
       <td style="padding:14px 20px;border-top:2px solid #e6dfd3;font-size:12px;color:#5b5b6b;line-height:1.5;">
-        You received this backup email for <strong>${escapeHtml(meta.label)}</strong>.<br />
+        You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.<br />
         <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
-        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>
+        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>${socialFooterHtml}
       </td>
     </tr>
   </table>
@@ -137,8 +163,13 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
 </html>`;
 
   const discordCalloutText = discordInvite
-    ? `Get instant alerts on Discord instead of email: join the PSUT ACM Discord server (${discordInvite}) and link Discord at ${settingsUrl}.`
-    : `Emails are only sent when Discord isn't linked or a DM can't reach you. Link Discord at ${settingsUrl}.`;
+    ? `Get faster alerts & push notifications on Discord: connect your account in 1 click (${discordConnectUrl}) or join the PSUT ACM Discord server (${discordInvite}).`
+    : `Get faster alerts & push notifications on Discord: connect your account in 1 click (${discordConnectUrl}).`;
+
+  const socialText =
+    socialEntries.length > 0
+      ? [`Follow PSUT ACM: ${socialEntries.map((s) => `${s.label} (${s.url})`).join(" · ")}`]
+      : [];
 
   const text = [
     `PSUT ACM // PXL ARENA — ${meta.label}`,
@@ -150,6 +181,7 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
     `Open in PXL Arena: ${ctaUrl}`,
     "",
     discordCalloutText,
+    ...socialText,
     "",
     "---",
     `Manage settings: ${settingsUrl}`,
