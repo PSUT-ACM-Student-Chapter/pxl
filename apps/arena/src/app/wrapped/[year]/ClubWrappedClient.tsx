@@ -1751,6 +1751,34 @@ export function ClubWrappedClient({
                   </div>
                 )}
 
+                {club.botAndPets?.serverCommandCounts && (() => {
+                  const sc = club.botAndPets.serverCommandCounts;
+                  const sum = (keys: string[]) => keys.reduce((acc, k) => acc + (sc[k] ?? 0), 0);
+                  const families = [
+                    { icon: "🎁", label: ";where (prizes)", count: sum(["where"]) },
+                    { icon: "📊", label: ";plot / ;ggplot", count: sum(["plot", "gitgudplot", "ggplot"]) },
+                    { icon: "⚔️", label: ";duel / ;relay / ;bracket", count: sum(["duel", "fair_duel", "relay", "bracket"]) },
+                    { icon: "⏱", label: ";vc / ;ratedvc / ;mashup", count: sum(["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"]) },
+                    { icon: "📘", label: ";tle (CP-31)", count: sum(["tle", "tle_handle", "tle_leaderboard"]) },
+                    { icon: "🔄", label: ";upsolve / ;retry / ;todo", count: sum(["upsolve", "retry", "fullsolve", "todo"]) },
+                    { icon: "🎲", label: ";ask / ;no", count: sum(["ask", "no"]) },
+                    { icon: "🎮", label: ";interactive / ;training", count: sum(["interactive", "training"]) },
+                  ].filter((f) => f.count > 0);
+                  if (families.length === 0) return null;
+                  return (
+                    <div className="space-y-1.5 border-2 border-line bg-surface p-3">
+                      <div className="font-pixel text-[8px] text-title">🕹 OG TLE BOT CULTURE BREAKDOWN</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {families.map((f) => (
+                          <span key={f.label} className="border border-line bg-panel px-2 py-0.5 text-[11px] font-semibold">
+                            {f.icon} {f.label} <strong className="text-acm-dark">×{f.count.toLocaleString()}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {club.legacyBotTopCommands.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {club.legacyBotTopCommands.slice(0, 8).map((c) => (
