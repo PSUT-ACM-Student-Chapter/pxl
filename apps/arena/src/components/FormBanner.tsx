@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
+import { Pxl } from "@/components/Pxl";
 import { describeDeadline, FORM_CATEGORIES, type FormCategory } from "@/lib/form-schema";
 
 const CATEGORY_ICON: Record<FormCategory, string> = {
@@ -15,47 +16,38 @@ const CATEGORY_ICON: Record<FormCategory, string> = {
 
 const emptySubscribe = () => () => {};
 
-/** Tiny retro 16x16 pixel buddy that trots across the banner nudging students toward the CTA. */
+/** Tiny PXL mascot that trots across the banner nudging students toward the CTA. */
 function PxlRunnerSprite({ urgent, soon }: { urgent: boolean; soon: boolean }) {
-  const accent = urgent ? "#fde047" : soon ? "#fef08a" : "#22c55e";
+  const alertFill = urgent ? "#fde047" : "#fef08a";
   return (
     <span
       aria-hidden
-      className={`pxl-runner-track pointer-events-none relative hidden h-6 w-20 shrink-0 overflow-hidden sm:inline-block ${
+      className={`pxl-runner-track pointer-events-none relative hidden h-7 w-20 shrink-0 sm:inline-block ${
         urgent ? "pxl-runner-fast" : soon ? "pxl-runner-med" : "pxl-runner-chill"
       }`}
     >
       {/* Dotted pixel ground line */}
       <span className="absolute right-0 bottom-0.5 left-0 border-b border-dashed border-current/35" />
       <span className="pxl-runner-mover absolute bottom-0.5 left-0 inline-flex items-end">
-        <svg
-          width="18"
-          height="20"
-          viewBox="0 0 9 10"
-          shapeRendering="crispEdges"
-          className="pxl-runner-bob"
-        >
-          {/* Floating ! alert when deadline is approaching */}
-          {(urgent || soon) && (
-            <>
-              <rect x="7" y="0" width="1" height="2" fill={accent} />
-              <rect x="7" y="3" width="1" height="1" fill={accent} />
-            </>
-          )}
-          {/* Pixel antenna / cap */}
-          <rect x="3" y="1" width="2" height="1" fill={accent} />
-          {/* Head */}
-          <rect x="2" y="2" width="4" height="3" fill="currentColor" />
-          {/* Eyes */}
-          <rect x="4" y="3" width="1" height="1" fill={urgent ? "#7f1d1d" : "#0b1220"} />
-          {/* Body */}
-          <rect x="2" y="5" width="4" height="3" fill={accent} />
-          {/* Running arm */}
-          <rect x="6" y="6" width="1" height="1" fill="currentColor" />
-          {/* Legs */}
-          <rect x="2" y="8" width="1" height="2" fill="currentColor" />
-          <rect x="5" y="8" width="1" height="2" fill="currentColor" />
-        </svg>
+        <Pxl
+          size={22}
+          mood={urgent ? "wow" : "happy"}
+          animate={false}
+          className="pxl-runner-bob block"
+        />
+        {/* Floating ! alert when deadline is approaching */}
+        {(urgent || soon) && (
+          <svg
+            width="4"
+            height="10"
+            viewBox="0 0 2 5"
+            shapeRendering="crispEdges"
+            className="pxl-runner-bob -ml-0.5 mb-3 shrink-0"
+          >
+            <rect x="0" y="0" width="2" height="3" fill={alertFill} />
+            <rect x="0" y="4" width="2" height="1" fill={alertFill} />
+          </svg>
+        )}
       </span>
     </span>
   );
@@ -133,9 +125,9 @@ export function FormBanner({
       <style>{`
         @keyframes pxlBannerRun {
           0%   { transform: translateX(0px); }
-          45%  { transform: translateX(56px); }
-          50%  { transform: translateX(62px); }
-          55%  { transform: translateX(54px); }
+          45%  { transform: translateX(50px); }
+          50%  { transform: translateX(56px); }
+          55%  { transform: translateX(48px); }
           95%  { transform: translateX(0px); }
           100% { transform: translateX(0px); }
         }
