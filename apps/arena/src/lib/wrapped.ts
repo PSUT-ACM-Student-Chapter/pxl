@@ -37,6 +37,7 @@ import {
   seedArenaMembersIntoRoster,
   syncWrappedCfBatch,
 } from "./wrapped-cf";
+import { SHEET_PROBLEMS, SHEET_RATINGS, TLE_SHEET } from "./tle-sheet";
 import { ammanHour, ammanWeekday, rankNameFor, yearBounds } from "./wrapped-cf-stats";
 import type {
   ArenaYearSummary,
@@ -44,11 +45,18 @@ import type {
   ClubBatchRow,
   ClubChampionCategory,
   ClubChampionEntry,
+  ClubCodingTwin,
+  ClubCp31Summary,
   ClubWrappedPayload,
   DiscordYearSummary,
+  PersonalCodingTwin,
+  PersonalCp31Summary,
   PersonalWrappedPayload,
   WrappedEditionStatus,
 } from "./wrapped-types";
+
+const SHEET_KEYS = SHEET_PROBLEMS.map((p) => p.key);
+const SHEET_RATING_BY_KEY = new Map(SHEET_PROBLEMS.map((p) => [p.key, p.rating]));
 
 // ---------------------------------------------------------------------------
 // Editions & Visibility (strictly hidden from non-admins while in "draft")
@@ -633,7 +641,7 @@ export async function loadDiscordSummaryForUser(
     legacyBotCommands: row.legacyBotCommands,
     legacyBotTopCommands: row.legacyBotTopCommands ?? [],
     legacyBotNogudCount: row.legacyBotNogudCount,
-    botInsights: buildPersonalBotAndPetsInsights(row.botDetails ?? null, clubBot ?? null),
+    botInsights: buildPersonalBotAndPetsInsights(row.botDetails ?? null, clubBot ?? null, undefined, row.messageCount),
   };
 }
 
@@ -683,7 +691,16 @@ export async function getOrBuildPersonalWrapped(
       );
       const staleAfterProfile =
         existing.payload.handle.toLowerCase() !== u.cfHandle.toLowerCase() || existing.payload.batch !== u.batch;
-      if (!staleAfterChampions && !staleAfterDiscord && !staleAfterLink && !staleAfterProfile) {
+      const staleAfterClub = Boolean(edition?.clubBuiltAt && existing.builtAt < edition.clubBuiltAt);
+      const missingEnrichments = existing.payload.codingTwin === undefined || existing.payload.cp31 === undefined;
+      if (
+        !staleAfterChampions &&
+        !staleAfterDiscord &&
+        !staleAfterLink &&
+        !staleAfterProfile &&
+        !staleAfterClub &&
+        !missingEnrichments
+      ) {
         return { snapshot: existing, payload: existing.payload };
       }
     }
@@ -706,10 +723,45 @@ export async function getOrBuildPersonalWrapped(
     cfSummary = await dbFallbackCfSummary(u.id, u.cfHandle, year, u);
   }
 
-  const [arena, discord] = await Promise.all([
+  const { startMs, endMs } = yearBounds(year);
+  const start = new Date(startMs);
+  const end = new Date(endMs);
+  const [arena, discord, cp31Rows] = await Promise.all([
     loadArenaYearSummary(u.id, year),
     loadDiscordSummaryForUser(year, u.discordId, edition?.clubSnapshot?.botAndPets ?? null),
+    db
+      .select({ key: solves.problemKey, solvedAt: solves.solvedAt })
+      .from(solves)
+      .where(and(eq(solves.userId, u.id), inArray(solves.problemKey, SHEET_KEYS))),
   ]);
+
+  let cp31: PersonalCp31Summary | null = null;
+  if (cp31Rows.length > 0) {
+    const doneByRating = new Map<number, number>();
+    let solvedInYear = 0;
+    let topRating: number | null = null;
+    for (const row of cp31Rows) {
+      const r = SHEET_RATING_BY_KEY.get(row.key);
+      if (!r) continue;
+      doneByRating.set(r, (doneByRating.get(r) ?? 0) + 1);
+      if (row.solvedAt >= start && row.solvedAt < end) solvedInYear++;
+      if (topRating === null || r > topRating) topRating = r;
+    }
+    const byRating = SHEET_RATINGS.map((rating) => ({
+      rating,
+      done: doneByRating.get(rating) ?? 0,
+      total: TLE_SHEET[rating].length,
+    })).filter((b) => b.done > 0);
+    const fullClearedRatings = byRating.filter((b) => b.done >= b.total).map((b) => b.rating);
+    cp31 = {
+      solvedInYear,
+      totalAllTime: cp31Rows.length,
+      totalSheetProblems: SHEET_PROBLEMS.length,
+      topRating,
+      fullClearedRatings,
+      byRating,
+    };
+  }
 
   const archetype = classifyArchetype(cfSummary, arena, discord);
   const talkToSolve = classifyTalkToSolve(cfSummary, discord);
@@ -732,6 +784,8 @@ export async function getOrBuildPersonalWrapped(
     clockArchetype,
     insights,
     championTitles,
+    codingTwin: edition?.clubSnapshot?.twinByHandle?.[u.cfHandleLower!] ?? null,
+    cp31,
     builtAt: new Date().toISOString(),
   };
 
@@ -1006,6 +1060,11 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
   const batchMap = new Map<number, { coders: number; solves: number; netRating: number }>();
   const cfDayMap = new Map<string, number>();
   const verdictTotals = { ok: 0, wa: 0, tle: 0, mle: 0, re: 0, ce: 0 };
+  const ratingBuckets: Record<string, number> = {};
+  const modeTotals = { practice: 0, contestant: 0, virtual: 0, outOfComp: 0 };
+  let totalFirstTrySolves = 0;
+  const rankUpMap = new Map<string, number>();
+  let hardestClubSolve: ClubWrappedPayload["hardestClubSolve"] = null;
 
   let arenaMembersCount = 0;
   let rosterHandlesCount = 0;
@@ -1019,6 +1078,7 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     totalSubmissions += s.totalSubmissions;
     if (s.ratingDelta) netRatingDelta += s.ratingDelta;
     ratedContestsEntered += s.ratedContests;
+    totalFirstTrySolves += s.firstTrySolves ?? 0;
 
     verdictTotals.ok += s.verdicts.ok;
     verdictTotals.wa += s.verdicts.wa;
@@ -1026,6 +1086,31 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     verdictTotals.mle += s.verdicts.mle;
     verdictTotals.re += s.verdicts.re;
     verdictTotals.ce += s.verdicts.ce;
+
+    modeTotals.practice += s.modes?.practice ?? 0;
+    modeTotals.contestant += s.modes?.contestant ?? 0;
+    modeTotals.virtual += s.modes?.virtual ?? 0;
+    modeTotals.outOfComp += s.modes?.outOfComp ?? 0;
+
+    for (const [bKey, bCnt] of Object.entries(s.ratingBuckets ?? {})) {
+      if (bCnt > 0) ratingBuckets[bKey] = (ratingBuckets[bKey] ?? 0) + bCnt;
+    }
+    for (const ru of s.rankUps ?? []) {
+      if (ru.to) rankUpMap.set(ru.to, (rankUpMap.get(ru.to) ?? 0) + 1);
+    }
+    if (
+      c.isPublicMember &&
+      s.hardestSolve?.rating &&
+      (!hardestClubSolve || s.hardestSolve.rating > hardestClubSolve.rating)
+    ) {
+      hardestClubSolve = {
+        key: s.hardestSolve.key,
+        name: s.hardestSolve.name,
+        rating: s.hardestSolve.rating,
+        handle: c.handle,
+        solverRating: c.rating,
+      };
+    }
 
     for (let i = 0; i < 24; i++) solveHourCounts[i] += s.hourCounts[i] ?? 0;
     for (let i = 0; i < 12; i++) monthlySolves[i] += s.monthlySolves[i] ?? 0;
@@ -1053,6 +1138,125 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
       b.netRating += s.ratingDelta ?? 0;
       batchMap.set(c.batch, b);
     }
+  }
+
+  const clubFirstTryRate = totalSolves > 0 ? Math.round((totalFirstTrySolves / totalSolves) * 100) : null;
+  const clubRankUps = [...rankUpMap.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([rank, count]) => ({ rank, count }));
+
+  // Compute PSUT Coding Twins (public coders with >= 5 solves) via tag + 24h clock + difficulty similarity
+  const twinPool = [...coders.values()].filter((c) => c.isPublicMember && c.summary.uniqueSolves >= 5);
+  const fmtAmmanHour = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h < 12 ? "AM" : "PM"}`;
+  const tagMaps = twinPool.map((c) => new Map(c.summary.topTags.map((t) => [t.tag, t.count])));
+  const tagNorms = tagMaps.map((m) => {
+    let n = 0;
+    for (const v of m.values()) n += v * v;
+    return Math.sqrt(n);
+  });
+  const clockNorms = twinPool.map((c) => {
+    let n = 0;
+    for (let h = 0; h < 24; h++) {
+      const v = c.summary.hourCounts[h] ?? 0;
+      n += v * v;
+    }
+    return Math.sqrt(n);
+  });
+  const peakHours = twinPool.map((c) => {
+    const hc = c.summary.hourCounts;
+    let best = 0;
+    for (let i = 1; i < 24; i++) if ((hc[i] ?? 0) > (hc[best] ?? 0)) best = i;
+    return best;
+  });
+
+  const buildReasons = (i: number, j: number): string[] => {
+    const a = twinPool[i];
+    const b = twinPool[j];
+    const diffA = a.summary.avgSolvedRating ?? a.rating ?? 1000;
+    const diffB = b.summary.avgSolvedRating ?? b.rating ?? 1000;
+    const sharedTags = a.summary.topTags
+      .filter((t) => tagMaps[j].has(t.tag))
+      .slice(0, 2)
+      .map((t) => `#${t.tag}`);
+    const reasons: string[] = [];
+    if (sharedTags.length > 0) reasons.push(`Shared ${sharedTags.join(" & ")} DNA`);
+    const hourDiff = Math.min(Math.abs(peakHours[i] - peakHours[j]), 24 - Math.abs(peakHours[i] - peakHours[j]));
+    if (hourDiff <= 2) reasons.push(`Both peak around ${fmtAmmanHour(peakHours[i])} Amman`);
+    if (Math.abs(diffA - diffB) <= 220) reasons.push(`Similar ~${Math.round((diffA + diffB) / 200) * 100} difficulty tier`);
+    if (reasons.length === 0) reasons.push("Matching Codeforces grind rhythm");
+    return reasons.slice(0, 2);
+  };
+
+  type TwinPairRaw = { i: number; j: number; score: number; matchPct: number };
+  const topPairs: TwinPairRaw[] = [];
+  const bestForIdx = new Map<number, TwinPairRaw>();
+
+  for (let i = 0; i < twinPool.length; i++) {
+    const a = twinPool[i];
+    const diffA = a.summary.avgSolvedRating ?? a.rating ?? 1000;
+    const naTag = tagNorms[i];
+    const naClk = clockNorms[i];
+    for (let j = i + 1; j < twinPool.length; j++) {
+      const b = twinPool[j];
+      let tagSim = 0;
+      if (naTag > 0 && tagNorms[j] > 0) {
+        let dot = 0;
+        for (const [k, va] of tagMaps[i]) {
+          const vb = tagMaps[j].get(k);
+          if (vb) dot += va * vb;
+        }
+        tagSim = dot / (naTag * tagNorms[j]);
+      }
+      let clockSim = 0;
+      if (naClk > 0 && clockNorms[j] > 0) {
+        let dot = 0;
+        for (let h = 0; h < 24; h++) dot += (a.summary.hourCounts[h] ?? 0) * (b.summary.hourCounts[h] ?? 0);
+        clockSim = dot / (naClk * clockNorms[j]);
+      }
+      const diffB = b.summary.avgSolvedRating ?? b.rating ?? 1000;
+      const diffSim = 1 - Math.min(1, Math.abs(diffA - diffB) / 800);
+      const score = tagSim * 0.45 + clockSim * 0.35 + diffSim * 0.2;
+      const matchPct = Math.min(99, Math.max(52, Math.round(45 + score * 54)));
+
+      const pair: TwinPairRaw = { i, j, score, matchPct };
+      if (topPairs.length < 24 || score > topPairs[topPairs.length - 1].score) {
+        topPairs.push(pair);
+        topPairs.sort((x, y) => y.score - x.score);
+        if (topPairs.length > 24) topPairs.length = 24;
+      }
+      if (!bestForIdx.has(i) || score > bestForIdx.get(i)!.score) bestForIdx.set(i, pair);
+      if (!bestForIdx.has(j) || score > bestForIdx.get(j)!.score) bestForIdx.set(j, pair);
+    }
+  }
+
+  const usedInClubTwins = new Set<number>();
+  const codingTwins: ClubCodingTwin[] = [];
+  for (const p of topPairs) {
+    if (codingTwins.length >= 3) break;
+    if (usedInClubTwins.has(p.i) || usedInClubTwins.has(p.j)) continue;
+    usedInClubTwins.add(p.i);
+    usedInClubTwins.add(p.j);
+    codingTwins.push({
+      a: { handle: twinPool[p.i].handle, rating: twinPool[p.i].rating },
+      b: { handle: twinPool[p.j].handle, rating: twinPool[p.j].rating },
+      matchPct: p.matchPct,
+      reasons: buildReasons(p.i, p.j),
+    });
+  }
+
+  const twinByHandle: Record<string, PersonalCodingTwin> = {};
+  for (let i = 0; i < twinPool.length; i++) {
+    const best = bestForIdx.get(i);
+    if (!best) continue;
+    const otherIdx = best.i === i ? best.j : best.i;
+    const other = twinPool[otherIdx];
+    twinByHandle[twinPool[i].handle.toLowerCase()] = {
+      handle: other.handle,
+      rating: other.rating,
+      matchPct: best.matchPct,
+      reasons: buildReasons(best.i, best.j),
+    };
   }
 
   // Aggregate Discord totals across ALL server chatters (linked + unlinked!)
@@ -1402,6 +1606,131 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     ),
   });
   pushCat({
+    id: "discord-pet-hype",
+    wing: "discord",
+    title: "PET HYPE SQUAD",
+    subtitle: "Most awws & cheerleading comments in #pets",
+    icon: "🫶",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.petHypeComments ?? 0) >= 3),
+      (d) => d.botDetails?.petHypeComments ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.petHypeComments ?? 0} hype msgs`, "Official #pets cheerleader"),
+    ),
+  });
+  pushCat({
+    id: "discord-laugh-officer",
+    wing: "discord",
+    title: "CHIEF LAUGH OFFICER",
+    subtitle: "Kept PSUT Discord laughing the most",
+    icon: "😂",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.laughs ?? 0) >= 10),
+      (d) => d.botDetails?.chatVibes?.laughs ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.chatVibes?.laughs ?? 0} laughs`, "Comedy gold"),
+    ),
+  });
+  pushCat({
+    id: "discord-code-dropper",
+    wing: "discord",
+    title: "CODE DROPPER",
+    subtitle: "Most code blocks shared in Discord chat",
+    icon: "💻",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.codeBlocks ?? 0) >= 3),
+      (d) => d.botDetails?.chatVibes?.codeBlocks ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.chatVibes?.codeBlocks ?? 0} snippets`, "Shipped ``` straight to chat"),
+    ),
+  });
+  pushCat({
+    id: "discord-novelist",
+    wing: "discord",
+    title: "NOVELIST OF THE YEAR",
+    subtitle: "Most words typed across PSUT Discord",
+    icon: "📖",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.wordCount ?? 0) >= 500),
+      (d) => d.botDetails?.chatVibes?.wordCount ?? 0,
+      (d, rank) => {
+        const words = d.botDetails?.chatVibes?.wordCount ?? 0;
+        const pct = Math.max(1, Math.round((words / 50_000) * 100));
+        return discordEntry(d, rank, `${words.toLocaleString()} words`, pct >= 100 ? `~${(words / 50_000).toFixed(1)} novels!` : `${pct}% of a full novel`);
+      },
+    ),
+  });
+  pushCat({
+    id: "discord-caps-commander",
+    wing: "discord",
+    title: "CAPS LOCK COMMANDER",
+    subtitle: "Most ALL-CAPS hype shouts in chat",
+    icon: "📣",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.allCapsHype ?? 0) >= 5),
+      (d) => d.botDetails?.chatVibes?.allCapsHype ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.chatVibes?.allCapsHype ?? 0} shouts`, "Volume permanently at 11"),
+    ),
+  });
+  pushCat({
+    id: "discord-caffeine",
+    wing: "discord",
+    title: "CAFFEINE & 3 AM PHILOSOPHER",
+    subtitle: "Most coffee, sleep & late-night grind mentions",
+    icon: "☕",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.caffeineTalk ?? 0) >= 3),
+      (d) => d.botDetails?.chatVibes?.caffeineTalk ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.chatVibes?.caffeineTalk ?? 0} mentions`, "Fueled by espresso & O(N log N)"),
+    ),
+  });
+  pushCat({
+    id: "discord-test2-therapy",
+    wing: "discord",
+    title: "TEST-2 THERAPY REGULAR",
+    subtitle: "Most WA / TLE / pretest vents in Discord",
+    icon: "🔥",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.waRants ?? 0) >= 3),
+      (d) => d.botDetails?.chatVibes?.waRants ?? 0,
+      (d, rank) =>
+        discordEntry(
+          d,
+          rank,
+          `${d.botDetails?.chatVibes?.waRants ?? 0} vents`,
+          `${d.botDetails?.chatVibes?.acHype ?? 0} AC celebrations`,
+        ),
+    ),
+  });
+  pushCat({
+    id: "discord-gg-ambassador",
+    wing: "discord",
+    title: "GOOD GAME AMBASSADOR",
+    subtitle: "Most gg / wp sportsmanship moments",
+    icon: "🤝",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.ggCount ?? 0) >= 3),
+      (d) => d.botDetails?.chatVibes?.ggCount ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.chatVibes?.ggCount ?? 0}× gg`, "Certified good sport"),
+    ),
+  });
+  pushCat({
+    id: "discord-curious",
+    wing: "discord",
+    title: "MOST CURIOUS MIND",
+    subtitle: "Asked the most questions across the server",
+    icon: "❓",
+    podium: makePodium(
+      discordEligible.filter((d) => (d.botDetails?.chatVibes?.questions ?? 0) >= 10),
+      (d) => d.botDetails?.chatVibes?.questions ?? 0,
+      (d, rank) =>
+        discordEntry(d, rank, `${d.botDetails?.chatVibes?.questions ?? 0} questions`, "Never afraid to ask why"),
+    ),
+  });
+  pushCat({
     id: "discord-prizes",
     wing: "discord",
     title: "CHIEF PRIZE INSPECTOR",
@@ -1533,6 +1862,78 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
   const totalHiitSolves = hiitAggRows.reduce((s, h) => s + h.c, 0);
   const totalLecturesTaught = lectureAggRows.reduce((s, l) => s + l.c, 0);
 
+  // TLE Eliminators CP-31 sheet progress across the club this year
+  const cp31YearRows = await db
+    .select({ userId: solves.userId, key: solves.problemKey })
+    .from(solves)
+    .where(and(gte(solves.solvedAt, start), lt(solves.solvedAt, end), inArray(solves.problemKey, SHEET_KEYS)));
+
+  let cp31: ClubCp31Summary | null = null;
+  if (cp31YearRows.length > 0) {
+    const uniqueKeys = new Set<string>();
+    const activeUsers = new Set<string>();
+    const solvesByRating = new Map<number, number>();
+    const uniqueByRating = new Map<number, Set<string>>();
+    const userSolvedCounts = new Map<string, number>();
+
+    for (const row of cp31YearRows) {
+      const r = SHEET_RATING_BY_KEY.get(row.key);
+      if (!r) continue;
+      uniqueKeys.add(row.key);
+      activeUsers.add(row.userId);
+      solvesByRating.set(r, (solvesByRating.get(r) ?? 0) + 1);
+      let set = uniqueByRating.get(r);
+      if (!set) {
+        set = new Set<string>();
+        uniqueByRating.set(r, set);
+      }
+      set.add(row.key);
+      if (publicMember(row.userId)) {
+        userSolvedCounts.set(row.userId, (userSolvedCounts.get(row.userId) ?? 0) + 1);
+      }
+    }
+
+    const topGrinders = [...userSolvedCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([uid, solved]) => {
+        const m = publicMember(uid)!;
+        return { handle: m.cfHandle!, rating: m.cfRating, solved };
+      });
+
+    cp31 = {
+      totalSolves: cp31YearRows.length,
+      uniqueProblemsSolved: uniqueKeys.size,
+      totalSheetProblems: SHEET_PROBLEMS.length,
+      activeGrinders: activeUsers.size,
+      byRating: SHEET_RATINGS.map((rating) => ({
+        rating,
+        solves: solvesByRating.get(rating) ?? 0,
+        uniqueCovered: uniqueByRating.get(rating)?.size ?? 0,
+        total: TLE_SHEET[rating].length,
+      })),
+      topGrinders,
+    };
+
+    if (topGrinders.length > 0) {
+      pushCat({
+        id: "cf-cp31",
+        wing: "cf",
+        title: "CP-31 SHEET GRINDER",
+        subtitle: "Most TLE CP-31 sheet problems solved",
+        icon: "📚",
+        podium: topGrinders.map((g, idx) => ({
+          rank: (idx + 1) as 1 | 2 | 3,
+          handle: g.handle,
+          name: g.handle,
+          rating: g.rating,
+          value: `${g.solved} CP-31`,
+          detail: "TLE Eliminators sheet",
+        })),
+      });
+    }
+  }
+
   const payload: ClubWrappedPayload = {
     year,
     totals: {
@@ -1572,6 +1973,14 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     batchWars,
     champions,
     verdictTotals,
+    ratingBuckets,
+    modeTotals,
+    clubFirstTryRate,
+    clubRankUps,
+    hardestClubSolve,
+    codingTwins,
+    twinByHandle,
+    cp31,
     botAndPets,
     builtAt: new Date().toISOString(),
   };

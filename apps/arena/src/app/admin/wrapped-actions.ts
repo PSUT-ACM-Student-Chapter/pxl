@@ -252,6 +252,7 @@ export type DiscordBatchStepResult = {
   channelsCompleted: number;
   channelsTotal: number;
   usersUpdated: number;
+  sawHumanContent?: boolean;
 };
 
 export async function syncDiscordBatchAction(
@@ -285,6 +286,7 @@ export async function syncDiscordBatchAction(
         channelsCompleted: res.channelsCompleted,
         channelsTotal: res.channelsTotal,
         usersUpdated: res.usersUpdated,
+        sawHumanContent: res.sawHumanContent,
       };
     }
     return {
@@ -296,6 +298,7 @@ export async function syncDiscordBatchAction(
       channelsCompleted: res.channelsCompleted,
       channelsTotal: res.channelsTotal,
       usersUpdated: res.usersUpdated,
+      sawHumanContent: res.sawHumanContent,
     };
   } catch (err) {
     return {

@@ -11,6 +11,8 @@ import {
   type DiscordBotAndPetsDetails,
   isPetMediaAttachment,
   parseTleCommand,
+  recordMessageContentVibes,
+  recordPetMessageContent,
   recordPetPost,
   recordTleCommand,
 } from "./wrapped-bot-parse";
@@ -177,6 +179,7 @@ export type DiscordSyncResult = {
   channelsTotal: number;
   done: boolean;
   usersUpdated: number;
+  sawHumanContent?: boolean;
   unconfigured?: boolean;
   error?: string;
 };
@@ -223,7 +226,7 @@ export async function syncWrappedDiscordBatch(
     }
 
     const stateKey = `wrapped:discord-state:${year}`;
-    type CursorState = { cursors: Record<string, string | "done"> };
+    type CursorState = { cursors: Record<string, string | "done">; sawHumanContent?: boolean };
     let state: CursorState = { cursors: {} };
 
     if (opts.reset) {
@@ -278,7 +281,7 @@ export async function syncWrappedDiscordBatch(
     let scannedMessages = 0;
     const dirtyIds = new Set<string>();
     const countedLegacyMsgIds = new Set<string>();
-    let sawHumanContent = false;
+    let sawHumanContent = Boolean(state.sawHumanContent);
 
     for (const channelId of allChannelIds) {
       if (state.cursors[channelId] === "done") continue;
@@ -308,6 +311,7 @@ export async function syncWrappedDiscordBatch(
 
         if (!sawHumanContent && msgs.some((m) => !m.author.bot && Boolean(m.content?.trim()))) {
           sawHumanContent = true;
+          state.sawHumanContent = true;
         }
 
         let reachedBeforeYear = false;
@@ -325,12 +329,12 @@ export async function syncWrappedDiscordBatch(
           scannedMessages++;
 
           // If this message is FROM the legacy bot replying to a human, credit the human only when
-          // Message Content Intent is unavailable (never double-count embed replies when content is active).
+          // Message Content Intent is unavailable (never double-count replies when content is active).
           if (m.author.bot) {
             if (isLegacyChannel && (!legacyBotId || m.author.id === legacyBotId)) {
               const refId = m.referenced_message?.id;
               const targetUser = m.referenced_message?.author ?? m.interaction_metadata?.user;
-              if (targetUser && !("bot" in targetUser && targetUser.bot) && !m.content && !sawHumanContent && (!refId || !countedLegacyMsgIds.has(refId))) {
+              if (targetUser && !("bot" in targetUser && targetUser.bot) && !sawHumanContent && (!refId || !countedLegacyMsgIds.has(refId))) {
                 const gn = "global_name" in targetUser && typeof targetUser.global_name === "string" ? targetUser.global_name : null;
                 const targetName = gn ?? targetUser.username ?? targetUser.id;
                 const acc = getOrCreateAcc(accMap, targetUser.id, targetName);
@@ -340,8 +344,6 @@ export async function syncWrappedDiscordBatch(
             }
             continue;
           }
-
-          if (m.content && m.content.trim().length > 0) sawHumanContent = true;
 
           const displayName = m.author.global_name || m.author.username || m.author.id;
           const acc = getOrCreateAcc(accMap, m.author.id, displayName);
@@ -359,6 +361,9 @@ export async function syncWrappedDiscordBatch(
           acc.weekdayCounts[wd]++;
           acc.dayCounts[dk] = (acc.dayCounts[dk] ?? 0) + 1;
           if (isHelp) acc.helpChannelMessages++;
+
+          // In-memory chat vibes (word counts, laughs, code blocks, WA/AC energy — never stores raw text)
+          recordMessageContentVibes(acc.botDetails, m.content);
 
           // Reactions received + Banger of the Year
           let msgReactions = 0;
@@ -425,17 +430,17 @@ export async function syncWrappedDiscordBatch(
             }
           }
 
-          // #pets channel analytics (image/video attachments + reactions, never storing caption text)
+          // #pets channel analytics (image/video attachments + reactions + in-memory species/mood/hype counters)
           if (isPetsChannel) {
             const mediaCount = (m.attachments ?? []).filter(isPetMediaAttachment).length;
+            const rxList: { emoji: string; count: number }[] = [];
+            for (const rx of m.reactions ?? []) {
+              const cnt = rx.count ?? 0;
+              const eName = rx.emoji?.name ? (rx.emoji.id ? `:${rx.emoji.name}:` : rx.emoji.name) : null;
+              if (eName && cnt > 0) rxList.push({ emoji: eName, count: cnt });
+            }
             if (mediaCount > 0) {
               const monthIdx = Math.max(0, Math.min(11, Number(dk.slice(5, 7)) - 1));
-              const rxList: { emoji: string; count: number }[] = [];
-              for (const rx of m.reactions ?? []) {
-                const cnt = rx.count ?? 0;
-                const eName = rx.emoji?.name ? (rx.emoji.id ? `:${rx.emoji.name}:` : rx.emoji.name) : null;
-                if (eName && cnt > 0) rxList.push({ emoji: eName, count: cnt });
-              }
               recordPetPost(acc.botDetails, {
                 messageId: m.id,
                 channelId,
@@ -448,6 +453,7 @@ export async function syncWrappedDiscordBatch(
                 url: `https://discord.com/channels/${targetGuildId}/${channelId}/${m.id}`,
               });
             }
+            recordPetMessageContent(acc.botDetails, m.content, rxList, mediaCount > 0);
           }
         }
 
@@ -587,6 +593,7 @@ export async function syncWrappedDiscordBatch(
       channelsTotal: allChannelIds.length,
       done,
       usersUpdated,
+      sawHumanContent,
     };
   } finally {
     await unlock(lockKey);

@@ -221,6 +221,38 @@ export type WrappedInsight = {
   detail: string;
 };
 
+export type PersonalCodingTwin = {
+  handle: string;
+  rating: number | null;
+  matchPct: number;
+  reasons: string[];
+};
+
+export type ClubCodingTwin = {
+  a: { handle: string; rating: number | null };
+  b: { handle: string; rating: number | null };
+  matchPct: number;
+  reasons: string[];
+};
+
+export type PersonalCp31Summary = {
+  solvedInYear: number;
+  totalAllTime: number;
+  totalSheetProblems: number;
+  topRating: number | null;
+  fullClearedRatings: number[];
+  byRating: { rating: number; done: number; total: number }[];
+};
+
+export type ClubCp31Summary = {
+  totalSolves: number;
+  uniqueProblemsSolved: number;
+  totalSheetProblems: number;
+  activeGrinders: number;
+  byRating: { rating: number; solves: number; uniqueCovered: number; total: number }[];
+  topGrinders: { handle: string; rating: number | null; solved: number }[];
+};
+
 export type PersonalWrappedPayload = {
   year: number;
   userId: string;
@@ -238,6 +270,10 @@ export type PersonalWrappedPayload = {
   insights: WrappedInsight[];
   // Titles where this member finished #1 in PXL Champions of the year!
   championTitles: string[];
+  /** Most similar PSUT coder this year (optional for older cached snapshots). */
+  codingTwin?: PersonalCodingTwin | null;
+  /** TLE Eliminators CP-31 sheet progress (optional for older cached snapshots). */
+  cp31?: PersonalCp31Summary | null;
   builtAt: string;
 };
 
@@ -310,6 +346,22 @@ export type ClubWrappedPayload = {
   batchWars: ClubBatchRow[];
   champions: ClubChampionCategory[];
   verdictTotals: { ok: number; wa: number; tle: number; mle: number; re: number; ce: number };
+  /** Club-wide Codeforces difficulty distribution (e.g. "800", "1200", "1600"). */
+  ratingBuckets?: Record<string, number>;
+  /** Club-wide upsolves vs live contests vs virtuals split. */
+  modeTotals?: { practice: number; contestant: number; virtual: number; outOfComp: number };
+  /** Club-wide 1st-try AC percentage across solved problems. */
+  clubFirstTryRate?: number | null;
+  /** Club-wide Codeforces rank-ups grouped by target rank. */
+  clubRankUps?: { rank: string; count: number }[];
+  /** Hardest rated Codeforces problem solved by a public PSUT coder this year. */
+  hardestClubSolve?: { key: string; name: string; rating: number; handle: string; solverRating: number | null } | null;
+  /** Top 3 most-similar public PSUT coder duos of the year. */
+  codingTwins?: ClubCodingTwin[];
+  /** Lookup of each public coder's #1 Coding Twin (lowercase handle -> twin). */
+  twinByHandle?: Record<string, PersonalCodingTwin>;
+  /** TLE Eliminators CP-31 sheet club progress & top grinders. */
+  cp31?: ClubCp31Summary | null;
   /** Rich TLE Bot economy, ChristmasFarewell lore & #pets Hall of Fame. */
   botAndPets?: ClubBotAndPetsSummary | null;
   builtAt: string;

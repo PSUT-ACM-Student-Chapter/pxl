@@ -10,13 +10,42 @@ import { type PxlCostume, WrappedPxl } from "../_components/WrappedPxl";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-const WINGS: { id: "all" | ChampionWing; label: string; icon: string }[] = [
-  { id: "all", label: "ALL CHAMPIONS", icon: "🏆" },
+function cfProblemUrl(key: string): string {
+  const [contestId, index] = key.split("-");
+  return Number(contestId) >= 100000
+    ? `https://codeforces.com/gym/${contestId}/problem/${index}`
+    : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
+}
+
+function cfTierColor(rating: number): string {
+  if (rating < 1200) return "#94a3b8"; // Newbie gray
+  if (rating < 1400) return "#3ddc5f"; // Pupil green
+  if (rating < 1600) return "#22d3ee"; // Specialist cyan
+  if (rating < 1900) return "#3b82f6"; // Expert blue
+  if (rating < 2100) return "#a855f7"; // CM violet
+  if (rating < 2400) return "#f59e0b"; // Master orange
+  return "#ef4444"; // GM red
+}
+
+type ChampionTabId = "highlights" | ChampionWing | "all";
+
+const WINGS: { id: ChampionTabId; label: string; icon: string }[] = [
+  { id: "highlights", label: "HIGHLIGHTS", icon: "✦" },
   { id: "cf", label: "CODEFORCES", icon: "⚔" },
   { id: "arena", label: "PXL ARENA", icon: "🎮" },
-  { id: "discord", label: "DISCORD", icon: "💬" },
+  { id: "discord", label: "DISCORD & PETS", icon: "💬" },
   { id: "impact", label: "IMPACT", icon: "🎓" },
+  { id: "all", label: "ALL", icon: "🏆" },
 ];
+
+const HIGHLIGHT_IDS = new Set([
+  "cf-volume",
+  "cf-glowup",
+  "cf-hardest",
+  "arena-gp",
+  "discord-voice",
+  "discord-petfluencer",
+]);
 
 const MEDALS = ["🥇", "🥈", "🥉"] as const;
 
@@ -51,7 +80,9 @@ export function ClubWrappedClient({
   const storageKey = `pxl:wrapped:global-done:${club.year}`;
   const [mode, setMode] = useState<"slideshow" | "page">("slideshow");
   const [slideIdx, setSlideIdx] = useState(0);
-  const [wing, setWing] = useState<"all" | ChampionWing>("all");
+  const [wing, setWing] = useState<ChampionTabId>("highlights");
+  const [champQuery, setChampQuery] = useState("");
+  const [globalTab, setGlobalTab] = useState<"overview" | "codeforces" | "community" | "champions" | "all">("overview");
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -92,7 +123,49 @@ export function ClubWrappedClient({
     return () => window.removeEventListener("keydown", onKey);
   }, [mode, slideIdx, slides.length, storageKey]);
 
-  const filteredChampions = wing === "all" ? club.champions : club.champions.filter((c) => c.wing === wing);
+  const highlightChampions = useMemo(() => {
+    const picked = club.champions.filter((c) => HIGHLIGHT_IDS.has(c.id));
+    if (picked.length >= 4) return picked;
+    const out: typeof club.champions = [];
+    const seen = new Set<string>();
+    for (const w of ["cf", "arena", "discord", "impact"] as ChampionWing[]) {
+      for (const c of club.champions.filter((x) => x.wing === w).slice(0, 2)) {
+        if (!seen.has(c.id)) {
+          seen.add(c.id);
+          out.push(c);
+        }
+      }
+    }
+    return out.slice(0, 6);
+  }, [club.champions]);
+
+  const wingCounts = useMemo<Record<ChampionTabId, number>>(() => {
+    const counts: Record<ChampionTabId, number> = {
+      highlights: highlightChampions.length,
+      cf: 0,
+      arena: 0,
+      discord: 0,
+      impact: 0,
+      all: club.champions.length,
+    };
+    for (const c of club.champions) counts[c.wing] = (counts[c.wing] ?? 0) + 1;
+    return counts;
+  }, [club.champions, highlightChampions.length]);
+
+  const filteredChampions = useMemo(() => {
+    const q = champQuery.trim().toLowerCase();
+    if (q) {
+      return club.champions.filter(
+        (c) =>
+          c.title.toLowerCase().includes(q) ||
+          c.subtitle.toLowerCase().includes(q) ||
+          c.podium.some((e) => (e.handle ?? e.name).toLowerCase().includes(q)),
+      );
+    }
+    if (wing === "highlights") return highlightChampions;
+    if (wing === "all") return club.champions;
+    return club.champions.filter((c) => c.wing === wing);
+  }, [champQuery, club.champions, highlightChampions, wing]);
   const maxSolveHour = Math.max(1, ...club.solveHourCounts);
   const maxDiscordHour = Math.max(1, ...club.discordHourCounts);
   const maxMonth = Math.max(1, ...club.monthlySolves);
@@ -183,7 +256,16 @@ export function ClubWrappedClient({
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <StatTile label="PSUT CODERS" value={t.totalCoders.toLocaleString()} sub={`${t.arenaMembers} Arena · ${t.rosterHandles} Roster`} accent="bg-acm text-white" />
                   <StatTile label="SUBMISSIONS" value={t.totalSubmissions.toLocaleString()} sub={`${club.verdictTotals.ok.toLocaleString()} ACs`} accent="bg-phosphor text-ink" />
-                  <StatTile label="NET CF RATING" value={`${t.netRatingDelta >= 0 ? "+" : ""}${t.netRatingDelta.toLocaleString()}`} sub={`${t.ratedContestsEntered} rated rounds`} accent="bg-amber text-ink" />
+                  <StatTile
+                    label="RATED ROUNDS"
+                    value={t.ratedContestsEntered.toLocaleString()}
+                    sub={
+                      club.hardestClubSolve?.rating
+                        ? `Hardest boss: ${club.hardestClubSolve.rating} · ${t.uniqueTeams} squads`
+                        : `${t.uniqueTeams} ICPC squads`
+                    }
+                    accent="bg-amber text-ink"
+                  />
                   <StatTile label="ARENA BATTLES" value={t.totalDuels.toLocaleString()} sub={`${t.totalQuestsSolved} Gitguds · ${t.totalDailyFirstBloods} FBs`} accent="bg-signal text-white" />
                 </div>
                 <PxlQuoteBubble
@@ -412,6 +494,13 @@ export function ClubWrappedClient({
           >
             ▶ REPLAY SLIDESHOW
           </button>
+          <a
+            href={`/api/wrapped/${club.year}/club-card?download=1`}
+            download={`pxl-rewind-${club.year}-psut-club.png`}
+            className="border-2 border-line bg-amber px-2.5 py-1 font-pixel text-[8px] text-ink hover:bg-amber/90"
+          >
+            ⬇ CLUB CARD PNG
+          </a>
           <Link href={personalHref} className="border-2 border-line bg-phosphor px-2.5 py-1 font-pixel text-[8px] text-ink">
             {personalLabel}
           </Link>
@@ -423,9 +512,13 @@ export function ClubWrappedClient({
         <StatTile label="PSUT CODERS" value={t.totalCoders.toLocaleString()} sub={`${t.arenaMembers} Arena · ${t.rosterHandles} Roster`} accent="bg-acm text-white" />
         <StatTile label="PROBLEMS SOLVED" value={t.totalSolves.toLocaleString()} sub={`${t.totalSubmissions.toLocaleString()} total submissions`} accent="bg-phosphor text-ink" />
         <StatTile
-          label="NET CF RATING"
-          value={`${t.netRatingDelta >= 0 ? "+" : ""}${t.netRatingDelta.toLocaleString()}`}
-          sub={`${t.ratedContestsEntered.toLocaleString()} rated entries`}
+          label="RATED ROUNDS"
+          value={t.ratedContestsEntered.toLocaleString()}
+          sub={
+            club.hardestClubSolve?.rating
+              ? `Hardest boss: ${club.hardestClubSolve.rating} · ${t.uniqueTeams} squads`
+              : `${t.uniqueTeams} ICPC squads`
+          }
           accent="bg-amber text-ink"
         />
         <StatTile
@@ -436,102 +529,377 @@ export function ClubWrappedClient({
         />
       </div>
 
-      {/* Secondary Arena & Community Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <MiniTile icon="⚔" label="1v1 Duels" value={t.totalDuels.toLocaleString()} />
-        <MiniTile icon="★" label="Gitguds" value={t.totalQuestsSolved.toLocaleString()} />
-        <MiniTile icon="🩸" label="First Bloods" value={t.totalDailyFirstBloods.toLocaleString()} />
-        <MiniTile icon="🌙" label="HIIT Solves" value={t.totalHiitSolves.toLocaleString()} />
-        <MiniTile icon="💻" label="IDE Runs" value={t.totalIdeRuns.toLocaleString()} />
-        <MiniTile icon="🤝" label="ICPC Squads" value={t.uniqueTeams.toLocaleString()} />
+      {/* Retro OS Dashboard Tab Bar */}
+      <div
+        className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel p-2 shadow-[4px_4px_0_0_var(--color-shadow)]"
+        role="tablist"
+        aria-label="Global Rewind sections"
+      >
+        {(
+          [
+            { id: "overview", label: "⚡ OVERVIEW" },
+            { id: "codeforces", label: "💻 CODEFORCES & CP-31" },
+            ...(hasDiscord || t.legacyBotCommands > 0 ? [{ id: "community" as const, label: "💬 DISCORD & #PETS" }] : []),
+            ...(club.champions.length > 0 ? [{ id: "champions" as const, label: `🏆 HALL OF FAME (${club.champions.length})` }] : []),
+            { id: "all", label: "▤ ALL" },
+          ] as { id: "overview" | "codeforces" | "community" | "champions" | "all"; label: string }[]
+        ).map((tab) => {
+          const active = globalTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setGlobalTab(tab.id)}
+              className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] transition-colors ${
+                active
+                  ? "bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                  : "bg-surface text-ink hover:bg-sky/30"
+              } ${tab.id === "all" ? "ml-auto" : ""}`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* 2. PXL CHAMPIONS OF THE YEAR */}
-      {club.champions.length > 0 && (
-        <Window title={`PXL_CHAMPIONS_${club.year}.HALL_OF_FAME`}>
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm text-ink/85">
-                The top 3 PSUT standouts across solving, Arena battles, Discord community, and chapter mentorship.
-              </p>
-              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Champion categories">
-                {WINGS.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={wing === w.id}
-                    onClick={() => setWing(w.id)}
-                    className={`cursor-pointer border-2 border-line px-2.5 py-1.5 font-pixel text-[8px] transition-colors ${
-                      wing === w.id ? "bg-title text-paper" : "bg-surface text-ink hover:bg-sky/40"
-                    }`}
-                  >
-                    {w.icon} {w.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+      {/* Secondary Arena & Community Strip */}
+      {(globalTab === "overview" || globalTab === "all") && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <MiniTile icon="⚔" label="1v1 Duels" value={t.totalDuels.toLocaleString()} />
+          <MiniTile icon="★" label="Gitguds" value={t.totalQuestsSolved.toLocaleString()} />
+          <MiniTile icon="🩸" label="First Bloods" value={t.totalDailyFirstBloods.toLocaleString()} />
+          <MiniTile icon="🌙" label="HIIT Solves" value={t.totalHiitSolves.toLocaleString()} />
+          <MiniTile icon="💻" label="IDE Runs" value={t.totalIdeRuns.toLocaleString()} />
+          <MiniTile icon="🤝" label="ICPC Squads" value={t.uniqueTeams.toLocaleString()} />
+        </div>
+      )}
 
-            <div className="grid gap-4 md:grid-cols-2">
-              {filteredChampions.map((cat) => (
-                <div key={cat.id} className="border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
-                  <div className="mb-2.5 flex items-center justify-between gap-2 border-b-2 border-ink/10 pb-2">
-                    <div className="flex items-center gap-2">
-                      <span className="grid h-8 w-8 place-items-center border-2 border-line bg-amber/30 text-base" aria-hidden>
-                        {cat.icon}
-                      </span>
-                      <div>
-                        <h3 className="font-pixel text-[9px] text-title">{cat.title}</h3>
-                        <p className="text-xs text-ink/70">{cat.subtitle}</p>
+      {/* 2. Codeforces Craft, Difficulty Curve, Upsolves & Milestones */}
+      {(globalTab === "codeforces" || globalTab === "all") && t.totalSubmissions > 0 && (() => {
+        const vt = club.verdictTotals;
+        const vTotal = Math.max(1, vt.ok + vt.wa + vt.tle + vt.mle + vt.re + vt.ce);
+        const acRate = Math.round((vt.ok / vTotal) * 100);
+        const verdictBars = [
+          { label: "AC", count: vt.ok, color: "bg-phosphor" },
+          { label: "WA", count: vt.wa, color: "bg-signal" },
+          { label: "TLE", count: vt.tle, color: "bg-amber" },
+          { label: "RE", count: vt.re, color: "bg-grape" },
+          { label: "MLE", count: vt.mle, color: "bg-acm" },
+          { label: "CE", count: vt.ce, color: "bg-ink/40" },
+        ].filter((v) => v.count > 0);
+
+        // CF-rank-colored difficulty histogram (800..2400+)
+        const bucketEntries = Object.entries(club.ratingBuckets ?? {})
+          .map(([k, count]) => ({ rating: Number(k), count }))
+          .filter((b) => Number.isFinite(b.rating) && b.rating >= 800 && b.count > 0)
+          .sort((a, b) => a.rating - b.rating);
+        const maxBucket = Math.max(1, ...bucketEntries.map((b) => b.count));
+        const sweetSpot = bucketEntries.length
+          ? bucketEntries.reduce((best, cur) => (cur.count > best.count ? cur : best), bucketEntries[0])
+          : null;
+        const bosses2000 = bucketEntries.filter((b) => b.rating >= 2000).reduce((s, b) => s + b.count, 0);
+
+        // Upsolves vs Live Contests vs Virtuals
+        const mt = club.modeTotals;
+        const totalModes = mt ? mt.practice + mt.contestant + mt.virtual + mt.outOfComp : 0;
+        const upsolvePct = mt && totalModes > 0 ? Math.round(((mt.practice + mt.outOfComp) / totalModes) * 100) : 0;
+        const avgPerCoder = t.totalCoders > 0 ? Math.round(t.totalSolves / t.totalCoders) : 0;
+
+        return (
+          <Window title="CODEFORCES_CRAFT_&_MILESTONES.DAT">
+            <div className="space-y-4">
+              {/* Row 1: PSUT Difficulty Curve (CF-rank colored) + Verdict DNA */}
+              <div className="grid gap-4 lg:grid-cols-2">
+                {bucketEntries.length > 0 && (
+                  <div className="space-y-2.5 border-2 border-line bg-surface p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-pixel text-[8px] text-title">📈 PSUT DIFFICULTY CURVE</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sweetSpot && (
+                          <span className="border border-line bg-panel px-2 py-0.5 font-mono text-[10px] font-bold text-title">
+                            Sweet spot: {sweetSpot.rating}
+                          </span>
+                        )}
+                        {bosses2000 > 0 && (
+                          <span className="border border-line bg-signal/20 px-2 py-0.5 font-pixel text-[7px] text-title">
+                            🐉 {bosses2000}× 2000+
+                          </span>
+                        )}
                       </div>
                     </div>
-                  </div>
-                  <ol className="space-y-2">
-                    {cat.podium.map((entry, idx) => (
-                      <li
-                        key={`${cat.id}-${idx}`}
-                        className={`flex items-center justify-between gap-2 px-2 py-1.5 text-xs ${
-                          idx === 0 ? "border-2 border-amber bg-amber/15 font-bold" : "border border-ink/10 bg-panel/40"
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="shrink-0 text-sm" aria-hidden>{MEDALS[idx]}</span>
-                          <div className="min-w-0">
-                            {entry.handle ? (
-                              <Link
-                                href={`/wrapped/${club.year}/${encodeURIComponent(entry.handle)}`}
-                                className="truncate font-bold hover:underline"
-                                style={{ color: rankInk(entry.rating) }}
-                              >
-                                {entry.handle}
-                              </Link>
-                            ) : (
-                              <span className="truncate font-bold text-ink">{entry.name}</span>
-                            )}
-                            <div className="truncate text-[11px] font-normal text-ink/70">
-                              {entry.url ? (
-                                <a href={entry.url} target="_blank" rel="noreferrer" className="underline hover:text-acm">
-                                  {entry.detail} ↗
-                                </a>
-                              ) : (
-                                entry.detail
-                              )}
-                            </div>
+                    <div className="flex h-36 items-end gap-1 border-2 border-line bg-console p-2.5">
+                      {bucketEntries.map((b) => {
+                        const pct = Math.max(6, Math.round((b.count / maxBucket) * 100));
+                        return (
+                          <div
+                            key={b.rating}
+                            className="group flex h-full flex-1 flex-col items-center justify-end"
+                            title={`Rating ${b.rating}: ${b.count.toLocaleString()} solves`}
+                          >
+                            <div
+                              className="w-full border border-ink/30 transition-all group-hover:brightness-125"
+                              style={{ height: `${pct}%`, backgroundColor: cfTierColor(b.rating) }}
+                            />
                           </div>
-                        </div>
-                        <span className="shrink-0 font-pixel text-[8px] text-title">{entry.value}</span>
-                      </li>
-                    ))}
-                  </ol>
+                        );
+                      })}
+                    </div>
+                    <div className="flex justify-between font-mono text-[10px] text-ink/70">
+                      <span>{bucketEntries[0]?.rating}</span>
+                      {bucketEntries.length > 2 && (
+                        <span>{bucketEntries[Math.floor(bucketEntries.length / 2)]?.rating}</span>
+                      )}
+                      <span>{bucketEntries[bucketEntries.length - 1]?.rating}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-3 border-2 border-line bg-surface p-3.5 text-xs">
+                  {/* Verdict DNA */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-pixel text-[8px] text-title">🧬 PSUT VERDICT DNA</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="border border-line bg-phosphor/25 px-2 py-0.5 font-pixel text-[8px] text-title">
+                          {acRate}% AC RATE
+                        </span>
+                        {club.clubFirstTryRate != null && (
+                          <span className="border border-line bg-acm/20 px-2 py-0.5 font-pixel text-[8px] text-title">
+                            🎯 {club.clubFirstTryRate}% 1ST-TRY
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex h-4 w-full overflow-hidden border-2 border-line bg-panel">
+                      {verdictBars.map((vb) => (
+                        <div
+                          key={vb.label}
+                          className={vb.color}
+                          style={{ width: `${(vb.count / vTotal) * 100}%` }}
+                          title={`${vb.label}: ${vb.count.toLocaleString()}`}
+                        />
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-ink/85">
+                      {verdictBars.map((vb) => (
+                        <span key={vb.label}>
+                          <strong className="text-title">{vb.label}</strong> {vb.count.toLocaleString()}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Upsolves vs Live Contests vs Virtuals */}
+                  {mt && totalModes > 0 && (
+                    <div className="space-y-1.5 border-t-2 border-ink/10 pt-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-pixel text-[8px] text-title">🛠 UPSOLVES VS. CONTESTS</span>
+                        <span className="font-mono text-[10px] font-bold text-acm-dark">{upsolvePct}% upsolves/practice</span>
+                      </div>
+                      <div className="flex h-3.5 w-full overflow-hidden border-2 border-line bg-panel">
+                        {mt.practice > 0 && (
+                          <div className="bg-phosphor" style={{ width: `${(mt.practice / totalModes) * 100}%` }} title={`Upsolves & Practice: ${mt.practice.toLocaleString()}`} />
+                        )}
+                        {mt.contestant > 0 && (
+                          <div className="bg-acm" style={{ width: `${(mt.contestant / totalModes) * 100}%` }} title={`Live Contest: ${mt.contestant.toLocaleString()}`} />
+                        )}
+                        {mt.virtual > 0 && (
+                          <div className="bg-grape" style={{ width: `${(mt.virtual / totalModes) * 100}%` }} title={`Virtual Contest: ${mt.virtual.toLocaleString()}`} />
+                        )}
+                        {mt.outOfComp > 0 && (
+                          <div className="bg-amber" style={{ width: `${(mt.outOfComp / totalModes) * 100}%` }} title={`Out of Comp: ${mt.outOfComp.toLocaleString()}`} />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ink/80">
+                        <span>🟢 <strong>{mt.practice.toLocaleString()}</strong> upsolves</span>
+                        <span>🔵 <strong>{mt.contestant.toLocaleString()}</strong> live</span>
+                        {mt.virtual > 0 && <span>🟣 <strong>{mt.virtual.toLocaleString()}</strong> virtual</span>}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="border-2 border-line bg-panel px-3 py-1.5">
+                      <div className="font-pixel text-xs text-title">{avgPerCoder}</div>
+                      <div className="text-[11px] text-ink/80">avg solves / coder</div>
+                    </div>
+                    <div className="border-2 border-line bg-panel px-3 py-1.5">
+                      <div className="font-pixel text-xs text-title">{t.ratedContestsEntered.toLocaleString()}</div>
+                      <div className="text-[11px] text-ink/80">rated round entries</div>
+                    </div>
+                  </div>
                 </div>
-              ))}
+              </div>
+
+              {/* Row 2: Hardest Problem Cracked + Chapter Rank-Ups + Milestones */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {club.hardestClubSolve && (
+                  <span className="border-2 border-line bg-signal/15 px-2.5 py-1 font-semibold text-ink">
+                    🐉 Hardest Boss Slain:{" "}
+                    <a
+                      href={cfProblemUrl(club.hardestClubSolve.key)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline hover:text-acm"
+                    >
+                      {club.hardestClubSolve.name} ({club.hardestClubSolve.rating})
+                    </a>{" "}
+                    by{" "}
+                    <Link
+                      href={`/wrapped/${club.year}/${encodeURIComponent(club.hardestClubSolve.handle)}`}
+                      className="font-bold underline"
+                      style={{ color: rankInk(club.hardestClubSolve.solverRating) }}
+                    >
+                      {club.hardestClubSolve.handle}
+                    </Link>
+                  </span>
+                )}
+                {club.clubRankUps && club.clubRankUps.length > 0 && (
+                  <span className="border-2 border-line bg-phosphor/20 px-2.5 py-1 font-semibold text-ink">
+                    🚀 Rank-Ups: {club.clubRankUps.map((r) => `${r.rank} ×${r.count}`).join(" · ")}
+                  </span>
+                )}
+                {club.busiestCfDay && (
+                  <span className="border-2 border-line bg-amber/20 px-2.5 py-1 font-semibold text-ink">
+                    🔥 Peak Day: {club.busiestCfDay.day} ({club.busiestCfDay.solves} solves)
+                  </span>
+                )}
+              </div>
             </div>
+          </Window>
+        );
+      })()}
+
+      {/* 2b. TLE Eliminators CP-31 Sheet Club Progress */}
+      {(globalTab === "codeforces" || globalTab === "all") && club.cp31 && club.cp31.totalSolves > 0 && (
+        <Window title="TLE_CP31_SHEET.DAT">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-pixel text-[9px] text-acm-dark">📚 TLE ELIMINATORS CP-31 SHEET · PSUT CHAPTER PROGRESS</div>
+                <p className="mt-0.5 text-sm text-ink/80">
+                  <strong>{club.cp31.uniqueProblemsSolved} / {club.cp31.totalSheetProblems}</strong> unique CP-31 problems conquered across{" "}
+                  <strong>{club.cp31.totalSolves.toLocaleString()}</strong> solves by{" "}
+                  <strong>{club.cp31.activeGrinders}</strong> PSUT grinder{club.cp31.activeGrinders === 1 ? "" : "s"}.
+                </p>
+              </div>
+              <Link href="/gitgud?tab=sheet" className="border-2 border-line bg-phosphor px-3 py-1.5 font-pixel text-[8px] text-ink hover:brightness-105">
+                OPEN CP-31 SHEET →
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
+              {club.cp31.byRating.map((tier) => {
+                const pct = Math.round((tier.uniqueCovered / Math.max(1, tier.total)) * 100);
+                return (
+                  <div key={tier.rating} className="border-2 border-line bg-surface p-2 text-xs">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-mono text-[11px] font-bold" style={{ color: cfTierColor(tier.rating) }}>
+                        {tier.rating}
+                      </span>
+                      <span className="font-mono text-[10px] text-ink/70">
+                        {tier.uniqueCovered}/{tier.total}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-2 w-full border border-line bg-panel">
+                      <div
+                        className="h-full transition-all"
+                        style={{ width: `${pct}%`, backgroundColor: cfTierColor(tier.rating) }}
+                      />
+                    </div>
+                    <div className="mt-1 text-[10px] text-ink/65">{tier.solves} ACs</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {club.cp31.topGrinders.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t-2 border-ink/10 pt-3 text-xs">
+                <span className="font-pixel text-[8px] text-title">🏆 TOP CP-31 GRINDERS:</span>
+                {club.cp31.topGrinders.map((g, i) => (
+                  <Link
+                    key={g.handle}
+                    href={`/wrapped/${club.year}/${encodeURIComponent(g.handle)}`}
+                    className="border-2 border-line bg-surface px-2.5 py-1 hover:bg-sky/30"
+                  >
+                    {MEDALS[i]}{" "}
+                    <strong style={{ color: rankInk(g.rating) }}>{g.handle}</strong>{" "}
+                    <span className="text-ink/75">({g.solved} CP-31)</span>
+                  </Link>
+                ))}
+              </div>
+            )}
           </div>
         </Window>
       )}
 
-      {/* 3. Code vs. Chat 24h Amman Rhythm & Monthly Momentum */}
+      {/* 3. Monthly Momentum & Code vs. Chat 24h Amman Rhythm */}
+      {(globalTab === "codeforces" || globalTab === "all") && (
       <div className="grid gap-6 lg:grid-cols-2">
+        <Window title={`MONTHLY_MOMENTUM_${club.year}.DAT`}>
+          {(() => {
+            const peakIdx = club.monthlySolves.indexOf(Math.max(...club.monthlySolves));
+            const peakCnt = club.monthlySolves[peakIdx] ?? 0;
+            const activeMonths = club.monthlySolves.filter((c) => c > 0).length;
+            const avgActive = activeMonths > 0 ? Math.round(t.totalSolves / activeMonths) : 0;
+            const h1 = club.monthlySolves.slice(0, 6).reduce((a, b) => a + b, 0);
+            const h2 = club.monthlySolves.slice(6, 12).reduce((a, b) => a + b, 0);
+            const trendLabel =
+              h1 > 0 && h2 > 0
+                ? h2 >= h1
+                  ? `+${Math.round(((h2 - h1) / h1) * 100)}% H2`
+                  : `-${Math.round(((h1 - h2) / h1) * 100)}% H2`
+                : h2 > 0
+                  ? "Strong H2"
+                  : "Strong H1";
+            return (
+              <div className="space-y-3">
+                <p className="text-xs text-ink/80">PSUT problems solved month by month in {club.year}:</p>
+                <div className="flex h-36 items-end gap-1.5 border-2 border-line bg-surface p-3">
+                  {club.monthlySolves.map((cnt, i) => {
+                    const pct = Math.round((cnt / maxMonth) * 100);
+                    return (
+                      <div key={MONTHS[i]} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`${MONTHS[i]} (${String(i + 1).padStart(2, "0")}): ${cnt.toLocaleString()} solves`}>
+                        <div
+                          className={`w-full border border-line transition-all hover:bg-signal ${i === peakIdx && cnt > 0 ? "bg-phosphor" : "bg-acm"}`}
+                          style={{ height: `${Math.max(3, pct)}%` }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-12 text-center font-mono text-[11px] font-bold text-ink/75">
+                  {MONTHS.map((m, i) => (
+                    <span key={m} title={m}>{String(i + 1).padStart(2, "0")}</span>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1 text-xs sm:grid-cols-4">
+                  <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                    <div className="font-pixel text-[8px] text-title">
+                      {peakCnt > 0 ? `${String(peakIdx + 1).padStart(2, "0")} · ${peakCnt}` : "—"}
+                    </div>
+                    <div className="text-[10px] text-ink/75">peak month</div>
+                  </div>
+                  <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                    <div className="font-pixel text-[8px] text-title">{avgActive.toLocaleString()}</div>
+                    <div className="text-[10px] text-ink/75">avg / active mo</div>
+                  </div>
+                  <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                    <div className="font-pixel text-[8px] text-title">{activeMonths} / 12</div>
+                    <div className="text-[10px] text-ink/75">active months</div>
+                  </div>
+                  <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                    <div className="truncate font-pixel text-[8px] text-title">{trendLabel}</div>
+                    <div className="text-[10px] text-ink/75">H2 vs H1 pace</div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </Window>
+
         <Window title="AMMAN_CLOCK.EXE — CODE VS. CHAT (24H)">
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -582,97 +950,563 @@ export function ClubWrappedClient({
             </div>
           </div>
         </Window>
+      </div>
+      )}
 
-        <Window title={`MONTHLY_MOMENTUM_${club.year}.DAT`}>
-          <div className="space-y-3">
-            <p className="text-xs text-ink/80">PSUT problems solved month by month in {club.year}:</p>
-            <div className="flex h-36 items-end gap-1.5 border-2 border-line bg-surface p-3">
-              {club.monthlySolves.map((cnt, i) => {
-                const pct = Math.round((cnt / maxMonth) * 100);
-                return (
-                  <div key={MONTHS[i]} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`${MONTHS[i]}: ${cnt.toLocaleString()} solves`}>
-                    <div className="w-full border border-line bg-acm transition-all hover:bg-signal" style={{ height: `${Math.max(3, pct)}%` }} />
+      {/* 4. Batch Wars, ICPC Squads & PSUT Grind Intelligence (balanced 2-column grid) */}
+      {(globalTab === "codeforces" || globalTab === "champions" || globalTab === "all") && (() => {
+        const showGrindCard = globalTab === "codeforces" || globalTab === "all" || club.topTeams.length === 0 || club.batchWars.length === 0;
+        const buckets = club.ratingBuckets ?? {};
+        let tierFound = 0;
+        let tierCore = 0;
+        let tierExpert = 0;
+        let tierBoss = 0;
+        for (const [k, cnt] of Object.entries(buckets)) {
+          const r = Number(k);
+          if (!Number.isFinite(r) || cnt <= 0) continue;
+          if (r < 1200) tierFound += cnt;
+          else if (r < 1600) tierCore += cnt;
+          else if (r < 2000) tierExpert += cnt;
+          else tierBoss += cnt;
+        }
+        const totalTiered = Math.max(1, tierFound + tierCore + tierExpert + tierBoss);
+        const skillTiers = [
+          { label: "🌱 Foundations (800–1100)", count: tierFound, color: "#008000" },
+          { label: "⚡ Core ICPC (1200–1500)", count: tierCore, color: "#03a89e" },
+          { label: "🔥 Expert+ (1600–1900)", count: tierExpert, color: "#aa00aa" },
+          { label: "👑 Boss Tier (2000+)", count: tierBoss, color: "#ff8c00" },
+        ];
+        const totalClockSolves = club.solveHourCounts.reduce((a, b) => a + b, 0);
+        const nightOwlSolves =
+          (club.solveHourCounts[22] ?? 0) +
+          (club.solveHourCounts[23] ?? 0) +
+          (club.solveHourCounts[0] ?? 0) +
+          (club.solveHourCounts[1] ?? 0) +
+          (club.solveHourCounts[2] ?? 0) +
+          (club.solveHourCounts[3] ?? 0) +
+          (club.solveHourCounts[4] ?? 0);
+        const nightOwlPct = totalClockSolves > 0 ? Math.round((nightOwlSolves / totalClockSolves) * 100) : 0;
+        const subsPerAc = club.verdictTotals.ok > 0 ? (t.totalSubmissions / club.verdictTotals.ok).toFixed(2) : "—";
+        const topLang = club.topLanguages[0] ?? null;
+        const totalLangCount = club.topLanguages.reduce((a, l) => a + l.count, 0);
+        const topLangPct = topLang && totalLangCount > 0 ? Math.round((topLang.count / totalLangCount) * 100) : null;
+
+        const coachNote =
+          tierBoss >= 10
+            ? `${tierBoss.toLocaleString()} Boss-tier (2000+) solves — PSUT's Div.1 ceiling is climbing fast!`
+            : tierCore + tierExpert >= tierFound
+              ? `Over ${Math.round(((tierCore + tierExpert + tierBoss) / totalTiered) * 100)}% of PSUT's rated solves are 1200+ — serious ICPC regional depth!`
+              : nightOwlPct >= 35
+                ? `${nightOwlPct}% of solves happen after 10 PM Amman — peak PSUT midnight grind culture.`
+                : `Strong 800–1100 foundation built in ${club.year} — next milestone: pushing the chapter into 1200–1500 Core ICPC!`;
+
+        const grindWindow = (
+          <Window title="PSUT_GRIND_INTELLIGENCE.DAT">
+            <div className="space-y-3.5">
+              <p className="text-xs text-ink/80">
+                Where PSUT&apos;s training depth, efficiency, and coding rhythm landed in {club.year}:
+              </p>
+
+              {/* 4 Skill-Band Depth Bars */}
+              <div className="space-y-2">
+                {skillTiers.map((tier) => {
+                  const pct = Math.round((tier.count / totalTiered) * 100);
+                  return (
+                    <div key={tier.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-title">{tier.label}</span>
+                        <span className="font-mono text-[11px] text-ink/80">
+                          <strong>{tier.count.toLocaleString()}</strong> ({pct}%)
+                        </span>
+                      </div>
+                      <div className="h-3 w-full border-2 border-line bg-surface">
+                        <div
+                          className="h-full transition-all"
+                          style={{ width: `${tier.count > 0 ? Math.max(3, pct) : 0}%`, backgroundColor: tier.color }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 3 Efficiency & Rhythm Mini-Stats */}
+              <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                <div className="border-2 border-line bg-surface px-2.5 py-2">
+                  <div className="font-pixel text-[9px] text-title">{subsPerAc}×</div>
+                  <div className="mt-0.5 text-[10px] text-ink/75">subs per AC</div>
+                </div>
+                <div className="border-2 border-line bg-surface px-2.5 py-2">
+                  <div className="font-pixel text-[9px] text-title">{nightOwlPct}%</div>
+                  <div className="mt-0.5 text-[10px] text-ink/75">after 10 PM</div>
+                </div>
+                <div className="border-2 border-line bg-surface px-2.5 py-2">
+                  <div className="truncate font-pixel text-[9px] text-title">
+                    {topLang ? `${topLang.lang}${topLangPct ? ` ${topLangPct}%` : ""}` : `${club.clubFirstTryRate ?? 0}%`}
                   </div>
+                  <div className="mt-0.5 text-[10px] text-ink/75">{topLang ? "top language" : "1st-try AC"}</div>
+                </div>
+              </div>
+
+              {/* PXL Coach Takeaway */}
+              <div className="border-2 border-line bg-panel px-3 py-2 text-[11px] text-ink/85">
+                <span className="font-pixel text-[7px] text-acm-dark">✦ PXL INSIGHT: </span>
+                {coachNote}
+              </div>
+            </div>
+          </Window>
+        );
+
+        const hasBatches = club.batchWars.length > 0;
+        const hasTeams = club.topTeams.length > 0;
+        if (!hasBatches && !hasTeams && !showGrindCard) return null;
+
+        return (
+          <div className="space-y-6">
+            <div className="grid gap-6 lg:grid-cols-2">
+              {hasBatches && (
+                <Window title="BATCH_WARS.EXE">
+                  <div className="space-y-3">
+                    <p className="text-xs text-ink/80">Which PSUT intake batch carried {club.year}?</p>
+                    <div className="space-y-2.5">
+                      {club.batchWars.map((b, idx) => (
+                        <div key={b.batch} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-pixel text-[9px] text-title">
+                              {idx === 0 ? "👑 " : ""}BATCH {b.batch}
+                            </span>
+                            <span>
+                              <strong>{b.solves.toLocaleString()}</strong> solves · {b.coders} coders ({b.avgSolves}/coder)
+                            </span>
+                          </div>
+                          <div className="h-4 w-full border-2 border-line bg-surface">
+                            <div
+                              className={`h-full ${idx === 0 ? "bg-amber" : "bg-acm"}`}
+                              style={{ width: `${Math.max(4, Math.round((b.solves / maxBatch) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </Window>
+              )}
+
+              {hasTeams && (
+                <Window title="ICPC_SQUADS.DAT">
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-ink/80">
+                      All {club.topTeams.length} PSUT Codeforces &amp; ICPC squads of {club.year}:
+                    </p>
+                    <div className="max-h-[440px] space-y-2.5 overflow-y-auto pr-1">
+                      {club.topTeams.map((tm, idx) => (
+                        <div key={tm.teamName.toLowerCase()} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
+                          <div className="min-w-0">
+                            <div className="truncate font-pixel text-[9px] text-title">
+                              {idx < 3 ? `${MEDALS[idx]} ` : ""}{tm.teamName}
+                            </div>
+                            <div className="truncate text-[11px] text-ink/70">{tm.members.join(" · ")}</div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="font-bold text-title">{tm.solves} ACs</div>
+                            <div className="text-[11px] text-ink/70">{tm.contests} contests</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </Window>
+              )}
+
+              {/* Pair Grind Intelligence directly beside the single card so there is never an empty gap */}
+              {showGrindCard && (!hasBatches || !hasTeams) && grindWindow}
+            </div>
+
+            {/* If both Batch Wars AND ICPC Squads exist, show Grind Intelligence cleanly below */}
+            {showGrindCard && hasBatches && hasTeams && grindWindow}
+          </div>
+        );
+      })()}
+
+      {/* 4a. PSUT Chapter Fun Facts (Codeforces, ICPC Squads, Old TLE Era & Community) */}
+      {(globalTab === "overview" || globalTab === "all") && (() => {
+        const mt = club.modeTotals;
+        const totalModes = mt ? mt.practice + mt.contestant + mt.virtual + mt.outOfComp : 0;
+        const upsolvePct = mt && totalModes > 0 ? Math.round(((mt.practice + mt.outOfComp) / totalModes) * 100) : null;
+        const topTeam = club.topTeams[0] ?? null;
+        const topBatch = club.batchWars[0] ?? null;
+        const bp = club.botAndPets;
+        const cv = bp?.chatCulture;
+        const gg = bp?.gitgudEconomy;
+        const tleAvgDelta = bp?.tleHighlights?.avgClubGitgudDelta ?? null;
+        const pets = bp?.pets;
+
+        type ChapterFact = {
+          tag: string;
+          icon: string;
+          headline: string;
+          detail: string;
+          accent: string;
+          jumpTab?: "codeforces" | "community" | "champions";
+        };
+        const facts: ChapterFact[] = [];
+
+        // 1. Codeforces across PSUT (Upsolves / Peak Hour / Hardest Boss)
+        if (club.hardestClubSolve) {
+          facts.push({
+            tag: "CODEFORCES · BOSS SLAIN",
+            icon: "👹",
+            headline: `${club.hardestClubSolve.rating}-Rated Boss Cleared`,
+            detail: `${club.hardestClubSolve.handle} conquered ${club.hardestClubSolve.key.replace("-", "")} (${club.hardestClubSolve.name.slice(0, 28)})${upsolvePct !== null ? ` — while ${upsolvePct}% of PSUT's solves came from upsolving.` : "."}`,
+            accent: "bg-signal/15",
+            jumpTab: "codeforces",
+          });
+        } else if (t.totalSolves > 0) {
+          facts.push({
+            tag: "CODEFORCES · PSUT RHYTHM",
+            icon: "⚡",
+            headline: `Peak Grind: ${fmtHour(peakSolveHour)} Amman`,
+            detail: `${t.totalSolves.toLocaleString()} unique solves across ${t.totalCoders} PSUT coders${club.clubFirstTryRate != null ? ` with a ${club.clubFirstTryRate}% 1st-try AC rate` : ""}.`,
+            accent: "bg-phosphor/15",
+            jumpTab: "codeforces",
+          });
+        }
+
+        // 2. ICPC Squads & Batch Wars
+        if (topTeam) {
+          facts.push({
+            tag: "ICPC SQUADS · TEAMWORK",
+            icon: "🤝",
+            headline: `${t.uniqueTeams} PSUT Squad${t.uniqueTeams === 1 ? "" : "s"} Competed`,
+            detail: `Led by "${topTeam.teamName}" (${topTeam.members.join(", ")}) with ${topTeam.solves} team ACs across ${topTeam.contests} contests.`,
+            accent: "bg-acm/15",
+            jumpTab: "codeforces",
+          });
+        } else if (topBatch) {
+          facts.push({
+            tag: "BATCH WARS · CAMPUS PRIDE",
+            icon: "🎓",
+            headline: `Batch ${topBatch.batch} Carried ${club.year}`,
+            detail: `${topBatch.solves.toLocaleString()} solves across ${topBatch.coders} coders — averaging ${topBatch.avgSolves} solves per coder.`,
+            accent: "bg-amber/15",
+            jumpTab: "champions",
+          });
+        }
+
+        // 3. Old TLE Bot Era
+        if (t.legacyBotCommands > 0) {
+          const egoPart =
+            tleAvgDelta != null
+              ? ` Avg ;gitgud ego delta: ${tleAvgDelta >= 0 ? "+" : ""}${tleAvgDelta}.`
+              : "";
+          const followPart =
+            gg && gg.followThroughPct != null
+              ? ` ${gg.followThroughPct}% ;gitgud follow-through (${gg.gotguds} ;gotgud vs ${gg.noguds} ;nogud).`
+              : "";
+          facts.push({
+            tag: "OLD TLE ERA · ARCHIVE",
+            icon: "📼",
+            headline: `${t.legacyBotCommands.toLocaleString()} Semicolon Commands`,
+            detail: `Before PXL Arena took over, PSUT lived on the legacy TLE bot.${followPart}${egoPart}`,
+            accent: "bg-grape/15",
+            jumpTab: "community",
+          });
+        }
+
+        // 4. CP-31 Sheet OR Batch Wars (whichever wasn't used)
+        if (club.cp31 && club.cp31.totalSolves > 0) {
+          facts.push({
+            tag: "TLE CP-31 SHEET",
+            icon: "📘",
+            headline: `${club.cp31.uniqueProblemsSolved} / ${club.cp31.totalSheetProblems} Sheet Covered`,
+            detail: `${club.cp31.activeGrinders} PSUT grinder${club.cp31.activeGrinders === 1 ? "" : "s"} logged ${club.cp31.totalSolves.toLocaleString()} CP-31 solves${club.cp31.topGrinders[0] ? ` — led by ${club.cp31.topGrinders[0].handle}` : ""}.`,
+            accent: "bg-acm/15",
+            jumpTab: "codeforces",
+          });
+        } else if (topBatch && topTeam) {
+          facts.push({
+            tag: "BATCH WARS · CAMPUS PRIDE",
+            icon: "🎓",
+            headline: `Batch ${topBatch.batch} Took #1`,
+            detail: `${topBatch.solves.toLocaleString()} solves across ${topBatch.coders} coders (${topBatch.avgSolves}/coder) led all PSUT intakes.`,
+            accent: "bg-amber/15",
+            jumpTab: "champions",
+          });
+        }
+
+        // 5. Community Culture & Discord Vibes
+        if (hasDiscord) {
+          const novelPart =
+            cv && cv.totalWords > 0
+              ? `~${cv.totalWords.toLocaleString()} words (${cv.novelsEquivalent} novels) typed`
+              : `${t.discordMessages.toLocaleString()} messages by ${t.discordChatters} chatters`;
+          const hypePart =
+            cv && (cv.totalWaRants > 0 || cv.totalAcHype > 0)
+              ? ` · ${cv.totalWaRants} WA vents vs ${cv.totalAcHype} AC celebrations`
+              : club.topChannels[0]
+                ? ` · #${club.topChannels[0].name} was the #1 hangout`
+                : "";
+          facts.push({
+            tag: "PSUT COMMUNITY · DISCORD",
+            icon: "💬",
+            headline: `Peak Chat: ${fmtHour(peakDiscordHour)} Amman`,
+            detail: `${novelPart}${hypePart}.`,
+            accent: "bg-grape/15",
+            jumpTab: "community",
+          });
+        }
+
+        // 6. #pets Serotonin OR Codeforces Clock/Upsolves
+        if (pets && pets.totalPosts > 0) {
+          const topSpeciesEntry = pets.speciesCensus
+            ? Object.entries(pets.speciesCensus)
+                .filter(([, count]) => count > 0)
+                .sort((a, b) => b[1] - a[1])[0] ?? null
+            : null;
+          const speciesLabels: Record<string, string> = { cats: "cats", dogs: "dogs", birds: "birds", other: "other pets" };
+          facts.push({
+            tag: "COMMUNITY · #PETS TAX",
+            icon: "🐾",
+            headline: `${pets.totalMedia.toLocaleString()} Pet Drops · ${pets.totalReactions.toLocaleString()} Awws`,
+            detail: `PSUT's #pets channel kept morale alive across ${pets.totalPosts} posts${topSpeciesEntry ? ` (${speciesLabels[topSpeciesEntry[0]] ?? topSpeciesEntry[0]} led the census with ${topSpeciesEntry[1]} mentions)` : ""}.`,
+            accent: "bg-amber/15",
+            jumpTab: "community",
+          });
+        } else if (upsolvePct !== null && club.hardestClubSolve) {
+          facts.push({
+            tag: "CODEFORCES · GRIND DNA",
+            icon: "📈",
+            headline: `${upsolvePct}% Upsolves · ${fmtHour(peakSolveHour)} Peak`,
+            detail: `PSUT coders did most of their growth in practice & upsolving${club.clubFirstTryRate != null ? `, nailing ${club.clubFirstTryRate}% of solves on the 1st try` : ""}.`,
+            accent: "bg-phosphor/15",
+            jumpTab: "codeforces",
+          });
+        }
+
+        if (facts.length === 0) return null;
+
+        return (
+          <Window title={`PSUT_CHAPTER_FACTS_${club.year}.LOG`}>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-pixel text-[9px] text-acm-dark">✦ DID YOU KNOW? · PSUT ACM {club.year} SNAPSHOTS</div>
+                  <p className="mt-0.5 text-sm text-ink/80">
+                    Real highlights from Codeforces, ICPC squads, the old TLE bot era, and PSUT Discord.
+                  </p>
+                </div>
+                <WrappedPxl costume="retro" mood="happy" size={50} />
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {facts.slice(0, 6).map((f) => (
+                  <div
+                    key={f.tag}
+                    className={`flex flex-col justify-between border-2 border-line ${f.accent} p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-pixel text-[7px] text-title">{f.icon} {f.tag}</span>
+                        {f.jumpTab && globalTab !== "all" && (
+                          <button
+                            type="button"
+                            onClick={() => setGlobalTab(f.jumpTab!)}
+                            className="cursor-pointer border border-line bg-panel px-1.5 py-0.5 font-pixel text-[6px] text-ink hover:bg-acm hover:text-white"
+                          >
+                            DETAILS →
+                          </button>
+                        )}
+                      </div>
+                      <div className="mt-2 font-pixel text-[11px] leading-snug text-title">{f.headline}</div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-ink/85">{f.detail}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </Window>
+        );
+      })()}
+
+      {/* 4b. PSUT Coding Twins */}
+      {(globalTab === "codeforces" || globalTab === "all") &&
+        club.codingTwins &&
+        club.codingTwins.length > 0 && (
+        <Window title="PSUT_CODING_TWINS.EXE">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-pixel text-[9px] text-grape">👯 PSUT TRAINING TWINS · SYNCHRONIZED DUOS</div>
+                <p className="mt-0.5 text-sm text-ink/80">
+                  Coders with the closest practice habits — matched by problem difficulty, 24-hour Amman schedule, and topics.
+                </p>
+              </div>
+              <WrappedPxl costume="silly" mood="happy" size={50} />
+            </div>
+            <div className="grid gap-3 md:grid-cols-3">
+              {club.codingTwins.map((pair, idx) => (
+                <div
+                  key={`${pair.a.handle}-${pair.b.handle}`}
+                  className="flex flex-col justify-between border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-pixel text-[8px] text-ink/70">TWIN DUO #{idx + 1}</span>
+                      <span className="border border-line bg-phosphor/25 px-2 py-0.5 font-pixel text-[8px] text-title">
+                        {pair.matchPct}% SYNC
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-sm font-bold">
+                      <Link
+                        href={`/wrapped/${club.year}/${encodeURIComponent(pair.a.handle)}`}
+                        className="hover:underline"
+                        style={{ color: rankInk(pair.a.rating) }}
+                      >
+                        {pair.a.handle}
+                      </Link>
+                      <span className="text-xs text-ink/60">×</span>
+                      <Link
+                        href={`/wrapped/${club.year}/${encodeURIComponent(pair.b.handle)}`}
+                        className="hover:underline"
+                        style={{ color: rankInk(pair.b.rating) }}
+                      >
+                        {pair.b.handle}
+                      </Link>
+                    </div>
+                  </div>
+                  <div className="mt-2.5 space-y-1 border-t border-ink/10 pt-2 text-[11px] text-ink/80">
+                    {pair.reasons.map((r) => (
+                      <div key={r}>✦ {r}</div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Window>
+      )}
+
+      {/* 5. PXL CHAMPIONS OF THE YEAR (Highlights default + Wing tabs + Instant Search) */}
+      {(globalTab === "overview" || globalTab === "champions" || globalTab === "all") && club.champions.length > 0 && (
+        <Window title={`PXL_CHAMPIONS_${club.year}.HALL_OF_FAME`}>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-ink/85">
+                Top 3 PSUT standouts across solving, Arena battles, Discord &amp; #pets, and mentorship.
+              </p>
+              <div className="relative min-w-48 flex-1 sm:max-w-xs">
+                <input
+                  type="search"
+                  value={champQuery}
+                  onChange={(e) => setChampQuery(e.target.value)}
+                  placeholder="Find a handle or award…"
+                  aria-label="Filter Champions by handle or award"
+                  className="field w-full py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 border-b-2 border-ink/10 pb-3" role="tablist" aria-label="Champion categories">
+              {WINGS.filter((w) => w.id === "all" || w.id === "highlights" || wingCounts[w.id] > 0).map((w) => {
+                const active = !champQuery.trim() && wing === w.id;
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setChampQuery("");
+                      setWing(w.id);
+                    }}
+                    className={`cursor-pointer border-2 border-line px-2.5 py-1.5 font-pixel text-[8px] transition-colors ${
+                      active ? "bg-acm text-white" : "bg-surface text-ink hover:bg-sky/30"
+                    }`}
+                  >
+                    {w.icon} {w.label} <span className="opacity-75">({wingCounts[w.id]})</span>
+                  </button>
                 );
               })}
             </div>
-            <div className="grid grid-cols-12 text-center font-term text-sm text-ink/75">
-              {MONTHS.map((m) => (
-                <span key={m}>{m.slice(0, 1)}</span>
-              ))}
-            </div>
-            {club.topTags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {club.topTags.slice(0, 8).map((tg) => (
-                  <span key={tg.tag} className="border-2 border-line bg-panel px-2 py-0.5 text-xs">
-                    #{tg.tag} <span className="text-ink/65">({tg.count})</span>
-                  </span>
+
+            {filteredChampions.length === 0 ? (
+              <p className="py-4 text-center text-sm text-ink/70">
+                No awards matched &ldquo;{champQuery}&rdquo;. Try another handle or switch wings above.
+              </p>
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                {filteredChampions.map((cat) => (
+                  <div key={cat.id} className="flex flex-col justify-between border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+                    <div className="mb-2.5 flex items-center gap-2.5 border-b-2 border-ink/10 pb-2">
+                      <span className="grid h-8 w-8 shrink-0 place-items-center border-2 border-line bg-amber/25 text-base" aria-hidden>
+                        {cat.icon}
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="truncate font-pixel text-[9px] text-title">{cat.title}</h3>
+                        <p className="truncate text-xs text-ink/70">{cat.subtitle}</p>
+                      </div>
+                    </div>
+                    <ol className="space-y-1.5">
+                      {cat.podium.map((entry, idx) => (
+                        <li
+                          key={`${cat.id}-${idx}`}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs ${
+                            idx === 0
+                              ? "border-2 border-amber bg-amber/15 font-bold"
+                              : "border border-ink/15 bg-panel/60"
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="shrink-0 text-sm" aria-hidden>{MEDALS[idx]}</span>
+                            <div className="min-w-0">
+                              {entry.handle ? (
+                                <Link
+                                  href={`/wrapped/${club.year}/${encodeURIComponent(entry.handle)}`}
+                                  className="block truncate font-bold hover:underline"
+                                  style={{ color: rankInk(entry.rating) }}
+                                >
+                                  {entry.handle}
+                                </Link>
+                              ) : (
+                                <span className="block truncate font-bold text-ink">{entry.name}</span>
+                              )}
+                              <div className="truncate text-[11px] font-normal text-ink/70">
+                                {entry.url ? (
+                                  <a href={entry.url} target="_blank" rel="noreferrer" className="underline hover:text-acm">
+                                    {entry.detail} ↗
+                                  </a>
+                                ) : (
+                                  entry.detail
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-pixel text-[8px] text-title">{entry.value}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
                 ))}
+              </div>
+            )}
+
+            {wing === "highlights" && !champQuery.trim() && club.champions.length > highlightChampions.length && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setWing("all")}
+                  className="cursor-pointer border-2 border-line bg-surface px-4 py-2 font-pixel text-[8px] text-title hover:bg-sky/30"
+                >
+                  VIEW ALL {club.champions.length} CHAMPION CATEGORIES ▶
+                </button>
               </div>
             )}
           </div>
         </Window>
-      </div>
-
-      {/* 4. Batch Wars & Top ICPC Squads */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        {club.batchWars.length > 0 && (
-          <Window title="BATCH_WARS.EXE">
-            <div className="space-y-3">
-              <p className="text-xs text-ink/80">Which PSUT intake batch carried {club.year}?</p>
-              <div className="space-y-2.5">
-                {club.batchWars.map((b, idx) => (
-                  <div key={b.batch} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-pixel text-[9px] text-title">
-                        {idx === 0 ? "👑 " : ""}BATCH {b.batch}
-                      </span>
-                      <span>
-                        <strong>{b.solves.toLocaleString()}</strong> solves · {b.coders} coders ({b.avgSolves}/coder)
-                      </span>
-                    </div>
-                    <div className="h-4 w-full border-2 border-line bg-surface">
-                      <div
-                        className={`h-full ${idx === 0 ? "bg-amber" : "bg-acm"}`}
-                        style={{ width: `${Math.max(4, Math.round((b.solves / maxBatch) * 100))}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </Window>
-        )}
-
-        {club.topTeams.length > 0 && (
-          <Window title="ICPC_SQUADS.DAT">
-            <div className="space-y-2.5">
-              <p className="text-xs text-ink/80">
-                All {club.topTeams.length} PSUT Codeforces &amp; ICPC squads of {club.year}:
-              </p>
-              <div className="max-h-[440px] space-y-2.5 overflow-y-auto pr-1">
-                {club.topTeams.map((tm, idx) => (
-                  <div key={tm.teamName.toLowerCase()} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
-                    <div className="min-w-0">
-                      <div className="truncate font-pixel text-[9px] text-title">
-                        {idx < 3 ? `${MEDALS[idx]} ` : ""}{tm.teamName}
-                      </div>
-                      <div className="truncate text-[11px] text-ink/70">{tm.members.join(" · ")}</div>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <div className="font-bold text-title">{tm.solves} ACs</div>
-                      <div className="text-[11px] text-ink/70">{tm.contests} contests</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </Window>
-        )}
-      </div>
+      )}
 
       {/* 5. Discord Culture & Legacy TLE Bot Era */}
-      {(hasDiscord || t.legacyBotCommands > 0) && (
+      {(globalTab === "community" || globalTab === "all") && (hasDiscord || t.legacyBotCommands > 0) && (
         <div className="grid gap-6 lg:grid-cols-2">
           {hasDiscord && (
             <Window title="DISCORD_VIBES.LOG">
@@ -706,6 +1540,94 @@ export function ClubWrappedClient({
                     </div>
                   </div>
                 )}
+                {club.botAndPets?.chatCulture && club.botAndPets.chatCulture.totalWords > 0 && (
+                  <div className="space-y-2 border-t-2 border-ink/10 pt-3">
+                    <div className="font-pixel text-[8px] text-grape">💬 SERVER CHAT VIBES</div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                        <div className="font-pixel text-[9px] text-title">
+                          {club.botAndPets.chatCulture.totalWords.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-ink/75">
+                          words{club.botAndPets.chatCulture.novelsEquivalent >= 0.5 ? ` (~${club.botAndPets.chatCulture.novelsEquivalent} novels!)` : " typed"}
+                        </div>
+                      </div>
+                      <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                        <div className="font-pixel text-[9px] text-title">
+                          😂 {club.botAndPets.chatCulture.totalLaughs.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-ink/75">laughs shared</div>
+                      </div>
+                      <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                        <div className="font-pixel text-[9px] text-title">
+                          💻 {club.botAndPets.chatCulture.totalCodeBlocks.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-ink/75">code blocks dropped</div>
+                      </div>
+                      {club.botAndPets.chatCulture.totalAllCaps > 0 && (
+                        <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                          <div className="font-pixel text-[9px] text-title">
+                            📣 {club.botAndPets.chatCulture.totalAllCaps.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-ink/75">ALL-CAPS hype msgs</div>
+                        </div>
+                      )}
+                      {(club.botAndPets.chatCulture.totalWaRants > 0 || club.botAndPets.chatCulture.totalAcHype > 0) && (
+                        <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                          <div className="font-pixel text-[9px] text-title">
+                            🔥 {club.botAndPets.chatCulture.totalWaRants} vs 🚀 {club.botAndPets.chatCulture.totalAcHype}
+                          </div>
+                          <div className="text-[11px] text-ink/75">WA vents vs AC hype</div>
+                        </div>
+                      )}
+                      {club.botAndPets.chatCulture.totalCaffeineTalk > 0 && (
+                        <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                          <div className="font-pixel text-[9px] text-title">
+                            ☕ {club.botAndPets.chatCulture.totalCaffeineTalk.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-ink/75">coffee &amp; sleep mentions</div>
+                        </div>
+                      )}
+                      {club.botAndPets.chatCulture.totalGgs > 0 && (
+                        <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                          <div className="font-pixel text-[9px] text-title">
+                            🤝 {club.botAndPets.chatCulture.totalGgs.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-ink/75">good games (gg / wp)</div>
+                        </div>
+                      )}
+                      {club.botAndPets.chatCulture.totalQuestions > 0 && (
+                        <div className="border-2 border-line bg-surface px-2.5 py-1.5">
+                          <div className="font-pixel text-[9px] text-title">
+                            ❓ {club.botAndPets.chatCulture.totalQuestions.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-ink/75">questions asked</div>
+                        </div>
+                      )}
+                    </div>
+                    {club.botAndPets.chatCulture.totalWaRants > 0 && club.botAndPets.chatCulture.totalAcHype > 0 && (
+                      <div className="border border-line bg-phosphor/15 px-2.5 py-1.5 font-term text-base text-ink">
+                        &gt; Hype-to-Pain Ratio:{" "}
+                        <strong>
+                          {(club.botAndPets.chatCulture.totalAcHype / club.botAndPets.chatCulture.totalWaRants).toFixed(1)}×
+                        </strong>{" "}
+                        {club.botAndPets.chatCulture.totalAcHype >= club.botAndPets.chatCulture.totalWaRants
+                          ? "more AC celebrations than WA vents — immaculate vibes!"
+                          : "WA vents outnumbered AC shouts — true character-building season."}
+                      </div>
+                    )}
+                    {club.botAndPets.chatCulture.topSentEmojis.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="font-pixel text-[7px] text-ink/70">TOP SENT EMOTES:</span>
+                        {club.botAndPets.chatCulture.topSentEmojis.slice(0, 5).map((e) => (
+                          <span key={e.emoji} className="border border-line bg-grape/10 px-2 py-0.5 font-mono text-[11px]">
+                            {e.emoji} ×{e.count.toLocaleString()}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </Window>
           )}
@@ -714,25 +1636,52 @@ export function ClubWrappedClient({
             <Window title="LEGACY_TLE_ERA.ARCHIVE">
               <div className="space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm text-ink/85">
-                    PSUT fired <strong>{t.legacyBotCommands.toLocaleString()}</strong> commands on the TLE bot! 📼
-                  </p>
+                  <div>
+                    <div className="font-pixel text-[8px] text-acm-dark">📼 SEMICOLON HALL OF LORE</div>
+                    <p className="mt-0.5 text-sm text-ink/85">
+                      PSUT fired <strong>{t.legacyBotCommands.toLocaleString()}</strong> commands on the TLE bot!
+                    </p>
+                  </div>
                   <WrappedPxl costume="retro" mood="happy" size={48} />
                 </div>
 
-                {club.legacyBotTopCommands.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {club.legacyBotTopCommands.map((c) => (
-                      <span key={c.cmd} className="border-2 border-line bg-console px-2.5 py-1 font-term text-base text-phosphor">
-                        {c.cmd} ×{c.count.toLocaleString()}
-                      </span>
-                    ))}
+                {club.botAndPets?.tleHighlights && club.botAndPets.tleHighlights.topCommanders.length > 0 && (
+                  <div className="space-y-1.5 border-2 border-line bg-surface p-3">
+                    <div className="font-pixel text-[8px] text-title">👑 TOP SEMICOLON COMMANDERS</div>
+                    <ol className="space-y-1">
+                      {club.botAndPets.tleHighlights.topCommanders.map((cmdr, i) => (
+                        <li key={`${cmdr.handle ?? cmdr.name}-${i}`} className="flex items-center justify-between gap-2 text-xs">
+                          <span>
+                            {MEDALS[i]}{" "}
+                            {cmdr.handle ? (
+                              <Link
+                                href={`/wrapped/${club.year}/${encodeURIComponent(cmdr.handle)}`}
+                                className="font-bold text-title hover:underline"
+                              >
+                                {cmdr.handle}
+                              </Link>
+                            ) : (
+                              <strong className="text-title">{cmdr.name}</strong>
+                            )}
+                          </span>
+                          <span className="font-mono font-bold text-acm-dark">{cmdr.count.toLocaleString()} cmds</span>
+                        </li>
+                      ))}
+                    </ol>
                   </div>
                 )}
 
                 {club.botAndPets && club.botAndPets.gitgudEconomy.gitguds > 0 && (
-                  <div className="border-2 border-line bg-surface p-3 space-y-1">
-                    <div className="font-pixel text-[8px] text-title">⚡ BOT GITGUD ECONOMY</div>
+                  <div className="space-y-2 border-2 border-line bg-surface p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-pixel text-[8px] text-title">⚡ BOT GITGUD PSYCHOLOGY</span>
+                      {club.botAndPets.tleHighlights?.avgClubGitgudDelta != null && (
+                        <span className="border border-line bg-amber/25 px-2 py-0.5 font-mono text-[10px] font-bold text-title">
+                          Club avg delta: {club.botAndPets.tleHighlights.avgClubGitgudDelta >= 0 ? "+" : ""}
+                          {club.botAndPets.tleHighlights.avgClubGitgudDelta}
+                        </span>
+                      )}
+                    </div>
                     <p className="font-term text-lg text-ink">
                       &gt; <strong>{club.botAndPets.gitgudEconomy.gitguds.toLocaleString()}</strong> ;gitguds ·{" "}
                       <strong className="text-acm-dark">{club.botAndPets.gitgudEconomy.gotguds.toLocaleString()}</strong> ;gotguds ·{" "}
@@ -740,11 +1689,63 @@ export function ClubWrappedClient({
                       {club.botAndPets.gitgudEconomy.followThroughPct !== null &&
                         ` (${club.botAndPets.gitgudEconomy.followThroughPct}% follow-through)`}
                     </p>
-                    {club.botAndPets.mostStalked && (
-                      <p className="font-term text-base text-ink/75">
-                        &gt; 👀 Most stalked in the server: <strong>{club.botAndPets.mostStalked.target}</strong> ({club.botAndPets.mostStalked.count}× ;stalk)
-                      </p>
+                  </div>
+                )}
+
+                {club.botAndPets?.tleHighlights && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {club.botAndPets.tleHighlights.biggestEgoLifter && (
+                      <div className="border-2 border-line bg-surface p-2.5">
+                        <div className="font-pixel text-[7px] text-amber">🏋️ BIGGEST EGO LIFTER</div>
+                        <div className="mt-1 font-bold text-title">
+                          {club.botAndPets.tleHighlights.biggestEgoLifter.name}
+                        </div>
+                        <div className="text-[11px] text-ink/75">
+                          Avg ;gitgud +{club.botAndPets.tleHighlights.biggestEgoLifter.avgDelta} ({club.botAndPets.tleHighlights.biggestEgoLifter.count}×)
+                        </div>
+                      </div>
                     )}
+                    {club.botAndPets.tleHighlights.topRetreater && (
+                      <div className="border-2 border-line bg-surface p-2.5">
+                        <div className="font-pixel text-[7px] text-signal">🏃 TACTICAL RETREAT PRO</div>
+                        <div className="mt-1 font-bold text-title">
+                          {club.botAndPets.tleHighlights.topRetreater.name}
+                        </div>
+                        <div className="text-[11px] text-ink/75">
+                          {club.botAndPets.tleHighlights.topRetreater.noguds}× ;nogud vs {club.botAndPets.tleHighlights.topRetreater.gotguds}× ;gotgud
+                        </div>
+                      </div>
+                    )}
+                    {club.botAndPets.tleHighlights.topSelfStalker && (
+                      <div className="border-2 border-line bg-surface p-2.5">
+                        <div className="font-pixel text-[7px] text-grape">🪞 SELF-STALKING ICON</div>
+                        <div className="mt-1 font-bold text-title">
+                          {club.botAndPets.tleHighlights.topSelfStalker.name}
+                        </div>
+                        <div className="text-[11px] text-ink/75">
+                          Admired their own ;stalk {club.botAndPets.tleHighlights.topSelfStalker.count}×
+                        </div>
+                      </div>
+                    )}
+                    {club.botAndPets.mostStalked && (
+                      <div className="border-2 border-line bg-surface p-2.5">
+                        <div className="font-pixel text-[7px] text-acm-dark">👀 MOST STALKED TARGET</div>
+                        <div className="mt-1 font-bold text-title">{club.botAndPets.mostStalked.target}</div>
+                        <div className="text-[11px] text-ink/75">
+                          Looked up {club.botAndPets.mostStalked.count}× with ;stalk
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {club.legacyBotTopCommands.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {club.legacyBotTopCommands.slice(0, 8).map((c) => (
+                      <span key={c.cmd} className="border-2 border-line bg-console px-2 py-0.5 font-term text-base text-phosphor">
+                        {c.cmd} ×{c.count.toLocaleString()}
+                      </span>
+                    ))}
                   </div>
                 )}
 
@@ -769,7 +1770,7 @@ export function ClubWrappedClient({
       )}
 
       {/* 5b. Pets Channel Hall of Fame */}
-      {club.botAndPets && club.botAndPets.pets.totalPosts > 0 && (
+      {(globalTab === "community" || globalTab === "all") && club.botAndPets && club.botAndPets.pets.totalPosts > 0 && (
         <Window title="PETS_HALL_OF_FAME.PAW">
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-ink/10 pb-3">
@@ -792,6 +1793,58 @@ export function ClubWrappedClient({
                 value={club.botAndPets.pets.peakMonth !== null ? MONTHS[club.botAndPets.pets.peakMonth] : "—"}
               />
             </div>
+
+            {club.botAndPets.pets.speciesCensus &&
+              (club.botAndPets.pets.speciesCensus.cats +
+                club.botAndPets.pets.speciesCensus.dogs +
+                club.botAndPets.pets.speciesCensus.birds +
+                club.botAndPets.pets.speciesCensus.other >
+                0 ||
+                (club.botAndPets.pets.totalHypeComments ?? 0) > 0) && (
+                <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-surface p-3 text-xs">
+                  <span className="font-pixel text-[8px] text-title">📊 #PETS CENSUS &amp; VIBES:</span>
+                  {club.botAndPets.pets.speciesCensus.cats > 0 && (
+                    <span className="border-2 border-line bg-amber/20 px-2 py-0.5 font-semibold">
+                      🐱 Cats ×{club.botAndPets.pets.speciesCensus.cats}
+                    </span>
+                  )}
+                  {club.botAndPets.pets.speciesCensus.dogs > 0 && (
+                    <span className="border-2 border-line bg-sky/40 px-2 py-0.5 font-semibold">
+                      🐶 Dogs ×{club.botAndPets.pets.speciesCensus.dogs}
+                    </span>
+                  )}
+                  {club.botAndPets.pets.speciesCensus.birds > 0 && (
+                    <span className="border-2 border-line bg-phosphor/25 px-2 py-0.5 font-semibold">
+                      🦜 Birds ×{club.botAndPets.pets.speciesCensus.birds}
+                    </span>
+                  )}
+                  {club.botAndPets.pets.speciesCensus.other > 0 && (
+                    <span className="border-2 border-line bg-grape/15 px-2 py-0.5 font-semibold">
+                      🐹 Smol/Other ×{club.botAndPets.pets.speciesCensus.other}
+                    </span>
+                  )}
+                  {(club.botAndPets.pets.moods?.sleepy ?? 0) > 0 && (
+                    <span className="border border-line bg-panel px-2 py-0.5">
+                      😴 Sleepy ×{club.botAndPets.pets.moods?.sleepy}
+                    </span>
+                  )}
+                  {(club.botAndPets.pets.moods?.chaotic ?? 0) > 0 && (
+                    <span className="border border-line bg-panel px-2 py-0.5">
+                      😈 Chaotic ×{club.botAndPets.pets.moods?.chaotic}
+                    </span>
+                  )}
+                  {(club.botAndPets.pets.moods?.chonk ?? 0) > 0 && (
+                    <span className="border border-line bg-panel px-2 py-0.5">
+                      🍞 Loaf/Chonk ×{club.botAndPets.pets.moods?.chonk}
+                    </span>
+                  )}
+                  {(club.botAndPets.pets.totalHypeComments ?? 0) > 0 && (
+                    <span className="border border-line bg-signal/15 px-2 py-0.5 font-semibold">
+                      🫶 {(club.botAndPets.pets.totalHypeComments ?? 0).toLocaleString()} hype comments
+                    </span>
+                  )}
+                </div>
+              )}
 
             {club.botAndPets.pets.topPosts.length > 0 && (
               <div>
@@ -838,13 +1891,15 @@ export function ClubWrappedClient({
       )}
 
       {/* 6. Recommendations for Next Year */}
-      <Window title={`NEXT_LEVEL_${club.year + 1}.EXE`}>
-        <ArenaRecommendationsGrid
-          items={CLUB_RECOMMENDATIONS}
-          heading="WHAT TO TRY ON PXL ARENA NEXT SEMESTER"
-          sub="Level up with PSUT Peer Coaching, 1v1 Duels, HIIT streaks, and Training Tracks."
-        />
-      </Window>
+      {(globalTab === "overview" || globalTab === "all") && (
+        <Window title={`NEXT_LEVEL_${club.year + 1}.EXE`}>
+          <ArenaRecommendationsGrid
+            items={CLUB_RECOMMENDATIONS}
+            heading="WHAT TO TRY ON PXL ARENA NEXT SEMESTER"
+            sub="Level up with PSUT Peer Coaching, 1v1 Duels, HIIT streaks, and Training Tracks."
+          />
+        </Window>
+      )}
     </div>
   );
 }

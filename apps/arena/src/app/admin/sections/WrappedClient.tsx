@@ -20,7 +20,13 @@ import {
   syncDiscordBatchAction,
 } from "../wrapped-actions";
 
-type FullSyncStage = "idle" | "queue" | "cf" | "discord" | "rebuild";
+type FullSyncStage = "idle" | "queue" | "sync" | "rebuild";
+
+type TrackUi = {
+  status: "idle" | "running" | "done" | "skipped" | "error";
+  pct: number;
+  detail: string;
+};
 
 export function ResyncEverythingPanel({ year, isArchived }: { year: number; isArchived: boolean }) {
   const router = useRouter();
@@ -30,6 +36,8 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
     stage: FullSyncStage;
     detail: string;
     pct: number;
+    cfTrack: TrackUi;
+    discordTrack: TrackUi;
     result?: { ok?: string; error?: string };
   }>({
     running: false,
@@ -37,6 +45,8 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
     stage: "idle",
     detail: "",
     pct: 0,
+    cfTrack: { status: "idle", pct: 0, detail: "" },
+    discordTrack: { status: "idle", pct: 0, detail: "" },
   });
   const cancelRef = useRef(false);
   const runningRef = useRef(false);
@@ -64,14 +74,38 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
     let discordMsgs = 0;
     let discordDone = 0;
     let discordTotal = 0;
+    let discordSawContent = false;
     let discordSkippedReason: string | null = null;
+
+    let cfTrackState: TrackUi = { status: "idle", pct: 0, detail: "Waiting for queue…" };
+    let discordTrackState: TrackUi = { status: "idle", pct: 0, detail: "Waiting for queue…" };
+
+    const pushSyncProgress = () => {
+      if (!mountedRef.current) return;
+      const combinedRatio = (cfTrackState.pct + discordTrackState.pct) / 200;
+      const pct = Math.min(92, Math.round(8 + combinedRatio * 84));
+      setUi((prev) => ({
+        ...prev,
+        running: true,
+        stopping: cancelRef.current,
+        stage: "sync",
+        detail: cancelRef.current
+          ? "Finishing current Codeforces & Discord batches before stopping…"
+          : "Step 2/3: Syncing Codeforces & Discord in parallel…",
+        pct,
+        cfTrack: { ...cfTrackState },
+        discordTrack: { ...discordTrackState },
+      }));
+    };
 
     setUi({
       running: true,
       stopping: false,
       stage: "queue",
-      detail: "Step 1/4: Queuing all verified Arena members…",
+      detail: "Step 1/3: Queuing all verified Arena members…",
       pct: 3,
+      cfTrack: { status: "idle", pct: 0, detail: "Queued next" },
+      discordTrack: { status: "idle", pct: 0, detail: "Queued next" },
       result: undefined,
     });
 
@@ -80,157 +114,188 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
       const seedRes = await seedMembersRosterStepAction(targetYear);
       if (!mountedRef.current) return;
       if (seedRes.error) {
-        setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 1 (Queue Arena members) failed: ${seedRes.error}` } });
+        setUi((prev) => ({
+          ...prev,
+          running: false,
+          stopping: false,
+          stage: "idle",
+          detail: "",
+          pct: 0,
+          result: { error: `Step 1 (Queue Arena members) failed: ${seedRes.error}` },
+        }));
         return;
       }
       queuedCount = seedRes.count;
 
       if (cancelRef.current) {
-        setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { ok: `Stopped after queuing ${queuedCount} Arena member(s).` } });
-        router.refresh();
-        return;
-      }
-
-      // Step 2: Fresh resync of all Codeforces handles (resets syncedAt inside the lock on batch #1)
-      setUi({
-        running: true,
-        stopping: false,
-        stage: "cf",
-        detail: `Step 2/4: Resyncing all Codeforces handles (${queuedCount} Arena members queued)…`,
-        pct: 8,
-        result: undefined,
-      });
-
-      let cfFirst = true;
-      while (!cancelRef.current) {
-        const res = await syncCfBatchAction(targetYear, { limit: 8, resetAll: cfFirst });
-        cfFirst = false;
-        cfSynced += res.synced;
-        cfFailed += res.failed;
-        if (res.total > 0) cfTotal = res.total;
-        if (res.errors.length) cfErrors.push(...res.errors);
-
-        if (!mountedRef.current) return;
-        if (res.error) {
-          setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 2 (Codeforces) failed: ${res.error}` } });
-          router.refresh();
-          return;
-        }
-
-        const doneCount = cfTotal > 0 ? Math.max(0, cfTotal - res.remaining) : cfSynced + cfFailed;
-        const cfRatio = cfTotal > 0 ? doneCount / cfTotal : 1;
-        const pct = Math.min(50, Math.round(8 + cfRatio * 42));
-
-        if (res.remaining === 0 || (res.synced === 0 && res.failed === 0)) {
-          break;
-        }
-
-        setUi({
-          running: true,
-          stopping: cancelRef.current,
-          stage: "cf",
-          detail: cancelRef.current
-            ? "Finishing current Codeforces batch before stopping…"
-            : `Step 2/4: Syncing Codeforces (${doneCount}/${cfTotal || doneCount} · ${cfSynced} ok${cfFailed ? `, ${cfFailed} failed` : ""})…`,
-          pct,
-          result: undefined,
-        });
-      }
-
-      if (cancelRef.current) {
-        if (!mountedRef.current) return;
-        setUi({
+        setUi((prev) => ({
+          ...prev,
           running: false,
           stopping: false,
           stage: "idle",
           detail: "",
           pct: 0,
-          result: { ok: `Stopped during Codeforces sync (${cfSynced} synced${cfFailed ? `, ${cfFailed} failed` : ""}).` },
-        });
+          result: { ok: `Stopped after queuing ${queuedCount} Arena member(s).` },
+        }));
         router.refresh();
         return;
       }
 
-      // Step 3: Fresh rescan of Discord messages
-      setUi({
-        running: true,
-        stopping: false,
-        stage: "discord",
-        detail: "Step 3/4: Rescanning Discord messages…",
-        pct: 52,
-        result: undefined,
-      });
+      // Step 2: Run Codeforces sync and Discord scan IN PARALLEL (independent APIs, locks & tables)
+      cfTrackState = { status: "running", pct: 5, detail: `Starting CF sync (${queuedCount} Arena members queued)…` };
+      discordTrackState = { status: "running", pct: 5, detail: "Starting Discord channel scan…" };
+      pushSyncProgress();
 
-      let discordFirst = true;
-      let discordBatches = 0;
-      while (!cancelRef.current) {
-        const res = await syncDiscordBatchAction(targetYear, { reset: discordFirst });
-        discordFirst = false;
-        discordBatches++;
-        discordMsgs += res.scannedMessages;
-        if (res.channelsTotal > 0) {
-          discordDone = res.channelsCompleted;
-          discordTotal = res.channelsTotal;
-        }
+      const runCfTrack = async (): Promise<{ error?: string }> => {
+        let cfFirst = true;
+        while (!cancelRef.current) {
+          const res = await syncCfBatchAction(targetYear, { limit: 8, resetAll: cfFirst });
+          cfFirst = false;
+          cfSynced += res.synced;
+          cfFailed += res.failed;
+          if (res.total > 0) cfTotal = res.total;
+          if (res.errors.length) cfErrors.push(...res.errors);
 
-        if (!mountedRef.current) return;
-        if (res.error) {
-          if (res.unconfigured && discordBatches === 1) {
-            // Discord not configured yet — record note and still rebuild Club Wrapped with CF data.
-            discordSkippedReason = res.error;
-            break;
+          if (!mountedRef.current) return {};
+          if (res.error) {
+            cancelRef.current = true;
+            cfTrackState = { status: "error", pct: cfTrackState.pct, detail: res.error };
+            pushSyncProgress();
+            return { error: res.error };
           }
-          // Runtime or lock failure: abort so we don't overwrite Club Wrapped with partial/wiped Discord stats.
-          setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 3 (Discord) failed: ${res.error}` } });
-          router.refresh();
-          return;
+
+          const doneCount = cfTotal > 0 ? Math.max(0, cfTotal - res.remaining) : cfSynced + cfFailed;
+          const cfRatio = cfTotal > 0 ? doneCount / cfTotal : 1;
+
+          if (res.remaining === 0 || (res.synced === 0 && res.failed === 0)) {
+            cfTrackState = {
+              status: "done",
+              pct: 100,
+              detail: `Done · ${cfSynced}/${cfTotal || cfSynced} ok${cfFailed ? `, ${cfFailed} failed` : ""}`,
+            };
+            pushSyncProgress();
+            return {};
+          }
+
+          cfTrackState = {
+            status: "running",
+            pct: Math.max(8, Math.min(98, Math.round(cfRatio * 100))),
+            detail: `${doneCount}/${cfTotal || doneCount} handles (${cfSynced} ok${cfFailed ? `, ${cfFailed} failed` : ""})`,
+          };
+          pushSyncProgress();
         }
+        return {};
+      };
 
-        const chRatio = discordTotal > 0 ? discordDone / discordTotal : 0.2;
-        const pct = Math.min(90, Math.round(52 + chRatio * 38));
+      const runDiscordTrack = async (): Promise<{ error?: string }> => {
+        let discordFirst = true;
+        let discordBatches = 0;
+        while (!cancelRef.current) {
+          const res = await syncDiscordBatchAction(targetYear, { reset: discordFirst });
+          discordFirst = false;
+          discordBatches++;
+          discordMsgs += res.scannedMessages;
+          if (res.sawHumanContent) discordSawContent = true;
+          if (res.channelsTotal > 0) {
+            discordDone = res.channelsCompleted;
+            discordTotal = res.channelsTotal;
+          }
 
-        if (res.done) break;
+          if (!mountedRef.current) return {};
+          if (res.error) {
+            if (res.unconfigured && discordBatches === 1) {
+              discordSkippedReason = res.error;
+              discordTrackState = { status: "skipped", pct: 100, detail: `Skipped (${res.error})` };
+              pushSyncProgress();
+              return {};
+            }
+            cancelRef.current = true;
+            discordTrackState = { status: "error", pct: discordTrackState.pct, detail: res.error };
+            pushSyncProgress();
+            return { error: res.error };
+          }
 
-        setUi({
-          running: true,
-          stopping: cancelRef.current,
-          stage: "discord",
-          detail: cancelRef.current
-            ? "Finishing current Discord batch before stopping…"
-            : `Step 3/4: Scanning Discord (batch #${discordBatches} · ${discordDone}/${discordTotal || "?"} channels · ${discordMsgs.toLocaleString()} msgs)…`,
-          pct,
-          result: undefined,
-        });
+          const chRatio = discordTotal > 0 ? discordDone / discordTotal : 0.2;
+
+          if (res.done) {
+            discordTrackState = {
+              status: "done",
+              pct: 100,
+              detail: `Done · ${discordMsgs.toLocaleString()} msgs across ${discordDone}/${discordTotal} ch`,
+            };
+            pushSyncProgress();
+            return {};
+          }
+
+          discordTrackState = {
+            status: "running",
+            pct: Math.max(8, Math.min(98, Math.round(chRatio * 100))),
+            detail: `Batch #${discordBatches} · ${discordDone}/${discordTotal || "?"} ch · ${discordMsgs.toLocaleString()} msgs`,
+          };
+          pushSyncProgress();
+        }
+        return {};
+      };
+
+      const [cfOutcome, discordOutcome] = await Promise.all([runCfTrack(), runDiscordTrack()]);
+      if (!mountedRef.current) return;
+
+      if (cfOutcome.error || discordOutcome.error) {
+        const errs = [
+          cfOutcome.error ? `Codeforces: ${cfOutcome.error}` : null,
+          discordOutcome.error ? `Discord: ${discordOutcome.error}` : null,
+        ].filter(Boolean);
+        setUi((prev) => ({
+          ...prev,
+          running: false,
+          stopping: false,
+          stage: "idle",
+          detail: "",
+          result: { error: `Parallel sync stopped — ${errs.join(" · ")}` },
+        }));
+        router.refresh();
+        return;
       }
 
       if (cancelRef.current) {
-        if (!mountedRef.current) return;
-        setUi({
+        setUi((prev) => ({
+          ...prev,
           running: false,
           stopping: false,
           stage: "idle",
           detail: "",
           pct: 0,
-          result: { ok: `Stopped during Discord scan (${cfSynced} CF synced, ${discordMsgs.toLocaleString()} Discord msgs scanned).` },
-        });
+          result: {
+            ok: `Stopped during parallel sync (${cfSynced} CF synced${cfFailed ? `, ${cfFailed} failed` : ""}, ${discordMsgs.toLocaleString()} Discord msgs scanned).`,
+          },
+        }));
         router.refresh();
         return;
       }
 
-      // Step 4: Rebuild Club Wrapped & Champions
-      setUi({
+      // Step 3: Rebuild Club Wrapped & Champions
+      setUi((prev) => ({
+        ...prev,
         running: true,
         stopping: false,
         stage: "rebuild",
-        detail: "Step 4/4: Rebuilding Club Wrapped & PXL Champions…",
-        pct: 94,
+        detail: "Step 3/3: Rebuilding Club Wrapped & PXL Champions…",
+        pct: 95,
         result: undefined,
-      });
+      }));
 
       const buildRes = await rebuildClubWrappedStepAction(targetYear);
       if (!mountedRef.current) return;
       if (buildRes.error) {
-        setUi({ running: false, stopping: false, stage: "idle", detail: "", pct: 0, result: { error: `Step 4 (Rebuild Wrapped) failed: ${buildRes.error}` } });
+        setUi((prev) => ({
+          ...prev,
+          running: false,
+          stopping: false,
+          stage: "idle",
+          detail: "",
+          pct: 0,
+          result: { error: `Step 3 (Rebuild Wrapped) failed: ${buildRes.error}` },
+        }));
         router.refresh();
         return;
       }
@@ -245,29 +310,34 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
           ? `rebuilt Club Wrapped (${buildRes.totals.totalCoders} coders, ${buildRes.totals.totalSolves.toLocaleString()} solves, ${buildRes.totals.champions} Champion categories)`
           : "rebuilt Club Wrapped",
       ];
+      if (!discordSkippedReason && discordMsgs > 20 && !discordSawContent) {
+        parts.push("⚠ Discord returned empty message content — verify Message Content Intent is enabled on the bot");
+      }
       if (cfErrors.length > 0) {
         parts.push(`CF errors: ${cfErrors.slice(0, 3).join("; ")}`);
       }
 
-      setUi({
+      setUi((prev) => ({
+        ...prev,
         running: false,
         stopping: false,
         stage: "idle",
         detail: "",
         pct: 100,
-        result: { ok: `Full resync complete! ${parts.join(" · ")}.` },
-      });
+        result: { ok: `Full parallel resync complete! ${parts.join(" · ")}.` },
+      }));
       router.refresh();
     } catch (err) {
       if (!mountedRef.current) return;
-      setUi({
+      setUi((prev) => ({
+        ...prev,
         running: false,
         stopping: false,
         stage: "idle",
         detail: "",
         pct: 0,
         result: { error: err instanceof Error ? err.message : "Full resync failed." },
-      });
+      }));
       router.refresh();
     } finally {
       runningRef.current = false;
@@ -278,11 +348,11 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
     <div className="space-y-3 border-t-2 border-ink/10 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-48 flex-1">
-          <div className="font-pixel text-[9px] text-title">ONE-CLICK FULL RESYNC</div>
+          <div className="font-pixel text-[9px] text-title">ONE-CLICK PARALLEL FULL RESYNC</div>
           <p className="mt-1 text-xs text-ink/80">
             {isArchived
               ? "Archived editions are frozen read-only archives. Switch visibility to DRAFT or LIVE above to run a full resync."
-              : "Queues all Arena members, resyncs every Codeforces handle, rescans Discord messages, and rebuilds Club Wrapped & Champions in one go. New Arena joiners are also synced automatically when they verify their handle or link Discord."}
+              : "Queues all Arena members, runs Codeforces handle sync & Discord message scan simultaneously, then rebuilds Club Wrapped & Champions. New Arena joiners are also synced automatically when they verify their handle or link Discord."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -292,7 +362,7 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
             onClick={() => void runFullResync()}
             className="btn bg-phosphor text-ink disabled:opacity-50"
           >
-            {ui.running ? `RESYNCING (${ui.pct}%)…` : "RESYNC EVERYTHING"}
+            {ui.running ? `RESYNCING (${ui.pct}%)…` : "⚡ RESYNC EVERYTHING"}
           </button>
           {ui.running && (
             <button
@@ -310,13 +380,49 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
         </div>
       </div>
       {ui.running && (
-        <div className="space-y-1">
-          <div className="flex flex-wrap justify-between gap-2 text-xs">
-            <span>{ui.detail}</span>
-            <span className="font-pixel text-[9px]">{ui.pct}%</span>
+        <div className="space-y-2.5 border-2 border-line bg-surface p-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap justify-between gap-2 text-xs">
+              <span className="font-semibold">{ui.detail}</span>
+              <span className="font-pixel text-[9px]">{ui.pct}%</span>
+            </div>
+            <div className="h-3 w-full border-2 border-line bg-panel">
+              <div className="h-full bg-phosphor transition-all" style={{ width: `${ui.pct}%` }} />
+            </div>
           </div>
-          <div className="h-3 w-full border-2 border-line bg-surface">
-            <div className="h-full bg-phosphor transition-all" style={{ width: `${ui.pct}%` }} />
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="space-y-1 border border-line/60 bg-panel p-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-pixel text-[8px] text-acm-dark">⚡ CODEFORCES</span>
+                <span className="font-pixel text-[8px]">{ui.cfTrack.pct}%</span>
+              </div>
+              <div className="h-2 w-full border border-line bg-surface">
+                <div
+                  className={`h-full transition-all ${ui.cfTrack.status === "error" ? "bg-signal" : "bg-acm"}`}
+                  style={{ width: `${ui.cfTrack.pct}%` }}
+                />
+              </div>
+              <div className="truncate text-ink/75">{ui.cfTrack.detail}</div>
+            </div>
+            <div className="space-y-1 border border-line/60 bg-panel p-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-pixel text-[8px] text-grape">💬 DISCORD</span>
+                <span className="font-pixel text-[8px]">{ui.discordTrack.pct}%</span>
+              </div>
+              <div className="h-2 w-full border border-line bg-surface">
+                <div
+                  className={`h-full transition-all ${
+                    ui.discordTrack.status === "error"
+                      ? "bg-signal"
+                      : ui.discordTrack.status === "skipped"
+                        ? "bg-amber"
+                        : "bg-grape"
+                  }`}
+                  style={{ width: `${ui.discordTrack.pct}%` }}
+                />
+              </div>
+              <div className="truncate text-ink/75">{ui.discordTrack.detail}</div>
+            </div>
           </div>
         </div>
       )}
@@ -658,6 +764,7 @@ export function DiscordWrappedConfigForm({
     let batchCount = 0;
     let channelsCompleted = 0;
     let channelsTotal = 0;
+    let sawContent = false;
     let isFirst = true;
 
     setSyncUi({
@@ -677,6 +784,7 @@ export function DiscordWrappedConfigForm({
         isFirst = false;
         batchCount++;
         totalScanned += res.scannedMessages;
+        if (res.sawHumanContent) sawContent = true;
         if (res.channelsTotal > 0) {
           channelsCompleted = res.channelsCompleted;
           channelsTotal = res.channelsTotal;
@@ -700,6 +808,14 @@ export function DiscordWrappedConfigForm({
         }
 
         if (res.done) {
+          const baseOk =
+            channelsTotal > 0
+              ? `Discord sync complete! Scanned ${totalScanned.toLocaleString()} messages across ${channelsCompleted}/${channelsTotal} channels in ${batchCount} batch${batchCount === 1 ? "" : "es"}.`
+              : (res.ok ?? "Discord sync complete!");
+          const intentWarn =
+            totalScanned > 20 && !sawContent
+              ? " ⚠ Message content came back empty — verify Message Content Intent is enabled on the bot."
+              : "";
           setSyncUi({
             running: false,
             stopping: false,
@@ -708,12 +824,7 @@ export function DiscordWrappedConfigForm({
             totalScanned,
             channelsCompleted,
             channelsTotal,
-            result: {
-              ok:
-                channelsTotal > 0
-                  ? `Discord sync complete! Scanned ${totalScanned.toLocaleString()} messages across ${channelsCompleted}/${channelsTotal} channels in ${batchCount} batch${batchCount === 1 ? "" : "es"}.`
-                  : (res.ok ?? "Discord sync complete!"),
-            },
+            result: { ok: `${baseOk}${intentWarn}` },
           });
           return;
         }

@@ -20,9 +20,11 @@ import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
 import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
+import { latestLiveWrappedYear } from "@/lib/wrapped";
 import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
 import { TodoCardBody } from "./_home/TodoCard";
+import { WrappedHomeButton } from "./_home/WrappedHomeButton";
 
 async function LiveFeedBody() {
   const [ticker, unlocks, now] = await Promise.all([recentSolves(20), recentUnlocks(8), serverNow()]);
@@ -58,14 +60,17 @@ export default async function Home() {
   const user = await currentUser();
   const isVerifiedMember = Boolean(user?.cfHandle);
 
-  const [look, globalLayout, todoGate, nowMs] = await Promise.all([
+  const [look, globalLayout, todoGate, wrappedGate, liveWrappedYear, nowMs] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
     isVerifiedMember ? checkFeature("todo") : null,
+    checkFeature("wrapped"),
+    latestLiveWrappedYear().catch(() => null),
     serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
+  const wrappedYear = wrappedGate.visible ? liveWrappedYear : null;
   const daySeed = Math.floor(nowMs / 86_400_000);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
@@ -112,6 +117,7 @@ export default async function Home() {
           handle={user.cfHandle}
           t={today}
           greeting={greeting}
+          wrappedYear={wrappedYear}
           globalLayout={globalLayout}
           userLayout={user.homeLayout}
           isAdmin={user.isAdmin}
@@ -162,7 +168,7 @@ export default async function Home() {
                 The PSUT scoreboard for Codeforces. Roll a GIT GUD quest and earn points for every problem you crack, race
                 the Daily Gud, then challenge a friend to a 1v1 with real CPC scoring.
               </p>
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {user ? (
                   user.cfHandle ? (
                     <>
@@ -183,6 +189,7 @@ export default async function Home() {
                     <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
                   </>
                 )}
+                {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={user?.cfHandle} />}
               </div>
               <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
             </div>

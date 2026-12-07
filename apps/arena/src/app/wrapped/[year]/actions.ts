@@ -7,6 +7,7 @@ import { linkButton, postToDiscord, SITE } from "@/lib/discord";
 import { tryLock, unlock } from "@/lib/kv";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { recordTestReaction } from "@/lib/test-accounts";
+import { isValidCardTheme, isValidCostume } from "@/app/wrapped/_components/WrappedPxl";
 import { GOAL_PLEDGES } from "@/lib/wrapped-archetypes";
 import { availableShareKinds, buildDiscordShareEmbed, isWrappedShareKind } from "@/lib/wrapped-share";
 import { canViewEdition, getClaimTeaser, getOrBuildPersonalWrapped, getWrappedEdition, updateWrappedPreferences } from "@/lib/wrapped";
@@ -62,7 +63,7 @@ export async function refreshMyWrappedAction(_prev: WrappedActionState, fd: Form
   const [edition, policy] = await Promise.all([getWrappedEdition(year), currentPolicy()]);
   if (!canViewEdition(edition, me, policy.can("club.wrapped"))) return { error: "This Rewind edition is not available yet." };
 
-  if (!(await tryLock(`wrapped:refresh:${year}:${me.id}`, 60))) {
+  if (!(await tryLock(`wrapped:refresh:${year}:${me.id}`, 60_000))) {
     return { error: "You just refreshed — please wait a minute before refreshing again." };
   }
 
@@ -113,7 +114,12 @@ export async function shareWrappedToDiscordAction(_prev: WrappedActionState, fd:
   const picked = allowed.find((o) => o.id === rawKind);
   if (!picked) return { error: "You don't have stats for that highlight yet." };
 
-  const embed = buildDiscordShareEmbed(built.payload, picked.id, SITE);
+  const rawCostume = String(fd.get("costume") ?? "").trim();
+  const rawTheme = String(fd.get("theme") ?? "").trim();
+  const embed = buildDiscordShareEmbed(built.payload, picked.id, SITE, {
+    costume: isValidCostume(rawCostume) ? rawCostume : undefined,
+    theme: isValidCardTheme(rawTheme) ? rawTheme : undefined,
+  });
 
   if (isTestUser(me)) {
     await recordTestReaction(me, "discord", "wrapped.share", `Shared ${year} Rewind (${picked.label}) to #arena`, {
@@ -125,10 +131,10 @@ export async function shareWrappedToDiscordAction(_prev: WrappedActionState, fd:
 
   const burstKey = `wrapped:discord-share-burst:${me.id}`;
   const kindKey = `wrapped:discord-share:${year}:${me.id}:${picked.id}`;
-  if (!(await tryLock(burstKey, 30))) {
+  if (!(await tryLock(burstKey, 30_000))) {
     return { error: "Easy there! Wait 30 seconds before sharing another highlight." };
   }
-  if (!(await tryLock(kindKey, 6 * 3600))) {
+  if (!(await tryLock(kindKey, 6 * 3600 * 1000))) {
     await unlock(burstKey);
     return { error: `You already shared your ${picked.label} to Discord recently (6h cooldown per highlight).` };
   }
