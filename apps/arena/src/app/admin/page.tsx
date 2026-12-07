@@ -21,6 +21,7 @@ import { Notifications } from "./sections/Notifications";
 import { Overview } from "./sections/Overview";
 import { FeaturesSection, InspectorSection, RolesSection } from "./sections/Policy";
 import { TestAccounts } from "./sections/TestAccounts";
+import { TlePoints } from "./sections/TlePoints";
 import { Training } from "./sections/Training";
 import { Wrapped } from "./sections/Wrapped";
 
@@ -113,6 +114,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
               <Access kind={str(sp.kind)} page={page} />
             ) : tab === "kinds" ? (
               <Kinds />
+            ) : tab === "tle" ? (
+              <TlePoints />
             ) : (
               <Members me={me} canEditRoles={policy.can("admin.members.roles")} q={str(sp.q).slice(0, 80)} kind={str(sp.kind)} status={status} page={page} />
             )

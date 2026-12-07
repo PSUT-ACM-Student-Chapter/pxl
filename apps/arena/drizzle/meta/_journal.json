@@ -477,6 +477,13 @@
       "when": 1797014400000,
       "tag": "0067_allowlist_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797100800000,
+      "tag": "0068_tle_legacy",
+      "breakpoints": true
     }
   ]
 }

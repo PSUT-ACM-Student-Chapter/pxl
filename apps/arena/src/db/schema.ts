@@ -626,6 +626,21 @@ export const quests = pgTable(
   ],
 );
 
+/**
+ * GIT GUD points carried over from the old TLE Discord bot (retired 2026-12-07), one row per
+ * Discord account. Claiming one gives its member a single solved quest worth `gp` (tle-legacy.ts).
+ */
+export const tleLegacy = pgTable("tle_legacy", {
+  discordId: text("discord_id").primaryKey(),
+  // Codeforces handles the bot knew for this account, as typed there.
+  handles: text("handles").array().notNull().default([]),
+  solved: integer("solved").notNull(),
+  gp: integer("gp").notNull(),
+  // Deleting the member frees the row again (their quest goes with them).
+  claimedBy: uuid("claimed_by").references(() => users.id, { onDelete: "set null" }),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+});
+
 /** Daily Gud: one problem per tier, the same for all of PSUT, released at 00:00 Amman (08:00 before 2026-10-24). */
 export const dailyProblems = pgTable(
   "daily_problems",

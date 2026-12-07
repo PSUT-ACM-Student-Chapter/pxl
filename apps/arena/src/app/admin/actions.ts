@@ -38,6 +38,8 @@ import { ensureDaily } from "@/lib/daily";
 import { setRoundHidden } from "@/lib/live";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
+import { autoMatchTle, claimTle, importTleRows } from "@/lib/tle-legacy";
+import { parseTleExport } from "@/lib/tle-legacy-rules";
 import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
@@ -453,6 +455,51 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
   await logAdmin(admin, "member.delete", m.cfHandle ?? m.email, m.email);
   done();
   return { ok: `Deleted ${m.cfHandle ?? m.email} and all their data.` };
+}
+
+// ---------------------------------------------------------------------------
+// GIT GUD points from the old TLE bot
+// ---------------------------------------------------------------------------
+
+export async function importTle(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const parsed = parseTleExport(String(form.get("json") ?? ""));
+  if (!parsed.ok) return { error: parsed.error };
+  const sim = await testIntercept(admin, "admin", "tle.import", `Import ${parsed.rows.length} old-bot rows`);
+  if (sim) return sim;
+  await importTleRows(parsed.rows);
+  const claimed = await autoMatchTle();
+  const gp = parsed.rows.reduce((s, r) => s + r.gp, 0);
+  await logAdmin(admin, "tle.import", `${parsed.rows.length} rows`, `${gp} GP, ${claimed} claimed`);
+  done();
+  const warn = parsed.mismatches.length ? ` Score doesn't match solves for: ${parsed.mismatches.join(", ")}.` : "";
+  return { ok: `Imported ${parsed.rows.length} people (${gp} GP). ${claimed} matched a member.${warn}` };
+}
+
+export async function autoMatchTleNow(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "admin", "tle.match", "Match old-bot GP to members");
+  if (sim) return sim;
+  const claimed = await autoMatchTle();
+  await logAdmin(admin, "tle.match", null, `${claimed} claimed`);
+  done();
+  return { ok: claimed ? `${claimed} more matched.` : "Nobody new matched." };
+}
+
+export async function assignTle(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const discordId = String(form.get("discordId") ?? "");
+  const handle = String(form.get("handle") ?? "").trim().toLowerCase();
+  if (!handle) return { error: "Type the member's Codeforces handle." };
+  const [m] = await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(eq(users.cfHandleLower, handle));
+  if (!m) return { error: `No member has the handle "${handle}" yet.` };
+  const sim = await testIntercept(admin, "admin", "tle.assign", `Give old-bot GP ${discordId} to ${m.handle}`, { discordId });
+  if (sim) return sim;
+  const gp = await claimTle(discordId, m.id);
+  if (gp == null) return { error: `Not given: that row is already claimed, or ${m.handle} already has old-bot GP.` };
+  await logAdmin(admin, "tle.assign", m.handle, `${gp} GP from Discord ${discordId}`);
+  done();
+  return { ok: `Gave ${gp} GP to ${m.handle}.` };
 }
 
 // ---------------------------------------------------------------------------

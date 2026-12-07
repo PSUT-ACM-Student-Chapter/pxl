@@ -25,13 +25,16 @@ import {
   addHeadOfTraining,
   startNewSemester,
   addToAllowlist,
+  assignTle,
   assignTrainers,
+  autoMatchTleNow,
   type AdminState,
   awardClubBadge,
   createAllowlistInvite,
   createClubBadge,
   createKind,
   deleteKind,
+  importTle,
   deleteMember,
   openFeedbackIssue,
   prepareIdeRunner,
@@ -861,3 +864,42 @@ export function SetupOrderForm({ current }: { current: SetupBlockId[] }) {
   );
 }
 
+
+/** Paste the JSON exported from the old TLE bot's user.db. */
+export function TleImportForm() {
+  const [state, action] = useActionState<AdminState, FormData>(importTle, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <Field label="Export JSON" htmlFor="tle-json" hint="Rows already claimed stay as they are, so uploading again is safe.">
+        <textarea id="tle-json" name="json" required rows={5} className="field font-mono text-xs" placeholder='[{"discordId": "…", "handles": ["…"], "score": 0, "deltas": []}]' />
+      </Field>
+      <SubmitButton pendingText="IMPORTING…">⇪ IMPORT AND MATCH</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+export function TleMatchButton() {
+  const [state, action] = useActionState<AdminState, FormData>(autoMatchTleNow, undefined);
+  return (
+    <form action={action} className="space-y-2">
+      <SubmitButton>↻ MATCH AGAIN</SubmitButton>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Give one unclaimed row to a member by their Codeforces handle. */
+export function TleAssignForm({ discordId }: { discordId: string }) {
+  const [state, action] = useActionState<AdminState, FormData>(assignTle, undefined);
+  return (
+    <form action={action} className="space-y-1">
+      <input type="hidden" name="discordId" value={discordId} />
+      <div className="flex flex-wrap items-center gap-2">
+        <input name="handle" required maxLength={64} aria-label="Member's Codeforces handle" placeholder="their CF handle" className="field min-w-48 flex-1" />
+        <SubmitButton>GIVE</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}

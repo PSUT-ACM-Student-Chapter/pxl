@@ -114,6 +114,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "members", label: "MEMBERS", icon: "☺", hint: "search, edit, roles, ban, delete" },
     { id: "access", label: "ALLOWLIST", icon: "✓", hint: "let non-PSUT people sign in" },
     { id: "kinds", label: "MEMBER TYPES", icon: "#", hint: "alumni, trainers, custom types" },
+    { id: "tle", label: "OLD BOT GP", icon: "⇪", hint: "GIT GUD points from the retired TLE bot" },
   ],
   club: [
     { id: "announce", label: "ANNOUNCEMENT", icon: "!", hint: "a banner on every page" },
