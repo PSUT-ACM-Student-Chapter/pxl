@@ -127,10 +127,19 @@ export function summarizeCfYear(
   let fastestContestSolve: { key: string; name: string; seconds: number } | null = null;
   let latestClutchSolve: { key: string; name: string; relativeSec: number } | null = null;
 
-  // ICPC / CF Teams tracking (when author.members.length > 1 or author.teamName is set)
+  // ICPC / CF Teams tracking — keyed by canonical sorted member roster so same teammates
+  // under different team names merge into one squad; PRACTICE submissions never inflate contests.
   const teamMap = new Map<
     string,
-    { teamName: string; teammates: Set<string>; contests: Set<number>; solves: Set<string>; submissions: number }
+    {
+      fallbackName: string;
+      latestName: string | null;
+      nameContests: Map<string, Set<number>>;
+      teammates: Map<string, string>;
+      contests: Set<number>;
+      solves: Set<string>;
+      submissions: number;
+    }
   >();
   const teammateMap = new Map<string, { handle: string; contests: Set<number>; solves: Set<string> }>();
 
@@ -204,28 +213,60 @@ export function summarizeCfYear(
       const lang = normalizeLang(sub.programmingLanguage);
       langCounts.set(lang, (langCounts.get(lang) ?? 0) + 1);
 
-      // ICPC / CF Teams
+      // ICPC / CF Teams — only actual contest/virtual/out-of-comp participations (never PRACTICE upsolves)
+      const pType = sub.author?.participantType ?? "PRACTICE";
       const members = sub.author?.members ?? [];
       const teamName = sub.author?.teamName?.trim();
-      if (teamName || members.length > 1) {
-        const label = teamName || members.map((m) => m.handle).sort().join(" + ");
-        const tKey = label.toLowerCase();
+      if (pType !== "PRACTICE" && (members.length > 1 || Boolean(teamName))) {
+        const rosterHandles = new Map<string, string>();
+        for (const m of members) {
+          const mk = m.handle.toLowerCase();
+          if (!rosterHandles.has(mk)) rosterHandles.set(mk, m.handle);
+        }
+        if (!rosterHandles.has(handleLower)) rosterHandles.set(handleLower, handle);
+        const sortedKeys = [...rosterHandles.keys()].sort();
+        const fallbackName = [...rosterHandles.values()].sort().join(" + ");
+        const tKey =
+          sortedKeys.length > 1
+            ? sortedKeys.join("|")
+            : `solo:${handleLower}:${(teamName || fallbackName).toLowerCase()}`;
+
         let entry = teamMap.get(tKey);
         if (!entry) {
-          entry = { teamName: label, teammates: new Set(), contests: new Set(), solves: new Set(), submissions: 0 };
+          entry = {
+            fallbackName,
+            latestName: null,
+            nameContests: new Map(),
+            teammates: new Map(),
+            contests: new Set(),
+            solves: new Set(),
+            submissions: 0,
+          };
           teamMap.set(tKey, entry);
         }
         entry.submissions++;
-        if (sub.contestId) entry.contests.add(sub.contestId);
+        if (sub.contestId) {
+          entry.contests.add(sub.contestId);
+          if (teamName) {
+            entry.latestName = teamName;
+            let nc = entry.nameContests.get(teamName);
+            if (!nc) {
+              nc = new Set();
+              entry.nameContests.set(teamName, nc);
+            }
+            nc.add(sub.contestId);
+          }
+        } else if (teamName) {
+          entry.latestName = teamName;
+        }
         if (isOk) entry.solves.add(key);
 
-        for (const m of members) {
-          if (m.handle.toLowerCase() === handleLower) continue;
-          entry.teammates.add(m.handle);
-          const mk = m.handle.toLowerCase();
+        for (const [mk, mh] of rosterHandles) {
+          if (mk === handleLower) continue;
+          if (!entry.teammates.has(mk)) entry.teammates.set(mk, mh);
           let tm = teammateMap.get(mk);
           if (!tm) {
-            tm = { handle: m.handle, contests: new Set(), solves: new Set() };
+            tm = { handle: mh, contests: new Set(), solves: new Set() };
             teammateMap.set(mk, tm);
           }
           if (sub.contestId) tm.contests.add(sub.contestId);
@@ -366,13 +407,24 @@ export function summarizeCfYear(
     .map(([lang, count]) => ({ lang, count }));
 
   const teams: CfTeamSummary[] = [...teamMap.values()]
-    .map((t) => ({
-      teamName: t.teamName,
-      teammates: [...t.teammates].sort(),
-      contests: t.contests.size,
-      solves: t.solves.size,
-      submissions: t.submissions,
-    }))
+    .filter((t) => t.contests.size > 0)
+    .map((t) => {
+      let bestName = t.latestName ?? t.fallbackName;
+      let bestCount = -1;
+      for (const [name, cSet] of t.nameContests) {
+        if (cSet.size > bestCount || (cSet.size === bestCount && name === t.latestName)) {
+          bestName = name;
+          bestCount = cSet.size;
+        }
+      }
+      return {
+        teamName: bestName,
+        teammates: [...t.teammates.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
+        contests: t.contests.size,
+        solves: t.solves.size,
+        submissions: t.submissions,
+      };
+    })
     .sort((a, b) => b.contests - a.contests || b.solves - a.solves);
 
   const topTeammates = [...teammateMap.values()]

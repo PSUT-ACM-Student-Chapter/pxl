@@ -732,19 +732,24 @@ export async function getOrBuildPersonalWrapped(
     db
       .select({ key: solves.problemKey, solvedAt: solves.solvedAt })
       .from(solves)
-      .where(and(eq(solves.userId, u.id), inArray(solves.problemKey, SHEET_KEYS))),
+      .where(
+        and(
+          eq(solves.userId, u.id),
+          inArray(solves.problemKey, SHEET_KEYS),
+          gte(solves.solvedAt, start),
+          lt(solves.solvedAt, end),
+        ),
+      ),
   ]);
 
   let cp31: PersonalCp31Summary | null = null;
   if (cp31Rows.length > 0) {
     const doneByRating = new Map<number, number>();
-    let solvedInYear = 0;
     let topRating: number | null = null;
     for (const row of cp31Rows) {
       const r = SHEET_RATING_BY_KEY.get(row.key);
       if (!r) continue;
       doneByRating.set(r, (doneByRating.get(r) ?? 0) + 1);
-      if (row.solvedAt >= start && row.solvedAt < end) solvedInYear++;
       if (topRating === null || r > topRating) topRating = r;
     }
     const byRating = SHEET_RATINGS.map((rating) => ({
@@ -754,7 +759,7 @@ export async function getOrBuildPersonalWrapped(
     })).filter((b) => b.done > 0);
     const fullClearedRatings = byRating.filter((b) => b.done >= b.total).map((b) => b.rating);
     cp31 = {
-      solvedInYear,
+      solvedInYear: cp31Rows.length,
       totalAllTime: cp31Rows.length,
       totalSheetProblems: SHEET_PROBLEMS.length,
       topRating,
@@ -1118,17 +1123,55 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     for (const l of s.topLanguages) langMap.set(l.lang, (langMap.get(l.lang) ?? 0) + l.count);
     if (s.busiestDay) cfDayMap.set(s.busiestDay.day, (cfDayMap.get(s.busiestDay.day) ?? 0) + s.busiestDay.solves);
 
+    // Merge same-member teams per coder first (handles legacy cached summaries where
+    // the same teammates competed under multiple team names), then take max across teammates.
+    const coderRosterMap = new Map<
+      string,
+      { members: Map<string, string>; contests: number; solves: number; bestName: string; bestNameContests: number }
+    >();
     for (const tm of s.teams) {
-      const tk = tm.teamName.toLowerCase();
-      const existing = teamMap.get(tk) ?? { teamName: tm.teamName, members: new Map<string, string>(), contests: 0, solves: 0 };
-      existing.members.set(c.handle.toLowerCase(), c.handle);
+      if (tm.contests <= 0) continue;
+      const memberMap = new Map<string, string>();
+      memberMap.set(c.handle.toLowerCase(), c.handle);
       for (const mate of tm.teammates) {
         const mk = mate.toLowerCase();
-        if (!existing.members.has(mk)) existing.members.set(mk, mate);
+        if (!memberMap.has(mk)) memberMap.set(mk, mate);
       }
-      existing.contests = Math.max(existing.contests, tm.contests);
-      existing.solves = Math.max(existing.solves, tm.solves);
-      teamMap.set(tk, existing);
+      const rosterKey =
+        memberMap.size > 1
+          ? [...memberMap.keys()].sort().join("|")
+          : `solo:${c.handle.toLowerCase()}:${tm.teamName.toLowerCase()}`;
+      const cur = coderRosterMap.get(rosterKey) ?? {
+        members: memberMap,
+        contests: 0,
+        solves: 0,
+        bestName: tm.teamName,
+        bestNameContests: -1,
+      };
+      cur.contests += tm.contests;
+      cur.solves += tm.solves;
+      if (tm.contests >= cur.bestNameContests) {
+        cur.bestName = tm.teamName;
+        cur.bestNameContests = tm.contests;
+      }
+      coderRosterMap.set(rosterKey, cur);
+    }
+    for (const [rosterKey, cr] of coderRosterMap) {
+      const existing = teamMap.get(rosterKey) ?? {
+        teamName: cr.bestName,
+        members: new Map<string, string>(),
+        contests: 0,
+        solves: 0,
+      };
+      for (const [mk, mv] of cr.members) {
+        if (!existing.members.has(mk)) existing.members.set(mk, mv);
+      }
+      if (cr.contests > existing.contests) {
+        existing.teamName = cr.bestName;
+      }
+      existing.contests = Math.max(existing.contests, cr.contests);
+      existing.solves = Math.max(existing.solves, cr.solves);
+      teamMap.set(rosterKey, existing);
     }
 
     if (c.batch && s.uniqueSolves > 0) {
@@ -1579,6 +1622,59 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     podium: makePodium(discordEligible, (d) => d.legacyBotCommands, (d, rank) =>
       discordEntry(d, rank, `${d.legacyBotCommands} cmds`, d.legacyBotNogudCount ? `${d.legacyBotNogudCount}× ;nogud` : "True OG"),
     ),
+  });
+  const buildCmdFamilyPodium = (names: readonly string[], minCount: number, unit: string, detail: string) => {
+    const scored = discordEligible
+      .map((d) => {
+        const cmds = d.botDetails?.commands;
+        if (!cmds) return { d, count: 0 };
+        let count = 0;
+        for (const n of names) count += cmds[n] ?? 0;
+        return { d, count };
+      })
+      .filter((x) => x.count >= minCount);
+    return makePodium(
+      scored,
+      (x) => x.count,
+      (x, rank) => discordEntry(x.d, rank, `${x.count} ${unit}`, detail),
+    );
+  };
+  pushCat({
+    id: "discord-plot",
+    wing: "discord",
+    title: "GRAPH ADDICT",
+    subtitle: "Most ;plot / ;gitgudplot / ;ggplot graphs",
+    icon: "📊",
+    podium: buildCmdFamilyPodium(["plot", "gitgudplot", "ggplot"], 3, "graphs", "Certified chart watcher"),
+  });
+  pushCat({
+    id: "discord-vc",
+    wing: "discord",
+    title: "OG VC & MASHUP GRINDER",
+    subtitle: "Most ;vc / ;ratedvc / ;mashup / ;teamrate cmds",
+    icon: "⏱",
+    podium: buildCmdFamilyPodium(
+      ["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"],
+      3,
+      "cmds",
+      "Virtual contest specialist",
+    ),
+  });
+  pushCat({
+    id: "discord-og-duel",
+    wing: "discord",
+    title: "OG BOT DUELIST",
+    subtitle: "Most ;duel / ;fair_duel / ;relay / ;bracket cmds",
+    icon: "⚔️",
+    podium: buildCmdFamilyPodium(["duel", "fair_duel", "relay", "bracket"], 3, "duels", "Before Arena 1v1s existed"),
+  });
+  pushCat({
+    id: "discord-unfinished",
+    wing: "discord",
+    title: "UNFINISHED BUSINESS",
+    subtitle: "Most ;upsolve / ;retry / ;fullsolve / ;todo checks",
+    icon: "🔄",
+    podium: buildCmdFamilyPodium(["upsolve", "retry", "fullsolve", "todo"], 3, "checks", "No problem left behind"),
   });
   pushCat({
     id: "discord-petfluencer",

@@ -83,6 +83,19 @@ export function ClubWrappedClient({
   const [wing, setWing] = useState<ChampionTabId>("highlights");
   const [champQuery, setChampQuery] = useState("");
   const [globalTab, setGlobalTab] = useState<"overview" | "codeforces" | "community" | "champions" | "all">("overview");
+  const selectGlobalTab = (next: "overview" | "codeforces" | "community" | "champions" | "all", scroll = false) => {
+    setGlobalTab(next);
+    if (scroll) {
+      requestAnimationFrame(() => document.getElementById("global-wrapped-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+  };
+  const globalTabs: { id: "overview" | "codeforces" | "community" | "champions" | "all"; label: string }[] = [
+    { id: "overview", label: "⚡ OVERVIEW" },
+    { id: "codeforces", label: "💻 CODEFORCES & CP-31" },
+    ...(hasDiscord || t.legacyBotCommands > 0 ? [{ id: "community" as const, label: "💬 DISCORD & #PETS" }] : []),
+    ...(club.champions.length > 0 ? [{ id: "champions" as const, label: `🏆 HALL OF FAME (${club.champions.length})` }] : []),
+    { id: "all", label: "▤ ALL" },
+  ];
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -531,19 +544,12 @@ export function ClubWrappedClient({
 
       {/* Retro OS Dashboard Tab Bar */}
       <div
-        className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel p-2 shadow-[4px_4px_0_0_var(--color-shadow)]"
+        id="global-wrapped-tabs"
+        className="flex flex-wrap items-center gap-1.5 scroll-mt-4 border-2 border-line bg-panel p-2 shadow-[4px_4px_0_0_var(--color-shadow)]"
         role="tablist"
         aria-label="Global Rewind sections"
       >
-        {(
-          [
-            { id: "overview", label: "⚡ OVERVIEW" },
-            { id: "codeforces", label: "💻 CODEFORCES & CP-31" },
-            ...(hasDiscord || t.legacyBotCommands > 0 ? [{ id: "community" as const, label: "💬 DISCORD & #PETS" }] : []),
-            ...(club.champions.length > 0 ? [{ id: "champions" as const, label: `🏆 HALL OF FAME (${club.champions.length})` }] : []),
-            { id: "all", label: "▤ ALL" },
-          ] as { id: "overview" | "codeforces" | "community" | "champions" | "all"; label: string }[]
-        ).map((tab) => {
+        {globalTabs.map((tab) => {
           const active = globalTab === tab.id;
           return (
             <button
@@ -551,7 +557,7 @@ export function ClubWrappedClient({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setGlobalTab(tab.id)}
+              onClick={() => selectGlobalTab(tab.id)}
               className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] transition-colors ${
                 active
                   ? "bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
@@ -1100,7 +1106,7 @@ export function ClubWrappedClient({
                     </p>
                     <div className="max-h-[440px] space-y-2.5 overflow-y-auto pr-1">
                       {club.topTeams.map((tm, idx) => (
-                        <div key={tm.teamName.toLowerCase()} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
+                        <div key={`${tm.teamName.toLowerCase()}:${tm.members.join("|")}`} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
                           <div className="min-w-0">
                             <div className="truncate font-pixel text-[9px] text-title">
                               {idx < 3 ? `${MEDALS[idx]} ` : ""}{tm.teamName}
@@ -1189,7 +1195,7 @@ export function ClubWrappedClient({
             headline: `Batch ${topBatch.batch} Carried ${club.year}`,
             detail: `${topBatch.solves.toLocaleString()} solves across ${topBatch.coders} coders — averaging ${topBatch.avgSolves} solves per coder.`,
             accent: "bg-amber/15",
-            jumpTab: "champions",
+            jumpTab: club.champions.length > 0 ? "champions" : "codeforces",
           });
         }
 
@@ -1230,7 +1236,7 @@ export function ClubWrappedClient({
             headline: `Batch ${topBatch.batch} Took #1`,
             detail: `${topBatch.solves.toLocaleString()} solves across ${topBatch.coders} coders (${topBatch.avgSolves}/coder) led all PSUT intakes.`,
             accent: "bg-amber/15",
-            jumpTab: "champions",
+            jumpTab: club.champions.length > 0 ? "champions" : "codeforces",
           });
         }
 
@@ -1299,29 +1305,35 @@ export function ClubWrappedClient({
               </div>
 
               <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {facts.slice(0, 6).map((f) => (
-                  <div
-                    key={f.tag}
-                    className={`flex flex-col justify-between border-2 border-line ${f.accent} p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-pixel text-[7px] text-title">{f.icon} {f.tag}</span>
-                        {f.jumpTab && globalTab !== "all" && (
-                          <button
-                            type="button"
-                            onClick={() => setGlobalTab(f.jumpTab!)}
-                            className="cursor-pointer border border-line bg-panel px-1.5 py-0.5 font-pixel text-[6px] text-ink hover:bg-acm hover:text-white"
-                          >
-                            DETAILS →
-                          </button>
-                        )}
+                {facts.slice(0, 6).map((f) => {
+                  const jumpLabel =
+                    f.jumpTab === "codeforces"
+                      ? "💻 EXPLORE CODEFORCES & CP-31 →"
+                      : f.jumpTab === "community"
+                        ? "💬 EXPLORE DISCORD & #PETS →"
+                        : "🏆 OPEN HALL OF FAME →";
+                  return (
+                    <div
+                      key={f.tag}
+                      className={`flex flex-col justify-between gap-3 border-2 border-line ${f.accent} p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]`}
+                    >
+                      <div>
+                        <div className="font-pixel text-[7px] text-title">{f.icon} {f.tag}</div>
+                        <div className="mt-2 font-pixel text-[11px] leading-snug text-title">{f.headline}</div>
+                        <p className="mt-1.5 text-xs leading-relaxed text-ink/85">{f.detail}</p>
                       </div>
-                      <div className="mt-2 font-pixel text-[11px] leading-snug text-title">{f.headline}</div>
-                      <p className="mt-1.5 text-xs leading-relaxed text-ink/85">{f.detail}</p>
+                      {f.jumpTab && globalTab !== "all" && (
+                        <button
+                          type="button"
+                          onClick={() => selectGlobalTab(f.jumpTab!, true)}
+                          className="w-full cursor-pointer border-2 border-line bg-panel px-2.5 py-1.5 text-left font-pixel text-[7px] text-title transition-colors hover:bg-acm hover:text-white"
+                        >
+                          {jumpLabel}
+                        </button>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </Window>
@@ -1739,6 +1751,34 @@ export function ClubWrappedClient({
                   </div>
                 )}
 
+                {club.botAndPets?.serverCommandCounts && (() => {
+                  const sc = club.botAndPets.serverCommandCounts;
+                  const sum = (keys: string[]) => keys.reduce((acc, k) => acc + (sc[k] ?? 0), 0);
+                  const families = [
+                    { icon: "🎁", label: ";where (prizes)", count: sum(["where"]) },
+                    { icon: "📊", label: ";plot / ;ggplot", count: sum(["plot", "gitgudplot", "ggplot"]) },
+                    { icon: "⚔️", label: ";duel / ;relay / ;bracket", count: sum(["duel", "fair_duel", "relay", "bracket"]) },
+                    { icon: "⏱", label: ";vc / ;ratedvc / ;mashup", count: sum(["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"]) },
+                    { icon: "📘", label: ";tle (CP-31)", count: sum(["tle", "tle_handle", "tle_leaderboard"]) },
+                    { icon: "🔄", label: ";upsolve / ;retry / ;todo", count: sum(["upsolve", "retry", "fullsolve", "todo"]) },
+                    { icon: "🎲", label: ";ask / ;no", count: sum(["ask", "no"]) },
+                    { icon: "🎮", label: ";interactive / ;training", count: sum(["interactive", "training"]) },
+                  ].filter((f) => f.count > 0);
+                  if (families.length === 0) return null;
+                  return (
+                    <div className="space-y-1.5 border-2 border-line bg-surface p-3">
+                      <div className="font-pixel text-[8px] text-title">🕹 OG TLE BOT CULTURE BREAKDOWN</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {families.map((f) => (
+                          <span key={f.label} className="border border-line bg-panel px-2 py-0.5 text-[11px] font-semibold">
+                            {f.icon} {f.label} <strong className="text-acm-dark">×{f.count.toLocaleString()}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {club.legacyBotTopCommands.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {club.legacyBotTopCommands.slice(0, 8).map((c) => (
@@ -1900,6 +1940,44 @@ export function ClubWrappedClient({
           />
         </Window>
       )}
+
+      {/* Bottom Section Navigator for Effortless Category Discovery */}
+      {globalTab !== "all" && (() => {
+        const ordered = globalTabs.filter((tab) => tab.id !== "all");
+        const curIdx = ordered.findIndex((tab) => tab.id === globalTab);
+        const prevTab = curIdx > 0 ? ordered[curIdx - 1] : null;
+        const nextTab = curIdx >= 0 && curIdx < ordered.length - 1 ? ordered[curIdx + 1] : null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel p-3.5 shadow-[4px_4px_0_0_var(--color-shadow)]">
+            {prevTab ? (
+              <button
+                type="button"
+                onClick={() => selectGlobalTab(prevTab.id, true)}
+                className="btn bg-surface text-ink"
+              >
+                ← {prevTab.label}
+              </button>
+            ) : (
+              <span className="font-pixel text-[8px] text-ink/60">KEEP EXPLORING PSUT {club.year} →</span>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {nextTab ? (
+                <button
+                  type="button"
+                  onClick={() => selectGlobalTab(nextTab.id, true)}
+                  className="btn bg-acm text-white"
+                >
+                  NEXT: {nextTab.label} →
+                </button>
+              ) : (
+                <Link href={personalHref} className="btn bg-phosphor text-ink">
+                  {personalLabel}
+                </Link>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

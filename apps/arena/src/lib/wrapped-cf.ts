@@ -204,40 +204,75 @@ export async function syncWrappedCfBatch(
     let synced = 0;
     let failed = 0;
     const errors: string[] = [];
+    const deadlineMs = Date.now() + 22_000;
+    const isTransientCfError = (msg: string) =>
+      /timeout|timed out|limit|429|50[0-4]|fetch failed|ECONNRESET|ETIMEDOUT|network/i.test(msg);
 
-    for (const row of batchRows) {
-      try {
-        let info = infoMap.get(row.handleLower);
-        if (!info) {
-          const single = await cf.userInfo([row.handle]);
-          info = single[0];
+    const pendingUpdates: {
+      handleLower: string;
+      handle?: string;
+      summary?: CfYearSummary;
+      syncError: string | null;
+    }[] = [];
+
+    for (let idx = 0; idx < batchRows.length; idx++) {
+      if (idx > 0 && Date.now() >= deadlineMs) break;
+      const row = batchRows[idx];
+      let done = false;
+
+      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        try {
+          let info = infoMap.get(row.handleLower);
+          if (!info) {
+            const single = await cf.userInfo([row.handle]);
+            info = single[0];
+          }
+          const canonical = info?.handle ?? row.handle;
+          const subs = await cf.userStatus(canonical);
+          // Skip redundant user.rating call when Codeforces reports the account has never been rated.
+          const isUnrated = info != null && info.rating == null && info.maxRating == null;
+          const ratings = isUnrated ? [] : await cf.userRating(canonical).catch(() => []);
+          const summary = summarizeCfYear(canonical, year, subs, ratings, info);
+
+          pendingUpdates.push({ handleLower: row.handleLower, handle: canonical, summary, syncError: null });
+          synced++;
+          done = true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Codeforces sync failed";
+          if (attempt === 0 && isTransientCfError(msg)) {
+            if (Date.now() + 2500 < deadlineMs) {
+              await new Promise((resolve) => setTimeout(resolve, 1500));
+              continue;
+            }
+            if (idx > 0) {
+              // Defer this handle to the next batch with a fresh time budget instead of marking failed.
+              done = true;
+              idx = batchRows.length;
+              break;
+            }
+          }
+          failed++;
+          errors.push(`${row.handle}: ${msg}`);
+          pendingUpdates.push({ handleLower: row.handleLower, syncError: msg.slice(0, 240) });
+          done = true;
         }
-        const canonical = info?.handle ?? row.handle;
-        const [subs, ratings] = [await cf.userStatus(canonical), await cf.userRating(canonical).catch(() => [])];
-        const summary = summarizeCfYear(canonical, year, subs, ratings, info);
-
-        await db
-          .update(wrappedCfRoster)
-          .set({
-            handle: canonical,
-            summary,
-            syncedAt: new Date(),
-            syncError: null,
-          })
-          .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, row.handleLower)));
-        synced++;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Codeforces sync failed";
-        failed++;
-        errors.push(`${row.handle}: ${msg}`);
-        await db
-          .update(wrappedCfRoster)
-          .set({
-            syncedAt: new Date(),
-            syncError: msg.slice(0, 240),
-          })
-          .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, row.handleLower)));
       }
+    }
+
+    if (pendingUpdates.length > 0) {
+      const now = new Date();
+      await db.transaction(async (tx) => {
+        for (const u of pendingUpdates) {
+          await tx
+            .update(wrappedCfRoster)
+            .set(
+              u.summary
+                ? { handle: u.handle, summary: u.summary, syncedAt: now, syncError: null }
+                : { syncedAt: now, syncError: u.syncError },
+            )
+            .where(and(eq(wrappedCfRoster.year, year), eq(wrappedCfRoster.handleLower, u.handleLower)));
+        }
+      });
     }
 
     if (synced > 0) {
