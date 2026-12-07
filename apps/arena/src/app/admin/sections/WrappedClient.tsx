@@ -146,8 +146,11 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
       discordTrackState = { status: "running", pct: 5, detail: "Starting Discord channel scan…" };
       pushSyncProgress();
 
-      const callWithRetry = async <T extends { locked?: boolean }>(fn: () => Promise<T>): Promise<T> => {
-        for (let attempt = 0; attempt < 3; attempt++) {
+      const callWithRetry = async <T extends { locked?: boolean }>(
+        fn: () => Promise<T>,
+        allowErrorRetry = true,
+      ): Promise<T> => {
+        for (let attempt = 0; ; attempt++) {
           try {
             const res = await fn();
             if (res.locked && attempt < 2 && !cancelRef.current) {
@@ -156,21 +159,20 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
             }
             return res;
           } catch (err) {
-            if (attempt < 2 && !cancelRef.current) {
+            if (allowErrorRetry && attempt < 2 && !cancelRef.current) {
               await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
               continue;
             }
             throw err;
           }
         }
-        return fn();
       };
 
       const runCfTrack = async (): Promise<{ error?: string }> => {
         let cfFirst = true;
         while (!cancelRef.current) {
           const resetNow = cfFirst;
-          const res = await callWithRetry(() => syncCfBatchAction(targetYear, { limit: 8, resetAll: resetNow }));
+          const res = await callWithRetry(() => syncCfBatchAction(targetYear, { limit: 8, resetAll: resetNow }), !resetNow);
           cfFirst = false;
           cfSynced += res.synced;
           cfFailed += res.failed;
@@ -211,9 +213,11 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
       const runDiscordTrack = async (): Promise<{ error?: string }> => {
         let discordFirst = true;
         let discordBatches = 0;
+        let zeroProgressStalls = 0;
         while (!cancelRef.current) {
           const resetNow = discordFirst;
-          const res = await callWithRetry(() => syncDiscordBatchAction(targetYear, { reset: resetNow }));
+          const prevDone = discordDone;
+          const res = await callWithRetry(() => syncDiscordBatchAction(targetYear, { reset: resetNow }), !resetNow);
           discordFirst = false;
           discordBatches++;
           discordMsgs += res.scannedMessages;
@@ -235,6 +239,19 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
             discordTrackState = { status: "error", pct: discordTrackState.pct, detail: res.error };
             pushSyncProgress();
             return { error: res.error };
+          }
+
+          if (!res.done && res.scannedMessages === 0 && res.channelsCompleted === prevDone) {
+            zeroProgressStalls++;
+            if (zeroProgressStalls >= 3) {
+              const stallMsg = "Discord sync stalled after 3 consecutive rate-limited/empty batches. Try resuming shortly.";
+              cancelRef.current = true;
+              discordTrackState = { status: "error", pct: discordTrackState.pct, detail: stallMsg };
+              pushSyncProgress();
+              return { error: stallMsg };
+            }
+          } else {
+            zeroProgressStalls = 0;
           }
 
           const chRatio = discordTotal > 0 ? discordDone / discordTotal : 0.2;

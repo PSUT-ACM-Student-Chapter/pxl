@@ -190,20 +190,23 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 type PageFetchResult =
   | { kind: "ok"; msgs: RawDiscordMessage[]; pauseMs: number }
-  | { kind: "permanent" } // 403 / 404 — unreadable or deleted channel
+  | { kind: "permanent" } // 400 / 403 / 404 — unreadable or invalid channel
+  | { kind: "fatal"; message: string } // 401 — invalid/revoked bot token
   | { kind: "transient" }; // 429 / 5xx / timeout — keep cursor and resume on next batch
 
 /**
  * Fetch one 100-message page from Discord with full bucket rate-limit awareness.
  * Retries 429 Too Many Requests (honoring Retry-After) and transient 5xx errors
- * instead of falsely marking a busy channel "done".
+ * within `deadlineMs` instead of falsely marking a busy channel "done".
  */
-async function fetchChannelMessagesPage(channelId: string, before: string): Promise<PageFetchResult> {
+async function fetchChannelMessagesPage(channelId: string, before: string, deadlineMs: number): Promise<PageFetchResult> {
   const token = process.env.DISCORD_BOT_TOKEN;
-  if (!token) return { kind: "transient" };
+  if (!token) return { kind: "fatal", message: "DISCORD_BOT_TOKEN is not configured." };
   const url = `${DISCORD_API_BASE}/channels/${channelId}/messages?limit=100&before=${encodeURIComponent(before)}`;
 
   for (let attempt = 0; attempt < 4; attempt++) {
+    const remainingBudget = deadlineMs - Date.now();
+    if (remainingBudget < 800) return { kind: "transient" };
     try {
       const res = await fetch(url, {
         method: "GET",
@@ -211,7 +214,7 @@ async function fetchChannelMessagesPage(channelId: string, before: string): Prom
           Authorization: `Bot ${token}`,
           "User-Agent": "PXL Arena (https://arena.psutacm.com, 1)",
         },
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(Math.min(10_000, Math.max(1_000, remainingBudget))),
         cache: "no-store",
       });
 
@@ -226,7 +229,11 @@ async function fetchChannelMessagesPage(channelId: string, before: string): Prom
         return { kind: "ok", msgs, pauseMs };
       }
 
-      if (res.status === 403 || res.status === 404) {
+      if (res.status === 401) {
+        return { kind: "fatal", message: "Discord bot token was rejected (401 Unauthorized)." };
+      }
+
+      if (res.status === 400 || res.status === 403 || res.status === 404) {
         return { kind: "permanent" };
       }
 
@@ -239,21 +246,24 @@ async function fetchChannelMessagesPage(channelId: string, before: string): Prom
             : Number.isFinite(headerRetry) && headerRetry > 0
               ? headerRetry
               : 1.5;
-        if (attempt < 3) {
-          await sleep(Math.min(5000, Math.ceil(waitSec * 1000) + 150));
+        const waitMs = Math.min(5000, Math.ceil(waitSec * 1000) + 150);
+        if (attempt < 3 && Date.now() + waitMs + 1000 < deadlineMs) {
+          await sleep(waitMs);
           continue;
         }
         return { kind: "transient" };
       }
 
-      if (res.status >= 500 && attempt < 2) {
-        await sleep(600 * (attempt + 1));
+      const retryWait = 600 * (attempt + 1);
+      if (res.status >= 500 && attempt < 2 && Date.now() + retryWait + 1000 < deadlineMs) {
+        await sleep(retryWait);
         continue;
       }
       return { kind: "transient" };
     } catch {
-      if (attempt < 2) {
-        await sleep(600 * (attempt + 1));
+      const retryWait = 600 * (attempt + 1);
+      if (attempt < 2 && Date.now() + retryWait + 1000 < deadlineMs) {
+        await sleep(retryWait);
         continue;
       }
       return { kind: "transient" };
@@ -295,36 +305,12 @@ export async function syncWrappedDiscordBatch(
     const channelsMeta = await listWrappedDiscordChannels(targetGuildId);
     const channelNameById = new Map(channelsMeta.map((c) => [c.id, c.name]));
 
-    const legacySet = new Set(edition.legacyBotChannelIds ?? []);
-    const petsChannelId = edition.petsChannelId?.trim() || null;
-    const publicIds = edition.discordScanAll ? channelsMeta.map((c) => c.id) : (edition.discordChannelIds ?? []);
-    const baseChannelSet = new Set([...publicIds, ...legacySet, ...(petsChannelId ? [petsChannelId] : [])]);
-
-    // Also include active public threads (type 10/11) under scanned channels so thread
-    // discussions in #help, #general, #pets, or legacy bot channels are never missed.
-    const parentByChannelId = new Map<string, string>();
-    try {
-      const active = await api<{ threads?: { id: string; name?: string; type: number; parent_id?: string | null }[] }>(
-        `/guilds/${targetGuildId}/threads/active`,
-      );
-      for (const th of active.threads ?? []) {
-        if (th.type !== 10 && th.type !== 11) continue; // public / news threads only
-        const parentId = th.parent_id ?? null;
-        if (!parentId || !baseChannelSet.has(parentId)) continue;
-        parentByChannelId.set(th.id, parentId);
-        channelNameById.set(th.id, channelNameById.get(parentId) ?? th.name ?? th.id);
-      }
-    } catch {
-      // Best-effort: if threads endpoint is unavailable, continue with regular channels.
-    }
-
-    const allChannelIds = [...new Set([...baseChannelSet, ...parentByChannelId.keys()])];
-    if (allChannelIds.length === 0) {
-      return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, unconfigured: true, error: "Enable 'Scan entire server' or pick at least one Discord channel first." };
-    }
-
     const stateKey = `wrapped:discord-state:${year}`;
-    type CursorState = { cursors: Record<string, string | "done">; sawHumanContent?: boolean };
+    type CursorState = {
+      cursors: Record<string, string | "done">;
+      sawHumanContent?: boolean;
+      threadParents?: Record<string, { parentId: string; name: string }>;
+    };
     let state: CursorState = { cursors: {} };
 
     if (opts.reset) {
@@ -340,6 +326,46 @@ export async function syncWrappedDiscordBatch(
           state = { cursors: {} };
         }
       }
+    }
+
+    const legacySet = new Set(edition.legacyBotChannelIds ?? []);
+    const petsChannelId = edition.petsChannelId?.trim() || null;
+    const publicIds = edition.discordScanAll ? channelsMeta.map((c) => c.id) : (edition.discordChannelIds ?? []);
+    const baseChannelSet = new Set([...publicIds, ...legacySet, ...(petsChannelId ? [petsChannelId] : [])]);
+
+    // Merge previously discovered threads (persisted in CursorState) with live active public threads
+    // so a thread that archives mid-sync or a transient /threads/active blip never drops half-scanned threads.
+    const parentByChannelId = new Map<string, string>();
+    const persistedThreads = { ...(state.threadParents ?? {}) };
+    for (const [tid, meta] of Object.entries(persistedThreads)) {
+      if (baseChannelSet.has(meta.parentId)) {
+        parentByChannelId.set(tid, meta.parentId);
+        channelNameById.set(tid, channelNameById.get(meta.parentId) ?? meta.name);
+      }
+    }
+    try {
+      const active = await api<{ threads?: { id: string; name?: string; type: number; parent_id?: string | null }[] }>(
+        `/guilds/${targetGuildId}/threads/active`,
+      );
+      for (const th of active.threads ?? []) {
+        if (th.type !== 10 && th.type !== 11) continue; // public / news threads only
+        const parentId = th.parent_id ?? null;
+        if (!parentId || !baseChannelSet.has(parentId)) continue;
+        const resolvedName = channelNameById.get(parentId) ?? th.name ?? th.id;
+        parentByChannelId.set(th.id, parentId);
+        channelNameById.set(th.id, resolvedName);
+        persistedThreads[th.id] = { parentId, name: resolvedName };
+      }
+    } catch {
+      // Best-effort: persisted threads remain intact even if /threads/active hiccups.
+    }
+    if (Object.keys(persistedThreads).length > 0) {
+      state.threadParents = persistedThreads;
+    }
+
+    const allChannelIds = [...new Set([...baseChannelSet, ...parentByChannelId.keys()])];
+    if (allChannelIds.length === 0) {
+      return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, unconfigured: true, error: "Enable 'Scan entire server' or pick at least one Discord channel first." };
     }
 
     // Load existing accumulated rows into memory so incremental batches merge cleanly.
@@ -378,8 +404,10 @@ export async function syncWrappedDiscordBatch(
 
     let pagesUsed = 0;
     let scannedMessages = 0;
+    let fatalError: string | null = null;
     const dirtyIds = new Set<string>();
     const countedLegacyMsgIds = new Set<string>();
+    const pendingBotReplyCredits: { userId: string; userName: string; refId?: string }[] = [];
     let sawHumanContent = Boolean(state.sawHumanContent);
 
     const pendingChannels = allChannelIds.filter((id) => state.cursors[id] !== "done");
@@ -387,7 +415,7 @@ export async function syncWrappedDiscordBatch(
     const concurrency = Math.min(4, Math.max(1, pendingChannels.length));
 
     const runChannelWorker = async () => {
-      while (pagesUsed < maxPages && Date.now() < deadlineMs) {
+      while (pagesUsed < maxPages && Date.now() < deadlineMs && !fatalError) {
         const channelId = pendingChannels[queueIdx++];
         if (!channelId) break;
 
@@ -398,11 +426,15 @@ export async function syncWrappedDiscordBatch(
         const isLegacyChannel = legacySet.has(channelId) || (parentId != null && legacySet.has(parentId));
         const isPetsChannel = petsChannelId === channelId || (parentId != null && petsChannelId === parentId);
 
-        while (pagesUsed < maxPages && Date.now() < deadlineMs) {
+        while (pagesUsed < maxPages && Date.now() < deadlineMs && !fatalError) {
           pagesUsed++;
-          const fetched = await fetchChannelMessagesPage(channelId, before);
+          const fetched = await fetchChannelMessagesPage(channelId, before, deadlineMs);
+          if (fetched.kind === "fatal") {
+            fatalError = fetched.message;
+            break;
+          }
           if (fetched.kind === "permanent") {
-            // 403 Forbidden / 404 Not Found — permanently unreadable channel.
+            // 400 / 403 / 404 — permanently unreadable channel.
             state.cursors[channelId] = "done";
             break;
           }
@@ -437,18 +469,19 @@ export async function syncWrappedDiscordBatch(
 
           scannedMessages++;
 
-          // If this message is FROM the legacy bot replying to a human, credit the human only when
-          // Message Content Intent is unavailable (never double-count replies when content is active).
+          // Defer bot-reply fallback credits until all parallel workers finish so a race
+          // on Batch 1 never double-counts legacy commands when Message Content Intent IS active.
           if (m.author.bot) {
             if (isLegacyChannel && (!legacyBotId || m.author.id === legacyBotId)) {
               const refId = m.referenced_message?.id;
               const targetUser = m.referenced_message?.author ?? m.interaction_metadata?.user;
-              if (targetUser && !("bot" in targetUser && targetUser.bot) && !sawHumanContent && (!refId || !countedLegacyMsgIds.has(refId))) {
+              if (targetUser && !("bot" in targetUser && targetUser.bot) && !sawHumanContent) {
                 const gn = "global_name" in targetUser && typeof targetUser.global_name === "string" ? targetUser.global_name : null;
-                const targetName = gn ?? targetUser.username ?? targetUser.id;
-                const acc = getOrCreateAcc(accMap, targetUser.id, targetName);
-                acc.legacyBotCommands++;
-                dirtyIds.add(targetUser.id);
+                pendingBotReplyCredits.push({
+                  userId: targetUser.id,
+                  userName: gn ?? targetUser.username ?? targetUser.id,
+                  refId,
+                });
               }
             }
             continue;
@@ -581,6 +614,27 @@ export async function syncWrappedDiscordBatch(
     };
 
     await Promise.all(Array.from({ length: concurrency }, () => runChannelWorker()));
+
+    if (fatalError) {
+      return {
+        scannedMessages,
+        channelsCompleted: allChannelIds.filter((id) => state.cursors[id] === "done").length,
+        channelsTotal: allChannelIds.length,
+        done: false,
+        usersUpdated: 0,
+        sawHumanContent,
+        error: fatalError,
+      };
+    }
+
+    if (!sawHumanContent && pendingBotReplyCredits.length > 0) {
+      for (const c of pendingBotReplyCredits) {
+        if (c.refId && countedLegacyMsgIds.has(c.refId)) continue;
+        const acc = getOrCreateAcc(accMap, c.userId, c.userName);
+        acc.legacyBotCommands++;
+        dirtyIds.add(c.userId);
+      }
+    }
 
     // Batch-upsert only users touched in this batch (avoids O(batches × allUsers) DB writes).
     const now = new Date();

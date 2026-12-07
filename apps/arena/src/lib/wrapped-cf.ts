@@ -239,9 +239,17 @@ export async function syncWrappedCfBatch(
           done = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : "Codeforces sync failed";
-          if (attempt === 0 && isTransientCfError(msg) && Date.now() + 2500 < deadlineMs) {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            continue;
+          if (attempt === 0 && isTransientCfError(msg)) {
+            if (Date.now() + 2500 < deadlineMs) {
+              await new Promise((resolve) => setTimeout(resolve, 1500));
+              continue;
+            }
+            if (idx > 0) {
+              // Defer this handle to the next batch with a fresh time budget instead of marking failed.
+              done = true;
+              idx = batchRows.length;
+              break;
+            }
           }
           failed++;
           errors.push(`${row.handle}: ${msg}`);

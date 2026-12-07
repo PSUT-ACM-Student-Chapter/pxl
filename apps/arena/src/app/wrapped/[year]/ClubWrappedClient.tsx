@@ -1106,7 +1106,7 @@ export function ClubWrappedClient({
                     </p>
                     <div className="max-h-[440px] space-y-2.5 overflow-y-auto pr-1">
                       {club.topTeams.map((tm, idx) => (
-                        <div key={tm.teamName.toLowerCase()} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
+                        <div key={`${tm.teamName.toLowerCase()}:${tm.members.join("|")}`} className="flex items-center justify-between gap-3 border-2 border-line bg-surface p-2.5 text-xs">
                           <div className="min-w-0">
                             <div className="truncate font-pixel text-[9px] text-title">
                               {idx < 3 ? `${MEDALS[idx]} ` : ""}{tm.teamName}
@@ -1195,7 +1195,7 @@ export function ClubWrappedClient({
             headline: `Batch ${topBatch.batch} Carried ${club.year}`,
             detail: `${topBatch.solves.toLocaleString()} solves across ${topBatch.coders} coders — averaging ${topBatch.avgSolves} solves per coder.`,
             accent: "bg-amber/15",
-            jumpTab: "champions",
+            jumpTab: club.champions.length > 0 ? "champions" : "codeforces",
           });
         }
 
@@ -1236,7 +1236,7 @@ export function ClubWrappedClient({
             headline: `Batch ${topBatch.batch} Took #1`,
             detail: `${topBatch.solves.toLocaleString()} solves across ${topBatch.coders} coders (${topBatch.avgSolves}/coder) led all PSUT intakes.`,
             accent: "bg-amber/15",
-            jumpTab: "champions",
+            jumpTab: club.champions.length > 0 ? "champions" : "codeforces",
           });
         }
 

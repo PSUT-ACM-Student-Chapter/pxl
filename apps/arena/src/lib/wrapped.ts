@@ -1623,36 +1623,29 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
       discordEntry(d, rank, `${d.legacyBotCommands} cmds`, d.legacyBotNogudCount ? `${d.legacyBotNogudCount}× ;nogud` : "True OG"),
     ),
   });
-  const sumCmds = (d: (typeof discordEligible)[number], names: string[]) => {
-    const cmds = d.botDetails?.commands;
-    if (!cmds) return 0;
-    let total = 0;
-    for (const n of names) total += cmds[n] ?? 0;
-    return total;
+  const buildCmdFamilyPodium = (names: readonly string[], minCount: number, unit: string, detail: string) => {
+    const scored = discordEligible
+      .map((d) => {
+        const cmds = d.botDetails?.commands;
+        if (!cmds) return { d, count: 0 };
+        let count = 0;
+        for (const n of names) count += cmds[n] ?? 0;
+        return { d, count };
+      })
+      .filter((x) => x.count >= minCount);
+    return makePodium(
+      scored,
+      (x) => x.count,
+      (x, rank) => discordEntry(x.d, rank, `${x.count} ${unit}`, detail),
+    );
   };
-  pushCat({
-    id: "discord-where",
-    wing: "discord",
-    title: "PRIZE HUNTER",
-    subtitle: "Asked ;where are the prizes the most",
-    icon: "🎁",
-    podium: makePodium(
-      discordEligible.filter((d) => sumCmds(d, ["where"]) >= 2),
-      (d) => sumCmds(d, ["where"]),
-      (d, rank) => discordEntry(d, rank, `${sumCmds(d, ["where"])}× ;where`, "Where are the prizes?!"),
-    ),
-  });
   pushCat({
     id: "discord-plot",
     wing: "discord",
     title: "GRAPH ADDICT",
     subtitle: "Most ;plot / ;gitgudplot / ;ggplot graphs",
     icon: "📊",
-    podium: makePodium(
-      discordEligible.filter((d) => sumCmds(d, ["plot", "gitgudplot", "ggplot"]) >= 3),
-      (d) => sumCmds(d, ["plot", "gitgudplot", "ggplot"]),
-      (d, rank) => discordEntry(d, rank, `${sumCmds(d, ["plot", "gitgudplot", "ggplot"])} graphs`, "Certified chart watcher"),
-    ),
+    podium: buildCmdFamilyPodium(["plot", "gitgudplot", "ggplot"], 3, "graphs", "Certified chart watcher"),
   });
   pushCat({
     id: "discord-vc",
@@ -1660,16 +1653,11 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     title: "OG VC & MASHUP GRINDER",
     subtitle: "Most ;vc / ;ratedvc / ;mashup / ;teamrate cmds",
     icon: "⏱",
-    podium: makePodium(
-      discordEligible.filter((d) => sumCmds(d, ["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"]) >= 3),
-      (d) => sumCmds(d, ["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"]),
-      (d, rank) =>
-        discordEntry(
-          d,
-          rank,
-          `${sumCmds(d, ["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"])} cmds`,
-          "Virtual contest specialist",
-        ),
+    podium: buildCmdFamilyPodium(
+      ["vc", "ratedvc", "mashup", "teamrate", "vcperformance", "vcrating", "vcratings"],
+      3,
+      "cmds",
+      "Virtual contest specialist",
     ),
   });
   pushCat({
@@ -1678,12 +1666,7 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     title: "OG BOT DUELIST",
     subtitle: "Most ;duel / ;fair_duel / ;relay / ;bracket cmds",
     icon: "⚔️",
-    podium: makePodium(
-      discordEligible.filter((d) => sumCmds(d, ["duel", "fair_duel", "relay", "bracket"]) >= 3),
-      (d) => sumCmds(d, ["duel", "fair_duel", "relay", "bracket"]),
-      (d, rank) =>
-        discordEntry(d, rank, `${sumCmds(d, ["duel", "fair_duel", "relay", "bracket"])} duels`, "Before Arena 1v1s existed"),
-    ),
+    podium: buildCmdFamilyPodium(["duel", "fair_duel", "relay", "bracket"], 3, "duels", "Before Arena 1v1s existed"),
   });
   pushCat({
     id: "discord-unfinished",
@@ -1691,12 +1674,7 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
     title: "UNFINISHED BUSINESS",
     subtitle: "Most ;upsolve / ;retry / ;fullsolve / ;todo checks",
     icon: "🔄",
-    podium: makePodium(
-      discordEligible.filter((d) => sumCmds(d, ["upsolve", "retry", "fullsolve", "todo"]) >= 3),
-      (d) => sumCmds(d, ["upsolve", "retry", "fullsolve", "todo"]),
-      (d, rank) =>
-        discordEntry(d, rank, `${sumCmds(d, ["upsolve", "retry", "fullsolve", "todo"])} checks`, "No problem left behind"),
-    ),
+    podium: buildCmdFamilyPodium(["upsolve", "retry", "fullsolve", "todo"], 3, "checks", "No problem left behind"),
   });
   pushCat({
     id: "discord-petfluencer",

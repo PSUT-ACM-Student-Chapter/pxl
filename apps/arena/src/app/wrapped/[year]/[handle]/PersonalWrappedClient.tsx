@@ -633,17 +633,16 @@ export function PersonalWrappedClient({
               </div>
             )}
 
-            {p.cp31 && p.cp31.totalAllTime > 0 ? (
+            {p.cp31 && p.cp31.solvedInYear > 0 ? (
               <div className="space-y-2.5 border-2 border-line bg-surface p-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-pixel text-[8px] text-acm-dark">📚 YOUR TLE CP-31 SHEET PROGRESS</span>
+                  <span className="font-pixel text-[8px] text-acm-dark">📚 YOUR {p.year} TLE CP-31 SHEET PROGRESS</span>
                   <Link href="/gitgud?tab=sheet" className="font-pixel text-[8px] text-acm-dark underline">
                     OPEN SHEET →
                   </Link>
                 </div>
                 <p className="text-ink/85">
-                  Solved <strong>{p.cp31.solvedInYear}</strong> CP-31 problem{p.cp31.solvedInYear === 1 ? "" : "s"} in {p.year} ·{" "}
-                  <strong>{p.cp31.totalAllTime} / {p.cp31.totalSheetProblems}</strong> all-time
+                  Solved <strong>{p.cp31.solvedInYear} / {p.cp31.totalSheetProblems}</strong> CP-31 problem{p.cp31.solvedInYear === 1 ? "" : "s"} in {p.year}
                   {p.cp31.fullClearedRatings.length > 0 && (
                     <span className="ml-1.5 border border-line bg-phosphor/25 px-1.5 py-0.5 font-pixel text-[7px] text-title">
                       ★ CLEARED {p.cp31.fullClearedRatings.join(", ")}
@@ -685,7 +684,7 @@ export function PersonalWrappedClient({
 
             <div className="space-y-3">
               {p.cf.teams.map((tm, i) => (
-                <div key={tm.teamName} className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface p-3.5">
+                <div key={`${tm.teamName.toLowerCase()}:${tm.teammates.join("|")}`} className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-surface p-3.5">
                   <div>
                     <div className="font-pixel text-[10px] text-title">
                       {i === 0 ? "🏆 " : ""}{tm.teamName}
