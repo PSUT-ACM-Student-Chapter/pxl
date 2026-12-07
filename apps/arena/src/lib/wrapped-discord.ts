@@ -298,7 +298,27 @@ export async function syncWrappedDiscordBatch(
     const legacySet = new Set(edition.legacyBotChannelIds ?? []);
     const petsChannelId = edition.petsChannelId?.trim() || null;
     const publicIds = edition.discordScanAll ? channelsMeta.map((c) => c.id) : (edition.discordChannelIds ?? []);
-    const allChannelIds = [...new Set([...publicIds, ...legacySet, ...(petsChannelId ? [petsChannelId] : [])])];
+    const baseChannelSet = new Set([...publicIds, ...legacySet, ...(petsChannelId ? [petsChannelId] : [])]);
+
+    // Also include active public threads (type 10/11) under scanned channels so thread
+    // discussions in #help, #general, #pets, or legacy bot channels are never missed.
+    const parentByChannelId = new Map<string, string>();
+    try {
+      const active = await api<{ threads?: { id: string; name?: string; type: number; parent_id?: string | null }[] }>(
+        `/guilds/${targetGuildId}/threads/active`,
+      );
+      for (const th of active.threads ?? []) {
+        if (th.type !== 10 && th.type !== 11) continue; // public / news threads only
+        const parentId = th.parent_id ?? null;
+        if (!parentId || !baseChannelSet.has(parentId)) continue;
+        parentByChannelId.set(th.id, parentId);
+        channelNameById.set(th.id, channelNameById.get(parentId) ?? th.name ?? th.id);
+      }
+    } catch {
+      // Best-effort: if threads endpoint is unavailable, continue with regular channels.
+    }
+
+    const allChannelIds = [...new Set([...baseChannelSet, ...parentByChannelId.keys()])];
     if (allChannelIds.length === 0) {
       return { scannedMessages: 0, channelsCompleted: 0, channelsTotal: 0, done: true, usersUpdated: 0, unconfigured: true, error: "Enable 'Scan entire server' or pick at least one Discord channel first." };
     }
@@ -372,10 +392,11 @@ export async function syncWrappedDiscordBatch(
         if (!channelId) break;
 
         let before = state.cursors[channelId] ?? endSnowflake;
+        const parentId = parentByChannelId.get(channelId);
         const chName = channelNameById.get(channelId) ?? channelId;
         const isHelp = isHelpChannelName(chName);
-        const isLegacyChannel = legacySet.has(channelId);
-        const isPetsChannel = petsChannelId === channelId;
+        const isLegacyChannel = legacySet.has(channelId) || (parentId != null && legacySet.has(parentId));
+        const isPetsChannel = petsChannelId === channelId || (parentId != null && petsChannelId === parentId);
 
         while (pagesUsed < maxPages && Date.now() < deadlineMs) {
           pagesUsed++;
