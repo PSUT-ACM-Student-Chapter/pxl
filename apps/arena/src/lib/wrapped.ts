@@ -732,19 +732,24 @@ export async function getOrBuildPersonalWrapped(
     db
       .select({ key: solves.problemKey, solvedAt: solves.solvedAt })
       .from(solves)
-      .where(and(eq(solves.userId, u.id), inArray(solves.problemKey, SHEET_KEYS))),
+      .where(
+        and(
+          eq(solves.userId, u.id),
+          inArray(solves.problemKey, SHEET_KEYS),
+          gte(solves.solvedAt, start),
+          lt(solves.solvedAt, end),
+        ),
+      ),
   ]);
 
   let cp31: PersonalCp31Summary | null = null;
   if (cp31Rows.length > 0) {
     const doneByRating = new Map<number, number>();
-    let solvedInYear = 0;
     let topRating: number | null = null;
     for (const row of cp31Rows) {
       const r = SHEET_RATING_BY_KEY.get(row.key);
       if (!r) continue;
       doneByRating.set(r, (doneByRating.get(r) ?? 0) + 1);
-      if (row.solvedAt >= start && row.solvedAt < end) solvedInYear++;
       if (topRating === null || r > topRating) topRating = r;
     }
     const byRating = SHEET_RATINGS.map((rating) => ({
@@ -754,7 +759,7 @@ export async function getOrBuildPersonalWrapped(
     })).filter((b) => b.done > 0);
     const fullClearedRatings = byRating.filter((b) => b.done >= b.total).map((b) => b.rating);
     cp31 = {
-      solvedInYear,
+      solvedInYear: cp31Rows.length,
       totalAllTime: cp31Rows.length,
       totalSheetProblems: SHEET_PROBLEMS.length,
       topRating,
