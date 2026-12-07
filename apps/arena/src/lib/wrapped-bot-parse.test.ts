@@ -6,6 +6,8 @@ import {
   createEmptyBotDetails,
   isPetMediaAttachment,
   parseTleCommand,
+  recordMessageContentVibes,
+  recordPetMessageContent,
   recordPetPost,
   recordTleCommand,
 } from "./wrapped-bot-parse";
@@ -125,5 +127,47 @@ describe("isPetMediaAttachment & club/personal bot + pets aggregation", () => {
     recordTleCommand(dFarewellOnly, "u3", parseTleCommand(";whereispxl")!);
     const fwPersonal = buildPersonalBotAndPetsInsights(dFarewellOnly, club);
     assert.ok(fwPersonal && !fwPersonal.pxlBotQuote.includes("0×"));
+  });
+
+  it("extracts privacy-safe chat vibes and #pets species, moods & hype comments", () => {
+    const d = createEmptyBotDetails();
+    recordMessageContentVibes(d, "LETS GOOOOO FINALLY ACCEPTED!! 😂 <:pxl_hype:123456789012345678>");
+    recordMessageContentVibes(d, "got WA on test 2 again lmao 😭");
+    recordMessageContentVibes(d, "ههههه need coffee at 3am?");
+    recordMessageContentVibes(d, "```cpp\nint main() {}\n```");
+
+    recordPetMessageContent(d, "look at my sleepy cat loaf بسة", [{ emoji: "🐱", count: 5 }], true);
+    recordPetMessageContent(d, "my puppy has crazy zoomies!", [{ emoji: "🐶", count: 4 }], true);
+
+    const hypeOnly = createEmptyBotDetails();
+    recordPetMessageContent(hypeOnly, "aww so cute!! ❤️", [], false);
+    recordPetMessageContent(hypeOnly, "ما شاء الله يجنن", [], false);
+    recordPetMessageContent(hypeOnly, "adorable baby 🥺", [], false);
+
+    const club = buildClubBotAndPetsSummary([
+      { discordId: "u1", username: "alice", handle: "alice_cf", details: d },
+      { discordId: "u2", username: "bob", handle: "bob_cf", details: hypeOnly },
+    ]);
+
+    assert.equal(club.chatCulture?.totalLaughs, 3);
+    assert.equal(club.chatCulture?.totalCodeBlocks, 1);
+    assert.equal(club.chatCulture?.totalWaRants, 1);
+    assert.equal(club.chatCulture?.totalAcHype, 1);
+    assert.equal(club.chatCulture?.totalCaffeineTalk, 1);
+    assert.equal(club.chatCulture?.totalQuestions, 1);
+    assert.equal(club.chatCulture?.totalAllCaps, 1);
+    assert.equal(club.chatCulture?.topSentEmojis[0]?.emoji, ":pxl_hype:");
+
+    assert.equal(club.pets.speciesCensus?.cats, 1);
+    assert.equal(club.pets.speciesCensus?.dogs, 1);
+    assert.equal(club.pets.moods?.sleepy, 1);
+    assert.equal(club.pets.moods?.chonk, 1);
+    assert.equal(club.pets.moods?.chaotic, 1);
+    assert.equal(club.pets.totalHypeComments, 3);
+
+    const hypePersonal = buildPersonalBotAndPetsInsights(hypeOnly, club, undefined, 5);
+    assert.ok(hypePersonal);
+    assert.equal(hypePersonal.pets.hypeComments, 3);
+    assert.ok(hypePersonal.pxlPetsQuote.includes("3×"));
   });
 });

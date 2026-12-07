@@ -9,13 +9,20 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { rankInk } from "@/lib/scoring";
 import { GOAL_PLEDGES, verdictRoast } from "@/lib/wrapped-archetypes";
-import { availableShareKinds, buildDiscordCopyText, type WrappedShareKind } from "@/lib/wrapped-share";
+import { availableShareKinds, buildDiscordCopyText, buildDiscordShareEmbed, type WrappedShareKind } from "@/lib/wrapped-share";
 import type { PersonalWrappedPayload } from "@/lib/wrapped-types";
 import { ArenaRecommendationsGrid, buildPersonalRecommendations, PxlQuoteBubble } from "../../_components/WrappedExtras";
-import { PXL_COSTUMES, type PxlCostume, WrappedPxl } from "../../_components/WrappedPxl";
+import { CARD_THEMES, type CardThemeId, defaultCostumeFor, getCardTheme, PXL_COSTUMES, type PxlCostume, WrappedPxl } from "../../_components/WrappedPxl";
 import { refreshMyWrappedAction, saveGoalPledgeAction, shareWrappedToDiscordAction, toggleWrappedPublicAction } from "../actions";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function cfProblemUrl(key: string): string {
+  const [contestId, index] = key.split("-");
+  return Number(contestId) >= 100000
+    ? `https://codeforces.com/gym/${contestId}/problem/${index}`
+    : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
+}
 
 const ACCENT_BG: Record<string, string> = {
   signal: "bg-signal text-white",
@@ -52,9 +59,7 @@ export function PersonalWrappedClient({
     if (p.cf.uniqueSolves > 0) {
       list.push({ id: "clock", title: "AMMAN_CODING_CLOCK.EXE", mood: p.clockArchetype.peakHour < 5 ? "sleep" : "think" });
       list.push({ id: "boss", title: "BOSS_FIGHT_&_PAIN.LOG", mood: "wow" });
-      if (p.cf.topTags.length > 0 || p.cf.topLanguages.length > 0 || p.arena.ideRuns > 0) {
-        list.push({ id: "arsenal", title: "YOUR_ARSENAL.CFG", mood: "think" });
-      }
+      list.push({ id: "arsenal", title: "UPSOLVES_&_MILESTONES.DAT", mood: "think" });
     }
     if (p.cf.teams.length > 0) {
       list.push({ id: "teams", title: "ICPC_SQUAD.DAT", mood: "happy" });
@@ -72,7 +77,7 @@ export function PersonalWrappedClient({
       if (p.discord.botInsights && p.discord.botInsights.topCommands.length > 0) {
         list.push({ id: "bot-lore", title: "TLE_BOT_LORE.EXE", mood: "happy" });
       }
-      if (p.discord.botInsights && p.discord.botInsights.pets.posts > 0) {
+      if (p.discord.botInsights && (p.discord.botInsights.pets.posts > 0 || (p.discord.botInsights.pets.hypeComments ?? 0) >= 3)) {
         list.push({ id: "pets", title: "PETS_TAX_REPORT.PAW", mood: "wow" });
       }
     }
@@ -86,41 +91,31 @@ export function PersonalWrappedClient({
 
   const recommendations = useMemo(() => buildPersonalRecommendations(p), [p]);
 
-  const defaultCostume = useMemo<PxlCostume>(() => {
-    if (p.championTitles.length > 0) return "champion";
-    switch (p.archetype.id) {
-      case "sensei":
-        return "sensei";
-      case "dp_wizard":
-        return "wizard";
-      case "duelist":
-        return "knight";
-      case "midnight_sniper":
-        return "owl";
-      case "chaos_merchant":
-        return "silly";
-      case "icpc_squad":
-        return "champion";
-      case "arena_rookie":
-        return "spring";
-      case "community_pillar":
-        return "retro";
-      default:
-        return "eoy";
-    }
-  }, [p.archetype.id, p.championTitles.length]);
+  const defaultCostume = useMemo<PxlCostume>(
+    () => defaultCostumeFor(p.archetype.id, p.championTitles.length > 0),
+    [p.archetype.id, p.championTitles.length],
+  );
 
   const router = useRouter();
   const storageKey = `pxl:wrapped:personal-done:${p.year}:${p.handle.toLowerCase()}`;
   const [idx, setIdx] = useState(0);
   const [summaryMode, setSummaryMode] = useState(false);
   const [isFirstRun, setIsFirstRun] = useState(true);
-  const [guessedTag, setGuessedTag] = useState<string | null>(null);
   const [cardCostume, setCardCostume] = useState<PxlCostume>(defaultCostume);
+  const [cardTheme, setCardTheme] = useState<CardThemeId>("crt");
+  const [personalTab, setPersonalTab] = useState<"card" | "codeforces" | "community" | "next" | "all">("card");
   const shareKinds = useMemo(() => availableShareKinds(p), [p]);
   const [shareKind, setShareKind] = useState<WrappedShareKind>("overview");
   const siteBaseUrl = useMemo(() => shareUrl.replace(/\/wrapped\/.*$/, "") || "https://arena.psutacm.com", [shareUrl]);
-  const discordCopyText = useMemo(() => buildDiscordCopyText(p, shareKind, siteBaseUrl), [p, shareKind, siteBaseUrl]);
+  const shareStyle = useMemo(() => ({ costume: cardCostume, theme: cardTheme }), [cardCostume, cardTheme]);
+  const discordPreviewEmbed = useMemo(
+    () => buildDiscordShareEmbed(p, shareKind, siteBaseUrl, shareStyle),
+    [p, shareKind, siteBaseUrl, shareStyle],
+  );
+  const discordCopyText = useMemo(
+    () => buildDiscordCopyText(p, shareKind, siteBaseUrl, shareStyle),
+    [p, shareKind, siteBaseUrl, shareStyle],
+  );
 
   const [pledgeState, pledgeAction] = useActionState(saveGoalPledgeAction, undefined);
   const [publicState, publicAction] = useActionState(toggleWrappedPublicAction, undefined);
@@ -179,17 +174,6 @@ export function PersonalWrappedClient({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [idx, isFirstRun, slides.length, summaryMode, storageKey]);
-
-  // Deterministic 3-option tag quiz choices
-  const quizOptions = useMemo(() => {
-    const top = p.cf.topTags[0]?.tag;
-    if (!top) return [];
-    const extras = p.cf.topTags.slice(1, 3).map((t) => t.tag);
-    const fallbacks = ["dp", "graphs", "greedy", "math", "binary search"].filter((t) => t !== top && !extras.includes(t));
-    const opts = [top, ...extras, ...fallbacks].slice(0, 3);
-    // Deterministic order by string length + code so top isn't always first
-    return [...opts].sort((a, b) => a.localeCompare(b));
-  }, [p.cf.topTags]);
 
   const renderSlide = (slide: SlideDef) => {
     switch (slide.id) {
@@ -269,9 +253,9 @@ export function PersonalWrappedClient({
                   </div>
                 ))}
               </div>
-              <div className="mt-1 grid grid-cols-12 text-center font-term text-sm text-ink/70">
-                {MONTHS.map((m) => (
-                  <span key={m}>{m[0]}</span>
+              <div className="mt-1 grid grid-cols-12 text-center font-mono text-[11px] font-bold text-ink/75">
+                {MONTHS.map((m, i) => (
+                  <span key={m} title={m}>{String(i + 1).padStart(2, "0")}</span>
                 ))}
               </div>
             </div>
@@ -448,89 +432,236 @@ export function PersonalWrappedClient({
       }
 
       case "arsenal": {
-        const realTop = p.cf.topTags[0]?.tag;
+        const modes = p.cf.modes;
+        const totalModeAcs = modes.practice + modes.contestant + modes.virtual + modes.outOfComp;
+        const upsolvePct = totalModeAcs > 0 ? Math.round(((modes.practice + modes.outOfComp) / totalModeAcs) * 100) : 0;
+
+        // Group ratingBuckets into 4 meaningful difficulty tiers
+        const tiers = [
+          { label: "800–1100", color: "bg-phosphor", count: 0 },
+          { label: "1200–1500", color: "bg-acm", count: 0 },
+          { label: "1600–1900", color: "bg-grape", count: 0 },
+          { label: "2000+", color: "bg-signal", count: 0 },
+        ];
+        for (const [bucket, cnt] of Object.entries(p.cf.ratingBuckets)) {
+          const r = Number(bucket);
+          if (!Number.isFinite(r) || cnt <= 0) continue;
+          if (r < 1200) tiers[0].count += cnt;
+          else if (r < 1600) tiers[1].count += cnt;
+          else if (r < 2000) tiers[2].count += cnt;
+          else tiers[3].count += cnt;
+        }
+        const maxTier = Math.max(1, ...tiers.map((t) => t.count));
+        const hasTiers = tiers.some((t) => t.count > 0);
+
+        // Dynamic CF milestone badges unlocked this year
+        const milestones: { icon: string; label: string; tone: string }[] = [];
+        if (p.cf.uniqueSolves >= 500) milestones.push({ icon: "🏆", label: "500+ SOLVE LEGEND", tone: "bg-amber/30" });
+        else if (p.cf.uniqueSolves >= 250) milestones.push({ icon: "🔥", label: "250+ GRINDER", tone: "bg-amber/25" });
+        else if (p.cf.uniqueSolves >= 100) milestones.push({ icon: "💯", label: "100+ CLUB", tone: "bg-phosphor/25" });
+        else if (p.cf.uniqueSolves >= 50) milestones.push({ icon: "⭐", label: "50+ SOLVES", tone: "bg-sky/40" });
+        if ((p.cf.hardestSolve?.rating ?? 0) >= 2000) milestones.push({ icon: "🐉", label: "2000+ BOSS SLAIN", tone: "bg-signal/20" });
+        else if ((p.cf.hardestSolve?.rating ?? 0) >= 1600) milestones.push({ icon: "⚔", label: "1600+ CRACKED", tone: "bg-grape/20" });
+        if (p.cf.firstTryRate >= 60 && p.cf.uniqueSolves >= 10) milestones.push({ icon: "🎯", label: `${p.cf.firstTryRate}% 1ST-TRY SNIPER`, tone: "bg-phosphor/25" });
+        if (p.cf.longestStreak >= 14) milestones.push({ icon: "🔥", label: `${p.cf.longestStreak}-DAY STREAK`, tone: "bg-amber/25" });
+        if (p.cf.longestWeekendStreak >= 3) milestones.push({ icon: "🗓", label: `${p.cf.longestWeekendStreak} WEEKEND RUN`, tone: "bg-sky/40" });
+        if (modes.practice >= 30 && upsolvePct >= 65) milestones.push({ icon: "🛠", label: "UPSOLVE MACHINE", tone: "bg-phosphor/20" });
+        if (modes.virtual >= 10) milestones.push({ icon: "⏱", label: "VIRTUAL GRINDER", tone: "bg-grape/15" });
+        if (p.cf.rankUps.length > 0) milestones.push({ icon: "🚀", label: `${p.cf.rankUps.length} RANK-UP${p.cf.rankUps.length === 1 ? "" : "S"}`, tone: "bg-amber/30" });
+
+        const fmtMinSec = (sec: number) => `${Math.floor(sec / 60)}m ${sec % 60}s`;
+
         return (
           <div className="space-y-5">
-            <div>
-              <div className="font-pixel text-[9px] text-acm-dark">CHAPTER 04 · YOUR ARSENAL</div>
-              <h2 className="mt-1 font-pixel text-base text-title sm:text-lg">TOPICS, LANGUAGES &amp; IDE</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-pixel text-[9px] text-acm-dark">CHAPTER 04 · CODEFORCES CRAFT</div>
+                <h2 className="mt-1 font-pixel text-base text-title sm:text-lg">UPSOLVES, MILESTONES &amp; DIFFICULTY</h2>
+              </div>
+              <WrappedPxl costume="wizard" mood="happy" size={64} />
             </div>
 
-            {quizOptions.length > 0 && realTop && (
-              <div className="border-2 border-line bg-surface p-4">
-                <div className="font-pixel text-[9px] text-title">🎮 QUICK GUESS: WHAT WAS YOUR #1 TOPIC TAG IN {p.year}?</div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {quizOptions.map((opt) => {
-                    const picked = guessedTag === opt;
-                    const right = opt === realTop;
-                    const cls = !guessedTag
-                      ? "bg-panel hover:bg-sky/50"
-                      : right
-                        ? "bg-phosphor text-ink font-bold"
-                        : picked
-                          ? "bg-signal text-white"
-                          : "bg-panel/50 opacity-60";
-                    return (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => setGuessedTag(opt)}
-                        className={`cursor-pointer border-2 border-line px-3 py-2 font-pixel text-[9px] ${cls}`}
-                      >
-                        #{opt}
-                      </button>
-                    );
-                  })}
+            {/* Upsolves vs Live Contests vs Virtuals */}
+            {totalModeAcs > 0 && (
+              <div className="space-y-2.5 border-2 border-line bg-surface p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-pixel text-[8px] text-title">🛠 UPSOLVES VS. LIVE CONTESTS</div>
+                  <span className="border border-line bg-phosphor/25 px-2 py-0.5 font-pixel text-[8px] text-title">
+                    {upsolvePct}% UPSOLVE / PRACTICE
+                  </span>
                 </div>
-                {guessedTag && (
-                  <p className="mt-3 text-xs font-bold text-title">
-                    {guessedTag === realTop
-                      ? `✔ Nailed it! #${realTop} led your year with ${p.cf.topTags[0].count} solves!`
-                      : `Close! Your #1 tag was actually #${realTop} (${p.cf.topTags[0].count} solves)!`}
-                  </p>
-                )}
+                <div className="flex h-4 w-full overflow-hidden border-2 border-line bg-panel">
+                  {modes.practice > 0 && (
+                    <div className="bg-phosphor" style={{ width: `${(modes.practice / totalModeAcs) * 100}%` }} title={`Upsolves & Practice: ${modes.practice}`} />
+                  )}
+                  {modes.contestant > 0 && (
+                    <div className="bg-acm" style={{ width: `${(modes.contestant / totalModeAcs) * 100}%` }} title={`Live Contest: ${modes.contestant}`} />
+                  )}
+                  {modes.virtual > 0 && (
+                    <div className="bg-grape" style={{ width: `${(modes.virtual / totalModeAcs) * 100}%` }} title={`Virtual Contest: ${modes.virtual}`} />
+                  )}
+                  {modes.outOfComp > 0 && (
+                    <div className="bg-amber" style={{ width: `${(modes.outOfComp / totalModeAcs) * 100}%` }} title={`Out of Comp: ${modes.outOfComp}`} />
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink/85">
+                  <span><strong className="text-title">🟢 {modes.practice}</strong> upsolves / practice</span>
+                  <span><strong className="text-title">🔵 {modes.contestant}</strong> live contest ACs</span>
+                  {modes.virtual > 0 && <span><strong className="text-title">🟣 {modes.virtual}</strong> virtual ACs</span>}
+                  {modes.outOfComp > 0 && <span><strong className="text-title">🟡 {modes.outOfComp}</strong> out-of-comp</span>}
+                </div>
               </div>
             )}
 
-            {p.cf.topTags.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {p.cf.topTags.map((t, i) => (
-                  <span
-                    key={t.tag}
-                    className={`border-2 border-line px-2.5 py-1 text-xs ${i === 0 ? "bg-acm text-white font-bold" : "bg-surface"}`}
-                  >
-                    #{t.tag} ({t.count})
+            {/* Problem Difficulty Ladder + Key CF Stats */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {hasTiers && (
+                <div className="space-y-2 border-2 border-line bg-surface p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-pixel text-[8px] text-title">📊 DIFFICULTY LADDER</span>
+                    {p.cf.avgSolvedRating && (
+                      <span className="font-mono text-[11px] font-bold text-acm-dark">Avg: {p.cf.avgSolvedRating}</span>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    {tiers.map((tier) => (
+                      <div key={tier.label} className="grid grid-cols-[4.5rem_1fr_2.5rem] items-center gap-2">
+                        <span className="font-mono text-[11px] text-ink/80">{tier.label}</span>
+                        <div className="h-3 border border-line bg-panel">
+                          <div className={`h-full ${tier.color}`} style={{ width: `${Math.round((tier.count / maxTier) * 100)}%` }} />
+                        </div>
+                        <span className="text-right font-mono text-[11px] font-bold">{tier.count}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* First/Last Solve & Speed/Clutch Milestones */}
+              <div className="space-y-2 border-2 border-line bg-surface p-3.5 text-xs">
+                <div className="font-pixel text-[8px] text-title">🏁 {p.year} CODEFORCES MILESTONES</div>
+                <ul className="space-y-1.5 text-[11px] text-ink/85">
+                  {p.cf.firstSolve && (
+                    <li>
+                      <strong>First AC:</strong>{" "}
+                      <a href={cfProblemUrl(p.cf.firstSolve.key)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                        {p.cf.firstSolve.name}
+                      </a>
+                      {p.cf.firstSolve.rating ? ` (${p.cf.firstSolve.rating})` : ""}
+                    </li>
+                  )}
+                  {p.cf.lastSolve && p.cf.lastSolve.key !== p.cf.firstSolve?.key && (
+                    <li>
+                      <strong>Latest AC:</strong>{" "}
+                      <a href={cfProblemUrl(p.cf.lastSolve.key)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                        {p.cf.lastSolve.name}
+                      </a>
+                      {p.cf.lastSolve.rating ? ` (${p.cf.lastSolve.rating})` : ""}
+                    </li>
+                  )}
+                  {p.cf.fastestContestSolve && (
+                    <li>
+                      ⚡ <strong>Fastest Round AC:</strong> {p.cf.fastestContestSolve.name} in{" "}
+                      <strong>{fmtMinSec(p.cf.fastestContestSolve.seconds)}</strong>
+                    </li>
+                  )}
+                  {p.cf.latestClutchSolve && (
+                    <li>
+                      🔔 <strong>Clutch Buzzer-Beater:</strong> {p.cf.latestClutchSolve.name} at{" "}
+                      <strong>{fmtMinSec(p.cf.latestClutchSolve.relativeSec)}</strong>
+                    </li>
+                  )}
+                  {p.cf.busiestDay && (
+                    <li>
+                      🔥 <strong>Peak Day:</strong> {p.cf.busiestDay.solves} solves on {p.cf.busiestDay.day}
+                    </li>
+                  )}
+                  {p.cf.rankUps.length > 0 && (
+                    <li>
+                      🚀 <strong>Rank-Up:</strong> {p.cf.rankUps[p.cf.rankUps.length - 1].from} →{" "}
+                      <strong>{p.cf.rankUps[p.cf.rankUps.length - 1].to}</strong>
+                    </li>
+                  )}
+                </ul>
+              </div>
+            </div>
+
+            {milestones.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {milestones.map((m) => (
+                  <span key={m.label} className={`border-2 border-line px-2.5 py-1 font-pixel text-[8px] text-title ${m.tone}`}>
+                    {m.icon} {m.label}
                   </span>
                 ))}
               </div>
             )}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              {p.cf.topLanguages.length > 0 && (
-                <div className="border-2 border-line bg-surface p-3.5 text-xs">
-                  <div className="font-pixel text-[8px] text-title">CODEFORCES LANGUAGES</div>
-                  <ul className="mt-2 space-y-1">
-                    {p.cf.topLanguages.map((l) => (
-                      <li key={l.lang} className="flex justify-between">
-                        <span>{l.lang}</span>
-                        <strong>{l.count} subs</strong>
-                      </li>
-                    ))}
-                  </ul>
+            {p.codingTwin && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-grape/10 p-3.5 text-xs">
+                <div className="min-w-48 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-pixel text-[8px] text-grape">👯 YOUR PSUT CODING TWIN</span>
+                    <span className="border border-line bg-phosphor/25 px-2 py-0.5 font-pixel text-[8px] text-title">
+                      {p.codingTwin.matchPct}% SYNC
+                    </span>
+                  </div>
+                  <div className="text-sm font-bold">
+                    <Link
+                      href={`/wrapped/${p.year}/${encodeURIComponent(p.codingTwin.handle)}`}
+                      className="hover:underline"
+                      style={{ color: rankInk(p.codingTwin.rating) }}
+                    >
+                      {p.codingTwin.handle}
+                    </Link>
+                    <span className="ml-2 text-xs font-normal text-ink/80">
+                      — {p.codingTwin.reasons.join(" · ")}
+                    </span>
+                  </div>
                 </div>
-              )}
+                <Link
+                  href={`/wrapped/${p.year}/${encodeURIComponent(p.codingTwin.handle)}`}
+                  className="border-2 border-line bg-surface px-2.5 py-1.5 font-pixel text-[8px] text-title hover:bg-sky/30"
+                >
+                  VIEW TWIN →
+                </Link>
+              </div>
+            )}
 
-              {p.arena.ideRuns > 0 && (
-                <div className="border-2 border-line bg-surface p-3.5 text-xs">
-                  <div className="font-pixel text-[8px] text-title">💻 PXL IDE FOOTPRINT</div>
-                  <div className="mt-2 font-pixel text-base text-title">{p.arena.ideRuns} RUNS</div>
-                  <p className="mt-1 text-ink/75">
-                    {(p.arena.ideCpuMs / 1000).toFixed(1)}s CPU burned on <code>pxl-piston</code>
-                    {p.arena.ideTopLang ? ` · favorite: ${p.arena.ideTopLang.toUpperCase()}` : ""}
-                  </p>
+            {p.cp31 && p.cp31.totalAllTime > 0 ? (
+              <div className="space-y-2.5 border-2 border-line bg-surface p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-pixel text-[8px] text-acm-dark">📚 YOUR TLE CP-31 SHEET PROGRESS</span>
+                  <Link href="/gitgud?tab=sheet" className="font-pixel text-[8px] text-acm-dark underline">
+                    OPEN SHEET →
+                  </Link>
                 </div>
-              )}
-            </div>
+                <p className="text-ink/85">
+                  Solved <strong>{p.cp31.solvedInYear}</strong> CP-31 problem{p.cp31.solvedInYear === 1 ? "" : "s"} in {p.year} ·{" "}
+                  <strong>{p.cp31.totalAllTime} / {p.cp31.totalSheetProblems}</strong> all-time
+                  {p.cp31.fullClearedRatings.length > 0 && (
+                    <span className="ml-1.5 border border-line bg-phosphor/25 px-1.5 py-0.5 font-pixel text-[7px] text-title">
+                      ★ CLEARED {p.cp31.fullClearedRatings.join(", ")}
+                    </span>
+                  )}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {p.cp31.byRating.map((b) => (
+                    <span key={b.rating} className="border border-line bg-panel px-2 py-0.5 font-mono text-[11px]">
+                      <strong>{b.rating}:</strong> {b.done}/{b.total}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line bg-surface p-3 text-xs">
+                <span className="text-ink/80">
+                  📚 Haven&apos;t tried the <strong>TLE CP-31 Sheet</strong> yet? 31 curated problems per rating (800–1900) tracked automatically!
+                </span>
+                <Link href="/gitgud?tab=sheet" className="border-2 border-line bg-phosphor px-2.5 py-1 font-pixel text-[8px] text-ink">
+                  EXPLORE CP-31 →
+                </Link>
+              </div>
+            )}
           </div>
         );
       }
@@ -784,6 +915,62 @@ export function PersonalWrappedClient({
               </div>
             </div>
 
+            {p.discord.botInsights?.chatVibes && (
+              <div className="space-y-2.5 border-2 border-line bg-grape/10 p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-pixel text-[8px] text-grape">
+                    {p.discord.botInsights.chatVibes.styleBadge.icon} CHAT VIBE: {p.discord.botInsights.chatVibes.styleBadge.title}
+                  </div>
+                  <span className="border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-bold">
+                    {p.discord.botInsights.chatVibes.wordCount.toLocaleString()} words ({p.discord.botInsights.chatVibes.novelPct}% of a novel)
+                  </span>
+                </div>
+                <p className="text-ink/85">{p.discord.botInsights.chatVibes.styleBadge.detail}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {p.discord.botInsights.chatVibes.laughs > 0 && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      😂 <strong>{p.discord.botInsights.chatVibes.laughs}</strong> laughs
+                    </span>
+                  )}
+                  {p.discord.botInsights.chatVibes.codeBlocks > 0 && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      💻 <strong>{p.discord.botInsights.chatVibes.codeBlocks}</strong> code blocks
+                    </span>
+                  )}
+                  {p.discord.botInsights.chatVibes.allCapsHype > 0 && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      📣 <strong>{p.discord.botInsights.chatVibes.allCapsHype}</strong> ALL-CAPS hype
+                    </span>
+                  )}
+                  {(p.discord.botInsights.chatVibes.waRants > 0 || p.discord.botInsights.chatVibes.acHype > 0) && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      🔥 {p.discord.botInsights.chatVibes.waRants} WA vents · 🚀 {p.discord.botInsights.chatVibes.acHype} AC hype
+                    </span>
+                  )}
+                  {p.discord.botInsights.chatVibes.caffeineTalk > 0 && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      ☕ <strong>{p.discord.botInsights.chatVibes.caffeineTalk}</strong> coffee / 3 AM talks
+                    </span>
+                  )}
+                  {p.discord.botInsights.chatVibes.ggCount > 0 && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      🤝 <strong>{p.discord.botInsights.chatVibes.ggCount}×</strong> gg
+                    </span>
+                  )}
+                  {p.discord.botInsights.chatVibes.questions > 0 && (
+                    <span className="border border-line bg-surface px-2 py-0.5">
+                      ❓ <strong>{p.discord.botInsights.chatVibes.questions}</strong> questions
+                    </span>
+                  )}
+                  {p.discord.botInsights.chatVibes.topSentEmoji && (
+                    <span className="border border-line bg-amber/20 px-2 py-0.5 font-mono">
+                      Fav emote: {p.discord.botInsights.chatVibes.topSentEmoji.emoji} ×{p.discord.botInsights.chatVibes.topSentEmoji.count}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {p.discord.legacyBotCommands > 0 && (
               <div className="border-2 border-line bg-console p-3.5 text-xs text-glow">
                 <div className="font-pixel text-[8px] text-phosphor">📼 OG ERA BRIDGER — LEGACY TLE BOT</div>
@@ -896,14 +1083,14 @@ export function PersonalWrappedClient({
 
       case "pets": {
         const pets = p.discord?.botInsights?.pets;
-        if (!p.discord || !pets || pets.posts === 0) return null;
+        if (!p.discord || !pets || (pets.posts === 0 && (pets.hypeComments ?? 0) < 3)) return null;
         return (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="font-pixel text-[9px] text-signal">CHAPTER · #PETS CHANNEL 🐾</div>
                 <h2 className="mt-1 font-pixel text-base text-title sm:text-lg">
-                  OFFICIAL PET TAX REPORT
+                  {pets.posts > 0 ? "OFFICIAL PET TAX REPORT" : "CERTIFIED PET HYPE SQUAD"}
                 </h2>
                 <p className="mt-1 text-sm text-ink/80">
                   Keeping the server&apos;s serotonin levels in O(1) peak condition.
@@ -912,11 +1099,45 @@ export function PersonalWrappedClient({
               <WrappedPxl costume="spring" mood="wow" size={72} />
             </div>
 
+            {pets.topSpecies && (
+              <div className="border-2 border-line bg-phosphor/20 px-3.5 py-2.5 text-xs">
+                <span className="font-pixel text-[8px] text-title">
+                  {pets.topSpecies.icon} {pets.topSpecies.label.toUpperCase()}
+                </span>
+                <span className="ml-2 text-ink/80">
+                  ({pets.topSpecies.count} tagged drop{pets.topSpecies.count === 1 ? "" : "s"})
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <BigStat label="PET TAX PAID" value={`${pets.posts} posts`} sub={`${pets.media} photos & videos`} />
-              <BigStat label="TOTAL AWWS" value={pets.reactions.toLocaleString()} sub="reactions received" />
-              <BigStat label="TOP REACTION" value={pets.topEmoji ?? "❤️"} sub="most loved emoji" />
+              {pets.posts > 0 ? (
+                <>
+                  <BigStat label="PET TAX PAID" value={`${pets.posts} posts`} sub={`${pets.media} photos & videos`} />
+                  <BigStat label="TOTAL AWWS" value={pets.reactions.toLocaleString()} sub="reactions received" />
+                  <BigStat
+                    label={(pets.hypeComments ?? 0) > 0 ? "HYPE COMMENTS" : "TOP REACTION"}
+                    value={(pets.hypeComments ?? 0) > 0 ? `${pets.hypeComments}×` : (pets.topEmoji ?? "❤️")}
+                    sub={(pets.hypeComments ?? 0) > 0 ? "cheering other pets" : "most loved emoji"}
+                  />
+                </>
+              ) : (
+                <>
+                  <BigStat label="HYPE COMMENTS" value={`${pets.hypeComments ?? 0}×`} sub="awws & cheers in #pets" />
+                  <BigStat label="PET TAX STATUS" value="VIP FAN" sub="official #pets cheerleader" />
+                  <BigStat label="SEROTONIN BOOST" value="+15 ELO" sub="guaranteed by PXL" />
+                </>
+              )}
             </div>
+
+            {pets.moods && (pets.moods.sleepy > 0 || pets.moods.chaotic > 0 || pets.moods.chonk > 0) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-pixel text-[8px] text-ink/70">DETECTED PET VIBES:</span>
+                {pets.moods.sleepy > 0 && <span className="border border-line bg-surface px-2 py-0.5">😴 Sleepy ×{pets.moods.sleepy}</span>}
+                {pets.moods.chaotic > 0 && <span className="border border-line bg-surface px-2 py-0.5">😈 Chaotic ×{pets.moods.chaotic}</span>}
+                {pets.moods.chonk > 0 && <span className="border border-line bg-surface px-2 py-0.5">🍞 Loaf/Chonk ×{pets.moods.chonk}</span>}
+              </div>
+            )}
 
             {pets.topPost && (
               <div className="border-2 border-line bg-amber/20 p-4">
@@ -964,14 +1185,39 @@ export function PersonalWrappedClient({
           </div>
         );
 
-      case "card":
+      case "card": {
+        const activeTheme = getCardTheme(cardTheme);
+        const storyHref = `/api/wrapped/${p.year}/card?handle=${encodeURIComponent(p.handle)}&format=story&costume=${cardCostume}&theme=${cardTheme}&download=1`;
+        const ogHref = `/api/wrapped/${p.year}/card?handle=${encodeURIComponent(p.handle)}&format=og&costume=${cardCostume}&theme=${cardTheme}&download=1`;
         return (
           <div className="space-y-6">
-            {/* Collectible Pixel Trading Card */}
-            <div className="border-4 border-line bg-console p-5 text-paper shadow-[6px_6px_0_0_var(--color-shadow)] sm:p-7">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-phosphor/60 pb-3">
-                <span className="font-pixel text-[9px] text-phosphor">PXL REWIND {p.year} · TRADING CARD</span>
-                <span className="font-pixel text-[8px] text-glow">{p.handle.toUpperCase()}_{p.year}.SAV</span>
+            {/* Collectible Pixel Trading Card — Live Preview Matching Exported PNG */}
+            <div
+              className="border-4 p-5 shadow-[6px_6px_0_0_var(--color-shadow)] transition-colors sm:p-7"
+              style={{
+                backgroundColor: activeTheme.panelBg,
+                borderColor: activeTheme.border,
+                color: activeTheme.panelInk,
+              }}
+            >
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 border-b-2 pb-3"
+                style={{ borderColor: activeTheme.border }}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="inline-block h-2.5 w-2.5 border border-line bg-signal" />
+                  <span className="inline-block h-2.5 w-2.5 border border-line bg-amber" />
+                  <span className="inline-block h-2.5 w-2.5 border border-line bg-phosphor" />
+                  <span className="ml-1 font-pixel text-[9px]" style={{ color: activeTheme.accent }}>
+                    PXL REWIND {p.year} · TRADING CARD
+                  </span>
+                </div>
+                <span
+                  className="border-2 border-line px-2 py-0.5 font-pixel text-[8px]"
+                  style={{ backgroundColor: activeTheme.accent, color: activeTheme.accentInk }}
+                >
+                  {p.handle.toUpperCase()}_{p.year}.SAV
+                </span>
               </div>
 
               {p.championTitles.length > 0 && (
@@ -987,106 +1233,248 @@ export function PersonalWrappedClient({
               <div className="mt-5 flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="font-pixel text-xl sm:text-2xl" style={{ color: rankInk(p.cf.rating) }}>
+                    <span
+                      className="font-pixel text-xl sm:text-2xl"
+                      style={{
+                        color:
+                          activeTheme.id === "navy"
+                            ? rankInk(p.cf.rating)
+                            : rankInk(p.cf.rating) === "var(--color-ink)"
+                              ? activeTheme.panelInk
+                              : rankInk(p.cf.rating),
+                      }}
+                    >
                       {p.handle}
                     </span>
-                    {p.cf.rating && <span className="font-term text-xl text-glow">({p.cf.rating})</span>}
+                    {p.cf.rating && (
+                      <span className="font-term text-xl" style={{ color: activeTheme.panelMuted }}>
+                        ({p.cf.rating})
+                      </span>
+                    )}
                   </div>
-                  <div className={`inline-block border-2 border-line px-3 py-1 font-pixel text-[10px] ${ACCENT_BG[p.archetype.accent] ?? "bg-acm text-white"}`}>
-                    {p.archetype.icon} {p.archetype.title}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className={`inline-block border-2 border-line px-3 py-1 font-pixel text-[10px] ${ACCENT_BG[p.archetype.accent] ?? "bg-acm text-white"}`}>
+                      {p.archetype.icon} {p.archetype.title}
+                    </div>
+                    {p.codingTwin && (
+                      <span
+                        className="border-2 px-2.5 py-1 font-pixel text-[8px]"
+                        style={{
+                          backgroundColor: activeTheme.tileBg,
+                          borderColor: activeTheme.border,
+                          color: activeTheme.tileInk,
+                        }}
+                      >
+                        👯 TWIN: @{p.codingTwin.handle} ({p.codingTwin.matchPct}%)
+                      </span>
+                    )}
                   </div>
-                  <p className="max-w-md font-term text-xl text-glow">&ldquo;{p.archetype.tagline}&rdquo;</p>
-                  <p className="max-w-md text-xs text-paper/75">{p.archetype.description}</p>
+                  <p className="max-w-md font-term text-xl" style={{ color: activeTheme.panelMuted }}>
+                    &ldquo;{p.archetype.tagline}&rdquo;
+                  </p>
+                  <p className="max-w-md text-xs opacity-80">{p.archetype.description}</p>
                 </div>
-                <div className="shrink-0 self-center sm:self-auto">
-                  <WrappedPxl costume={cardCostume} mood={cardCostume === "silly" ? "silly" : p.archetype.pxlMood} size={108} />
+                <div
+                  className="flex shrink-0 flex-col items-center self-center border-2 px-3 py-2 sm:self-auto"
+                  style={{ backgroundColor: activeTheme.tileBg, borderColor: activeTheme.border }}
+                >
+                  <WrappedPxl costume={cardCostume} mood={cardCostume === "silly" ? "silly" : p.archetype.pxlMood} size={104} />
+                  <span className="mt-1 font-pixel text-[7px]" style={{ color: activeTheme.tileLabel }}>
+                    PXL · {cardCostume.toUpperCase()}
+                  </span>
                 </div>
               </div>
 
-              {/* Interactive Dress-Up PXL Wardrobe */}
-              <div className="mt-5 border-2 border-paper/20 bg-navy/60 p-3">
-                <div className="mb-2 font-pixel text-[7px] text-amber">🎭 DRESS UP YOUR PXL (12 COSTUMES)</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {PXL_COSTUMES.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setCardCostume(c.id)}
-                      className={`cursor-pointer border-2 px-2 py-1 text-[11px] transition-colors ${
-                        cardCostume === c.id
-                          ? "border-phosphor bg-phosphor font-bold text-ink"
-                          : "border-paper/25 bg-console/80 text-paper hover:border-glow"
-                      }`}
-                    >
-                      {c.icon} {c.label}
-                    </button>
-                  ))}
+              {/* Interactive Card Theme + Dress-Up PXL Wardrobe (baked into PNG downloads!) */}
+              <div
+                className="mt-5 space-y-3 border-2 p-3"
+                style={{ backgroundColor: activeTheme.tileBg, borderColor: activeTheme.border }}
+              >
+                <div>
+                  <div className="mb-1.5 font-pixel text-[7px]" style={{ color: activeTheme.tileLabel }}>
+                    🎨 CARD THEME (BAKED INTO YOUR PNG DOWNLOAD)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CARD_THEMES.map((th) => (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => setCardTheme(th.id)}
+                        className="cursor-pointer border-2 px-2.5 py-1 text-[11px] font-bold transition-transform hover:-translate-y-0.5"
+                        style={{
+                          backgroundColor: cardTheme === th.id ? th.accent : th.panelBg,
+                          borderColor: cardTheme === th.id ? "#ffffff" : th.border,
+                          color: cardTheme === th.id ? th.accentInk : th.panelInk,
+                        }}
+                      >
+                        {th.icon} {th.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 font-pixel text-[7px]" style={{ color: activeTheme.tileLabel }}>
+                    🎭 DRESS UP YOUR PXL (12 COSTUMES · BAKED INTO PNG)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PXL_COSTUMES.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCardCostume(c.id)}
+                        className="cursor-pointer border-2 px-2 py-1 text-[11px] transition-colors"
+                        style={{
+                          backgroundColor: cardCostume === c.id ? activeTheme.accent : activeTheme.panelBg,
+                          borderColor: cardCostume === c.id ? activeTheme.accent : activeTheme.border,
+                          color: cardCostume === c.id ? activeTheme.accentInk : activeTheme.panelInk,
+                          fontWeight: cardCostume === c.id ? 700 : 400,
+                        }}
+                      >
+                        {c.icon} {c.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
               {p.insights.length > 0 && (
                 <div className="mt-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   {p.insights.map((ins) => (
-                    <div key={ins.label} className="border-2 border-paper/20 bg-navy/80 p-2.5 text-xs">
-                      <div className="font-pixel text-[7px] text-phosphor">{ins.icon} {ins.label.toUpperCase()}</div>
-                      <div className="mt-1 font-bold text-paper">{ins.value}</div>
-                      <div className="truncate text-[11px] text-glow/80">{ins.detail}</div>
+                    <div
+                      key={ins.label}
+                      className="border-2 p-2.5 text-xs"
+                      style={{ backgroundColor: activeTheme.tileBg, borderColor: activeTheme.border }}
+                    >
+                      <div className="font-pixel text-[7px]" style={{ color: activeTheme.tileLabel }}>
+                        {ins.icon} {ins.label.toUpperCase()}
+                      </div>
+                      <div className="mt-1 font-bold" style={{ color: activeTheme.tileInk }}>
+                        {ins.value}
+                      </div>
+                      <div className="truncate text-[11px]" style={{ color: activeTheme.panelMuted }}>
+                        {ins.detail}
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
 
               {/* Share & Download Actions */}
-              <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t-2 border-paper/20 pt-4">
-                <a
-                  href={`/api/wrapped/${p.year}/card?handle=${encodeURIComponent(p.handle)}&format=story&download=1`}
-                  className="btn bg-phosphor text-ink"
-                >
+              <div
+                className="mt-6 flex flex-wrap items-center gap-2.5 border-t-2 pt-4"
+                style={{ borderColor: activeTheme.border }}
+              >
+                <a href={storyHref} className="btn bg-phosphor text-ink">
                   ⬇ DOWNLOAD STORY PNG (9:16)
                 </a>
-                <a
-                  href={`/api/wrapped/${p.year}/card?handle=${encodeURIComponent(p.handle)}&format=og&download=1`}
-                  className="btn bg-acm text-white"
-                >
+                <a href={ogHref} className="btn bg-acm text-white">
                   ⬇ DOWNLOAD CARD (16:9)
                 </a>
                 <CopyButton text={shareUrl} label="COPY SHARE LINK" />
               </div>
 
-              {/* Share to Discord: Full Overview OR Any Specific Metric */}
-              <div className="mt-4 border-2 border-paper/25 bg-navy/70 p-3.5 space-y-3">
+              {/* Share to Discord: Full Overview OR Any Specific Metric — Live PXL-Themed Embed Preview */}
+              <div
+                className="mt-4 space-y-3 border-2 p-3.5"
+                style={{ backgroundColor: activeTheme.tileBg, borderColor: activeTheme.border }}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-pixel text-[8px] text-phosphor">📣 SHARE TO DISCORD (OVERVIEW OR SPECIFIC METRIC)</span>
-                  <span className="text-[11px] text-glow/80">
+                  <span className="font-pixel text-[8px]" style={{ color: activeTheme.accent }}>
+                    📣 SHARE TO DISCORD · PXL-THEMED EMBED
+                  </span>
+                  <span className="text-[11px]" style={{ color: activeTheme.panelMuted }}>
                     {shareKinds.find((k) => k.id === shareKind)?.hint}
                   </span>
                 </div>
+
+                {/* Metric Selector Pills */}
                 <div className="flex flex-wrap gap-1.5">
                   {shareKinds.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => setShareKind(opt.id)}
-                      className={`cursor-pointer border-2 px-2.5 py-1 text-[11px] transition-colors ${
-                        shareKind === opt.id
-                          ? "border-phosphor bg-phosphor font-bold text-ink"
-                          : "border-paper/25 bg-console/80 text-paper hover:border-glow"
-                      }`}
+                      className="cursor-pointer border-2 px-2.5 py-1 text-[11px] transition-colors"
+                      style={{
+                        backgroundColor: shareKind === opt.id ? activeTheme.accent : activeTheme.panelBg,
+                        borderColor: shareKind === opt.id ? activeTheme.accent : activeTheme.border,
+                        color: shareKind === opt.id ? activeTheme.accentInk : activeTheme.panelInk,
+                        fontWeight: shareKind === opt.id ? 700 : 400,
+                      }}
                     >
                       {opt.icon} {opt.label}
                     </button>
                   ))}
                 </div>
+
+                {/* Live Discord Embed Preview */}
+                <div
+                  className="rounded-sm border border-[#1e1f22] bg-[#2b2d31] p-3.5 text-xs text-[#dbdee1]"
+                  style={{ borderLeft: `4px solid ${activeTheme.accent}` }}
+                >
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-bold text-white">PXL Bot</span>
+                    <span className="rounded bg-[#5865f2] px-1.5 py-0.5 text-[9px] font-bold text-white">APP</span>
+                    <span className="text-[#949ba4]">#arena · Live Embed Preview</span>
+                  </div>
+                  <div className="mt-2 font-bold text-[#00a8fc]">
+                    {discordPreviewEmbed.title.replace(/\\([\\*_~`|>#\-[\]()])/g, "$1")}
+                  </div>
+                  <div className="mt-1 text-[11px] text-[#b5bac1]">
+                    {discordPreviewEmbed.description.replace(/^>\s*/, "").replace(/[*_`]/g, "")}
+                  </div>
+                  <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
+                    {discordPreviewEmbed.fields.slice(0, 3).map((f) => (
+                      <div key={f.name} className="rounded bg-[#1e1f22]/70 p-2">
+                        <div className="text-[10px] font-bold text-[#949ba4]">{f.name}</div>
+                        <div className="mt-0.5 text-[11px] text-white">
+                          {f.value.replace(/[*_`]/g, "").replace(/\\([\\*_~`|>#\-[\]()])/g, "$1")}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {/* Embedded PXL Card Thumbnail Preview */}
+                  <div
+                    className="mt-2.5 flex items-center justify-between gap-3 border-2 p-2.5"
+                    style={{
+                      backgroundColor: activeTheme.panelBg,
+                      borderColor: activeTheme.border,
+                      color: activeTheme.panelInk,
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-pixel text-[7px]" style={{ color: activeTheme.accent }}>
+                        ATTACHED 16:9 PNG · {activeTheme.label.toUpperCase()}
+                      </div>
+                      <div className="mt-0.5 truncate font-pixel text-[9px]">
+                        @{p.handle} · {shareKinds.find((k) => k.id === shareKind)?.label.toUpperCase()}
+                      </div>
+                    </div>
+                    <WrappedPxl costume={cardCostume} mood={cardCostume === "silly" ? "silly" : p.archetype.pxlMood} size={42} animate={false} />
+                  </div>
+                  <div className="mt-2 text-[10px] text-[#949ba4]">{discordPreviewEmbed.footer.text}</div>
+                </div>
+
+                {/* Action Buttons */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   {isOwner && isPublic && (
                     <form action={discordShareAction} className="inline-flex items-center gap-2">
                       <input type="hidden" name="year" value={p.year} />
                       <input type="hidden" name="kind" value={shareKind} />
+                      <input type="hidden" name="costume" value={cardCostume} />
+                      <input type="hidden" name="theme" value={cardTheme} />
                       <SubmitButton className="btn bg-grape text-white" pendingText="POSTING TO #ARENA…">
-                        📣 POST {shareKind === "overview" ? "OVERVIEW" : "METRIC"} TO #ARENA
+                        📣 POST {shareKind === "overview" ? "OVERVIEW" : shareKinds.find((k) => k.id === shareKind)?.label.toUpperCase()} TO #ARENA
                       </SubmitButton>
                     </form>
                   )}
+                  <a
+                    href={`/api/wrapped/${p.year}/card?handle=${encodeURIComponent(p.handle)}&format=og&kind=${shareKind}&costume=${cardCostume}&theme=${cardTheme}&download=1`}
+                    className="btn bg-phosphor text-ink"
+                  >
+                    ⬇ DOWNLOAD THIS PNG
+                  </a>
                   <CopyButton text={discordCopyText} label="COPY DISCORD POST" />
                   {isOwner && !isPublic && (
                     <span className="text-[11px] text-amber">Switch card to Shareable below to post to #arena.</span>
@@ -1140,6 +1528,7 @@ export function PersonalWrappedClient({
             )}
           </div>
         );
+      }
 
       case "recs":
         return (
@@ -1158,28 +1547,40 @@ export function PersonalWrappedClient({
               sub="Based on your year, here are the highest-impact Arena features to try next:"
             />
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              {!summaryMode && isFirstRun ? (
-                <>
-                  <button type="button" onClick={continueToGlobal} className="btn bg-phosphor text-ink">
-                    🏆 CONTINUE TO PSUT GLOBAL REWIND →
-                  </button>
-                  <button type="button" onClick={openFullPage} className="btn bg-acm text-white">
-                    ▤ VIEW MY FULL PAGE
-                  </button>
-                </>
-              ) : (
-                <>
+            {/* Impossible-to-miss Global Rewind Portal Banner */}
+            <div className="crt border-4 border-phosphor p-5 shadow-[6px_6px_0_0_var(--color-shadow)] sm:p-6">
+              <div className="relative z-10 flex flex-col items-center justify-between gap-4 sm:flex-row">
+                <div className="flex items-center gap-4">
+                  <div className="shrink-0">
+                    <WrappedPxl costume="champion" mood="wow" size={76} />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-pixel text-[8px] text-amber">🏆 NEXT STOP · CLUB-WIDE REPLAY</div>
+                    <div className="font-pixel text-sm text-paper sm:text-base">
+                      SEE HOW ALL OF PSUT DID IN {p.year}!
+                    </div>
+                    <p className="font-term text-lg text-glow">
+                      PXL Champions Hall of Fame, Batch Wars, CP-31 Sheet, Coding Twins &amp; Discord #pets.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  {!summaryMode && isFirstRun ? (
+                    <button type="button" onClick={continueToGlobal} className="btn bg-phosphor text-ink">
+                      🏆 GO TO GLOBAL REWIND →
+                    </button>
+                  ) : (
+                    <Link href={`/wrapped/${p.year}`} className="btn bg-phosphor text-ink">
+                      🏆 GO TO GLOBAL REWIND →
+                    </Link>
+                  )}
                   {!summaryMode && (
                     <button type="button" onClick={openFullPage} className="btn bg-acm text-white">
-                      ▤ OPEN FULL PERSONAL PAGE
+                      ▤ VIEW MY FULL PAGE
                     </button>
                   )}
-                  <Link href={`/wrapped/${p.year}`} className="btn bg-amber text-ink">
-                    🏆 OPEN PSUT GLOBAL WRAPPED →
-                  </Link>
-                </>
-              )}
+                </div>
+              </div>
             </div>
           </div>
         );
@@ -1275,7 +1676,7 @@ export function PersonalWrappedClient({
       case "card":
         return {
           tone: "phosphor",
-          quote: "Dress up your PXL in any of the 12 costumes above, download your Story PNG, and flex your year!",
+          quote: "Pick a retro theme and dress up your PXL in any of the 12 costumes above — both bake right into your Story & 16:9 PNG!",
         };
       case "recs":
         return {
@@ -1327,15 +1728,95 @@ export function PersonalWrappedClient({
         </div>
       </div>
 
-      {summaryMode ? (
-        <div className="space-y-6">
-          {slides.map((s) => (
-            <Window key={s.id} title={s.title}>
-              {renderConsistentSlide(s)}
-            </Window>
-          ))}
-        </div>
-      ) : (
+      {summaryMode ? (() => {
+        const CF_SLIDES = new Set(["overview", "clock", "boss", "arsenal", "teams", "rating"]);
+        const COMMUNITY_SLIDES = new Set(["arena", "discord", "bot-lore", "pets", "impact"]);
+        const cfCount = slides.filter((s) => CF_SLIDES.has(s.id)).length;
+        const commCount = slides.filter((s) => COMMUNITY_SLIDES.has(s.id)).length;
+        const personalTabs: { id: "card" | "codeforces" | "community" | "next" | "all"; label: string; count?: number }[] = [
+          { id: "card", label: "🃏 CARD & SHARE" },
+          { id: "codeforces", label: "💻 CODEFORCES", count: cfCount },
+          { id: "community", label: "🎮 ARENA & DISCORD", count: commCount },
+          { id: "next", label: `🚀 ${p.year + 1} & GLOBAL` },
+          { id: "all", label: "▤ ALL" },
+        ];
+        const visibleSlides = slides.filter((s) => {
+          if (s.id === "boot") return false;
+          if (personalTab === "all") return true;
+          if (personalTab === "card") return s.id === "card";
+          if (personalTab === "codeforces") return CF_SLIDES.has(s.id);
+          if (personalTab === "community") return COMMUNITY_SLIDES.has(s.id);
+          return s.id === "recs";
+        });
+
+        return (
+          <div className="space-y-5">
+            {/* Compact Personal Hero Strip */}
+            <div className="crt border-4 border-line p-4 shadow-[6px_6px_0_0_var(--color-shadow)] sm:p-5">
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <WrappedPxl costume={cardCostume} mood={cardCostume === "silly" ? "silly" : p.archetype.pxlMood} size={64} />
+                  <div>
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="font-pixel text-base text-paper sm:text-lg">{p.handle}</span>
+                      {p.cf.rating && <span className="font-term text-lg text-glow">({p.cf.rating})</span>}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span className={`border border-line px-2 py-0.5 font-pixel text-[8px] ${ACCENT_BG[p.archetype.accent] ?? "bg-acm text-white"}`}>
+                        {p.archetype.icon} {p.archetype.title}
+                      </span>
+                      <span className="border border-paper/25 bg-console/80 px-2 py-0.5 font-mono text-[11px] text-phosphor">
+                        {p.cf.uniqueSolves.toLocaleString()} solves · {p.cf.longestStreak}d streak
+                      </span>
+                      {p.codingTwin && (
+                        <span className="border border-paper/25 bg-console/80 px-2 py-0.5 font-mono text-[11px] text-glow">
+                          👯 @{p.codingTwin.handle} ({p.codingTwin.matchPct}%)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <Link href={`/wrapped/${p.year}`} className="btn bg-phosphor text-ink">
+                  🏆 PSUT GLOBAL REWIND →
+                </Link>
+              </div>
+            </div>
+
+            {/* Retro OS Tab Bar */}
+            <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel p-2 shadow-[4px_4px_0_0_var(--color-shadow)]" role="tablist" aria-label="Personal Rewind sections">
+              {personalTabs.map((tab) => {
+                const active = personalTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPersonalTab(tab.id)}
+                    className={`cursor-pointer border-2 border-line px-3 py-1.5 font-pixel text-[8px] transition-colors ${
+                      active
+                        ? "bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "bg-surface text-ink hover:bg-sky/30"
+                    } ${tab.id === "all" ? "ml-auto" : ""}`}
+                  >
+                    {tab.label}
+                    {typeof tab.count === "number" ? ` (${tab.count})` : ""}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Tab Content */}
+            <div className="space-y-5">
+              {visibleSlides.map((s) => (
+                <Window key={s.id} title={s.title}>
+                  {renderConsistentSlide(s)}
+                </Window>
+              ))}
+            </div>
+          </div>
+        );
+      })() : (
         <div className="space-y-4">
           {/* Segmented clickable progress bar */}
           <div className="flex gap-1.5" role="tablist" aria-label="Rewind slides">
@@ -1382,9 +1863,14 @@ export function PersonalWrappedClient({
                 🏆 CONTINUE TO GLOBAL REWIND →
               </button>
             ) : (
-              <button type="button" onClick={openFullPage} className="btn bg-phosphor text-ink">
-                ▤ OPEN FULL PERSONAL PAGE →
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={openFullPage} className="btn bg-acm text-white">
+                  ▤ FULL PERSONAL PAGE
+                </button>
+                <Link href={`/wrapped/${p.year}`} className="btn bg-phosphor text-ink">
+                  🏆 GLOBAL REWIND →
+                </Link>
+              </div>
             )}
           </div>
         </div>

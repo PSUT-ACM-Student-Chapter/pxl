@@ -7,6 +7,7 @@ import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until 
 import { weekdayTimeFmt } from "@/components/format";
 import { type HomeBlockId, type HomeLayoutConfig, normalizeHomeLayout } from "@/lib/home-blocks";
 import { type HomeBlockEntry, HomeBlocks } from "./HomeBlocks";
+import { WrappedHomeButton } from "./WrappedHomeButton";
 import { CoachNudge } from "./CoachNudge";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
@@ -52,6 +53,7 @@ export function TodayRetro({
   handle,
   t,
   greeting,
+  wrappedYear,
   globalLayout,
   userLayout,
   isAdmin,
@@ -62,6 +64,7 @@ export function TodayRetro({
   handle: string;
   t: Today;
   greeting?: string;
+  wrappedYear?: number | null;
   globalLayout: HomeLayoutConfig;
   userLayout: { order: string[]; hidden: string[] } | null;
   isAdmin: boolean;
@@ -170,6 +173,7 @@ export function TodayRetro({
           {greeting && <p className="text-sm text-ink/75">PXL: {greeting}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={handle} />}
           <TourButton />
           <Link href={next.href} className="btn btn-danger">
             {next.label}

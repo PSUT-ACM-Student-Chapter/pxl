@@ -251,6 +251,142 @@ const COSTUME_PATHS: Record<PxlCostume, { fill: string; d: string }[]> = Object.
   ]),
 ) as Record<PxlCostume, { fill: string; d: string }[]>;
 
+export type CardThemeId = "crt" | "navy" | "sunset" | "gold";
+
+export const CARD_THEMES: {
+  id: CardThemeId;
+  label: string;
+  icon: string;
+  outerBg: string;
+  dotColor: string;
+  panelBg: string;
+  panelInk: string;
+  panelMuted: string;
+  tileBg: string;
+  tileInk: string;
+  tileLabel: string;
+  border: string;
+  accent: string;
+  accentInk: string;
+  footerInk: string;
+}[] = [
+  {
+    id: "crt",
+    label: "CRT Phosphor",
+    icon: "🖥️",
+    outerBg: "#071a11",
+    dotColor: "rgba(61,220,95,0.18)",
+    panelBg: "#0f2a1a",
+    panelInk: "#e8ffe8",
+    panelMuted: "#9de8ad",
+    tileBg: "#081c11",
+    tileInk: "#3ddc5f",
+    tileLabel: "#9de8ad",
+    border: "#3ddc5f",
+    accent: "#3ddc5f",
+    accentInk: "#071a11",
+    footerInk: "#9de8ad",
+  },
+  {
+    id: "navy",
+    label: "PSUT Arcade",
+    icon: "🎮",
+    outerBg: "#0b1f4b",
+    dotColor: "rgba(0,133,202,0.24)",
+    panelBg: "#f5f0e3",
+    panelInk: "#13162b",
+    panelMuted: "#334155",
+    tileBg: "#ffffff",
+    tileInk: "#0b1f4b",
+    tileLabel: "#005f91",
+    border: "#13162b",
+    accent: "#0085ca",
+    accentInk: "#ffffff",
+    footerInk: "#cfe8f7",
+  },
+  {
+    id: "sunset",
+    label: "Vapor Arcade",
+    icon: "🌆",
+    outerBg: "#1b1035",
+    dotColor: "rgba(224,69,123,0.22)",
+    panelBg: "#26164a",
+    panelInk: "#f8f4ff",
+    panelMuted: "#d4c2f8",
+    tileBg: "#160d2e",
+    tileInk: "#f2d046",
+    tileLabel: "#f4a6c0",
+    border: "#e0457b",
+    accent: "#e0457b",
+    accentInk: "#ffffff",
+    footerInk: "#f4a6c0",
+  },
+  {
+    id: "gold",
+    label: "Champion Gold",
+    icon: "👑",
+    outerBg: "#1a1408",
+    dotColor: "rgba(242,177,52,0.20)",
+    panelBg: "#241c0c",
+    panelInk: "#fff8e7",
+    panelMuted: "#e5d09e",
+    tileBg: "#140f05",
+    tileInk: "#f2b134",
+    tileLabel: "#e5d09e",
+    border: "#f2b134",
+    accent: "#f2b134",
+    accentInk: "#13162b",
+    footerInk: "#f2d046",
+  },
+];
+
+export function isValidCostume(v: string | null | undefined): v is PxlCostume {
+  return Boolean(v && Object.hasOwn(COSTUME_PATHS, v));
+}
+
+export function isValidCardTheme(v: string | null | undefined): v is CardThemeId {
+  return Boolean(v && CARD_THEMES.some((t) => t.id === v));
+}
+
+export function getCardTheme(id: string | null | undefined) {
+  return CARD_THEMES.find((t) => t.id === id) ?? CARD_THEMES[0];
+}
+
+export function defaultCostumeFor(archetypeId: string, hasChampion: boolean): PxlCostume {
+  if (hasChampion) return "champion";
+  switch (archetypeId) {
+    case "sensei":
+      return "sensei";
+    case "dp_wizard":
+      return "wizard";
+    case "duelist":
+      return "knight";
+    case "midnight_sniper":
+      return "owl";
+    case "chaos_merchant":
+      return "silly";
+    case "icpc_squad":
+      return "champion";
+    case "arena_rookie":
+      return "spring";
+    case "community_pillar":
+      return "retro";
+    default:
+      return "eoy";
+  }
+}
+
+/** Pure SVG path data for rendering PXL identically in React and server ImageResponse PNGs. */
+export function getWrappedPxlSvgPaths(costume: PxlCostume = "eoy", mood: PxlMood = "happy") {
+  const showDefaultEyes = costume !== "silly" && costume !== "summer";
+  return {
+    bodyPaths: BODY_PATHS,
+    eyePath: showDefaultEyes ? (mood === "sleep" ? SLEEPY_EYES_PATH : EYES_PATH) : null,
+    mouthPath: MOUTH_PATHS[costume === "silly" ? "silly" : mood] ?? MOUTH_PATHS.happy,
+    costumePaths: COSTUME_PATHS[costume] ?? COSTUME_PATHS.eoy,
+  };
+}
+
 export function WrappedPxl({
   costume = "eoy",
   mood = "happy",
@@ -264,7 +400,7 @@ export function WrappedPxl({
   animate?: boolean;
   className?: string;
 }) {
-  const showDefaultEyes = costume !== "silly" && costume !== "summer";
+  const { bodyPaths, eyePath, mouthPath, costumePaths } = getWrappedPxlSvgPaths(costume, mood);
   return (
     <svg
       viewBox="-1 -7 18 26"
@@ -275,18 +411,18 @@ export function WrappedPxl({
       aria-label={`PXL mascot wearing ${costume} costume`}
       className={`${animate ? "pxl-bob" : ""} ${className}`}
     >
-      {BODY_PATHS.map((p) => (
+      {bodyPaths.map((p) => (
         <path key={p.fill} d={p.d} fill={p.fill} />
       ))}
-      {showDefaultEyes && (
+      {eyePath && (
         <path
           className={animate && mood !== "sleep" ? "pxl-eyes" : ""}
-          d={mood === "sleep" ? SLEEPY_EYES_PATH : EYES_PATH}
+          d={eyePath}
           fill="#3ddc5f"
         />
       )}
-      <path d={MOUTH_PATHS[costume === "silly" ? "silly" : mood]} fill="#3ddc5f" />
-      {COSTUME_PATHS[costume].map((p) => (
+      <path d={mouthPath} fill="#3ddc5f" />
+      {costumePaths.map((p) => (
         <path key={p.fill} d={p.d} fill={p.fill} />
       ))}
     </svg>

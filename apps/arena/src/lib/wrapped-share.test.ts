@@ -187,8 +187,15 @@ describe("wrapped-share", () => {
     assert.equal(overview.image?.url, "https://arena.psutacm.com/api/wrapped/2026/card?handle=omar_psut&format=og");
     assert.ok(overview.fields.some((f) => f.name.includes("Champion")));
 
-    const botEmbed = buildDiscordShareEmbed(p, "bot", "https://arena.psutacm.com");
-    assert.equal(botEmbed.image, undefined);
+    const botEmbed = buildDiscordShareEmbed(p, "bot", "https://arena.psutacm.com", {
+      costume: "wizard",
+      theme: "sunset",
+    });
+    assert.equal(
+      botEmbed.image?.url,
+      "https://arena.psutacm.com/api/wrapped/2026/card?handle=omar_psut&format=og&kind=bot&costume=wizard&theme=sunset",
+    );
+    assert.equal(botEmbed.color, 0xe0457b);
     assert.ok(botEmbed.fields.some((f) => f.value.includes("5.2×")));
 
     const petsCopy = buildDiscordCopyText(p, "pets", "https://arena.psutacm.com");

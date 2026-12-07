@@ -21,6 +21,22 @@ export type PetPostHighlight = {
   url: string;
 };
 
+export type PetSpeciesKey = "cats" | "dogs" | "birds" | "other";
+export type PetMoodKey = "sleepy" | "chaotic" | "chonk";
+
+export type ChatVibeCounters = {
+  wordCount: number;
+  laughs: number;
+  allCapsHype: number;
+  codeBlocks: number;
+  waRants: number;
+  acHype: number;
+  caffeineTalk: number;
+  ggCount: number;
+  questions: number;
+  customEmojisSent: Record<string, number>;
+};
+
 /** Stored per (year, discordId) in wrapped_discord_stats.bot_details JSONB. */
 export type DiscordBotAndPetsDetails = {
   /** Normalized command name (without prefix, e.g. "gitgud") -> count. */
@@ -41,6 +57,28 @@ export type DiscordBotAndPetsDetails = {
   petPostsByMonth: number[]; // length 12 (Amman)
   petEmojis: Record<string, number>;
   topPetPosts: PetPostHighlight[];
+  /** Message-content-powered #pets enrichments (optional for older snapshots). */
+  petSpecies?: Record<PetSpeciesKey, number>;
+  petMoods?: Record<PetMoodKey, number>;
+  petHypeComments?: number;
+  /** Message-content-powered general chat vibes (in-memory counters only, never raw text). */
+  chatVibes?: ChatVibeCounters;
+};
+
+export type PersonalChatVibes = {
+  wordCount: number;
+  novelPct: number; // % of a 50,000-word novel
+  avgWordsPerMsg: number;
+  styleBadge: { icon: string; title: string; detail: string };
+  laughs: number;
+  allCapsHype: number;
+  codeBlocks: number;
+  waRants: number;
+  acHype: number;
+  caffeineTalk: number;
+  ggCount: number;
+  questions: number;
+  topSentEmoji: { emoji: string; count: number } | null;
 };
 
 export type PersonalBotAndPetsInsights = {
@@ -67,9 +105,36 @@ export type PersonalBotAndPetsInsights = {
     reactions: number;
     topEmoji: string | null;
     topPost: PetPostHighlight | null;
+    hypeComments?: number;
+    topSpecies?: { key: PetSpeciesKey; label: string; icon: string; count: number } | null;
+    speciesCounts?: Record<PetSpeciesKey, number>;
+    moods?: Record<PetMoodKey, number>;
   };
+  chatVibes?: PersonalChatVibes | null;
   pxlBotQuote: string;
   pxlPetsQuote: string;
+};
+
+export type ClubChatCulture = {
+  totalWords: number;
+  novelsEquivalent: number; // totalWords / 50000, rounded to 1 decimal
+  totalLaughs: number;
+  totalAllCaps: number;
+  totalCodeBlocks: number;
+  totalWaRants: number;
+  totalAcHype: number;
+  totalCaffeineTalk: number;
+  totalGgs: number;
+  totalQuestions: number;
+  topSentEmojis: { emoji: string; count: number }[];
+};
+
+export type TleEraHighlights = {
+  topCommanders: { name: string; handle: string | null; count: number }[];
+  biggestEgoLifter: { name: string; handle: string | null; avgDelta: number; count: number } | null;
+  topRetreater: { name: string; handle: string | null; noguds: number; gotguds: number } | null;
+  topSelfStalker: { name: string; handle: string | null; count: number } | null;
+  avgClubGitgudDelta: number | null;
 };
 
 export type ClubBotAndPetsSummary = {
@@ -89,6 +154,7 @@ export type ClubBotAndPetsSummary = {
     whereispxl: number;
   };
   mostStalked: { target: string; count: number } | null;
+  tleHighlights?: TleEraHighlights;
   pets: {
     totalPosts: number;
     totalMedia: number;
@@ -96,7 +162,11 @@ export type ClubBotAndPetsSummary = {
     peakMonth: number | null;
     topEmojis: { emoji: string; count: number }[];
     topPosts: PetPostHighlight[];
+    speciesCensus?: Record<PetSpeciesKey, number>;
+    moods?: Record<PetMoodKey, number>;
+    totalHypeComments?: number;
   };
+  chatCulture?: ClubChatCulture;
   /** Normalized command -> server count for personal Signature Command lift. */
   serverCommandCounts: Record<string, number>;
 };
@@ -246,7 +316,7 @@ export type ParsedTleCommand = {
 
 /**
  * Parse a Discord message starting with `prefix` (default ";") into a known TLE bot command.
- * Requires an exact command token (no leading/trailing punctuation) so prose/emoticons never false-positive.
+ * Requires an exact known command token (no leading/trailing punctuation) so prose/emoticons never false-positive.
  */
 export function parseTleCommand(content: string | undefined, prefix = ";"): ParsedTleCommand | null {
   if (!content || !prefix) return null;
@@ -310,6 +380,21 @@ export function isPetMediaAttachment(att: unknown): boolean {
   return false;
 }
 
+export function createEmptyChatVibes(): ChatVibeCounters {
+  return {
+    wordCount: 0,
+    laughs: 0,
+    allCapsHype: 0,
+    codeBlocks: 0,
+    waRants: 0,
+    acHype: 0,
+    caffeineTalk: 0,
+    ggCount: 0,
+    questions: 0,
+    customEmojisSent: {},
+  };
+}
+
 export function createEmptyBotDetails(): DiscordBotAndPetsDetails {
   return {
     commands: {},
@@ -328,6 +413,10 @@ export function createEmptyBotDetails(): DiscordBotAndPetsDetails {
     petPostsByMonth: Array<number>(12).fill(0),
     petEmojis: {},
     topPetPosts: [],
+    petSpecies: { cats: 0, dogs: 0, birds: 0, other: 0 },
+    petMoods: { sleepy: 0, chaotic: 0, chonk: 0 },
+    petHypeComments: 0,
+    chatVibes: createEmptyChatVibes(),
   };
 }
 
@@ -339,6 +428,8 @@ export function cloneBotDetails(raw: DiscordBotAndPetsDetails | null | undefined
   for (const [k, v] of safeEntries(raw.stalkTargets)) stalkTargets[k] = v;
   const petEmojis: Record<string, number> = {};
   for (const [k, v] of safeEntries(raw.petEmojis)) petEmojis[k] = v;
+  const customEmojisSent: Record<string, number> = {};
+  for (const [k, v] of safeEntries(raw.chatVibes?.customEmojisSent)) customEmojisSent[k] = v;
 
   return {
     commands,
@@ -367,7 +458,123 @@ export function cloneBotDetails(raw: DiscordBotAndPetsDetails | null | undefined
         : Array<number>(12).fill(0),
     petEmojis,
     topPetPosts: Array.isArray(raw.topPetPosts) ? [...raw.topPetPosts] : [],
+    petSpecies: {
+      cats: raw.petSpecies?.cats ?? 0,
+      dogs: raw.petSpecies?.dogs ?? 0,
+      birds: raw.petSpecies?.birds ?? 0,
+      other: raw.petSpecies?.other ?? 0,
+    },
+    petMoods: {
+      sleepy: raw.petMoods?.sleepy ?? 0,
+      chaotic: raw.petMoods?.chaotic ?? 0,
+      chonk: raw.petMoods?.chonk ?? 0,
+    },
+    petHypeComments: raw.petHypeComments ?? 0,
+    chatVibes: {
+      wordCount: raw.chatVibes?.wordCount ?? 0,
+      laughs: raw.chatVibes?.laughs ?? 0,
+      allCapsHype: raw.chatVibes?.allCapsHype ?? 0,
+      codeBlocks: raw.chatVibes?.codeBlocks ?? 0,
+      waRants: raw.chatVibes?.waRants ?? 0,
+      acHype: raw.chatVibes?.acHype ?? 0,
+      caffeineTalk: raw.chatVibes?.caffeineTalk ?? 0,
+      ggCount: raw.chatVibes?.ggCount ?? 0,
+      questions: raw.chatVibes?.questions ?? 0,
+      customEmojisSent,
+    },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Privacy-safe in-memory message content analytics (raw text is NEVER stored)
+// ---------------------------------------------------------------------------
+
+const MAX_SENT_EMOJIS = 40;
+const LAUGH_RE = /(?:^|[\s.,!?])(?:ha(?:ha)+|he(?:he)+|lmao+|lmfao+|rofl|lol+|xd+|kekw?|هههه+|ههه)(?:$|[\s.,!?])|[😂🤣💀😭]/iu;
+const WA_RANT_UPPER_RE = /\b(?:WA|TLE|MLE)\b/;
+const WA_RANT_RE = /\b(?:wrong answer|time limit|pretest|systest|hacked|corner case|edge case|test\s+\d+|segfault|runtime error)\b/i;
+const AC_HYPE_RE = /\b(?:ac|accepted|let'?s\s*go+|ez|ezz|finally|solved it|got it|first try|clutch)\b/i;
+const CAFFEINE_RE = /\b(?:coffee|espresso|latte|caffeine|monster|red\s*bull|sleep|sleepy|tired|insomnia|all[- ]?nighter|3\s*am|4\s*am|5\s*am)\b|☕|😴|قهوة|نعسان|تعبان|سهران/iu;
+const GG_RE = /\b(?:gg|ggs|wp|ggwp|good game|well played)\b/i;
+const CUSTOM_EMOJI_RE = /<a?:([a-zA-Z0-9_]{2,32}):\d{15,25}>/g;
+const URL_RE = /https?:\/\/\S+/gi;
+const MENTION_OR_EMOJI_RE = /<a?:[a-zA-Z0-9_]+:\d+>|<[@#][!&]?\d+>/g;
+
+const PET_CAT_RE = /\b(?:cat|cats|kitty|kitten|meow|mew|purr|tabby|calico|persian|siamese|car)\b|بسة|بسس|قطة|قطط|قط|🐱|🐈|😺|😸|😻|😼|😽|🙀|😿|😾/iu;
+const PET_DOG_RE = /\b(?:dog|dogs|doggo|puppy|puppies|pup|woof|bark|pupper|husky|golden|retriever|poodle)\b|كلب|جرو|🐶|🐕|🐩|🦮|🐕‍🦺/iu;
+const PET_BIRD_RE = /\b(?:bird|birds|birb|parrot|cockatiel|budgie|canary|owl|duck|chicken)\b|عصفور|ببغاء|طير|🐦|🦜|🐤|🐥|🦆|🦉/iu;
+const PET_OTHER_RE = /\b(?:hamster|bunny|rabbit|turtle|tortoise|fish|goldfish|gecko|lizard|frog|guinea|ferret|hedgehog|snake)\b|أرنب|ارنب|سلحفاة|سمك|هامستر|🐹|🐰|🐇|🐢|🐟|🐠|🦎|🐸|🦔/iu;
+
+const PET_SLEEPY_RE = /\b(?:sleep|sleeping|sleepy|eepy|nap|napping|zzz|snooze|tired|bed)\b|نايم|نوم|😴|💤/iu;
+const PET_CHAOTIC_RE = /\b(?:chaos|chaotic|crazy|bite|biting|zoomies|menace|evil|demon|attack|crime|goblin|scream)\b|مجنون|عض|😈|⚡/iu;
+const PET_CHONK_RE = /\b(?:loaf|chonk|chonky|fat|round|fluffy|fluff|unit|potato)\b|دبدوب|سمين/iu;
+const PET_HYPE_RE = /\b(?:aww+|cute+|adorable|precious|baby|fluffy|sweet|angel|good boy|good girl|best boy|best girl|majestic|gorgeous|handsome|pretty|love)\b|كيوت|يجنن|يعمري|ما\s*شاء\s*الله|بسم\s*الله|حلو|جميل|❤️|🧡|💛|💚|💙|💜|🥹|🥺|😍|🥰|🐾|✨/iu;
+
+/** Extract aggregate chat-vibe counters from a single human message in memory. */
+export function recordMessageContentVibes(details: DiscordBotAndPetsDetails, content: string | undefined) {
+  if (!content) return;
+  const trimmed = content.trim();
+  if (!trimmed) return;
+  const vibes = (details.chatVibes ??= createEmptyChatVibes());
+
+  // Custom server emotes sent inside the message
+  CUSTOM_EMOJI_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CUSTOM_EMOJI_RE.exec(trimmed)) !== null) {
+    const key = `:${m[1]}:`;
+    safeInc(vibes.customEmojisSent, key, 1, MAX_SENT_EMOJIS);
+  }
+
+  // Strip URLs & mentions/custom emoji tags before counting words & caps
+  const cleaned = trimmed.replace(URL_RE, " ").replace(MENTION_OR_EMOJI_RE, " ").trim();
+  const words = cleaned ? cleaned.split(/\s+/).filter(Boolean) : [];
+  vibes.wordCount += words.length;
+
+  if (trimmed.includes("```")) vibes.codeBlocks += 1;
+  if (LAUGH_RE.test(trimmed)) vibes.laughs += 1;
+  if (WA_RANT_UPPER_RE.test(cleaned) || WA_RANT_RE.test(cleaned)) vibes.waRants += 1;
+  if (AC_HYPE_RE.test(cleaned)) vibes.acHype += 1;
+  if (CAFFEINE_RE.test(cleaned)) vibes.caffeineTalk += 1;
+  if (GG_RE.test(cleaned)) vibes.ggCount += 1;
+  if (trimmed.endsWith("?") || trimmed.endsWith("؟")) vibes.questions += 1;
+
+  // ALL-CAPS hype detector: >= 6 Latin letters, none lowercase, Latin-dominant, not a code block
+  if (!trimmed.includes("```")) {
+    const nonSpace = cleaned.replace(/\s+/g, "");
+    const letters = cleaned.replace(/[^A-Za-z]/g, "");
+    if (letters.length >= 6 && letters.length * 2 >= nonSpace.length && letters === letters.toUpperCase()) {
+      vibes.allCapsHype += 1;
+    }
+  }
+}
+
+/** Extract #pets species, mood, and hype-comment counters from a #pets channel message. */
+export function recordPetMessageContent(
+  details: DiscordBotAndPetsDetails,
+  content: string | undefined,
+  reactions: { emoji: string; count: number }[],
+  hasMedia: boolean,
+) {
+  const species = (details.petSpecies ??= { cats: 0, dogs: 0, birds: 0, other: 0 });
+  const moods = (details.petMoods ??= { sleepy: 0, chaotic: 0, chonk: 0 });
+  const text = content?.trim() ?? "";
+
+  if (hasMedia) {
+    const rxEmojis = reactions.map((r) => r.emoji).join(" ");
+    const combined = `${text} ${rxEmojis}`;
+    if (PET_CAT_RE.test(combined)) species.cats += 1;
+    if (PET_DOG_RE.test(combined)) species.dogs += 1;
+    if (PET_BIRD_RE.test(combined)) species.birds += 1;
+    if (PET_OTHER_RE.test(combined)) species.other += 1;
+
+    if (text) {
+      if (PET_SLEEPY_RE.test(text)) moods.sleepy += 1;
+      if (PET_CHAOTIC_RE.test(text)) moods.chaotic += 1;
+      if (PET_CHONK_RE.test(text)) moods.chonk += 1;
+    }
+  } else if (text && PET_HYPE_RE.test(text)) {
+    details.petHypeComments = (details.petHypeComments ?? 0) + 1;
+  }
 }
 
 export function pushTopPetPost(list: PetPostHighlight[], post: PetPostHighlight, limit = 3): PetPostHighlight[] {
@@ -469,6 +676,13 @@ export function leaderboardChecksCount(d: DiscordBotAndPetsDetails): number {
 // Global Club Bot + Pets aggregation
 // ---------------------------------------------------------------------------
 
+const SPECIES_META: Record<PetSpeciesKey, { label: string; icon: string; badge: string }> = {
+  cats: { label: "Cats", icon: "🐱", badge: "Certified Cat Ambassador" },
+  dogs: { label: "Dogs", icon: "🐶", badge: "Good Boy Enthusiast" },
+  birds: { label: "Birds", icon: "🦜", badge: "Birb Whisperer" },
+  other: { label: "Smol & Exotic", icon: "🐹", badge: "Rare Companion Keeper" },
+};
+
 export function buildClubBotAndPetsSummary(
   rows: {
     discordId: string;
@@ -481,19 +695,41 @@ export function buildClubBotAndPetsSummary(
   const cmdCounts: Record<string, number> = {};
   const stalkedCounts: Record<string, number> = {};
   const petEmojis: Record<string, number> = {};
+  const sentEmojis: Record<string, number> = {};
   const petPostsByMonth = Array<number>(12).fill(0);
+  const speciesCensus: Record<PetSpeciesKey, number> = { cats: 0, dogs: 0, birds: 0, other: 0 };
+  const petMoods: Record<PetMoodKey, number> = { sleepy: 0, chaotic: 0, chonk: 0 };
   let topPetPosts: PetPostHighlight[] = [];
   let totalCommands = 0;
   let farewellTotal = 0;
   let petPosts = 0;
   let petMedia = 0;
   let petReactions = 0;
+  let totalHypeComments = 0;
+  let totalWords = 0;
+  let totalLaughs = 0;
+  let totalAllCaps = 0;
+  let totalCodeBlocks = 0;
+  let totalWaRants = 0;
+  let totalAcHype = 0;
+  let totalCaffeineTalk = 0;
+  let totalGgs = 0;
+  let totalQuestions = 0;
+  let clubDeltaSum = 0;
+  let clubDeltaCount = 0;
+  const commanderRows: { name: string; handle: string | null; count: number }[] = [];
+  let biggestEgoLifter: TleEraHighlights["biggestEgoLifter"] = null;
+  let topRetreater: TleEraHighlights["topRetreater"] = null;
+  let topSelfStalker: TleEraHighlights["topSelfStalker"] = null;
 
   const publicNameById = new Map<string, string>();
   const hiddenDiscordIds = new Set<string>();
+  const hiddenNamesLower = new Set<string>();
   for (const r of rows) {
     if (r.isHidden) {
       hiddenDiscordIds.add(r.discordId);
+      if (r.username) hiddenNamesLower.add(r.username.toLowerCase());
+      if (r.handle) hiddenNamesLower.add(r.handle.toLowerCase());
     } else {
       publicNameById.set(r.discordId, r.handle || r.username);
     }
@@ -502,18 +738,51 @@ export function buildClubBotAndPetsSummary(
   for (const r of rows) {
     const d = r.details;
     if (!d) continue;
+    let userCmdTotal = 0;
     for (const [cmd, cnt] of safeEntries(d.commands)) {
       safeInc(cmdCounts, cmd, cnt);
       totalCommands += cnt;
+      userCmdTotal += cnt;
+    }
+    clubDeltaSum += d.gitgudDeltaSum ?? 0;
+    clubDeltaCount += d.gitgudDeltaCount ?? 0;
+    if (!r.isHidden) {
+      const displayName = r.handle || r.username;
+      if (userCmdTotal > 0) {
+        commanderRows.push({ name: displayName, handle: r.handle, count: userCmdTotal });
+      }
+      if ((d.gitgudDeltaCount ?? 0) >= 3) {
+        const avg = Math.round((d.gitgudDeltaSum ?? 0) / d.gitgudDeltaCount);
+        if (!biggestEgoLifter || avg > biggestEgoLifter.avgDelta) {
+          biggestEgoLifter = { name: displayName, handle: r.handle, avgDelta: avg, count: d.gitgudDeltaCount };
+        }
+      }
+      const userNoguds = d.commands?.nogud ?? 0;
+      const userGotguds = d.commands?.gotgud ?? 0;
+      if (userNoguds >= 2 && (!topRetreater || userNoguds > topRetreater.noguds)) {
+        topRetreater = { name: displayName, handle: r.handle, noguds: userNoguds, gotguds: userGotguds };
+      }
+      if ((d.selfStalks ?? 0) >= 2 && (!topSelfStalker || d.selfStalks > topSelfStalker.count)) {
+        topSelfStalker = { name: displayName, handle: r.handle, count: d.selfStalks };
+      }
     }
     farewellTotal += d.categories?.farewell ?? 0;
     for (const [target, cnt] of safeEntries(d.stalkTargets)) {
       if (target.startsWith("user:") && hiddenDiscordIds.has(target.slice(5))) continue;
+      if (hiddenNamesLower.has(target.toLowerCase())) continue;
       safeInc(stalkedCounts, target, cnt);
     }
     petPosts += d.petPosts ?? 0;
     petMedia += d.petMediaCount ?? 0;
     petReactions += d.petReactionsReceived ?? 0;
+    totalHypeComments += d.petHypeComments ?? 0;
+    speciesCensus.cats += d.petSpecies?.cats ?? 0;
+    speciesCensus.dogs += d.petSpecies?.dogs ?? 0;
+    speciesCensus.birds += d.petSpecies?.birds ?? 0;
+    speciesCensus.other += d.petSpecies?.other ?? 0;
+    petMoods.sleepy += d.petMoods?.sleepy ?? 0;
+    petMoods.chaotic += d.petMoods?.chaotic ?? 0;
+    petMoods.chonk += d.petMoods?.chonk ?? 0;
     for (let m = 0; m < 12; m++) petPostsByMonth[m] += d.petPostsByMonth?.[m] ?? 0;
     for (const [e, cnt] of safeEntries(d.petEmojis)) {
       safeInc(petEmojis, e, cnt);
@@ -521,6 +790,20 @@ export function buildClubBotAndPetsSummary(
     if (!r.isHidden) {
       for (const p of d.topPetPosts ?? []) {
         topPetPosts = pushTopPetPost(topPetPosts, p, 3);
+      }
+    }
+    if (d.chatVibes) {
+      totalWords += d.chatVibes.wordCount ?? 0;
+      totalLaughs += d.chatVibes.laughs ?? 0;
+      totalAllCaps += d.chatVibes.allCapsHype ?? 0;
+      totalCodeBlocks += d.chatVibes.codeBlocks ?? 0;
+      totalWaRants += d.chatVibes.waRants ?? 0;
+      totalAcHype += d.chatVibes.acHype ?? 0;
+      totalCaffeineTalk += d.chatVibes.caffeineTalk ?? 0;
+      totalGgs += d.chatVibes.ggCount ?? 0;
+      totalQuestions += d.chatVibes.questions ?? 0;
+      for (const [e, cnt] of safeEntries(d.chatVibes.customEmojisSent)) {
+        safeInc(sentEmojis, e, cnt);
       }
     }
   }
@@ -553,6 +836,9 @@ export function buildClubBotAndPetsSummary(
     }
   }
 
+  const topCommanders = commanderRows.sort((a, b) => b.count - a.count).slice(0, 3);
+  const avgClubGitgudDelta = clubDeltaCount > 0 ? Math.round(clubDeltaSum / clubDeltaCount) : null;
+
   return {
     totalCommands,
     topCommands,
@@ -565,6 +851,13 @@ export function buildClubBotAndPetsSummary(
       whereispxl: cmdCounts.whereispxl ?? 0,
     },
     mostStalked,
+    tleHighlights: {
+      topCommanders,
+      biggestEgoLifter,
+      topRetreater,
+      topSelfStalker,
+      avgClubGitgudDelta,
+    },
     pets: {
       totalPosts: petPosts,
       totalMedia: petMedia,
@@ -575,6 +868,25 @@ export function buildClubBotAndPetsSummary(
         .slice(0, 6)
         .map(([emoji, count]) => ({ emoji, count })),
       topPosts: topPetPosts,
+      speciesCensus,
+      moods: petMoods,
+      totalHypeComments,
+    },
+    chatCulture: {
+      totalWords,
+      novelsEquivalent: Math.round((totalWords / 50_000) * 10) / 10,
+      totalLaughs,
+      totalAllCaps,
+      totalCodeBlocks,
+      totalWaRants,
+      totalAcHype,
+      totalCaffeineTalk,
+      totalGgs,
+      totalQuestions,
+      topSentEmojis: safeEntries(sentEmojis)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([emoji, count]) => ({ emoji, count })),
     },
     serverCommandCounts: cmdCounts,
   };
@@ -584,15 +896,46 @@ export function buildClubBotAndPetsSummary(
 // Personal Bot + Pets insights & witty PXL quotes
 // ---------------------------------------------------------------------------
 
+function pickChatStyleBadge(v: ChatVibeCounters, avgWords: number): PersonalChatVibes["styleBadge"] {
+  if (v.codeBlocks >= 8) {
+    return { icon: "💻", title: "CODE DROPPER", detail: `${v.codeBlocks} code blocks pasted right into chat` };
+  }
+  if (v.allCapsHype >= 15) {
+    return { icon: "📣", title: "CAPS LOCK HYPE MACHINE", detail: `${v.allCapsHype} ALL-CAPS moments — volume permanently at 11` };
+  }
+  if (v.laughs >= 40) {
+    return { icon: "😂", title: "CHIEF LAUGH OFFICER", detail: `Kept the server smiling ${v.laughs} times` };
+  }
+  if (v.waRants >= 8 && v.waRants > v.acHype) {
+    return { icon: "🔥", title: "TEST-2 PHILOSOPHER", detail: `${v.waRants} WA/TLE vents — we feel your pain` };
+  }
+  if (v.acHype >= 8) {
+    return { icon: "🚀", title: "PURE AC ENERGY", detail: `${v.acHype} victory shouts in chat` };
+  }
+  if (avgWords >= 16) {
+    return { icon: "📜", title: "ESSAY WRITER", detail: `Averaging ${avgWords} words/msg — thorough & lore-rich` };
+  }
+  if (avgWords > 0 && avgWords <= 4) {
+    return { icon: "🎯", title: "O(1) SNIPER", detail: `Averaging ${avgWords} words/msg — maximum signal, zero fluff` };
+  }
+  if (v.questions >= 20) {
+    return { icon: "❓", title: "CURIOUS MIND", detail: `Asked ${v.questions} questions across the server` };
+  }
+  return { icon: "💬", title: "SERVER REGULAR", detail: `${v.wordCount.toLocaleString()} words typed across PSUT ACM` };
+}
+
 export function buildPersonalBotAndPetsInsights(
   details: DiscordBotAndPetsDetails | null,
   clubBot: ClubBotAndPetsSummary | null,
   resolveDiscordName?: (discordId: string) => string | null,
+  messageCount = 0,
 ): PersonalBotAndPetsInsights | null {
   if (!details) return null;
   const cmdEntries = safeEntries(details.commands);
   const totalUserCmds = cmdEntries.reduce((a, [, b]) => a + b, 0);
-  if (totalUserCmds === 0 && details.petPosts === 0) return null;
+  const hypeComments = details.petHypeComments ?? 0;
+  const hasVibes = Boolean(details.chatVibes && details.chatVibes.wordCount > 0);
+  if (totalUserCmds === 0 && details.petPosts === 0 && hypeComments === 0 && !hasVibes) return null;
 
   const topCommands = cmdEntries
     .sort((a, b) => b[1] - a[1])
@@ -637,6 +980,51 @@ export function buildPersonalBotAndPetsInsights(
 
   const topPetEmoji = safeEntries(details.petEmojis).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 
+  const speciesCounts: Record<PetSpeciesKey, number> = {
+    cats: details.petSpecies?.cats ?? 0,
+    dogs: details.petSpecies?.dogs ?? 0,
+    birds: details.petSpecies?.birds ?? 0,
+    other: details.petSpecies?.other ?? 0,
+  };
+  const topSpeciesEntry = (Object.entries(speciesCounts) as [PetSpeciesKey, number][])
+    .filter(([, c]) => c > 0)
+    .sort((a, b) => b[1] - a[1])[0];
+  const topSpecies = topSpeciesEntry
+    ? {
+        key: topSpeciesEntry[0],
+        label: SPECIES_META[topSpeciesEntry[0]].badge,
+        icon: SPECIES_META[topSpeciesEntry[0]].icon,
+        count: topSpeciesEntry[1],
+      }
+    : null;
+  const moods: Record<PetMoodKey, number> = {
+    sleepy: details.petMoods?.sleepy ?? 0,
+    chaotic: details.petMoods?.chaotic ?? 0,
+    chonk: details.petMoods?.chonk ?? 0,
+  };
+
+  let chatVibes: PersonalChatVibes | null = null;
+  if (details.chatVibes && details.chatVibes.wordCount > 0) {
+    const v = details.chatVibes;
+    const avgWordsPerMsg = messageCount > 0 ? Math.max(1, Math.round(v.wordCount / messageCount)) : 0;
+    const topSent = safeEntries(v.customEmojisSent).sort((a, b) => b[1] - a[1])[0];
+    chatVibes = {
+      wordCount: v.wordCount,
+      novelPct: Math.max(1, Math.round((v.wordCount / 50_000) * 100)),
+      avgWordsPerMsg,
+      styleBadge: pickChatStyleBadge(v, avgWordsPerMsg),
+      laughs: v.laughs,
+      allCapsHype: v.allCapsHype,
+      codeBlocks: v.codeBlocks,
+      waRants: v.waRants,
+      acHype: v.acHype,
+      caffeineTalk: v.caffeineTalk,
+      ggCount: v.ggCount,
+      questions: v.questions,
+      topSentEmoji: topSent ? { emoji: topSent[0], count: topSent[1] } : null,
+    };
+  }
+
   const pxlBotQuote = pickPxlBotQuote({
     prizeHunterCount,
     oracleCount,
@@ -651,10 +1039,12 @@ export function buildPersonalBotAndPetsInsights(
 
   const pxlPetsQuote =
     details.petPosts >= 5
-      ? `Certified Petfluencer! ${details.petPosts} pet drops and ${details.petReactionsReceived} awws — my CRT screen is literally melting.`
+      ? `${topSpecies ? `${topSpecies.icon} ${topSpecies.label}! ` : "Certified Petfluencer! "}${details.petPosts} pet drops and ${details.petReactionsReceived} awws — my CRT screen is literally melting.`
       : details.petPosts > 0
-        ? `Thank you for paying your ${details.petPosts}× pet tax (${details.petReactionsReceived} awws). Best debug rubber duck on campus.`
-        : "Zero pet photos dropped this year — PXL is sending the Pet Tax Collector next semester.";
+        ? `Thank you for paying your ${details.petPosts}× pet tax (${details.petReactionsReceived} awws${hypeComments > 0 ? ` + ${hypeComments} hype comments` : ""}). Best debug rubber duck on campus.`
+        : hypeComments >= 3
+          ? `Zero pet drops, ${hypeComments}× pure #pets hype! Every pet parent in PSUT owes you a thank-you meow.`
+          : "Zero pet photos dropped this year — PXL is sending the Pet Tax Collector next semester.";
 
   return {
     signatureCommand,
@@ -680,7 +1070,12 @@ export function buildPersonalBotAndPetsInsights(
       reactions: details.petReactionsReceived,
       topEmoji: topPetEmoji,
       topPost: details.topPetPosts[0] ?? null,
+      hypeComments,
+      topSpecies,
+      speciesCounts,
+      moods,
     },
+    chatVibes,
     pxlBotQuote,
     pxlPetsQuote,
   };
