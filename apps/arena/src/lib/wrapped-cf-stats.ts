@@ -463,7 +463,7 @@ export function summarizeCfYear(
     ratingStart = ratingTimeline[0].oldRating;
     ratingEnd = ratingTimeline[ratingTimeline.length - 1].newRating;
     ratingDelta = ratingEnd - ratingStart;
-    ratingPeak = Math.max(...ratingTimeline.map((p) => p.newRating));
+    ratingPeak = Math.max(ratingStart, ...ratingTimeline.map((p) => p.newRating));
 
     let bestRankBefore = rankNameFor(ratingStart);
     let maxRatingSoFar = ratingStart;

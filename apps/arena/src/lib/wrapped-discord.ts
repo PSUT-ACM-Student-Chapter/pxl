@@ -467,8 +467,6 @@ export async function syncWrappedDiscordBatch(
           }
           if (ts >= endMs) continue;
 
-          scannedMessages++;
-
           // Defer bot-reply fallback credits until all parallel workers finish so a race
           // on Batch 1 never double-counts legacy commands when Message Content Intent IS active.
           if (m.author.bot) {
@@ -486,6 +484,8 @@ export async function syncWrappedDiscordBatch(
             }
             continue;
           }
+
+          scannedMessages++;
 
           const displayName = m.author.global_name || m.author.username || m.author.id;
           const acc = getOrCreateAcc(accMap, m.author.id, displayName);
