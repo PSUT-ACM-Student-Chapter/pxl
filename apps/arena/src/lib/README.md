@@ -40,7 +40,7 @@ database or network access and are safe to import from client components and uni
 | `scoring.ts` | **Pure.** Core rules and constants: solve points, Amman calendar (weeks start Sunday), streaks, duel scoring & Elo, GP, Daily Gud window, below-pace math, GIT GUD trend. Tested in `scoring.test.ts` |
 | `boards.ts` | Leaderboards, season start, sleeper detection, profile data, home ticker |
 | `progress.ts`, `progress-rules.ts` | Profile PROGRESS solo-rate and topic-weakness calculations |
-| `shop.ts`, `shop-catalog.ts` | Cosmetic shop purchases, equipped cosmetics, wallet balance, and ~110-item catalog |
+| `shop.ts`, `shop-catalog.ts` | Cosmetic shop purchases, mystery packages (random unowned item, odds ∝ 1 / price), equipped cosmetics, wallet balance, and ~125-item catalog with holiday and season (e.g. winter) limited editions |
 | `duels.ts` | 1v1 CPC duels: challenge → accept → live polling → finish (Elo) → resign |
 | `minidiv.ts` | Mini Div contests: lobby, problem pick, polling, ICPC standings, finish |
 | `tournaments.ts`, `tournament-engine.ts` | Knockout (with byes) & Swiss (with Buchholz) tournaments, auto-seeding, curated problem banks, scheduled duel slots, site banner, and **pure** bracket/seeding engine |
