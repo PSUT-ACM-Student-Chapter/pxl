@@ -1,18 +1,19 @@
 import "server-only";
+import { randomInt } from "node:crypto";
 import { and, count, eq, sql } from "drizzle-orm";
 import { dailySolves, db, purchases, quests, solves, users } from "@/db";
 import { levelFor } from "./level";
-import { holidaysOn } from "./look-fx";
+import { holidaysOn, seasonOf } from "./look-fx";
 import { dayKey, longestStreak, TIME_ZONE, weekStart } from "./scoring";
-import { type Equipped, FEATURED_OFF, featuredIds, type GoalKind, SHOP_ITEMS, type Slot, shopItem } from "./shop-catalog";
+import { type Equipped, FEATURED_OFF, featuredIds, type GoalKind, PACKAGE_PRICE, packagePool, pickFromPackage, SHOP_ITEMS, type Slot, shopItem } from "./shop-catalog";
 
 // The PXL shop (catalog: shop-catalog.ts). Your wallet is every GIT GUD point
 // you've earned minus what you've spent; the scoreboards keep counting earned
 // points, so buying never lowers anyone's rank.
 
-/** Every item with today's price, and whether it's on sale (holiday items only on their holidays). */
+/** Every item with today's price, and whether it's on sale (holiday and season items only on their holidays and seasons). */
 export function shopCatalog(now = new Date()) {
-  const today = holidaysOn(now.getTime());
+  const today: string[] = [...holidaysOn(now.getTime()), seasonOf(now.getTime())];
   const featured = new Set(featuredIds(dayKey(weekStart(now))));
   return SHOP_ITEMS.map((i) => {
     const onSale = !i.event || i.event.some((h) => today.includes(h));
@@ -70,6 +71,17 @@ export async function gpPerGitgud(userId: string) {
 }
 
 type Result = { ok: true; message: string } | { ok: false; error: string };
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Spendable GP inside a shop transaction (after its per-member lock), so two tabs can't spend the same points. */
+async function lockedBalance(tx: Tx, userId: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shop:${userId}`}))`);
+  const [[earned], [spent]] = await Promise.all([
+    tx.select({ n: sql<number>`coalesce(sum(${quests.gp}), 0)::int` }).from(quests).where(and(eq(quests.userId, userId), eq(quests.status, "solved"))),
+    tx.select({ n: sql<number>`coalesce(sum(${purchases.price}), 0)::int` }).from(purchases).where(eq(purchases.userId, userId)),
+  ]);
+  return earned.n - spent.n;
+}
 
 /**
  * Buy an item: one of each per member, paid from the wallet, if its goal is
@@ -85,18 +97,31 @@ export async function buy(userId: string, itemId: string): Promise<Result> {
     if (progress[item.goal.kind] < item.goal.n) return { ok: false, error: "Reach its goal first: it's a trophy as much as a purchase." };
   }
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shop:${userId}`}))`);
+    const balance = await lockedBalance(tx, userId);
     const [owned] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.userId, userId), eq(purchases.itemId, itemId)));
     if (owned) return { ok: false as const, error: "You already have it." };
-    const [[earned], [spent]] = await Promise.all([
-      tx.select({ n: sql<number>`coalesce(sum(${quests.gp}), 0)::int` }).from(quests).where(and(eq(quests.userId, userId), eq(quests.status, "solved"))),
-      tx.select({ n: sql<number>`coalesce(sum(${purchases.price}), 0)::int` }).from(purchases).where(eq(purchases.userId, userId)),
-    ]);
-    const balance = earned.n - spent.n;
     if (balance < item.cost) return { ok: false as const, error: `You need ${item.cost - balance} more GP. Solve a few more gitguds!` };
     await tx.insert(purchases).values({ userId, itemId, price: item.cost });
     await tx.update(users).set({ equipped: sql`${users.equipped} || ${JSON.stringify({ [item.slot]: item.id })}::jsonb` }).where(eq(users.id, userId));
     return { ok: true as const, message: `${item.name} is yours, and it's on!` };
+  });
+}
+
+/**
+ * Open a mystery package: pay PACKAGE_PRICE for a random item you don't own
+ * (odds in shop-catalog.ts). The roll happens here on the server. Unlike BUY,
+ * the item isn't put on: the reveal offers PUT ON.
+ */
+export async function openPackage(userId: string): Promise<{ ok: true; message: string; itemId: string } | { ok: false; error: string }> {
+  const catalog = shopCatalog();
+  return db.transaction(async (tx) => {
+    const balance = await lockedBalance(tx, userId);
+    const owned = await tx.select({ itemId: purchases.itemId }).from(purchases).where(eq(purchases.userId, userId));
+    const item = pickFromPackage(packagePool(catalog, new Set(owned.map((o) => o.itemId))), randomInt(2 ** 32) / 2 ** 32);
+    if (!item) return { ok: false as const, error: "You already own everything a package can give. What a collection!" };
+    if (balance < PACKAGE_PRICE) return { ok: false as const, error: `You need ${PACKAGE_PRICE - balance} more GP. Solve a few more gitguds!` };
+    await tx.insert(purchases).values({ userId, itemId: item.id, price: PACKAGE_PRICE });
+    return { ok: true as const, message: `${item.name}! It's yours.`, itemId: item.id };
   });
 }
 

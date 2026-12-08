@@ -1,17 +1,35 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { Avatar } from "@/components/Avatar";
+import { Backdrop } from "@/components/Backdrop";
 import { Handle, TitleChip } from "@/components/Handle";
 import { Window } from "@/components/Window";
 import type { CatalogItem } from "@/lib/shop";
-import { type Equipped, equippedItem, eventLabel, FEATURED_OFF, GOALS, type GoalKind, RARITY, type ShopItem, type Slot, SLOTS, nameStyle } from "@/lib/shop-catalog";
-import { buyItem, equipItem, type ShopResult } from "./actions";
+import {
+  type Equipped,
+  equippedItem,
+  eventLabel,
+  FEATURED_OFF,
+  GOALS,
+  type GoalKind,
+  nameStyle,
+  PACKAGE_PRICE,
+  packageOdds,
+  packagePool,
+  RARITY,
+  type Rarity,
+  type ShopItem,
+  type Slot,
+  SLOTS,
+} from "@/lib/shop-catalog";
+import { buyItem, equipItem, openPackageAction, type PackageResult, type ShopResult } from "./actions";
 
 // The shop floor: wallet and a live preview of your card on top, then the
 // items by category. Clicking an item tries it on (the preview only); BUY
 // pays GP and puts it on; owned items can be put on or taken off any time.
+// A mystery package gives a random item you don't own, cheap ones most often.
 
 type Tab = "featured" | Slot | "owned";
 
@@ -111,9 +129,12 @@ export function ShopFloor({
         </Window>
       </div>
 
+      <MysteryPackage items={items} owned={owned} balance={wallet.balance} perGitgud={perGitgud} handle={handle} rating={rating} equipped={equipped} />
+
       {limited.length > 0 && (
         <p className="border-2 border-line bg-amber/40 px-3 py-2 text-sm">
-          🎉 <strong>Limited edition:</strong> {limited.map((i) => i.name).join(", ")}, only during {eventLabel(limited[0].event!)}. Owners keep them forever.
+          🎉 <strong>Limited edition:</strong> {limited.map((i) => i.name).join(", ")}, only during {eventLabel([...new Set(limited.flatMap((i) => i.event!))])}. Owners keep them
+          forever.
         </p>
       )}
 
@@ -222,14 +243,180 @@ export function ShopFloor({
   );
 }
 
+const GLOW: Record<Rarity, string> = { common: "#ffffff", rare: "#0085ca", epic: "#9a8ae6", legendary: "#f2b134" };
+const pct = (p: number) => `${(p * 100).toFixed(p < 0.01 ? 2 : 1)}%`;
+type Phase = "idle" | "shake" | "unzip" | "open";
+
+/**
+ * The mystery package: its odds, OPEN, and a dialog where the package shakes
+ * while the server rolls, unzips, and pops out what you got.
+ */
+function MysteryPackage({
+  items,
+  owned,
+  balance,
+  perGitgud,
+  handle,
+  rating,
+  equipped,
+}: {
+  items: CatalogItem[];
+  owned: Set<string>;
+  balance: number;
+  perGitgud: number;
+  handle: string;
+  rating: number | null;
+  equipped: Equipped;
+}) {
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [result, setResult] = useState<PackageResult | null>(null);
+  const [worn, setWorn] = useState<ShopResult | null>(null);
+  const [pending, start] = useTransition();
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  const odds = packageOdds(packagePool(items, owned)).sort((a, b) => b.chance - a.chance);
+  const byRarity = (Object.keys(RARITY) as Rarity[]).map((r) => ({ r, chance: odds.filter((o) => o.item.rarity === r).reduce((s, o) => s + o.chance, 0) }));
+  const won = result?.ok ? items.find((i) => i.id === result.itemId) : undefined;
+  const short = PACKAGE_PRICE - balance;
+  const busy = phase === "shake" || phase === "unzip";
+
+  const open = () => {
+    setResult(null);
+    setWorn(null);
+    setPhase("shake");
+    if (!dialog.current?.open) dialog.current?.showModal();
+    start(async () => {
+      // Shake for a moment even when the server is quick: the suspense is half the fun.
+      const [res] = await Promise.all([openPackageAction(), new Promise((r) => setTimeout(r, 700))]);
+      setResult(res);
+      if (!res.ok) return setPhase("idle");
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      setPhase(calm ? "open" : "unzip");
+      if (!calm) setTimeout(() => setPhase("open"), 1150);
+    });
+  };
+
+  return (
+    <Window title="MYSTERY_PACKAGE.ZIP">
+      <div className="flex flex-wrap items-center gap-6">
+        <PackageArt phase="idle" className="!m-0" />
+        <div className="min-w-48 flex-1 space-y-3">
+          <p className="text-sm">
+            Unzip it for a random item you don&apos;t have yet. Cheap items show up most; the priciest are rare finds. Goal items never come in packages: those stay
+            trophies.
+          </p>
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
+            {byRarity.map(({ r, chance }) => (
+              <li key={r} className="flex items-center gap-2">
+                <span className={`border border-line px-1 font-pixel text-[7px] leading-relaxed ${RARITY[r].tone}`}>{RARITY[r].label}</span>
+                <span className="font-term text-lg">{pct(chance)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap items-center gap-3">
+            {odds.length === 0 ? (
+              <span className="text-sm font-semibold">You own everything a package can give. What a collection!</span>
+            ) : short > 0 ? (
+              <span className="text-sm text-ink/75">
+                {PACKAGE_PRICE} GP · need {short} more ≈ {Math.ceil(short / perGitgud)} gitgud{Math.ceil(short / perGitgud) === 1 ? "" : "s"}
+              </span>
+            ) : (
+              <button type="button" disabled={pending} onClick={open} className="btn btn-danger">
+                ⇲ UNZIP ONE · {PACKAGE_PRICE} GP
+              </button>
+            )}
+            {odds.length > 0 && (
+              <details className="text-sm">
+                <summary className="cursor-pointer underline">every item&apos;s odds</summary>
+                <ul className="mt-2 max-h-60 overflow-y-auto border-2 border-line bg-surface p-2 font-term text-base">
+                  {odds.map(({ item, chance }) => (
+                    <li key={item.id} className="flex justify-between gap-4">
+                      <span>{item.name}</span>
+                      <span>{pct(chance)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <dialog
+        ref={dialog}
+        aria-label="Opening a mystery package"
+        // No closing halfway through the unzip.
+        onCancel={(e) => busy && e.preventDefault()}
+        onClick={(e) => e.target === e.currentTarget && !busy && e.currentTarget.close()}
+        className="m-auto w-[calc(100%-2rem)] max-w-sm overflow-visible bg-transparent p-0 backdrop:bg-ink/70"
+      >
+        <Window title={won && phase === "open" ? `${RARITY[won.rarity].label} · ${won.name.toUpperCase()}` : "UNZIPPING…"}>
+          <PackageArt phase={phase} glow={won ? GLOW[won.rarity] : undefined}>
+            {won && <Thumb item={won} handle={handle} rating={rating} />}
+          </PackageArt>
+          <div className="mt-6 space-y-3 text-center" aria-live="polite">
+            {result && !result.ok && <p className="border-2 border-line bg-signal px-3 py-2 font-semibold text-white">! {result.error}</p>}
+            {won && phase === "open" && (
+              <>
+                <p className="font-semibold">{won.name}</p>
+                <p className="text-sm text-ink/75">{won.description}</p>
+                {worn && <p className="font-pixel text-[8px] text-acm-dark">{worn.ok ? `✓ ${worn.message.toUpperCase()}` : `! ${worn.error}`}</p>}
+                <div className="flex flex-wrap justify-center gap-2">
+                  {equipped[won.slot] !== won.id && (
+                    <button type="button" disabled={pending} onClick={() => start(async () => setWorn(await equipItem(won.slot, won.id)))} className="btn">
+                      PUT ON
+                    </button>
+                  )}
+                  {balance >= PACKAGE_PRICE && odds.length > 0 && (
+                    <button type="button" disabled={pending} onClick={open} className="btn btn-danger">
+                      ANOTHER · {PACKAGE_PRICE} GP
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {!busy && (
+              <button type="button" onClick={() => dialog.current?.close()} className="chip">
+                CLOSE
+              </button>
+            )}
+          </div>
+        </Window>
+      </dialog>
+    </Window>
+  );
+}
+
+/** The package itself: a cardboard box with a zipper across the lid (animation in globals.css, `.pkg`). */
+function PackageArt({ phase, glow, className = "", children }: { phase: Phase; glow?: string; className?: string; children?: React.ReactNode }) {
+  return (
+    <div className={`pkg ${className}`} data-phase={phase} aria-hidden>
+      <div className="pkg-item" style={glow ? ({ "--pkg-glow": glow } as React.CSSProperties) : undefined}>
+        <span className="pkg-rays" />
+        <span className="relative grid h-24 min-w-24 place-items-center px-2 border-[3px] border-line bg-surface shadow-[3px_3px_0_0_var(--color-shadow)]">{children}</span>
+      </div>
+      <div className="pkg-box">
+        <div className="pkg-lid" />
+        <div className="pkg-zip">
+          <span className="pkg-zip-gap" />
+          <span className="pkg-pull" />
+        </div>
+        <span className="pkg-label">PXL</span>
+      </div>
+    </div>
+  );
+}
+
 /** Your player card as others see it, with the preview's cosmetics. */
 function PlayerPreview({ handle, rating, equipped }: { handle: string; rating: number | null; equipped: Equipped }) {
   const banner = equippedItem(equipped, "banner");
+  const backdrop = equippedItem(equipped, "backdrop");
   const badge = equippedItem(equipped, "badge");
   return (
     <div className="overflow-hidden border-[3px] border-line bg-panel">
       <div aria-hidden className={banner ? "h-6 border-b-2 border-line" : "h-3 bg-acm"} style={banner ? { background: banner.background } : undefined} />
-      <div className="flex items-center gap-4 p-4">
+      <div className="relative isolate flex items-center gap-4 p-4">
+        <Backdrop item={backdrop} />
         <Avatar seed={handle} size={80} equipped={equipped} />
         <div className="min-w-0 space-y-1">
           <p className="flex flex-wrap items-center gap-2 text-xl">
@@ -268,6 +455,13 @@ function Thumb({ item, handle, rating }: { item: ShopItem; handle: string; ratin
       return <span className="border border-ink/40 bg-amber/40 px-2 font-term text-xl text-ink">« {item.title} »</span>;
     case "banner":
       return <span className="block h-10 w-4/5 border-2 border-line" style={{ background: item.background }} />;
+    case "backdrop":
+      return (
+        <span className="relative isolate grid h-16 w-4/5 place-items-center border-2 border-line bg-panel font-semibold">
+          <Backdrop item={item} />
+          {handle}
+        </span>
+      );
     case "badge":
       return (
         <span className="grid h-16 w-16 place-items-center border-[3px] border-line text-3xl shadow-[3px_3px_0_0_var(--color-shadow)]" style={{ background: item.color }}>

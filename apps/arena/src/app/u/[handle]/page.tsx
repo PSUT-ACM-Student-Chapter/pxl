@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { db, duels, memberKinds, problems, quests, solves, users } from "@/db";
 import { LEGACY_QUEST_KEY } from "@/lib/tle-legacy-rules";
 import { Avatar } from "@/components/Avatar";
+import { Backdrop } from "@/components/Backdrop";
 import { CopyButton } from "@/components/CopyButton";
 import { agoShort } from "@/components/format";
 import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Badges";
@@ -224,6 +225,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const icon = equippedItem(member.equipped, "icon");
   const badge = equippedItem(member.equipped, "badge");
   const banner = equippedItem(member.equipped, "banner");
+  const backdrop = equippedItem(member.equipped, "backdrop");
   const collection = SHOP_ITEMS.filter((i): i is BadgeItem => i.slot === "badge" && owned.has(i.id));
   const earnedSet = new Set(earnedRows.map((b) => b.badgeId));
   const badgeData: BadgeData = {
@@ -266,7 +268,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         ) : (
           <div aria-hidden className="h-3" style={{ backgroundColor: rankColor(member.cfRating) }} />
         )}
-        <div className="grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
+        <div className="relative isolate grid gap-5 p-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center">
+          <Backdrop item={backdrop} />
           <div className="relative justify-self-center">
             <Avatar seed={member.cfHandle!} size={112} label={`${member.cfHandle}'s avatar`} equipped={member.equipped} />
             <span className="absolute -right-2 -bottom-2 border-2 border-line bg-amber px-1.5 font-pixel text-[9px] leading-relaxed">LV {lvl.level}</span>
