@@ -730,7 +730,7 @@ summary.chip::-webkit-details-marker {
 .pkg-zip { position: absolute; left: 0; right: 0; top: 2.25rem; z-index: 3; height: 0.75rem; border-block: 2px solid var(--color-line); background: repeating-linear-gradient(90deg, #e5e7eb 0 3px, #6b7280 3px 6px); }
 .pkg-zip-gap { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--color-console); }
 .pkg-pull { position: absolute; top: -6px; left: 0; width: 12px; height: 20px; margin-left: -6px; border: 2px solid var(--color-line); background: var(--color-amber); }
-.pkg-label { position: absolute; inset: auto 0 1rem; text-align: center; font-family: var(--font-pixel); font-size: 11px; color: var(--color-console); }
+.pkg-label { position: absolute; inset: auto 0 0.6rem; display: flex; justify-content: center; }
 .pkg-item { position: absolute; left: 50%; top: -4rem; z-index: 4; display: none; transform: translateX(-50%); }
 .pkg-rays { position: absolute; inset: -2.5rem; border-radius: 50%; background: repeating-conic-gradient(var(--pkg-glow, #fff) 0 10deg, transparent 0 24deg); mask: radial-gradient(closest-side, #000 35%, transparent); animation: pkg-rays 6s linear infinite; }
 .pkg[data-phase="shake"] .pkg-box { animation: pkg-shake 0.3s steps(2) infinite; }

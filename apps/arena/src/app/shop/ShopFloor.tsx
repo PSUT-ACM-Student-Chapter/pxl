@@ -5,6 +5,7 @@ import { useMemo, useRef, useState, useTransition } from "react";
 import { Avatar } from "@/components/Avatar";
 import { Backdrop } from "@/components/Backdrop";
 import { Handle, TitleChip } from "@/components/Handle";
+import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import type { CatalogItem } from "@/lib/shop";
 import {
@@ -148,7 +149,7 @@ export function ShopFloor({
       )}
 
       <nav aria-label="Shop sections" className="-mx-4 overflow-x-auto px-4 pb-1">
-        <ul className="flex min-w-max gap-2">
+        <ul className="flex min-w-max gap-2 md:min-w-0 md:flex-wrap">
           {([{ slot: "featured" as const, label: `★ FEATURED −${Math.round(FEATURED_OFF * 100)}%` }, ...SLOTS, { slot: "owned" as const, label: "OWNED" }] as { slot: Tab; label: string }[]).map((t) => (
             <li key={t.slot}>
               <button
@@ -387,7 +388,7 @@ function MysteryPackage({
   );
 }
 
-/** The package itself: a cardboard box with a zipper across the lid (animation in globals.css, `.pkg`). */
+/** The package itself: a cardboard box with a zipper across the lid and PXL on the front (animation in globals.css, `.pkg`). */
 function PackageArt({ phase, glow, className = "", children }: { phase: Phase; glow?: string; className?: string; children?: React.ReactNode }) {
   return (
     <div className={`pkg ${className}`} data-phase={phase} aria-hidden>
@@ -401,7 +402,9 @@ function PackageArt({ phase, glow, className = "", children }: { phase: Phase; g
           <span className="pkg-zip-gap" />
           <span className="pkg-pull" />
         </div>
-        <span className="pkg-label">PXL</span>
+        <span className="pkg-label">
+          <Pxl size={44} animate={false} mood={phase === "open" ? "wow" : phase === "idle" ? "idle" : "think"} />
+        </span>
       </div>
     </div>
   );
