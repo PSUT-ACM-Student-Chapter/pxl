@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, handleChecks } from "@/db";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
 import { Pxl } from "@/components/Pxl";
@@ -77,7 +78,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
             <p className="text-xs text-ink/70">A compilation error doesn&apos;t affect your Codeforces rating or stats.</p>
             <ConfirmCheckForm />
             <form action={cancelCheck}>
-              <button className="chip chip-danger">CANCEL</button>
+              <ConfirmButton message="Cancel this Codeforces handle check?">CANCEL</ConfirmButton>
             </form>
           </div>
         ) : (
@@ -103,7 +104,13 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
           <div className="space-y-3">
             <Flash kind="ok">🔑 Key connected. Private group solves are counted (their names are never shown to others).</Flash>
             <form action={disconnectApiKey}>
-              <button className="btn btn-ghost">REMOVE KEY</button>
+              <ConfirmButton
+                message="Remove your Codeforces API key? This also deletes the private group solves it imported."
+                confirmLabel="REMOVE KEY"
+                className="btn btn-ghost"
+              >
+                REMOVE KEY
+              </ConfirmButton>
             </form>
             <p className="text-sm text-ink/75">Removing it also deletes the private solves it imported. You can delete the key on Codeforces too.</p>
           </div>
@@ -173,7 +180,9 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
                 bot knows you for /rank, /profile, and DM alerts.
               </p>
               <form action={unlinkDiscord}>
-                <button className="chip chip-danger">DISCONNECT</button>
+                <ConfirmButton message="Disconnect your Discord account from PXL Arena?" confirmLabel="DISCONNECT">
+                  DISCONNECT
+                </ConfirmButton>
               </form>
             </div>
           ) : (

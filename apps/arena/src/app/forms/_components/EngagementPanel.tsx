@@ -7,7 +7,7 @@ import { nudgeUnfinishedFormUsersAction } from "../actions";
 export type SerializedEngagement = {
   id: string;
   userId: string;
-  stage: "opened" | "started" | "submitted";
+  stage: "opened" | "started" | "submitted" | "edited" | "deleted";
   answeredCount: number;
   totalQuestions: number;
   lastSectionTitle: string | null;
@@ -17,6 +17,9 @@ export type SerializedEngagement = {
   userName: string;
   userEmail: string;
 };
+
+type ActivityFilter = "all" | "started" | "opened" | "edited" | "deleted";
+type NudgeAudience = "all_unfinished" | "started" | "opened" | "deleted";
 
 export function EngagementPanel({
   formId,
@@ -29,8 +32,8 @@ export function EngagementPanel({
   formCategory: FormCategory;
   engagements: SerializedEngagement[];
 }) {
-  const [filter, setFilter] = useState<"all_unfinished" | "started" | "opened">("all_unfinished");
-  const [audience, setAudience] = useState<"all_unfinished" | "started" | "opened">("all_unfinished");
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const [audience, setAudience] = useState<NudgeAudience>("all_unfinished");
   const [title, setTitle] = useState(`Finish registering for ${formTitle}`);
   const [body, setBody] = useState(
     formCategory === "contest"
@@ -55,12 +58,31 @@ export function EngagementPanel({
 
   const started = engagements.filter((e) => e.stage === "started");
   const opened = engagements.filter((e) => e.stage === "opened");
-  const unfinished = engagements.filter((e) => e.stage !== "submitted");
+  const edited = engagements.filter((e) => e.stage === "edited");
+  const deleted = engagements.filter((e) => e.stage === "deleted");
+  const allActivity = engagements.filter((e) => e.stage !== "submitted");
+  const unfinished = engagements.filter(
+    (e) => e.stage === "started" || e.stage === "opened" || e.stage === "deleted",
+  );
   const visible =
-    filter === "started" ? started : filter === "opened" ? opened : unfinished;
+    filter === "started"
+      ? started
+      : filter === "opened"
+        ? opened
+        : filter === "edited"
+          ? edited
+          : filter === "deleted"
+            ? deleted
+            : allActivity;
 
   const audienceCount =
-    audience === "started" ? started.length : audience === "opened" ? opened.length : unfinished.length;
+    audience === "started"
+      ? started.length
+      : audience === "opened"
+        ? opened.length
+        : audience === "deleted"
+          ? deleted.length
+          : unfinished.length;
 
   function applyPreset(preset: "finish" | "team") {
     setStatus(null);
@@ -98,28 +120,30 @@ export function EngagementPanel({
       }
       setStatus({
         kind: "ok",
-        text: `Sent nudge to ${res.reached} of ${res.targeted} unfinished student${res.targeted === 1 ? "" : "s"}.`,
+        text: `Sent nudge to ${res.reached} of ${res.targeted} student${res.targeted === 1 ? "" : "s"}.`,
       });
     });
   }
 
   return (
     <div className="space-y-5">
-      {/* Unfinished Students List */}
+      {/* Student Activity List */}
       <div className="border-2 border-line bg-surface p-4 shadow-[3px_3px_0_0_var(--color-shadow)] sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-pixel text-[10px] text-title">OPENED &amp; UNFINISHED STUDENTS</h2>
+            <h2 className="font-pixel text-[10px] text-title">STUDENT ACTIVITY</h2>
             <p className="mt-0.5 text-xs text-ink/70">
-              Signed-in students who opened or started filling this form without submitting yet.
+              Tracks signed-in students who opened, started, edited, or deleted their response — with timestamps.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ["all_unfinished", `All unfinished (${unfinished.length})`],
+                ["all", `All activity (${allActivity.length})`],
                 ["started", `Started (${started.length})`],
                 ["opened", `Opened only (${opened.length})`],
+                ["edited", `Edited (${edited.length})`],
+                ["deleted", `Deleted (${deleted.length})`],
               ] as const
             ).map(([k, label]) => (
               <button
@@ -144,9 +168,9 @@ export function EngagementPanel({
               <thead className="border-b-2 border-line/30 bg-panel text-[11px] font-semibold text-title">
                 <tr>
                   <th className="px-3 py-2">Student</th>
-                  <th className="px-3 py-2">Progress</th>
+                  <th className="px-3 py-2">Activity</th>
                   <th className="px-3 py-2">Last section</th>
-                  <th className="px-3 py-2">Last active</th>
+                  <th className="px-3 py-2">When</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-ink/10">
@@ -163,6 +187,14 @@ export function EngagementPanel({
                       {e.stage === "started" ? (
                         <span className="inline-block bg-amber/35 px-2 py-0.5 font-pixel text-[7px] text-ink">
                           STARTED · {e.answeredCount}/{e.totalQuestions || "?"}
+                        </span>
+                      ) : e.stage === "edited" ? (
+                        <span className="inline-block bg-phosphor/60 px-2 py-0.5 font-pixel text-[7px] text-ink">
+                          ✎ EDITED RESPONSE
+                        </span>
+                      ) : e.stage === "deleted" ? (
+                        <span className="inline-block bg-signal px-2 py-0.5 font-pixel text-[7px] text-white">
+                          🗑 DELETED RESPONSE
                         </span>
                       ) : (
                         <span className="inline-block bg-sky/45 px-2 py-0.5 font-pixel text-[7px] text-ink">
@@ -190,7 +222,7 @@ export function EngagementPanel({
             <div>
               <h3 className="font-pixel text-[10px] text-title">SEND TARGETED NUDGE</h3>
               <p className="mt-0.5 text-xs text-ink/75">
-                Nudge unfinished students via Arena notifications (respects their Discord/Email preferences).
+                Nudge students who haven&apos;t submitted (or deleted their submission) via Arena notifications.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -213,12 +245,13 @@ export function EngagementPanel({
               <select
                 id="nudge-audience"
                 value={audience}
-                onChange={(e) => setAudience(e.target.value as "all_unfinished" | "started" | "opened")}
+                onChange={(e) => setAudience(e.target.value as NudgeAudience)}
                 className="mt-1 h-9 w-full border-2 border-control bg-surface px-2.5 text-xs text-ink focus:border-acm focus:outline-none"
               >
-                <option value="all_unfinished">All unfinished ({unfinished.length})</option>
+                <option value="all_unfinished">All not submitted ({unfinished.length})</option>
                 <option value="started">Started only ({started.length})</option>
                 <option value="opened">Opened only ({opened.length})</option>
+                <option value="deleted">Deleted response ({deleted.length})</option>
               </select>
             </div>
             <div className="sm:col-span-2">

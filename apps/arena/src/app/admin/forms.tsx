@@ -73,13 +73,8 @@ function Field({ label, htmlFor, hint, children }: { label: string; htmlFor: str
 }
 
 /** A submit button that asks first (bans, deletes, unlinks…). Works inside any server-action <form>. */
-export function ConfirmButton({ message, className = "chip chip-danger", children }: { message: string; className?: string; children: React.ReactNode }) {
-  return (
-    <button className={className} onClick={(e) => !confirm(message) && e.preventDefault()}>
-      {children}
-    </button>
-  );
-}
+import { ConfirmButton } from "@/components/ConfirmButton";
+export { ConfirmButton };
 
 function KindSelect({ id, kinds, defaultValue }: { id: string; kinds: Kind[]; defaultValue?: string }) {
   return (

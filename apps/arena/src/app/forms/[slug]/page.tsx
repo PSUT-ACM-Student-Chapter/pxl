@@ -18,16 +18,17 @@ import {
   findResponseMentioningStudentId,
   formAcceptingState,
   getFormBySlug,
-  getUserLatestResponse,
   listTeamSeekers,
   listUserFormNudges,
+  listUserFormResponses,
   recordFormOpen,
 } from "@/lib/forms";
 import { googleConfigured } from "@/lib/google";
 import { checkFeature } from "@/lib/policy";
 import { googleAuthHref, loginHref } from "@/lib/safe-next";
+import { deleteOwnResponseAction } from "../actions";
 import { ArenaPromoCard } from "../_components/ArenaPromoCard";
-import { CopyShareButton } from "../_components/CopyShareButton";
+import { ConfirmActionButton, CopyShareButton } from "../_components/CopyShareButton";
 import { EventMetaStrip } from "../_components/EventMetaStrip";
 import { FormRunner } from "../_components/FormRunner";
 import { TeamFinderBoard } from "../_components/TeamFinderBoard";
@@ -64,15 +65,16 @@ export default async function FormViewPage({
   const now = new Date(await serverNow());
   const state = formAcceptingState(form, responseCount, now);
   const nudgesFeature = await checkFeature("form_nudges");
-  const [existingResponse, receivedNudges] = user
+  const [userResponses, receivedNudges] = user
     ? await Promise.all([
-        getUserLatestResponse(form.id, user.id),
+        listUserFormResponses(form.id, user.id),
         nudgesFeature.visible ? listUserFormNudges(form.id, user.id) : Promise.resolve([]),
       ])
-    : [null, []];
+    : [[], []];
+  const existingResponse = userResponses[0] ?? null;
   const canEditExisting = Boolean(
     existingResponse &&
-      form.schema.allowEdit &&
+      form.schema.allowEdit !== false &&
       form.status === "open" &&
       (!form.closesAt || form.closesAt > now),
   );
@@ -290,11 +292,22 @@ export default async function FormViewPage({
                 </dl>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                <CopyShareButton path={formPath} />
-                <Link href="/forms" className="chip text-xs">
-                  ← ALL FORMS
-                </Link>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CopyShareButton path={formPath} />
+                  <Link href="/forms" className="chip text-xs">
+                    ← ALL FORMS
+                  </Link>
+                </div>
+                <ConfirmActionButton
+                  action={deleteOwnResponseAction}
+                  fields={{ responseId: existingResponse.id }}
+                  label="DELETE MY RESPONSE"
+                  confirmTitle="DELETE SUBMISSION"
+                  confirmLabel="DELETE MY RESPONSE"
+                  confirmText={`Delete your submission for "${form.title}"? Your answers will be permanently removed${state.open ? " and you can submit again while the form is open" : ""}.`}
+                  danger
+                />
               </div>
             </div>
           </Window>
@@ -312,7 +325,7 @@ export default async function FormViewPage({
         </div>
       ) : !state.open && !isEditing ? (
         /* Case 3: Closed / Expired / Full */
-        <div className="mx-auto max-w-2xl">
+        <div className="mx-auto max-w-2xl space-y-5">
           <Window title="FORM CLOSED">
             <div className="space-y-4">
               <span className={`inline-block px-2 py-0.5 font-pixel text-[8px] uppercase ${cat.badge}`}>{cat.label}</span>
@@ -340,6 +353,45 @@ export default async function FormViewPage({
               </div>
             </div>
           </Window>
+          {user && form.allowMultiple && userResponses.length > 0 && (
+            <Window title={`YOUR SUBMISSIONS (${userResponses.length})`}>
+              <ul className="space-y-3">
+                {userResponses.map((r, idx) => (
+                  <li
+                    key={r.id}
+                    className="space-y-2 border-2 border-line bg-surface p-4 shadow-[2px_2px_0_0_var(--color-shadow)]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-ink/10 pb-2 text-xs">
+                      <span className="font-pixel text-[8px] text-title">
+                        SUBMISSION #{userResponses.length - idx} · {dateTimeFmt.format(r.submittedAt).toUpperCase()}
+                      </span>
+                      <ConfirmActionButton
+                        action={deleteOwnResponseAction}
+                        fields={{ responseId: r.id }}
+                        label="DELETE"
+                        confirmTitle="DELETE SUBMISSION"
+                        confirmLabel="DELETE SUBMISSION"
+                        confirmText={`Delete your submission from ${dateTimeFmt.format(r.submittedAt)}? This cannot be undone.`}
+                        danger
+                      />
+                    </div>
+                    <dl className="grid gap-2 sm:grid-cols-2">
+                      {allQuestions(form.schema)
+                        .filter((q) => r.answers[q.id] !== undefined)
+                        .map((q) => (
+                          <div key={q.id} className="text-xs">
+                            <dt className="font-semibold text-ink/70">{q.label}</dt>
+                            <dd className="mt-0.5 whitespace-pre-line text-ink">
+                              {formatAnswerValue(r.answers[q.id])}
+                            </dd>
+                          </div>
+                        ))}
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </Window>
+          )}
         </div>
       ) : form.access === "signed_in" && !user ? (
         /* Case 4: Open form requiring login */
@@ -404,6 +456,47 @@ export default async function FormViewPage({
             editingResponseId={isEditing && existingResponse ? existingResponse.id : null}
             viewer={user ? { name: user.name, email: user.email, handle: user.cfHandle } : null}
           />
+          {user && form.allowMultiple && userResponses.length > 0 && (
+            <div className="mx-auto max-w-2xl">
+              <Window title={`YOUR SUBMISSIONS (${userResponses.length})`}>
+                <ul className="space-y-3">
+                  {userResponses.map((r, idx) => (
+                    <li
+                      key={r.id}
+                      className="space-y-2 border-2 border-line bg-surface p-4 shadow-[2px_2px_0_0_var(--color-shadow)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-ink/10 pb-2 text-xs">
+                        <span className="font-pixel text-[8px] text-title">
+                          SUBMISSION #{userResponses.length - idx} · {dateTimeFmt.format(r.submittedAt).toUpperCase()}
+                        </span>
+                        <ConfirmActionButton
+                          action={deleteOwnResponseAction}
+                          fields={{ responseId: r.id }}
+                          label="DELETE"
+                          confirmTitle="DELETE SUBMISSION"
+                          confirmLabel="DELETE SUBMISSION"
+                          confirmText={`Delete your submission from ${dateTimeFmt.format(r.submittedAt)}? This cannot be undone.`}
+                          danger
+                        />
+                      </div>
+                      <dl className="grid gap-2 sm:grid-cols-2">
+                        {allQuestions(form.schema)
+                          .filter((q) => r.answers[q.id] !== undefined)
+                          .map((q) => (
+                            <div key={q.id} className="text-xs">
+                              <dt className="font-semibold text-ink/70">{q.label}</dt>
+                              <dd className="mt-0.5 whitespace-pre-line text-ink">
+                                {formatAnswerValue(r.answers[q.id])}
+                              </dd>
+                            </div>
+                          ))}
+                      </dl>
+                    </li>
+                  ))}
+                </ul>
+              </Window>
+            </div>
+          )}
           {canViewTeamFinder && user && (
             <div className="mx-auto max-w-2xl">
               <TeamFinderBoard

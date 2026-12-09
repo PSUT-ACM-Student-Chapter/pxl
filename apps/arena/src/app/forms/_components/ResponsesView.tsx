@@ -147,8 +147,10 @@ export function ResponsesView({
   const openedTotal = engagements.length;
   const startedUnfinished = engagements.filter((e) => e.stage === "started").length;
   const openedOnly = engagements.filter((e) => e.stage === "opened").length;
-  const unfinishedCount = startedUnfinished + openedOnly;
-  const submittedTracked = engagements.filter((e) => e.stage === "submitted").length;
+  const editedCount = engagements.filter((e) => e.stage === "edited").length;
+  const deletedCount = engagements.filter((e) => e.stage === "deleted").length;
+  const activityCount = startedUnfinished + openedOnly + editedCount + deletedCount;
+  const submittedTracked = engagements.filter((e) => e.stage === "submitted" || e.stage === "edited").length;
   const completionPct = openedTotal > 0 ? Math.round((submittedTracked / openedTotal) * 100) : null;
 
   const questions = useMemo(() => allQuestions(schema), [schema]);
@@ -602,10 +604,20 @@ export function ResponsesView({
               ✔ Submitted: <strong className="text-acm-dark">{submittedTracked}</strong>
               {completionPct != null ? ` (${completionPct}%)` : ""}
             </span>
+            {editedCount > 0 && (
+              <span>
+                ✎ Edited: <strong className="text-acm-dark">{editedCount}</strong>
+              </span>
+            )}
+            {deletedCount > 0 && (
+              <span>
+                🗑 Deleted: <strong className="text-signal">{deletedCount}</strong>
+              </span>
+            )}
           </div>
-          {unfinishedCount > 0 && responses.length > 0 && tab !== "activity" && (
+          {activityCount > 0 && responses.length > 0 && tab !== "activity" && (
             <button type="button" onClick={() => setTab("activity")} className="chip text-xs">
-              VIEW {unfinishedCount} UNFINISHED &amp; NUDGE →
+              VIEW ACTIVITY ({activityCount}) →
             </button>
           )}
         </div>
@@ -707,7 +719,7 @@ export function ResponsesView({
                   </p>
                 </div>
               </div>
-              {unfinishedCount > 0 && (
+              {activityCount > 0 && (
                 <EngagementPanel
                   formId={formId}
                   formTitle={formTitle}
@@ -818,8 +830,8 @@ export function ResponsesView({
                           ],
                         ] as const)
                       : []),
-                    ...(unfinishedCount > 0
-                      ? ([["activity", `👁 UNFINISHED (${unfinishedCount})`]] as const)
+                    ...(activityCount > 0
+                      ? ([["activity", `⚡ ACTIVITY (${activityCount})`]] as const)
                       : []),
                   ] as const
                 ).map(([id, label]) => (

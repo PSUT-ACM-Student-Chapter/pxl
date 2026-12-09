@@ -9,6 +9,7 @@ import { runReminderAutomations } from "@/lib/reminders";
 import { safeEqual } from "@/lib/crypto";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
+import { purgeExpiredTrashedForms } from "@/lib/forms";
 import { purgeExpiredTestAccounts } from "@/lib/test-accounts";
 import { processDueTournamentSlots } from "@/lib/tournaments";
 import { archiveExpiredContestSessions } from "@/lib/ide-contest";
@@ -27,6 +28,7 @@ export async function GET(request: Request) {
   const daily = new URL(request.url).searchParams.get("daily") === "1";
   await purgeExpiredTestAccounts().catch((e) => console.error("[cron] test account cleanup failed", e));
   await archiveExpiredContestSessions().catch((e) => console.error("[cron] ide contest archival failed", e));
+  await purgeExpiredTrashedForms().catch((e) => console.error("[cron] form trash cleanup failed", e));
   const report = await syncAll({ daily, budgetMs: 40_000 });
   // Independent sync follow-ups run concurrently (CF calls still serialize through the shared 2 s queue).
   await Promise.allSettled([

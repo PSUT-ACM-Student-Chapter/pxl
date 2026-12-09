@@ -1,5 +1,6 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { redirect } from "next/navigation";
 import {
   db,
@@ -9,6 +10,7 @@ import {
   formResponses,
   forms,
   formTemplates,
+  reminderRules,
   semesters,
   tracks,
   trackStudents,
@@ -32,6 +34,7 @@ import {
   type TeamSeeker,
   type TeamSeekerTeammate,
 } from "./form-schema";
+import { formTrashCutoff } from "./form-trash";
 import { policyForUser } from "./policy";
 
 // Server-side queries and permissions for custom event / registration forms.
@@ -97,7 +100,7 @@ export async function listPublicForms(userId?: string | null) {
       responseCount: sql<number>`(select count(*)::int from ${formResponses} where ${formResponses.formId} = ${forms.id})`,
     })
     .from(forms)
-    .where(and(eq(forms.status, "open"), eq(forms.listed, true)))
+    .where(and(eq(forms.status, "open"), eq(forms.listed, true), isNull(forms.deletedAt)))
     .orderBy(desc(forms.updatedAt));
 
   let submittedIds = new Set<string>();
@@ -112,7 +115,7 @@ export async function listPublicForms(userId?: string | null) {
   return rows.map((r) => ({ ...r, submittedByMe: submittedIds.has(r.id) }));
 }
 
-/** Full list of all forms (drafts, open, closed, unlisted) for form managers. */
+/** Full list of all active forms (drafts, open, closed, unlisted) for form managers. */
 export async function listManagedForms() {
   return db
     .select({
@@ -135,11 +138,64 @@ export async function listManagedForms() {
     })
     .from(forms)
     .leftJoin(users, eq(users.id, forms.createdBy))
+    .where(isNull(forms.deletedAt))
     .orderBy(desc(forms.updatedAt));
 }
 
+/** Soft-deleted forms currently in Trash (restorable until auto-purged after 1 year). */
+export async function listTrashedForms() {
+  const deleter = alias(users, "form_deleter");
+  return db
+    .select({
+      id: forms.id,
+      slug: forms.slug,
+      title: forms.title,
+      category: forms.category,
+      status: forms.status,
+      access: forms.access,
+      maxResponses: forms.maxResponses,
+      deletedAt: forms.deletedAt,
+      creatorName: users.name,
+      creatorHandle: users.cfHandle,
+      deleterName: deleter.name,
+      deleterHandle: deleter.cfHandle,
+      responseCount: sql<number>`(select count(*)::int from ${formResponses} where ${formResponses.formId} = ${forms.id})`,
+    })
+    .from(forms)
+    .leftJoin(users, eq(users.id, forms.createdBy))
+    .leftJoin(deleter, eq(deleter.id, forms.deletedBy))
+    .where(isNotNull(forms.deletedAt))
+    .orderBy(desc(forms.deletedAt));
+}
+
+/** Permanently delete trashed forms past the 1-year retention window. */
+export async function purgeExpiredTrashedForms(now = new Date()): Promise<number> {
+  const cutoff = formTrashCutoff(now);
+  const removed = await db
+    .delete(forms)
+    .where(and(isNotNull(forms.deletedAt), lte(forms.deletedAt, cutoff)))
+    .returning({ id: forms.id });
+  if (removed.length > 0) {
+    await db
+      .delete(reminderRules)
+      .where(
+        and(
+          eq(reminderRules.kind, "form_deadline_nudge"),
+          inArray(
+            reminderRules.scopeId,
+            removed.map((r) => r.id),
+          ),
+        ),
+      );
+  }
+  return removed.length;
+}
+
 export async function getFormBySlug(slug: string) {
-  const [form] = await db.select().from(forms).where(eq(forms.slug, slug));
+  const [form] = await db
+    .select()
+    .from(forms)
+    .where(and(eq(forms.slug, slug), isNull(forms.deletedAt)));
   if (!form) return null;
   const [{ n }] = await db
     .select({ n: count() })
@@ -156,6 +212,14 @@ export async function getUserLatestResponse(formId: string, userId: string) {
     .orderBy(desc(formResponses.submittedAt))
     .limit(1);
   return row ?? null;
+}
+
+export async function listUserFormResponses(formId: string, userId: string) {
+  return db
+    .select()
+    .from(formResponses)
+    .where(and(eq(formResponses.formId, formId), eq(formResponses.userId, userId)))
+    .orderBy(desc(formResponses.submittedAt));
 }
 
 export async function listFormResponses(formId: string) {
@@ -385,7 +449,7 @@ export async function recordFormOpen(
   formId: string,
   userId: string,
   totalQuestions: number,
-): Promise<{ draftAnswers: FormAnswers | null; stage: "opened" | "started" | "submitted" }> {
+): Promise<{ draftAnswers: FormAnswers | null; stage: "opened" | "started" | "submitted" | "edited" | "deleted" }> {
   const now = new Date();
   const [row] = await db
     .insert(formEngagements)
@@ -668,6 +732,7 @@ export async function activeFormBanner(
       and(
         eq(forms.status, "open"),
         eq(forms.listed, true),
+        isNull(forms.deletedAt),
         or(isNull(forms.closesAt), gt(forms.closesAt, now)),
       ),
     )
