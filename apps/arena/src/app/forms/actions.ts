@@ -36,12 +36,14 @@ import {
   deriveTeamFinderStatusFromMode,
   describeDeadline,
   detectFlowIssues,
+  extractRespondentEmail,
   FORM_ACCESS,
   FORM_CATEGORIES,
   FORM_STATUSES,
   formatEventSchedule,
   formSchemaValidator,
   isUserRegisteredInForm,
+  isValidEmailAddress,
   isValidSlug,
   questionSchema,
   resolveTeamPolicy,
@@ -655,6 +657,7 @@ export async function submitFormResponseAction(
   slug: string,
   rawAnswers: Record<string, unknown>,
   editingResponseId?: string | null,
+  guestEmail?: string | null,
 ): Promise<SubmitFormResult> {
   const [form] = await db.select().from(forms).where(and(eq(forms.slug, slug), isNull(forms.deletedAt)));
   if (!form) return { ok: false, error: "This form could not be found." };
@@ -662,6 +665,17 @@ export async function submitFormResponseAction(
   const user = await currentUser();
   if (form.access === "signed_in" && !user) {
     return { ok: false, error: "Please sign in with your PSUT Google account to submit this form." };
+  }
+
+  const trimmedGuestEmail = typeof guestEmail === "string" ? guestEmail.trim() : "";
+  if (!user) {
+    const hasEmailQuestion = allQuestions(form.schema).some((q) => q.type === "email");
+    if (!hasEmailQuestion && !trimmedGuestEmail) {
+      return { ok: false, error: "Please enter your email address." };
+    }
+    if (trimmedGuestEmail && !isValidEmailAddress(trimmedGuestEmail)) {
+      return { ok: false, error: "Enter a valid email address." };
+    }
   }
 
   const isEdit = Boolean(editingResponseId);
@@ -853,11 +867,12 @@ export async function submitFormResponseAction(
         }
       }
 
+      const respondentEmail = user?.email ?? extractRespondentEmail(form.schema, validated.answers, trimmedGuestEmail || null);
       await tx.insert(formResponses).values({
         formId: form.id,
         userId: user?.id ?? null,
         respondentName: user?.name ?? null,
-        respondentEmail: user?.email ?? null,
+        respondentEmail,
         answers: validated.answers,
       });
     }

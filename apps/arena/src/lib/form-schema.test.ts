@@ -6,6 +6,7 @@ import {
   computeVisitedSectionIndices,
   describeDeadline,
   detectFlowIssues,
+  extractRespondentEmail,
   extractStudentIdFromEmail,
   FORM_TEMPLATES,
   formatEventSchedule,
@@ -13,6 +14,7 @@ import {
   groupSectionItems,
   isEmailRegisteredInForm,
   isQuestionVisible,
+  isValidEmailAddress,
   isValidSlug,
   nextIncrementedTitle,
   prefillAnswersForSchema,
@@ -502,3 +504,39 @@ test("resolveTeamPolicy supports pairs or trios allowed while disallowing solo",
   assert.equal(policy.summary, "Pairs (2) or Trios (3) allowed · Solo not allowed");
 });
 
+test("isValidEmailAddress validates trimmed email strings", () => {
+  assert.equal(isValidEmailAddress("student@std.psut.edu.jo"), true);
+  assert.equal(isValidEmailAddress("  Guest@Example.COM  "), true);
+  assert.equal(isValidEmailAddress(""), false);
+  assert.equal(isValidEmailAddress("not-an-email"), false);
+  assert.equal(isValidEmailAddress("a@b"), false);
+  assert.equal(isValidEmailAddress(`${"a".repeat(250)}@b.co`), false);
+});
+
+test("extractRespondentEmail prefers explicit guestEmail, falls back to email question, or returns null", () => {
+  const schemaWithEmail: FormSchema = {
+    version: 1,
+    sections: [
+      {
+        id: "s1",
+        title: "",
+        afterAction: "submit",
+        questions: [
+          { id: "q_name", type: "short_text", label: "Name", required: true },
+          { id: "q_email", type: "email", label: "Email", required: false },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(
+    extractRespondentEmail(schemaWithEmail, { q_email: "  FromForm@Example.COM " }, "  Explicit@Example.COM "),
+    "explicit@example.com",
+  );
+  assert.equal(
+    extractRespondentEmail(schemaWithEmail, { q_email: "  FromForm@Example.COM " }, null),
+    "fromform@example.com",
+  );
+  assert.equal(extractRespondentEmail(schemaWithEmail, { q_name: "Alice" }, ""), null);
+  assert.equal(extractRespondentEmail(schemaWithEmail, { q_email: "bad-email" }, "also-bad"), null);
+});

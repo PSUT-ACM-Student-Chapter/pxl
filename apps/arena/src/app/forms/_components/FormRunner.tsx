@@ -8,6 +8,7 @@ import {
   FORM_CATEGORIES,
   groupSectionItems,
   isQuestionVisible,
+  isValidEmailAddress,
   prefillAnswersForSchema,
   resolveNextSectionIndex,
   resolveTeamPolicy,
@@ -80,6 +81,8 @@ export function FormRunner({
   });
   const [otherText, setOtherText] = useState<Record<string, string>>({});
   const [otherSelected, setOtherSelected] = useState<Record<string, boolean>>({});
+  const [guestEmail, setGuestEmail] = useState("");
+  const [guestEmailError, setGuestEmailError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
@@ -87,6 +90,8 @@ export function FormRunner({
   const [pending, startTransition] = useTransition();
   const interactedRef = useRef(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasEmailQuestion = sections.some((s) => s.questions.some((q) => q.type === "email"));
+  const showGuestEmailField = !viewer && !hasEmailQuestion;
 
   const safeIdx = sectionIdx < sections.length ? sectionIdx : 0;
   const currentSection = sections[safeIdx] ?? sections[0];
@@ -186,6 +191,8 @@ export function FormRunner({
     setPrefilledIds(prefilled.prefilledIds);
     setOtherText({});
     setOtherSelected({});
+    setGuestEmail("");
+    setGuestEmailError(null);
     setErrors({});
     setFormError(null);
     setSubmittedMsg(null);
@@ -195,6 +202,24 @@ export function FormRunner({
   function handleContinueOrSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
+
+    const trimmedGuestEmail = guestEmail.trim();
+    if (showGuestEmailField) {
+      if (!trimmedGuestEmail) {
+        setGuestEmailError("This field is required.");
+        if (!compact) {
+          document.getElementById("guest-email")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        return;
+      }
+      if (!isValidEmailAddress(trimmedGuestEmail)) {
+        setGuestEmailError("Enter a valid email address.");
+        if (!compact) {
+          document.getElementById("guest-email")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        return;
+      }
+    }
 
     const sectionErrors = validateSectionAnswers(currentSection, answers);
     if (Object.keys(sectionErrors).length > 0) {
@@ -232,7 +257,12 @@ export function FormRunner({
     }
 
     startTransition(async () => {
-      const res = await submitFormResponseAction(slug, answers, editingResponseId);
+      const res = await submitFormResponseAction(
+        slug,
+        answers,
+        editingResponseId,
+        showGuestEmailField ? trimmedGuestEmail || null : null,
+      );
       if (res.ok) {
         setSubmittedMsg(res.confirmationMessage);
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -406,6 +436,36 @@ export function FormRunner({
                   {draftSaved ? "✔ Progress saved" : "↻ Resumed your draft"}
                 </span>
               )}
+            </div>
+          )}
+          {viewer && !hasEmailQuestion && (
+            <p className="text-xs text-ink/75">
+              Your email <strong className="font-mono text-ink">{viewer.email}</strong> will be recorded with your response.
+            </p>
+          )}
+          {showGuestEmailField && (
+            <div className="space-y-1.5 border-t border-ink/15 pt-3">
+              <label htmlFor="guest-email" className="block text-xs font-semibold text-ink">
+                Your email <span className="text-signal">*</span>
+              </label>
+              <input
+                id="guest-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={guestEmail}
+                onChange={(e) => {
+                  setGuestEmail(e.target.value);
+                  if (guestEmailError) setGuestEmailError(null);
+                  setFormError(null);
+                }}
+                placeholder="you@example.com"
+                className="field max-w-md text-sm"
+              />
+              <p className="text-[11px] text-ink/65">
+                Used so the committee can follow up with you about this form.
+              </p>
+              {guestEmailError && <p className="text-xs font-semibold text-signal">{guestEmailError}</p>}
             </div>
           )}
           <p className="text-xs text-signal">* Required</p>
