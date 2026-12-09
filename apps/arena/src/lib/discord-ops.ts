@@ -215,6 +215,22 @@ export async function pressOpsButton(
             ? "✅ Up to date"
             : `[${ahead.aheadBy} commit${ahead.aheadBy === 1 ? "" : "s"}](${ahead.compareUrl})`;
 
+    const pendingCommitsField =
+      ahead && !ahead.missing && ahead.commits.length > 0
+        ? [
+            {
+              name: "Pending Commits",
+              value: [
+                ...ahead.commits.map((c) => `• \`${c.sha}\` ${md(c.message)}`),
+                ...(ahead.aheadBy > ahead.commits.length
+                  ? [`…and ${ahead.aheadBy - ahead.commits.length} more ([view all](${ahead.compareUrl}))`]
+                  : []),
+              ].join("\n"),
+              inline: false,
+            },
+          ]
+        : [];
+
     const fields = [
       { name: "Arena DB", value: dbHealth, inline: true },
       ...(devHealth ? [{ name: "Dev Health", value: devHealth, inline: true }] : []),
@@ -224,6 +240,7 @@ export async function pressOpsButton(
       { name: "Last CF Sync", value: `${lastSync}${hasGh && syncRun ? `\n${formatRun(syncRun)}` : ""}`, inline: true },
       { name: "Open Feedback", value: `[${openFeedback?.n ?? 0} new](${SITE}/admin?tab=feedback)`, inline: true },
       { name: "Homepage Banner", value: banner ? `${banner.tone}: ${md(banner.text.slice(0, 80))}` : "None", inline: true },
+      ...pendingCommitsField,
     ];
 
     return {
@@ -239,7 +256,12 @@ export async function pressOpsButton(
     const [ahead, paused] = await Promise.all([compareProdAhead().catch(() => null), getProdPaused().catch(() => false)]);
     const commitLines =
       ahead && !ahead.missing && ahead.commits.length
-        ? ahead.commits.map((c) => `• \`${c.sha}\` ${md(c.message)}`).join("\n")
+        ? [
+            ...ahead.commits.map((c) => `• \`${c.sha}\` ${md(c.message)}`),
+            ...(ahead.aheadBy > ahead.commits.length
+              ? [`…and ${ahead.aheadBy - ahead.commits.length} more ([view all](${ahead.compareUrl}))`]
+              : []),
+          ].join("\n")
         : ahead && !ahead.missing
           ? "_No commits ahead of `arena-prod` (use Force to redeploy anyway)._"
           : ahead?.missing
