@@ -154,11 +154,12 @@ async function gimmeView(m: Member, from: number, to: number, topic: string, ski
   };
 }
 
+/** /gimme: public. Errors (not linked, missing div/letter) are shown to the sender only. */
 export async function gimmeCommand(discordId: string, rating?: number, to?: number, topic?: string, div?: string, letter?: string): Promise<Reply> {
   const m = await memberByDiscord(discordId);
-  if (!m) return { content: linkHint };
+  if (!m) return { content: linkHint, flags: 64 };
   const picks = letterPick(div, letter);
-  if ((div || letter) && !picks) return { content: pickBoth };
+  if ((div || letter) && !picks) return { content: pickBoth, flags: 64 };
   // BY LETTER: any rating (the letter sets the difficulty), like the website's Gimme.
   if (picks) return gimmeView(m, 800, 3500, topic ?? "", undefined, picks);
   const from = rating ?? Math.min(3500, Math.max(800, Math.round((m.cfRating || 800) / 100) * 100));
@@ -198,9 +199,8 @@ export async function duelCommand(discordId: string, opponentDiscordId: string, 
 // Buttons
 // ---------------------------------------------------------------------------
 
-/** What a button press does: an edit to the message it's on, and/or a private reply to the presser. */
-/** What a button press does: edit its message, reply privately, and/or post a new public message. */
-export type ButtonResult = { edit?: Reply; whisper?: string; announce?: Reply };
+/** What a button press does: edit its message and/or reply privately to the presser. */
+export type ButtonResult = { edit?: Reply; whisper?: string };
 
 export async function pressButton(customId: string, discordId: string): Promise<ButtonResult> {
   const [kind, action, id, ...rest] = customId.split(":");
@@ -242,11 +242,7 @@ export async function pressButton(customId: string, discordId: string): Promise<
       const picks = segment ? letterPick(...segment.split("-")) : null;
       const r = await rollQuest(presser, levelOf(presser), picks ? positionsTag(picks) : null, { fixedKey: key });
       if (!r.ok) return { edit: { content: `⚠ ${r.error}`, embeds: [], components: [] } };
-      // Gimme is private, a gitgud is public: say so here, and post the card in the channel.
-      return {
-        edit: { content: "🚩 It's your gitgud now. It's posted in the channel, with its buttons.", embeds: [], components: [] },
-        announce: await questView(presser, "🚩 New gitgud from /gimme!"),
-      };
+      return { edit: await questView(presser, "🚩 New gitgud from /gimme!") };
     }
     if (kind === "gimme" && action === "again") {
       const [from, to, topic, skip, segment] = rest;

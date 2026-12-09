@@ -120,6 +120,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "announce", label: "ANNOUNCEMENT", icon: "!", hint: "a banner on every page" },
     { id: "home", label: "HOME LAYOUT", icon: "▤", hint: "global order and visibility of home blocks" },
     { id: "badges", label: "CLUB BADGES", icon: "★", hint: "create and award event badges" },
+    { id: "contests", label: "CONTESTS", icon: "▲", hint: "hide long or ignored contests" },
     { id: "games", label: "GAMES", icon: "⚔", hint: "daily gud, duels, mini divs" },
   ],
   comms: [

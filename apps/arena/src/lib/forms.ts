@@ -18,12 +18,13 @@ import {
 } from "@/db";
 import { requireUser, type User } from "./auth";
 import {
-  allQuestions,
   deriveTeamFinderStatusFromMode,
+  emailQuestionIds,
   extractStudentIdFromEmail,
   formatEventSchedule,
   isValidSlug,
   slugifyFormTitle,
+  studentIdQuestionIds,
   TEAM_FINDER_NOTE_KEY,
   TEAM_FINDER_STATUS_KEY,
   type FormAnswers,
@@ -650,24 +651,48 @@ export async function listTeamSeekers(
 }
 
 /**
- * Check if a student's ID already appears in any unique Student ID field of another response
- * on THIS specific form (strictly per-form SQL lookup — never searches across other forms).
+ * Check if a student's ID or email already appears in another response on THIS specific form
+ * (strictly per-form SQL lookup — never searches across other forms).
  */
 export async function findResponseMentioningStudentId(
   formId: string,
   schema: FormSchema,
-  studentId: string,
+  studentId: string | null,
   excludeUserId?: string | null,
+  email?: string | null,
 ): Promise<{ submittedBy: string; teamName: string | null; responseId: string } | null> {
-  const sidFieldIds = allQuestions(schema)
-    .filter((q) => (q.digitsOnly && q.uniqueAcrossResponses) || q.prefill === "student_id")
-    .map((q) => q.id);
-  if (sidFieldIds.length === 0) return null;
+  const sidFieldIds = studentIdQuestionIds(schema);
+  const mailFieldIds = emailQuestionIds(schema);
+  const targetSid = studentId?.trim().toLowerCase() || null;
+  const targetEmail = email?.trim().toLowerCase() || null;
 
-  const target = studentId.trim().toLowerCase();
-  const fieldMatches = sidFieldIds.map(
-    (qid) => sql`lower(trim(coalesce(${formResponses.answers}->>${qid}, ''))) = ${target}`,
-  );
+  const sidEmailPattern = targetSid ? `%${targetSid}@std.psut.edu.jo` : null;
+  const fieldMatches = [
+    ...(targetSid
+      ? sidFieldIds.map(
+          (qid) => sql`lower(trim(coalesce(${formResponses.answers}->>${qid}, ''))) = ${targetSid}`,
+        )
+      : []),
+    ...(targetEmail
+      ? [
+          sql`lower(trim(coalesce(${formResponses.respondentEmail}, ''))) = ${targetEmail}`,
+          sql`lower(trim(coalesce(${users.email}, ''))) = ${targetEmail}`,
+          ...sidFieldIds.map(
+            (qid) => sql`lower(trim(coalesce(${formResponses.answers}->>${qid}, ''))) = ${targetEmail}`,
+          ),
+          ...mailFieldIds.map(
+            (qid) => sql`lower(trim(coalesce(${formResponses.answers}->>${qid}, ''))) = ${targetEmail}`,
+          ),
+        ]
+      : []),
+    ...(sidEmailPattern
+      ? mailFieldIds.map(
+          (qid) => sql`lower(trim(coalesce(${formResponses.answers}->>${qid}, ''))) like ${sidEmailPattern}`,
+        )
+      : []),
+  ];
+  if (fieldMatches.length === 0) return null;
+
   const whereCond = excludeUserId
     ? and(
         eq(formResponses.formId, formId),
