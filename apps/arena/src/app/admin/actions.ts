@@ -1188,6 +1188,7 @@ export async function deleteTrackedDiscordInviteAction(form: FormData) {
 /** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
 export async function sendTestEmailAction(): Promise<AdminState> {
   const admin = await requireAdmin();
+  if (admin.testExpiresAt) return { error: "Test accounts use synthetic emails and cannot receive real emails." };
   if (!admin.email) return { error: "Your account has no email address on file." };
   const config = await getNotifyConfig();
   const res = await sendEmail({

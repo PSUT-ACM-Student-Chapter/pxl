@@ -835,6 +835,34 @@ export function detectFlowIssues(sections: FormSection[]): string[] {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export function isValidEmailAddress(raw: string): boolean {
+  const s = raw.trim();
+  return s.length > 0 && s.length <= 254 && EMAIL_RE.test(s);
+}
+
+/**
+ * Resolve a guest respondent's email from an explicit guest email input or the
+ * first answered `email`-type question in the form. Returns a normalized
+ * lowercase email or null.
+ */
+export function extractRespondentEmail(
+  schema: FormSchema,
+  answers: FormAnswers,
+  guestEmail?: string | null,
+): string | null {
+  if (typeof guestEmail === "string" && isValidEmailAddress(guestEmail)) {
+    return guestEmail.trim().toLowerCase();
+  }
+  for (const q of allQuestions(schema)) {
+    if (q.type !== "email") continue;
+    const raw = answers[q.id];
+    if (typeof raw === "string" && isValidEmailAddress(raw)) {
+      return raw.trim().toLowerCase();
+    }
+  }
+  return null;
+}
+
 export function validateQuestionAnswer(
   q: FormQuestion,
   raw: unknown,
