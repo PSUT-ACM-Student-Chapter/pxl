@@ -32,6 +32,7 @@ import {
 } from "@/lib/form-nudge-engine";
 import {
   allQuestions,
+  collectRegisteredIdentifiers,
   deriveTeamFinderStatusFromMode,
   describeDeadline,
   detectFlowIssues,
@@ -40,6 +41,7 @@ import {
   FORM_STATUSES,
   formatEventSchedule,
   formSchemaValidator,
+  isUserRegisteredInForm,
   isValidSlug,
   questionSchema,
   resolveTeamPolicy,
@@ -1338,15 +1340,24 @@ export async function nudgeUnfinishedFormUsersAction(input: {
 
   const [engRows, respRows] = await Promise.all([
     db
-      .select({ userId: formEngagements.userId })
+      .select({ userId: formEngagements.userId, userEmail: users.email })
       .from(formEngagements)
       .innerJoin(users, eq(users.id, formEngagements.userId))
       .where(and(eq(formEngagements.formId, formId), inArray(formEngagements.stage, stages), eq(users.banned, false))),
-    db.select({ userId: formResponses.userId }).from(formResponses).where(eq(formResponses.formId, formId)),
+    db
+      .select({
+        userId: formResponses.userId,
+        answers: formResponses.answers,
+        respondentEmail: formResponses.respondentEmail,
+      })
+      .from(formResponses)
+      .where(eq(formResponses.formId, formId)),
   ]);
 
-  const submittedIds = new Set(respRows.map((r) => r.userId).filter((id): id is string => Boolean(id)));
-  const targetIds = engRows.map((r) => r.userId).filter((id) => !submittedIds.has(id));
+  const registeredByResponse = collectRegisteredIdentifiers(form.schema, respRows);
+  const targetIds = engRows
+    .filter((r) => !isUserRegisteredInForm(r.userId, r.userEmail, registeredByResponse))
+    .map((r) => r.userId);
 
   if (targetIds.length === 0) {
     return { ok: false, error: "No unfinished students in that group right now." };

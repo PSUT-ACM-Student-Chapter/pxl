@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildResponsesExport,
+  collectRegisteredIdentifiers,
   computeVisitedSectionIndices,
   describeDeadline,
   detectFlowIssues,
@@ -10,6 +11,7 @@ import {
   formatEventSchedule,
   formSchemaValidator,
   groupSectionItems,
+  isEmailRegisteredInForm,
   isQuestionVisible,
   isValidSlug,
   nextIncrementedTitle,
@@ -313,9 +315,68 @@ test("summarizeDailyTimeline sorts days and counts submissions per day", () => {
 test("extractStudentIdFromEmail extracts PSUT student ID digits from @std.psut.edu.jo emails", () => {
   assert.equal(extractStudentIdFromEmail("moh20241012@std.psut.edu.jo"), "20241012");
   assert.equal(extractStudentIdFromEmail("  ABC20210005@STD.PSUT.EDU.JO "), "20210005");
+  assert.equal(extractStudentIdFromEmail("abc202410123@std.psut.edu.jo"), "202410123");
   assert.equal(extractStudentIdFromEmail("moh20241012@gmail.com"), null);
   assert.equal(extractStudentIdFromEmail("coach@std.psut.edu.jo"), null);
   assert.equal(extractStudentIdFromEmail(null), null);
+});
+
+test("collectRegisteredIdentifiers & isEmailRegisteredInForm match teammates by student ID and email", () => {
+  const schema: FormSchema = {
+    version: 1,
+    sections: [
+      {
+        id: "s1",
+        title: "Team",
+        afterAction: "submit",
+        questions: [
+          { id: "q_sid", type: "short_text", label: "Student ID", required: true, prefill: "student_id" },
+          { id: "q_m2_sid", type: "short_text", label: "Member 2 Student ID", required: false, digitsOnly: true, uniqueAcrossResponses: true },
+          { id: "q_custom_sid", type: "short_text", label: "Teammate 3 University ID", required: false },
+          { id: "q_m4_sid", type: "short_text", label: "Member 4 Student ID", required: false },
+          { id: "q_mate_email", type: "email", label: "Teammate Email", required: false },
+          {
+            id: "q_pref",
+            type: "single_choice",
+            label: "Prefer email updates?",
+            required: false,
+            options: [
+              { id: "o_yes", label: "Yes" },
+              { id: "o_no", label: "No" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const registered = collectRegisteredIdentifiers(schema, [
+    {
+      userId: "user-submitter",
+      answers: {
+        q_sid: "20240111",
+        q_m2_sid: " 20240222 ",
+        q_custom_sid: "lmn20230333",
+        q_m4_sid: "2022-0444",
+        q_mate_email: "External@Example.com",
+        q_pref: "Yes",
+      },
+      respondentEmail: "abc20240111@std.psut.edu.jo",
+    },
+  ]);
+
+  // Direct submitter & teammates matched via 3-letter prefix + student ID in PSUT email
+  assert.equal(isEmailRegisteredInForm("abc20240111@std.psut.edu.jo", registered), true);
+  assert.equal(isEmailRegisteredInForm("xyz20240222@std.psut.edu.jo", registered), true);
+  assert.equal(isEmailRegisteredInForm("  LMN20230333@STD.PSUT.EDU.JO ", registered), true);
+  assert.equal(isEmailRegisteredInForm("stu20220444@std.psut.edu.jo", registered), true);
+  // Matched by direct email field (case-insensitive)
+  assert.equal(isEmailRegisteredInForm("external@example.com", registered), true);
+  // Direct userId recorded
+  assert.equal(registered.userIds.has("user-submitter"), true);
+  // Unrelated students remain unregistered
+  assert.equal(isEmailRegisteredInForm("def20249999@std.psut.edu.jo", registered), false);
+  assert.equal(isEmailRegisteredInForm(null, registered), false);
 });
 
 test("prefillAnswersForSchema populates name, student ID, email, and CF handle without touching non-prefill fields", () => {

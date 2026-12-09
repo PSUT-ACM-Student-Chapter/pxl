@@ -42,6 +42,8 @@ export type FormRunnerProps = {
   preview?: boolean;
   /** Compact spacing for split-screen live preview. */
   compact?: boolean;
+  /** Skip auto-saving draft engagements (e.g. viewer is already registered by a teammate). */
+  disableDraftSave?: boolean;
 };
 
 export function FormRunner({
@@ -58,6 +60,7 @@ export function FormRunner({
   viewer,
   preview = false,
   compact = false,
+  disableDraftSave = false,
 }: FormRunnerProps) {
   const sections = schema.sections;
   const isEditing = Boolean(editingResponseId);
@@ -90,7 +93,7 @@ export function FormRunner({
 
   // Debounced auto-save of partial progress for signed-in students (not during edit of submitted response).
   useEffect(() => {
-    if (preview || !viewer || submittedMsg || isEditing || !interactedRef.current) return;
+    if (preview || disableDraftSave || !viewer || submittedMsg || isEditing || !interactedRef.current) return;
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     const secLabel = currentSection?.title.trim() || (sections.length > 1 ? `Section ${safeIdx + 1}` : undefined);
     draftTimerRef.current = setTimeout(() => {
@@ -105,7 +108,7 @@ export function FormRunner({
         draftTimerRef.current = null;
       }
     };
-  }, [answers, safeIdx, currentSection, sections.length, preview, viewer, submittedMsg, isEditing, slug]);
+  }, [answers, safeIdx, currentSection, sections.length, preview, disableDraftSave, viewer, submittedMsg, isEditing, slug]);
 
   if (!currentSection) return null;
 
