@@ -12,7 +12,8 @@ COPY . .
 ARG NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
 ENV NEXT_PUBLIC_RUN_URL=$NEXT_PUBLIC_RUN_URL
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV SKIP_TYPECHECK=1
+ARG SKIP_TYPECHECK=0
+ENV SKIP_TYPECHECK=$SKIP_TYPECHECK
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
 FROM node:24-bookworm-slim AS runner

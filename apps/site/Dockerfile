@@ -10,7 +10,8 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV SKIP_TYPECHECK=1
+ARG SKIP_TYPECHECK=0
+ENV SKIP_TYPECHECK=$SKIP_TYPECHECK
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
 FROM node:24-bookworm-slim AS runner

@@ -27,13 +27,13 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 
 > **Important:**
 > - In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
-> - **GHCR pull access:** Make the 5 packages public in GitHub (**Packages → Package settings → Change visibility → Public** — images contain no secrets, only public `NEXT_PUBLIC_*` URLs), **or** log in once on the VPS with a classic PAT (`read:packages`): `echo "<PAT>" | docker login ghcr.io -u <username> --password-stdin`.
+> - **GHCR pull access:** Make the **4** packages public in GitHub (`pxl-arena`, `pxl-reviews`, `pxl-site`, `pxl-ide` — `arena-dev` and `arena-prod` share `pxl-arena`; go to **Packages → Package settings → Change visibility → Public** — images contain no secrets, only public `NEXT_PUBLIC_*` URLs; public packages also get free unlimited GHCR storage for immutable SHA tags). Alternatively, log in once on the VPS with a classic PAT (`read:packages`): `echo "<PAT>" | docker login ghcr.io -u <username> --password-stdin`.
 
 ---
 
 ## 2. Key Environment Variables
 
-All `NEXT_PUBLIC_*` build-time variables are passed by GitHub Actions during image build; Coolify only needs **runtime** environment variables:
+All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during image build; Coolify only needs **runtime** environment variables (keeping `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_REVIEWS_URL` in Coolify is optional for server-side URL helpers):
 
 ### `arena-prod` & `arena-dev`
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)

@@ -96,7 +96,9 @@ function fromB64url(str: string): Buffer {
 }
 
 export function vapidPublicKey(): string | null {
-  const k = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+  // Dynamic key lookup prevents Next.js from statically inlining NEXT_PUBLIC_* as undefined at Docker build time.
+  const publicKeyVar = "NEXT_PUBLIC_VAPID_PUBLIC_KEY";
+  const k = (process.env.VAPID_PUBLIC_KEY || process.env[publicKeyVar])?.trim();
   return k || null;
 }
 

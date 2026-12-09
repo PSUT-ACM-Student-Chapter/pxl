@@ -2,8 +2,8 @@
 # - Runs daily at 12:00 UTC (15:00 Amman), promoting the exact healthy commit live on dev-arena
 #   (verified to be on main and not behind arena-prod) only if apps/arena changed since the last
 #   release (and ARENA_PROD_PAUSED != 'true').
-# - Coolify's `arena-prod` app should track the `arena-prod` branch (Auto Deploy OFF), so pushing
-#   `arena-prod` before calling the webhook guarantees Coolify builds the exact tested commit.
+# - Builds and pushes `ghcr.io/<owner>/pxl-arena:prod` (with SOURCE_COMMIT set to the exact tested commit),
+#   triggers Coolify to pull and swap containers, then advances the `arena-prod` branch once live.
 # - Waits for Coolify's deployment to finish (polling /api/v1/deployments/<uuid>, falling back to
 #   /api/health commit verification if COOLIFY_TOKEN lacks `read` permission) so green = live.
 # - Also supports emergency pushes via the "Run workflow" button (workflow_dispatch).
@@ -95,7 +95,11 @@ jobs:
                 echo "::error::dev-arena commit ${RESOLVED_SHA:0:7} is not an ancestor of main — refusing to promote."
                 exit 1
               fi
-              if [ "$FORCE" != "true" ] && [ "$HAS_PROD" = "true" ] && ! git merge-base --is-ancestor origin/arena-prod "$RESOLVED_SHA"; then
+              if [ "$HAS_PROD" = "true" ] && ! git merge-base --is-ancestor origin/arena-prod "$RESOLVED_SHA"; then
+                if [ "$FORCE" = "true" ]; then
+                  echo "::error::dev-arena (${RESOLVED_SHA:0:7}) is behind arena-prod — refusing to roll prod backward (use skip_dev_health=true to promote main HEAD)."
+                  exit 1
+                fi
                 echo "::warning::dev-arena (${RESOLVED_SHA:0:7}) is behind arena-prod — skipping to avoid rolling prod backward."
                 echo "changed=false" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -184,47 +188,20 @@ jobs:
           ref: ${{ needs.check.outputs.target_sha }}
           fetch-depth: 0
 
-      - name: Resolve GHCR owner
-        id: meta
-        if: steps.secrets.outputs.ready == 'true'
-        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Log in to GHCR
-        if: steps.secrets.outputs.ready == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        if: steps.secrets.outputs.ready == 'true'
-        uses: docker/setup-buildx-action@v3
-
       - name: Build and push image (arena prod)
         if: steps.secrets.outputs.ready == 'true'
-        uses: docker/build-push-action@v6
+        uses: ./.github/actions/build-and-push
         with:
           context: apps/arena
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ghcr.io/${{ steps.meta.outputs.owner }}/pxl-arena:prod
-            ghcr.io/${{ steps.meta.outputs.owner }}/pxl-arena:prod-${{ needs.check.outputs.target_sha }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          build-args: |
+          image: pxl-arena
+          tag: prod
+          sha: ${{ needs.check.outputs.target_sha }}
+          cache_scope: arena-prod
+          extra_cache_from: type=gha,scope=arena-dev
+          build_args: |
             NEXT_PUBLIC_APP_URL=https://arena.psutacm.com
             NEXT_PUBLIC_REVIEWS_URL=https://reviews.psutacm.com
             SOURCE_COMMIT=${{ needs.check.outputs.target_sha }}
-          cache-from: type=gha,scope=arena-prod
-          cache-to: type=gha,mode=max,scope=arena-prod
-
-      - name: Advance arena-prod branch to tested commit
-        if: steps.secrets.outputs.ready == 'true'
-        run: |
-          set -euo pipefail
-          git push origin HEAD:refs/heads/arena-prod
 
       - name: Trigger Coolify deploy and wait for live rollout (arena prod)
         id: trigger
@@ -237,7 +214,7 @@ jobs:
             -H "Accept: application/json" \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "$COOLIFY_WEBHOOK")"; then
-            echo "::error::Coolify webhook failed after advancing arena-prod to ${TARGET_SHA:0:7}. Recover by running this workflow manually with force=true (do not use Re-run failed jobs)."
+            echo "::error::Coolify webhook failed for ${TARGET_SHA:0:7}. Re-run this workflow after fixing the issue."
             exit 1
           fi
           echo "$RESPONSE"
@@ -342,6 +319,12 @@ jobs:
 
           echo "::error::Prod health check did not confirm healthy commit ${TARGET_SHA:0:7} within ${HEALTH_TIMEOUT}s (last: $LAST_SNIPPET). Re-run with force=true after checking Coolify logs."
           exit 1
+
+      - name: Advance arena-prod branch to live commit
+        if: steps.trigger.outputs.released == 'true'
+        run: |
+          set -euo pipefail
+          git push origin HEAD:refs/heads/arena-prod
 
   notify:
     needs: [check, promote]

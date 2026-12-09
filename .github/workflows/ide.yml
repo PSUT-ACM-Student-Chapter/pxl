@@ -11,11 +11,13 @@ on:
     paths:
       - "apps/ide/**"
       - ".github/workflows/ide.yml"
+      - ".github/actions/build-and-push/**"
   pull_request:
     branches: [main]
     paths:
       - "apps/ide/**"
       - ".github/workflows/ide.yml"
+      - ".github/actions/build-and-push/**"
   workflow_dispatch: # "Run workflow" button to redeploy main by hand
 
 permissions:
@@ -58,41 +60,24 @@ jobs:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_IDE_WEBHOOK }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Resolve GHCR owner
-        id: meta
-        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build and push image (ide)
-        uses: docker/build-push-action@v6
-        with:
-          context: apps/ide
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ghcr.io/${{ steps.meta.outputs.owner }}/pxl-ide:latest
-            ghcr.io/${{ steps.meta.outputs.owner }}/pxl-ide:${{ github.sha }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          build-args: |
-            NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
-          cache-from: type=gha,scope=ide
-          cache-to: type=gha,mode=max,scope=ide
-
       - name: Not set up yet
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_IDE_WEBHOOK aren't set, so this push wasn't deployed."
+
+      - uses: actions/checkout@v4
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+
+      - name: Build and push image (ide)
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        uses: ./.github/actions/build-and-push
+        with:
+          context: apps/ide
+          image: pxl-ide
+          tag: latest
+          sha: ${{ github.sha }}
+          cache_scope: ide
+          build_args: |
+            NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
 
       - name: Trigger Coolify deploy
         id: trigger
@@ -127,7 +112,7 @@ jobs:
           webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
           status: failure
           title: "🚨 IDE deploy failed"
-          description: "Failed to trigger Coolify deployment for `ide.psutacm.com`."
+          description: "Image build, GHCR push, or Coolify deploy trigger failed for `ide.psutacm.com`."
           app_url: "https://ide.psutacm.com"
       - name: Notify deploy triggered
         if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'

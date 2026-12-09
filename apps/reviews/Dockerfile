@@ -12,7 +12,8 @@ COPY . .
 ARG NEXT_PUBLIC_APP_URL=https://reviews.psutacm.com
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV SKIP_TYPECHECK=1
+ARG SKIP_TYPECHECK=0
+ENV SKIP_TYPECHECK=$SKIP_TYPECHECK
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
 FROM node:24-bookworm-slim AS runner

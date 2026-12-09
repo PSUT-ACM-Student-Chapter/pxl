@@ -14,7 +14,8 @@ ARG NEXT_PUBLIC_REVIEWS_URL=https://reviews.psutacm.com
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 ENV NEXT_PUBLIC_REVIEWS_URL=$NEXT_PUBLIC_REVIEWS_URL
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV SKIP_TYPECHECK=1
+ARG SKIP_TYPECHECK=0
+ENV SKIP_TYPECHECK=$SKIP_TYPECHECK
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
 FROM node:24-bookworm-slim AS runner
@@ -36,7 +37,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts/migrate.mjs ./scripts/mig
 COPY --from=deps --chown=nextjs:nodejs /app/node_modules/drizzle-orm ./node_modules/drizzle-orm
 COPY --from=deps --chown=nextjs:nodejs /app/node_modules/postgres ./node_modules/postgres
 
-# Coolify injects SOURCE_COMMIT at build time; placing ARG after COPY keeps layer caching intact.
+# GitHub Actions injects SOURCE_COMMIT at build time; placing ARG after COPY keeps layer caching intact.
 ARG SOURCE_COMMIT=
 ENV SOURCE_COMMIT=$SOURCE_COMMIT
 
