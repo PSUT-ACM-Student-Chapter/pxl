@@ -11,11 +11,13 @@ on:
     paths:
       - "apps/reviews/**"
       - ".github/workflows/reviews.yml"
+      - ".github/actions/build-and-push/**"
   pull_request:
     branches: [main]
     paths:
       - "apps/reviews/**"
       - ".github/workflows/reviews.yml"
+      - ".github/actions/build-and-push/**"
   workflow_dispatch: # "Run workflow" button to redeploy main by hand
 
 permissions:
@@ -48,7 +50,10 @@ jobs:
     needs: check
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     outputs:
       deployed: ${{ steps.trigger.outputs.deployed }}
     env:
@@ -58,6 +63,22 @@ jobs:
       - name: Not set up yet
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_REVIEWS_WEBHOOK aren't set, so this push wasn't deployed."
+
+      - uses: actions/checkout@v4
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+
+      - name: Build and push image (reviews)
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        uses: ./.github/actions/build-and-push
+        with:
+          context: apps/reviews
+          image: pxl-reviews
+          tag: latest
+          sha: ${{ github.sha }}
+          cache_scope: reviews
+          build_args: |
+            NEXT_PUBLIC_APP_URL=https://reviews.psutacm.com
+
       - name: Trigger Coolify deploy
         id: trigger
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
@@ -91,7 +112,7 @@ jobs:
           webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
           status: failure
           title: "🚨 Reviews deploy failed"
-          description: "Failed to trigger Coolify deployment for `reviews.psutacm.com`."
+          description: "Image build, GHCR push, or Coolify deploy trigger failed for `reviews.psutacm.com`."
           app_url: "https://reviews.psutacm.com"
       - name: Notify deploy triggered
         if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'

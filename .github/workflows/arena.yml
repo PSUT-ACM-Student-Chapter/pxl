@@ -12,11 +12,13 @@ on:
     paths:
       - "apps/arena/**"
       - ".github/workflows/arena.yml"
+      - ".github/actions/build-and-push/**"
   pull_request:
     branches: [main]
     paths:
       - "apps/arena/**"
       - ".github/workflows/arena.yml"
+      - ".github/actions/build-and-push/**"
   workflow_dispatch: # "Run workflow" button to redeploy dev by hand
 
 permissions:
@@ -49,7 +51,10 @@ jobs:
     needs: check
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     outputs:
       deployed: ${{ steps.trigger.outputs.deployed }}
     env:
@@ -59,6 +64,24 @@ jobs:
       - name: Not set up yet
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ARENA_DEV_WEBHOOK aren't set, so dev-arena wasn't deployed."
+
+      - uses: actions/checkout@v4
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+
+      - name: Build and push image (dev-arena)
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        uses: ./.github/actions/build-and-push
+        with:
+          context: apps/arena
+          image: pxl-arena
+          tag: dev
+          sha: ${{ github.sha }}
+          cache_scope: arena-dev
+          build_args: |
+            NEXT_PUBLIC_APP_URL=https://dev-arena.psutacm.com
+            NEXT_PUBLIC_REVIEWS_URL=https://reviews.psutacm.com
+            SOURCE_COMMIT=${{ github.sha }}
+
       - name: Trigger Coolify deploy (dev-arena)
         id: trigger
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
@@ -92,7 +115,7 @@ jobs:
           webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
           status: failure
           title: "🚨 Arena Dev deploy failed"
-          description: "Failed to trigger Coolify deployment for `dev-arena`."
+          description: "Image build, GHCR push, or Coolify deploy trigger failed for `dev-arena`."
           app_url: "https://dev-arena.psutacm.com"
       - name: Notify deploy triggered
         if: needs.deploy-dev.result == 'success' && needs.deploy-dev.outputs.deployed == 'true'

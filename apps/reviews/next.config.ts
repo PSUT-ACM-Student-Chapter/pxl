@@ -2,6 +2,10 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  typescript: {
+    // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
+    ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",
+  },
   // Lets a phone on the same Wi-Fi load the dev server (e.g. to scan a lecture QR).
   // Put your machine's LAN IP here (`ipconfig getifaddr en0`).
   allowedDevOrigins: ["172.20.10.3"],

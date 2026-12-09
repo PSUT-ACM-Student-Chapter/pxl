@@ -4,40 +4,44 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 
 ## Why this deployment architecture?
 
-1. **Docker `output: "standalone"` per app:** Zero provider lock-in — moving servers later is just deploying the same Dockerfiles.
+1. **Prebuilt Docker images via GitHub Actions + GHCR:** GitHub Actions builds `linux/amd64` Next.js standalone images (`output: "standalone"`) with BuildKit cache and pushes them to `ghcr.io`. Coolify simply pulls the prebuilt image and swaps containers — keeping VPS CPU usage near zero during deploys.
 2. **Container-startup migrations (`scripts/migrate.mjs` with Postgres advisory lock):** Postgres stays 100% private on the internal Docker network (never exposed to the public internet). If a migration fails, the new container exits before `/api/health` passes and Traefik keeps serving the previous healthy container with zero downtime.
-3. **GitHub Actions as the deploy gatekeeper:** Turn **Auto Deploy OFF** on every Coolify app. GitHub Actions runs `lint`, `typecheck`, and tests first, then triggers Coolify’s deploy webhook.
-4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` deploys immediately to `dev-arena.psutacm.com`. Once daily at 12:00 UTC / 15:00 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions reads the exact healthy commit live on `dev-arena` (`/api/health`), runs a full build on that commit, advances `arena-prod` to it, triggers Coolify to deploy `arena-prod`, and waits for the rollout to go live.
+3. **GitHub Actions as the deploy gatekeeper:** Turn **Auto Deploy OFF** on every Coolify app. GitHub Actions runs `lint`, `typecheck`, and tests first, builds & pushes the image to GHCR, then triggers Coolify’s deploy webhook.
+4. **Arena `dev` → daily `prod` promotion:** Every merge to `main` touching `apps/arena` builds `ghcr.io/<owner>/pxl-arena:dev` and deploys immediately to `dev-arena.psutacm.com`. Once daily at 12:00 UTC / 15:00 Amman (`.github/workflows/arena-prod.yml`), GitHub Actions reads the exact healthy commit live on `dev-arena` (`/api/health`), builds `ghcr.io/<owner>/pxl-arena:prod` on that commit, advances `arena-prod` to it, triggers Coolify to pull & deploy `arena-prod`, and waits for the rollout to go live.
 
 ---
 
 ## 1. Coolify Apps Setup
 
-Create one Coolify project (`pxl`) and add these resources on the **same Docker network**:
+Create one Coolify project (`pxl`) and add these resources on the **same Docker network** (replace `<owner>` with your lowercase GitHub org/username):
 
-| Coolify Resource | Type | Git Branch | Base Directory | Domain | Auto Deploy | Healthcheck Path |
-| --- | --- | --- | --- | --- | --- | --- |
-| `pxl-postgres` | PostgreSQL 16 | — | — | *(internal only)* | — | — |
-| `pxl-piston` | Docker Compose (`infra/piston/docker-compose.yml`) | — | — | *(internal only)* | — | — |
-| `arena-dev` | Dockerfile | `main` | `apps/arena` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
-| `arena-prod` | Dockerfile | **`arena-prod`** | `apps/arena` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
-| `reviews` | Dockerfile | `main` | `apps/reviews` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
-| `site` | Dockerfile | `main` | `apps/site` | `https://psutacm.com` | **OFF** | `/api/health` |
-| `ide` | Dockerfile | `main` | `apps/ide` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
+| Coolify Resource | Type | Image / Source | Domain | Auto Deploy | Healthcheck Path |
+| --- | --- | --- | --- | --- | --- |
+| `pxl-postgres` | PostgreSQL 16 | — | *(internal only)* | — | — |
+| `pxl-piston` | Docker Compose | `infra/piston/docker-compose.yml` | *(internal only)* | — | — |
+| `arena-dev` | Docker Image | `ghcr.io/<owner>/pxl-arena:dev` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
+| `arena-prod` | Docker Image | `ghcr.io/<owner>/pxl-arena:prod` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
+| `reviews` | Docker Image | `ghcr.io/<owner>/pxl-reviews:latest` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
+| `site` | Docker Image | `ghcr.io/<owner>/pxl-site:latest` | `https://psutacm.com` | **OFF** | `/api/health` |
+| `ide` | Docker Image | `ghcr.io/<owner>/pxl-ide:latest` | `https://ide.psutacm.com` | **OFF** | `/api/health` |
 
-> **Important:** In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> **Important:**
+> - In Coolify, enable **Connect to Predefined Network** on all apps so `arena-dev`, `arena-prod`, `reviews`, and `ide` can reach `pxl-postgres` and `pxl-piston` by container/service hostname without exposing ports publicly.
+> - **GHCR pull access:** Make the **4** packages public in GitHub (`pxl-arena`, `pxl-reviews`, `pxl-site`, `pxl-ide` — `arena-dev` and `arena-prod` share `pxl-arena`; go to **Packages → Package settings → Change visibility → Public** — images contain no secrets, only public `NEXT_PUBLIC_*` URLs; public packages also get free unlimited GHCR storage for immutable SHA tags). Alternatively, log in once on the VPS with a classic PAT (`read:packages`): `echo "<PAT>" | docker login ghcr.io -u <username> --password-stdin`.
 
 ---
 
 ## 2. Key Environment Variables
+
+All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during image build; Coolify only needs **runtime** environment variables (keeping `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_REVIEWS_URL` in Coolify is optional for server-side URL helpers):
 
 ### `arena-prod` & `arena-dev`
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)
 * `DATABASE_POOL_MAX` — `15`
 * `IDE_RUNNER_URL` — `http://pxl-piston:2000`
 * `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
-* `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`) — **mark as Build Variable in Coolify**
-* `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com` — **mark as Build Variable in Coolify**
+* `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`)
+* `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com`
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
 * `ALLOWLIST_ONLY` — set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
 * `DISCORD_BOT_TOKEN` — live PXL bot on `arena-prod`; separate **PXL Dev** test bot on `arena-dev`
@@ -49,12 +53,11 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 ### `reviews`
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`
 * `DATABASE_POOL_MAX` — `10`
-* `NEXT_PUBLIC_APP_URL` — `https://reviews.psutacm.com` — **mark as Build Variable in Coolify**
+* `NEXT_PUBLIC_APP_URL` — `https://reviews.psutacm.com`
 * Plus existing Reviews secrets (`APP_SECRET`, `ADMIN_PASSWORD`, etc.)
 
 ### `ide`
-* `NEXT_PUBLIC_RUN_URL` — `https://arena.psutacm.com/api/ide/public-run` — **mark as Build Variable in Coolify**
-* `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup)*
+* `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup; `NEXT_PUBLIC_RUN_URL` is baked into the image by GitHub Actions)*
 
 ---
 
