@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useFormStatus } from "react-dom";
+import { ConfirmButton } from "@/components/ConfirmButton";
 
 export function CopyShareButton({
   path,
-  label = "SHARE",
+  label = "COPY LINK",
   className = "chip text-xs",
 }: {
   path: string;
@@ -12,56 +14,30 @@ export function CopyShareButton({
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  function markCopied() {
-    setCopied(true);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      setCopied(false);
-      timerRef.current = null;
-    }, 2000);
-  }
 
   async function copy() {
-    const url = new URL(path, window.location.origin).toString();
+    const url = `${window.location.origin}${path}`;
     try {
       await navigator.clipboard.writeText(url);
-      markCopied();
-      return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Fallback for non-HTTPS origins where navigator.clipboard is unavailable.
-      let ta: HTMLTextAreaElement | null = null;
-      try {
-        ta = document.createElement("textarea");
-        ta.value = url;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        if (document.execCommand("copy")) {
-          markCopied();
-          return;
-        }
-      } catch {
-        // Fall through to prompt.
-      } finally {
-        ta?.remove();
-      }
       window.prompt("Copy form link:", url);
     }
   }
 
   return (
-    <button type="button" onClick={copy} title={`Copy full link (${path})`} className={className}>
-      {copied ? "✔ LINK COPIED" : `🔗 ${label}`}
+    <button type="button" onClick={copy} className={className}>
+      {copied ? "✔ COPIED" : `🔗 ${label}`}
+    </button>
+  );
+}
+
+function PendingSubmitChip({ label, danger }: { label: string; danger: boolean }) {
+  const { pending } = useFormStatus();
+  return (
+    <button type="submit" disabled={pending} className={`chip text-xs disabled:opacity-60 ${danger ? "chip-danger" : ""}`}>
+      {label}
     </button>
   );
 }
@@ -71,27 +47,36 @@ export function ConfirmActionButton({
   fields,
   label,
   confirmText,
+  confirmTitle,
+  confirmLabel,
   danger = false,
 }: {
   action: (formData: FormData) => void | Promise<void>;
   fields: Record<string, string>;
   label: string;
   confirmText?: string;
+  confirmTitle?: string;
+  confirmLabel?: string;
   danger?: boolean;
 }) {
   return (
-    <form
-      action={action}
-      onSubmit={(e) => {
-        if (confirmText && !window.confirm(confirmText)) e.preventDefault();
-      }}
-    >
+    <form action={action}>
       {Object.entries(fields).map(([k, v]) => (
         <input key={k} type="hidden" name={k} value={v} />
       ))}
-      <button type="submit" className={`chip text-xs ${danger ? "chip-danger" : ""}`}>
-        {label}
-      </button>
+      {confirmText ? (
+        <ConfirmButton
+          message={confirmText}
+          title={confirmTitle ?? (danger ? "CONFIRM DELETE" : "CONFIRM ACTION")}
+          confirmLabel={confirmLabel ?? label}
+          danger={danger}
+          className={`chip text-xs ${danger ? "chip-danger" : ""}`}
+        >
+          {label}
+        </ConfirmButton>
+      ) : (
+        <PendingSubmitChip label={label} danger={danger} />
+      )}
     </form>
   );
 }

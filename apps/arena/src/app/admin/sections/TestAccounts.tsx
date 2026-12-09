@@ -1,4 +1,5 @@
 import { asc } from "drizzle-orm";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { Window } from "@/components/Window";
 import { db, memberKinds, tracks } from "@/db";
 import { serverNow } from "@/lib/clock";
@@ -88,9 +89,12 @@ export async function TestAccounts() {
                             </form>
                             <form action={deleteTestAccountAction}>
                               <input type="hidden" name="groupId" value={u.testGroupId ?? u.id} />
-                              <button className="border-2 border-control bg-signal px-2 py-0.5 text-xs font-bold text-white hover:opacity-90">
+                              <ConfirmButton
+                                message={`Delete test account "${u.name}" and any companion accounts in its group?`}
+                                className="border-2 border-control bg-signal px-2 py-0.5 text-xs font-bold text-white hover:opacity-90"
+                              >
                                 DELETE
-                              </button>
+                              </ConfirmButton>
                             </form>
                           </div>
                         </td>

@@ -202,7 +202,11 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
   const serializedEngagements = engagements.map((e) => ({
     id: e.id,
     userId: e.userId,
-    stage: submittedUserIds.has(e.userId) ? ("submitted" as const) : e.stage,
+    stage: submittedUserIds.has(e.userId)
+      ? e.stage === "edited"
+        ? ("edited" as const)
+        : ("submitted" as const)
+      : e.stage,
     answeredCount: e.answeredCount,
     totalQuestions: e.totalQuestions,
     lastSectionTitle: e.lastSectionTitle,
@@ -251,6 +255,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
                 action={setFormStatusAction}
                 fields={{ id: form.id, status: "closed" }}
                 label="CLOSE FORM"
+                confirmText={`Close "${form.title}"? Students will no longer be able to submit responses.`}
               />
             )}
           </div>

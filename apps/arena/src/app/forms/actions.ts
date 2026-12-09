@@ -1,7 +1,7 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
-import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
@@ -17,7 +17,7 @@ import {
   users,
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
-import { currentUser } from "@/lib/auth";
+import { currentUser, requireUser } from "@/lib/auth";
 import {
   buildNudgeBody,
   buildNudgeTitle,
@@ -190,8 +190,11 @@ export async function saveFormAction(input: SaveFormInput): Promise<SaveFormResu
   };
 
   if (data.id) {
-    const [existing] = await db.select({ id: forms.id, slug: forms.slug }).from(forms).where(eq(forms.id, data.id));
-    if (!existing) return { ok: false, error: "That form no longer exists." };
+    const [existing] = await db
+      .select({ id: forms.id, slug: forms.slug })
+      .from(forms)
+      .where(and(eq(forms.id, data.id), isNull(forms.deletedAt)));
+    if (!existing) return { ok: false, error: "That form no longer exists or is in Trash." };
 
     // Keep the existing share link stable when editing title/questions; only change slug if explicitly edited.
     const slug = data.slug ? await uniqueFormSlug(desiredSlug, data.id) : existing.slug;
@@ -264,7 +267,7 @@ export async function setFormStatusAction(formData: FormData) {
   const [updated] = await db
     .update(forms)
     .set({ status, updatedBy: actor.id, updatedAt: new Date() })
-    .where(eq(forms.id, id))
+    .where(and(eq(forms.id, id), isNull(forms.deletedAt)))
     .returning({ slug: forms.slug, title: forms.title });
   if (updated) {
     await logAdmin(actor, "form.status", updated.slug, `${updated.title} → ${status}`);
@@ -277,7 +280,7 @@ export async function setFormStatusAction(formData: FormData) {
 export async function duplicateFormAction(formData: FormData) {
   const actor = await requireFormManager();
   const id = uuid.parse(formData.get("id"));
-  const [orig] = await db.select().from(forms).where(eq(forms.id, id));
+  const [orig] = await db.select().from(forms).where(and(eq(forms.id, id), isNull(forms.deletedAt)));
   if (!orig) return;
   const copyTitle = `${orig.title} (Copy)`.slice(0, 140);
   const slug = await uniqueFormSlug(`${orig.slug}-copy`);
@@ -301,17 +304,89 @@ export async function duplicateFormAction(formData: FormData) {
   revalidatePath("/forms");
 }
 
+/** Soft-delete a form by moving it to Trash (restorable for 1 year). */
 export async function deleteFormAction(formData: FormData) {
   const actor = await requireFormManager();
   const id = uuid.parse(formData.get("id"));
-  const [removed] = await db.delete(forms).where(eq(forms.id, id)).returning({ slug: forms.slug, title: forms.title });
+  const now = new Date();
+  const [trashed] = await db
+    .update(forms)
+    .set({ deletedAt: now, deletedBy: actor.id, updatedBy: actor.id, updatedAt: now })
+    .where(and(eq(forms.id, id), isNull(forms.deletedAt)))
+    .returning({ slug: forms.slug, title: forms.title });
+  if (trashed) {
+    await logAdmin(actor, "form.trash", trashed.slug, trashed.title);
+    revalidatePath("/", "layout");
+    revalidatePath("/forms");
+    revalidatePath(`/forms/${trashed.slug}`);
+    revalidatePath(`/forms/${trashed.slug}/edit`);
+    revalidatePath(`/forms/${trashed.slug}/responses`);
+  }
+}
+
+/** Restore a trashed form back to active forms with its original link and responses. */
+export async function restoreFormAction(formData: FormData) {
+  const actor = await requireFormManager();
+  const id = uuid.parse(formData.get("id"));
+  const [restored] = await db
+    .update(forms)
+    .set({ deletedAt: null, deletedBy: null, updatedBy: actor.id, updatedAt: new Date() })
+    .where(and(eq(forms.id, id), isNotNull(forms.deletedAt)))
+    .returning({ slug: forms.slug, title: forms.title });
+  if (restored) {
+    await logAdmin(actor, "form.restore", restored.slug, restored.title);
+    revalidatePath("/", "layout");
+    revalidatePath("/forms");
+    revalidatePath(`/forms/${restored.slug}`);
+    revalidatePath(`/forms/${restored.slug}/edit`);
+    revalidatePath(`/forms/${restored.slug}/responses`);
+  }
+}
+
+/** Permanently delete a single trashed form and all of its responses. */
+export async function permanentlyDeleteFormAction(formData: FormData) {
+  const actor = await requireFormManager();
+  const id = uuid.parse(formData.get("id"));
+  const [removed] = await db
+    .delete(forms)
+    .where(and(eq(forms.id, id), isNotNull(forms.deletedAt)))
+    .returning({ slug: forms.slug, title: forms.title });
   if (removed) {
     await db
       .delete(reminderRules)
       .where(and(eq(reminderRules.kind, "form_deadline_nudge"), eq(reminderRules.scopeId, id)));
-    await logAdmin(actor, "form.delete", removed.slug, removed.title);
+    await logAdmin(actor, "form.delete_forever", removed.slug, removed.title);
     revalidatePath("/forms");
     revalidatePath(`/forms/${removed.slug}`);
+  }
+}
+
+/** Permanently delete all forms currently in Trash. */
+export async function emptyFormTrashAction() {
+  const actor = await requireFormManager();
+  const removed = await db
+    .delete(forms)
+    .where(isNotNull(forms.deletedAt))
+    .returning({ id: forms.id, slug: forms.slug });
+  if (removed.length > 0) {
+    await db
+      .delete(reminderRules)
+      .where(
+        and(
+          eq(reminderRules.kind, "form_deadline_nudge"),
+          inArray(
+            reminderRules.scopeId,
+            removed.map((r) => r.id),
+          ),
+        ),
+      );
+    await logAdmin(
+      actor,
+      "form.trash_empty",
+      `${removed.length} form${removed.length === 1 ? "" : "s"}`,
+      removed.map((r) => r.slug).join(", ").slice(0, 200),
+    );
+    revalidatePath("/forms");
   }
 }
 
@@ -327,6 +402,67 @@ export async function deleteResponseAction(formData: FormData) {
     await logAdmin(actor, "form.response.delete", slug || removed.id, removed.respondentEmail ?? "anonymous");
     if (slug) revalidatePath(`/forms/${slug}/responses`);
     revalidatePath("/forms");
+  }
+}
+
+/** Allow any signed-in user to delete their own submission on an active form. */
+export async function deleteOwnResponseAction(formData: FormData) {
+  const user = await requireUser();
+  const responseId = uuid.parse(formData.get("responseId"));
+
+  const removed = await db.transaction(async (tx) => {
+    const [target] = await tx
+      .select({ id: formResponses.id, formId: formResponses.formId, slug: forms.slug, schema: forms.schema })
+      .from(formResponses)
+      .innerJoin(forms, eq(forms.id, formResponses.formId))
+      .where(and(eq(formResponses.id, responseId), eq(formResponses.userId, user.id), isNull(forms.deletedAt)))
+      .limit(1);
+
+    if (!target) return null;
+
+    await tx
+      .delete(formResponses)
+      .where(and(eq(formResponses.id, target.id), eq(formResponses.userId, user.id)));
+
+    const [{ remaining }] = await tx
+      .select({ remaining: count() })
+      .from(formResponses)
+      .where(and(eq(formResponses.formId, target.formId), eq(formResponses.userId, user.id)));
+
+    if (remaining === 0) {
+      const now = new Date();
+      const totalQ = allQuestions(target.schema).length;
+      await tx
+        .insert(formEngagements)
+        .values({
+          formId: target.formId,
+          userId: user.id,
+          stage: "deleted",
+          answeredCount: 0,
+          totalQuestions: totalQ,
+          draftAnswers: null,
+          openedAt: now,
+          lastActiveAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [formEngagements.formId, formEngagements.userId],
+          set: {
+            stage: "deleted",
+            answeredCount: 0,
+            totalQuestions: totalQ,
+            draftAnswers: null,
+            lastActiveAt: now,
+          },
+        });
+    }
+
+    return target;
+  });
+
+  if (removed) {
+    revalidatePath("/forms");
+    revalidatePath(`/forms/${removed.slug}`);
+    revalidatePath(`/forms/${removed.slug}/responses`);
   }
 }
 
@@ -392,7 +528,7 @@ export async function saveFormTemplateAction(
 export async function saveExistingFormAsTemplateAction(formData: FormData) {
   const actor = await requireFormManager();
   const id = uuid.parse(formData.get("id"));
-  const [form] = await db.select().from(forms).where(eq(forms.id, id));
+  const [form] = await db.select().from(forms).where(and(eq(forms.id, id), isNull(forms.deletedAt)));
   if (!form) return;
   const name = `${form.title} Template`.slice(0, 100);
   const [created] = await db
@@ -518,7 +654,7 @@ export async function submitFormResponseAction(
   rawAnswers: Record<string, unknown>,
   editingResponseId?: string | null,
 ): Promise<SubmitFormResult> {
-  const [form] = await db.select().from(forms).where(eq(forms.slug, slug));
+  const [form] = await db.select().from(forms).where(and(eq(forms.slug, slug), isNull(forms.deletedAt)));
   if (!form) return { ok: false, error: "This form could not be found." };
 
   const user = await currentUser();
@@ -527,7 +663,10 @@ export async function submitFormResponseAction(
   }
 
   const isEdit = Boolean(editingResponseId);
-  if (isEdit && (!user || !form.schema.allowEdit)) {
+  if (editingResponseId && !uuid.safeParse(editingResponseId).success) {
+    return { ok: false, error: "Invalid response ID." };
+  }
+  if (isEdit && (!user || form.schema.allowEdit === false)) {
     return { ok: false, error: "Editing responses is not enabled for this form." };
   }
 
@@ -724,12 +863,13 @@ export async function submitFormResponseAction(
     if (user) {
       const now = new Date();
       const totalQ = allQuestions(form.schema).length;
+      const nextStage = isEdit ? "edited" : "submitted";
       await tx
         .insert(formEngagements)
         .values({
           formId: form.id,
           userId: user.id,
-          stage: "submitted",
+          stage: nextStage,
           answeredCount: Object.keys(validated.answers).length,
           totalQuestions: totalQ,
           draftAnswers: null,
@@ -739,7 +879,7 @@ export async function submitFormResponseAction(
         .onConflictDoUpdate({
           target: [formEngagements.formId, formEngagements.userId],
           set: {
-            stage: "submitted",
+            stage: nextStage,
             answeredCount: Object.keys(validated.answers).length,
             totalQuestions: totalQ,
             draftAnswers: null,
@@ -819,7 +959,7 @@ export async function sendFormNudgeAction(input: SendFormNudgeInput): Promise<Se
   const [form] = await db
     .select({ id: forms.id, slug: forms.slug, title: forms.title, schema: forms.schema })
     .from(forms)
-    .where(eq(forms.id, data.formId));
+    .where(and(eq(forms.id, data.formId), isNull(forms.deletedAt)));
   if (!form) return { ok: false, error: "This form no longer exists." };
 
   const hasTeamForm = formHasTeamStructure(form.schema);
@@ -1101,7 +1241,10 @@ export async function saveFormDraftAction(
   const parsed = saveDraftSchema.safeParse(input);
   if (!parsed.success) return { ok: false };
 
-  const [form] = await db.select().from(forms).where(eq(forms.slug, slug));
+  const [form] = await db
+    .select()
+    .from(forms)
+    .where(and(eq(forms.slug, slug), isNull(forms.deletedAt)));
   if (!form || form.status !== "open") return { ok: false };
 
   const validIds = new Set(allQuestions(form.schema).map((q) => q.id));
@@ -1140,11 +1283,11 @@ export async function saveFormDraftAction(
     .onConflictDoUpdate({
       target: [formEngagements.formId, formEngagements.userId],
       set: {
-        stage: sql`case when ${formEngagements.stage} = 'submitted' then 'submitted' else ${nextStage} end`,
-        answeredCount: sql`case when ${formEngagements.stage} = 'submitted' then ${formEngagements.answeredCount} else ${answeredCount} end`,
+        stage: sql`case when ${formEngagements.stage} in ('submitted', 'edited') then ${formEngagements.stage} when ${formEngagements.stage} = 'deleted' and ${answeredCount} = 0 then 'deleted' else ${nextStage} end`,
+        answeredCount: sql`case when ${formEngagements.stage} in ('submitted', 'edited') then ${formEngagements.answeredCount} else ${answeredCount} end`,
         totalQuestions,
-        lastSectionTitle: sql`case when ${formEngagements.stage} = 'submitted' then ${formEngagements.lastSectionTitle} else ${lastSectionTitle} end`,
-        draftAnswers: sql`case when ${formEngagements.stage} = 'submitted' then null else ${answeredCount > 0 ? cleanAnswers : null} end`,
+        lastSectionTitle: sql`case when ${formEngagements.stage} in ('submitted', 'edited') then ${formEngagements.lastSectionTitle} else ${lastSectionTitle} end`,
+        draftAnswers: sql`case when ${formEngagements.stage} in ('submitted', 'edited') then null else ${answeredCount > 0 ? cleanAnswers : null} end`,
         lastActiveAt: now,
       },
     });
@@ -1154,7 +1297,7 @@ export async function saveFormDraftAction(
 
 const nudgeUnfinishedSchema = z.object({
   formId: z.string().uuid(),
-  audience: z.enum(["all_unfinished", "started", "opened"]),
+  audience: z.enum(["all_unfinished", "started", "opened", "deleted"]),
   title: z.string().trim().min(1, "Enter a notification title.").max(140),
   body: z.string().trim().min(1, "Enter a message.").max(800),
   channels: z.array(z.enum(["in_app", "discord", "email"])).min(1, "Pick at least one delivery channel.").optional(),
@@ -1164,10 +1307,10 @@ export type NudgeUnfinishedResult =
   | { ok: true; reached: number; targeted: number }
   | { ok: false; error: string };
 
-/** Manager 1-click nudge to students who opened or partially filled a form without submitting. */
+/** Manager 1-click nudge to students who opened, partially filled, or deleted a submission without re-submitting. */
 export async function nudgeUnfinishedFormUsersAction(input: {
   formId: string;
-  audience: "all_unfinished" | "started" | "opened";
+  audience: "all_unfinished" | "started" | "opened" | "deleted";
   title: string;
   body: string;
   channels?: ("in_app" | "discord" | "email")[];
@@ -1178,11 +1321,20 @@ export async function nudgeUnfinishedFormUsersAction(input: {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check your nudge message." };
   }
   const { formId, audience, title, body, channels } = parsed.data;
-  const [form] = await db.select().from(forms).where(eq(forms.id, formId));
+  const [form] = await db
+    .select()
+    .from(forms)
+    .where(and(eq(forms.id, formId), isNull(forms.deletedAt)));
   if (!form) return { ok: false, error: "Form not found." };
 
-  const stages: ("opened" | "started")[] =
-    audience === "started" ? ["started"] : audience === "opened" ? ["opened"] : ["started", "opened"];
+  const stages: ("opened" | "started" | "deleted")[] =
+    audience === "started"
+      ? ["started"]
+      : audience === "opened"
+        ? ["opened"]
+        : audience === "deleted"
+          ? ["deleted"]
+          : ["started", "opened", "deleted"];
 
   const [engRows, respRows] = await Promise.all([
     db

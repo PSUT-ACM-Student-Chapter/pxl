@@ -1720,8 +1720,14 @@ export const forms = pgTable(
     updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // Soft-delete timestamp (null = active form, non-null = in trash and restorable for 1 year).
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    deletedBy: uuid("deleted_by").references(() => users.id, { onDelete: "set null" }),
   },
-  (t) => [index("forms_status_listed_idx").on(t.status, t.listed, t.updatedAt)],
+  (t) => [
+    index("forms_status_listed_idx").on(t.status, t.listed, t.updatedAt),
+    index("forms_deleted_at_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
+  ],
 );
 
 export const formResponses = pgTable(
@@ -1795,7 +1801,7 @@ export const formEngagements = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    stage: text("stage", { enum: ["opened", "started", "submitted"] }).notNull().default("opened"),
+    stage: text("stage", { enum: ["opened", "started", "submitted", "edited", "deleted"] }).notNull().default("opened"),
     answeredCount: integer("answered_count").notNull().default(0),
     totalQuestions: integer("total_questions").notNull().default(0),
     lastSectionTitle: text("last_section_title"),

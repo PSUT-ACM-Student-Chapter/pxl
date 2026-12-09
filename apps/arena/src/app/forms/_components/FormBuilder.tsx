@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import {
   detectFlowIssues,
   EVENT_MODES,
@@ -158,6 +159,12 @@ export function FormBuilder({
   const [customBlockTemplates, setCustomBlockTemplates] = useState<FormBlockTemplate[]>(savedBlockTemplates);
   const [blockPickerSecIdx, setBlockPickerSecIdx] = useState<number | null>(null);
   const [activeTemplate, setActiveTemplate] = useState<string>(isNew ? initialTemplateId : "");
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [showTemplates, setShowTemplates] = useState<boolean>(isNew && initialTemplateId === "blank");
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(
     initial.schema.sections[0]?.questions[0]?.id ?? null,
@@ -395,12 +402,18 @@ export function FormBuilder({
   }
 
   function handleDeleteBlockTemplate(tplId: string, tplName: string) {
-    if (!window.confirm(`Delete saved block template "${tplName}"?`)) return;
-    startTransition(async () => {
-      const res = await deleteFormBlockTemplateAction(tplId);
-      if (res.ok) {
-        setCustomBlockTemplates((prev) => prev.filter((t) => t.id !== tplId));
-      }
+    setPendingConfirm({
+      title: "DELETE BLOCK TEMPLATE",
+      message: `Delete saved block template "${tplName}"?`,
+      confirmLabel: "DELETE TEMPLATE",
+      onConfirm: () => {
+        startTransition(async () => {
+          const res = await deleteFormBlockTemplateAction(tplId);
+          if (res.ok) {
+            setCustomBlockTemplates((prev) => prev.filter((t) => t.id !== tplId));
+          }
+        });
+      },
     });
   }
 
@@ -481,23 +494,34 @@ export function FormBuilder({
 
   function deleteSection(secIdx: number) {
     if (schema.sections.length <= 1) return;
-    const removedId = schema.sections[secIdx].id;
-    setSchema((prev) => ({
-      ...prev,
-      sections: prev.sections
-        .filter((_, i) => i !== secIdx)
-        .map((s) => ({
-          ...s,
-          afterAction: typeof s.afterAction === "object" && s.afterAction.goto === removedId ? "continue" : s.afterAction,
-          questions: s.questions.map((q) => ({
-            ...q,
-            options: q.options?.map((o) =>
-              typeof o.next === "object" && o.next.goto === removedId ? { ...o, next: "continue" as const } : o,
-            ),
-          })),
-        })),
-    }));
-    markDirty();
+    const sec = schema.sections[secIdx];
+    const secName = sec.title.trim() || `Section ${secIdx + 1}`;
+    const qNote = sec.questions.length > 0 ? ` and its ${sec.questions.length} question${sec.questions.length === 1 ? "" : "s"}` : "";
+    const respNote = responseCount > 0 ? " Existing responses for those questions will no longer show in the editor." : "";
+    const removedId = sec.id;
+    setPendingConfirm({
+      title: "DELETE SECTION",
+      message: `Delete "${secName}"${qNote}?${respNote}`,
+      confirmLabel: "DELETE SECTION",
+      onConfirm: () => {
+        setSchema((prev) => ({
+          ...prev,
+          sections: prev.sections
+            .filter((s) => s.id !== removedId)
+            .map((s) => ({
+              ...s,
+              afterAction: typeof s.afterAction === "object" && s.afterAction.goto === removedId ? "continue" : s.afterAction,
+              questions: s.questions.map((q) => ({
+                ...q,
+                options: q.options?.map((o) =>
+                  typeof o.next === "object" && o.next.goto === removedId ? { ...o, next: "continue" as const } : o,
+                ),
+              })),
+            })),
+        }));
+        markDirty();
+      },
+    });
   }
 
   function addQuestion(secIdx: number, type: QuestionType = "short_text") {
@@ -550,18 +574,29 @@ export function FormBuilder({
   }
 
   function deleteQuestion(secIdx: number, qIdx: number) {
-    const removedId = schema.sections[secIdx].questions[qIdx]?.id;
-    setSchema((prev) => ({
-      ...prev,
-      sections: prev.sections.map((s, si) => ({
-        ...s,
-        questions: s.questions
-          .filter((_, qi) => !(si === secIdx && qi === qIdx))
-          .map((q) => (q.visibilityRule?.questionId === removedId ? { ...q, visibilityRule: undefined } : q)),
-      })),
-    }));
-    if (activeQuestionId === removedId) setActiveQuestionId(null);
-    markDirty();
+    const q = schema.sections[secIdx]?.questions[qIdx];
+    if (!q) return;
+    const label = q.label.trim() || "Untitled question";
+    const respNote = responseCount > 0 ? " Existing answers to this question will be hidden from the summary." : "";
+    const removedId = q.id;
+    setPendingConfirm({
+      title: "DELETE QUESTION",
+      message: `Delete question "${label}"?${respNote}`,
+      confirmLabel: "DELETE QUESTION",
+      onConfirm: () => {
+        setSchema((prev) => ({
+          ...prev,
+          sections: prev.sections.map((s) => ({
+            ...s,
+            questions: s.questions
+              .filter((item) => item.id !== removedId)
+              .map((item) => (item.visibilityRule?.questionId === removedId ? { ...item, visibilityRule: undefined } : item)),
+          })),
+        }));
+        if (activeQuestionId === removedId) setActiveQuestionId(null);
+        markDirty();
+      },
+    });
   }
 
   function handleSave(overrideStatus?: FormStatus) {
@@ -1117,7 +1152,7 @@ export function FormBuilder({
                 <label className="flex cursor-pointer items-center gap-2.5 text-sm">
                   <input
                     type="checkbox"
-                    checked={Boolean(schema.allowEdit)}
+                    checked={schema.allowEdit !== false}
                     onChange={(e) => {
                       setSchema((prev) => ({ ...prev, allowEdit: e.target.checked }));
                       markDirty();
@@ -2183,6 +2218,19 @@ export function FormBuilder({
           )}
         </div>
       )}
+      <ConfirmModal
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? "CONFIRM DELETE"}
+        message={pendingConfirm?.message ?? ""}
+        confirmLabel={pendingConfirm?.confirmLabel ?? "DELETE"}
+        danger
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          const fn = pendingConfirm?.onConfirm;
+          setPendingConfirm(null);
+          fn?.();
+        }}
+      />
     </div>
   );
 }

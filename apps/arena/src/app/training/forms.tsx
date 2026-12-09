@@ -1007,22 +1007,8 @@ export function StudentsForm({ track, semester }: { track: string; semester: str
   );
 }
 
-/** A delete/remove button that asks first. */
-export function ConfirmSubmit({
-  message,
-  children,
-  className = "chip chip-danger",
-}: {
-  message: string;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <button className={className} onClick={(e) => !confirm(message) && e.preventDefault()}>
-      {children}
-    </button>
-  );
-}
+/** A delete/remove button that asks first via an in-website modal. */
+export { ConfirmButton as ConfirmSubmit } from "@/components/ConfirmButton";
 
 /** Generate or attach the anonymous student review link for a lecture (lives exclusively in the Reviews tab). */
 export function ReviewLinkForm({

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { parseTournamentProblemInput, type TournamentDifficulty } from "@/lib/tournament-engine";
@@ -245,13 +246,15 @@ export function BracketProblemBank({ view }: { view: TournamentView }) {
                         <form action={removeProblemAction}>
                           <input type="hidden" name="tournamentId" value={t.id} />
                           <input type="hidden" name="problemId" value={p.id} />
-                          <button
-                            type="submit"
-                            title="Remove problem"
+                          <ConfirmButton
+                            message={`Remove ${p.problemKey} (${p.problemName}) from this bracket's problem bank?`}
+                            title="REMOVE PROBLEM"
+                            confirmLabel="REMOVE"
+                            buttonTitle="Remove problem"
                             className="border border-line/40 px-1.5 py-0.5 font-mono text-xs hover:bg-signal hover:text-white"
                           >
                             ×
-                          </button>
+                          </ConfirmButton>
                         </form>
                       )}
                     </div>

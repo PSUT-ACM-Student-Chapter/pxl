@@ -508,6 +508,7 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise
 
 async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: number): Promise<number> {
   const [form] = await db.select().from(forms).where(eq(forms.id, rule.scopeId));
+  if (form?.deletedAt) return 0;
   if (!form || form.status !== "open" || !form.closesAt) {
     await disableRule(rule.id);
     return 0;
@@ -538,7 +539,7 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
   }
 
   const submittedIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
-  const stageByUser = new Map<string, "opened" | "started" | "submitted">();
+  const stageByUser = new Map<string, "opened" | "started" | "submitted" | "edited" | "deleted">();
   for (const e of engagements) stageByUser.set(e.userId, e.stage);
 
   const buckets: Record<"started" | "opened" | "unopened", string[]> = {
@@ -549,6 +550,7 @@ async function evalFormDeadlineNudge(rule: ReminderRuleRow, now: Date, bucket: n
   for (const u of candidates) {
     if (submittedIds.has(u.id)) continue;
     const st = stageByUser.get(u.id);
+    if (st === "deleted") continue;
     if (st === "started") buckets.started.push(u.id);
     else if (st === "opened") buckets.opened.push(u.id);
     else buckets.unopened.push(u.id);

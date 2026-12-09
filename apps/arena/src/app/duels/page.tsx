@@ -2,6 +2,7 @@ import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
 import Link from "next/link";
 import { after } from "next/server";
 import { db, problems, users } from "@/db";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { FeatureUnavailable } from "@/components/FeatureGate";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
@@ -131,7 +132,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                       <Link href={`/duels/${d.id}`} className="chip">OPEN ▶</Link>
                       <form action={cancelDuel}>
                         <input type="hidden" name="id" value={d.id} />
-                        <button className="chip chip-danger">CANCEL</button>
+                        <ConfirmButton message="Cancel this duel challenge?">CANCEL</ConfirmButton>
                       </form>
                     </li>
                   );

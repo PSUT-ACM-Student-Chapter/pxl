@@ -3,13 +3,25 @@ import { FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@/components/Window";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
+import { dateTimeFmt } from "@/components/format";
 import { describeDeadline, FORM_CATEGORIES, formatEventSchedule, type FormCategory } from "@/lib/form-schema";
-import { canManageForms, formAcceptingState, listFormTemplates, listManagedForms, listPublicForms } from "@/lib/forms";
+import { formTrashDaysLeft } from "@/lib/form-trash";
+import {
+  canManageForms,
+  formAcceptingState,
+  listFormTemplates,
+  listManagedForms,
+  listPublicForms,
+  listTrashedForms,
+} from "@/lib/forms";
 import { checkFeature } from "@/lib/policy";
 import {
   deleteFormAction,
   deleteFormTemplateAction,
   duplicateFormAction,
+  emptyFormTrashAction,
+  permanentlyDeleteFormAction,
+  restoreFormAction,
   saveExistingFormAsTemplateAction,
   setFormStatusAction,
 } from "./actions";
@@ -36,16 +48,20 @@ export default async function FormsPage({
   const sp = await searchParams;
   const user = await currentUser();
   const isManager = await canManageForms(user);
-  const now = new Date(await serverNow());
+  const nowMs = await serverNow();
+  const now = new Date(nowMs);
 
   const categoryFilter =
     sp.category && sp.category in FORM_CATEGORIES ? (sp.category as FormCategory) : null;
 
-  const [publicForms, managedForms, savedTemplates] = await Promise.all([
+  const [publicForms, managedForms, trashedForms, savedTemplates] = await Promise.all([
     listPublicForms(user?.id),
     isManager ? listManagedForms() : Promise.resolve([]),
+    isManager ? listTrashedForms() : Promise.resolve([]),
     isManager ? listFormTemplates() : Promise.resolve([]),
   ]);
+
+  const totalTrashedResponses = trashedForms.reduce((acc, f) => acc + f.responseCount, 0);
 
   const filteredPublic = categoryFilter
     ? publicForms.filter((f) => f.category === categoryFilter)
@@ -259,6 +275,7 @@ export default async function FormsPage({
                             action={setFormStatusAction}
                             fields={{ id: f.id, status: "closed" }}
                             label="CLOSE"
+                            confirmText={`Close "${f.title}"? Students will no longer be able to submit responses.`}
                           />
                         )}
                         <ConfirmActionButton
@@ -274,8 +291,96 @@ export default async function FormsPage({
                         <ConfirmActionButton
                           action={deleteFormAction}
                           fields={{ id: f.id }}
-                          label="DELETE"
-                          confirmText={`Delete "${f.title}" and all ${f.responseCount} response(s)? This cannot be undone.`}
+                          label="MOVE TO TRASH"
+                          confirmText={`Move "${f.title}" (${f.responseCount} response${f.responseCount === 1 ? "" : "s"}) to Trash? You can restore it from Trash for up to 1 year.`}
+                          danger
+                        />
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Window>
+      )}
+
+      {/* Trash Bin for Soft-Deleted Forms */}
+      {isManager && (
+        <Window title={`TRASH (${trashedForms.length})`}>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-ink/75">
+              Deleted forms stay in Trash for <strong>1 year</strong> before being automatically permanently removed. Restore a form at any time to bring back its link and responses.
+            </p>
+            {trashedForms.length > 0 && (
+              <ConfirmActionButton
+                action={emptyFormTrashAction}
+                fields={{}}
+                label="EMPTY TRASH"
+                confirmText={`Permanently delete all ${trashedForms.length} form${trashedForms.length === 1 ? "" : "s"} and ${totalTrashedResponses} response${totalTrashedResponses === 1 ? "" : "s"} in Trash? This cannot be undone.`}
+                danger
+              />
+            )}
+          </div>
+
+          {trashedForms.length === 0 ? (
+            <div className="border-2 border-dashed border-ink/25 bg-surface p-4 text-xs text-ink/70">
+              Trash is empty. Forms you delete will appear here for 1 year before being permanently removed.
+            </div>
+          ) : (
+            <ul className="space-y-3">
+              {trashedForms.map((f) => {
+                const cat = FORM_CATEGORIES[f.category];
+                const daysLeft = f.deletedAt ? formTrashDaysLeft(f.deletedAt, nowMs) : 0;
+                const deleterLabel = f.deleterHandle ?? f.deleterName;
+                return (
+                  <li
+                    key={f.id}
+                    className="border-2 border-line/70 bg-surface/80 p-4 shadow-[3px_3px_0_0_var(--color-shadow)]"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-48 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] uppercase text-white">
+                            TRASHED
+                          </span>
+                          <span className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${STATUS_STYLE[f.status]}`}>
+                            {f.status}
+                          </span>
+                          <span className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${cat.badge}`}>
+                            {cat.label}
+                          </span>
+                        </div>
+
+                        <h3 className="mt-2 text-sm font-semibold text-title">{f.title}</h3>
+                        <p className="mt-0.5 text-xs text-ink/70">
+                          <code>/forms/{f.slug}</code> ·{" "}
+                          <strong>
+                            {f.responseCount} response{f.responseCount === 1 ? "" : "s"}
+                          </strong>
+                          {f.maxResponses != null ? ` / ${f.maxResponses}` : ""}
+                          {f.deletedAt ? ` · Trashed ${dateTimeFmt.format(f.deletedAt)}` : ""}
+                          {deleterLabel ? ` by ${deleterLabel}` : ""}
+                          {" · "}
+                          <span className={daysLeft <= 14 ? "font-semibold text-signal" : ""}>
+                            {daysLeft === 0
+                              ? "Scheduled for permanent deletion"
+                              : `Auto-deletes in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ConfirmActionButton
+                          action={restoreFormAction}
+                          fields={{ id: f.id }}
+                          label="↩ RESTORE"
+                        />
+                        <ConfirmActionButton
+                          action={permanentlyDeleteFormAction}
+                          fields={{ id: f.id }}
+                          label="DELETE FOREVER"
+                          confirmText={`Permanently delete "${f.title}" and all ${f.responseCount} response${f.responseCount === 1 ? "" : "s"}? This cannot be undone.`}
                           danger
                         />
                       </div>
