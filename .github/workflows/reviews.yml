@@ -39,14 +39,50 @@ jobs:
     needs: check
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_REVIEWS_WEBHOOK }}
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve GHCR owner
+        id: meta
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image (reviews)
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/reviews
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/pxl-reviews:latest
+            ghcr.io/${{ steps.meta.outputs.owner }}/pxl-reviews:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          build-args: |
+            NEXT_PUBLIC_APP_URL=https://reviews.psutacm.com
+          cache-from: type=gha,scope=reviews
+          cache-to: type=gha,mode=max,scope=reviews
+
       - name: Not set up yet
         if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_REVIEWS_WEBHOOK aren't set, so this push wasn't deployed."
+
       - name: Trigger Coolify deploy
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         run: |

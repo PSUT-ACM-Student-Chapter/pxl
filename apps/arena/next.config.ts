@@ -17,6 +17,10 @@ const IDE_URL = process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  typescript: {
+    // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
+    ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

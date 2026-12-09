@@ -7,3 +7,6 @@ node_modules
 .vercel
 .tmp-test
 *.log
+**/*.md
+**/*.test.ts
+src/lib/characterization
