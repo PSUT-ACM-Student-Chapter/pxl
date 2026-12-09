@@ -9,7 +9,11 @@ import {
   resolveCandidateTeamStatus,
   type NudgeCandidate,
 } from "@/lib/form-nudge-engine";
-import { FORM_CATEGORIES } from "@/lib/form-schema";
+import {
+  collectRegisteredIdentifiers,
+  FORM_CATEGORIES,
+  isEmailRegisteredInForm,
+} from "@/lib/form-schema";
 import {
   formAcceptingState,
   getFormBySlug,
@@ -154,8 +158,9 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     });
   }
 
+  const registeredByResponse = collectRegisteredIdentifiers(form.schema, responses);
   const directoryCandidates: NudgeCandidate[] = nudgeCtx.directory
-    .filter((u) => !seenRespondents.has(u.id))
+    .filter((u) => !seenRespondents.has(u.id) && !isEmailRegisteredInForm(u.email, registeredByResponse))
     .map((u) => {
       const resolvedBatch = inferBatchYear(u.batch, u.email);
       return {
@@ -198,24 +203,25 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     createdLabel: dateTimeFmt.format(n.createdAt),
   }));
 
-  const submittedUserIds = new Set(responses.map((r) => r.userId).filter((id): id is string => Boolean(id)));
-  const serializedEngagements = engagements.map((e) => ({
-    id: e.id,
-    userId: e.userId,
-    stage: submittedUserIds.has(e.userId)
-      ? e.stage === "edited"
-        ? ("edited" as const)
-        : ("submitted" as const)
-      : e.stage,
-    answeredCount: e.answeredCount,
-    totalQuestions: e.totalQuestions,
-    lastSectionTitle: e.lastSectionTitle,
-    openedLabel: dateTimeFmt.format(e.openedAt),
-    lastActiveLabel: dateTimeFmt.format(e.lastActiveAt),
-    userHandle: e.userHandle,
-    userName: e.userName,
-    userEmail: e.userEmail,
-  }));
+  const serializedEngagements = engagements
+    .filter((e) => registeredByResponse.userIds.has(e.userId) || !isEmailRegisteredInForm(e.userEmail, registeredByResponse))
+    .map((e) => ({
+      id: e.id,
+      userId: e.userId,
+      stage: registeredByResponse.userIds.has(e.userId)
+        ? e.stage === "edited"
+          ? ("edited" as const)
+          : ("submitted" as const)
+        : e.stage,
+      answeredCount: e.answeredCount,
+      totalQuestions: e.totalQuestions,
+      lastSectionTitle: e.lastSectionTitle,
+      openedLabel: dateTimeFmt.format(e.openedAt),
+      lastActiveLabel: dateTimeFmt.format(e.lastActiveAt),
+      userHandle: e.userHandle,
+      userName: e.userName,
+      userEmail: e.userEmail,
+    }));
 
   return (
     <div className="space-y-5">
