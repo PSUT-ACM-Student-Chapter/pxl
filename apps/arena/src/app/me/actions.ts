@@ -7,6 +7,7 @@ import { after } from "next/server";
 import { z } from "zod";
 import { db, handleChecks, solves, users } from "@/db";
 import { requireUser } from "@/lib/auth";
+import { BATCH_MIN_YEAR } from "@/lib/batch";
 import { bustTag } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { encrypt } from "@/lib/crypto";
@@ -56,7 +57,7 @@ export async function cancelCheck() {
 }
 
 const settingsSchema = z.object({
-  batch: z.coerce.number().int().min(2000).max(new Date().getFullYear()),
+  batch: z.coerce.number().int().min(BATCH_MIN_YEAR).max(new Date().getFullYear()),
   hidden: z.boolean(),
 });
 

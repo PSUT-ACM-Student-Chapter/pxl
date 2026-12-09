@@ -3,6 +3,7 @@
 import { startTransition, useActionState, useState } from "react";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { BATCH_MIN_YEAR } from "@/lib/batch";
 import {
   effectiveCategoryPrefs,
   NOTIFICATION_CATEGORIES,
@@ -38,9 +39,17 @@ export function ConfirmCheckForm() {
 }
 
 /** Intake years to pick from, newest first. */
-const YEARS = Array.from({ length: new Date().getFullYear() - 2000 + 1 }, (_, i) => new Date().getFullYear() - i);
+const YEARS = Array.from({ length: new Date().getFullYear() - BATCH_MIN_YEAR + 1 }, (_, i) => new Date().getFullYear() - i);
 
-export function SettingsForm({ batch, hidden }: { batch: number | null; hidden: boolean }) {
+export function SettingsForm({
+  batch,
+  batchInferred = false,
+  hidden,
+}: {
+  batch: number | null;
+  batchInferred?: boolean;
+  hidden: boolean;
+}) {
   const [state, action] = useActionState<FormState, FormData>(saveSettings, undefined);
   return (
     <form action={action} className="space-y-4">
@@ -59,7 +68,9 @@ export function SettingsForm({ batch, hidden }: { batch: number | null; hidden: 
           ))}
         </select>
         <p id="batch-help" className="mt-1 text-xs text-ink/75">
-          Required. It puts you on your batch&apos;s scoreboard, and saving takes you there.
+          {batchInferred
+            ? "Detected from your PSUT email — change if needed, then press SAVE to join your batch's scoreboard."
+            : "Required. It puts you on your batch's scoreboard, and saving takes you there."}
         </p>
       </div>
       <label className="flex items-start gap-3">
