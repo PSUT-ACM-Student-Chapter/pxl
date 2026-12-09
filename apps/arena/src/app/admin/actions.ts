@@ -5,34 +5,56 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { allowlist, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
-import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin } from "@/lib/admin";
-import { botGuilds, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, type DiscordEvent, type DiscordPing, getDiscordConfig, md, postToDiscord, saveDiscordConfig, setupChannels } from "@/lib/discord";
+import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
+import { logAdmin, saveAnnouncement, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin } from "@/lib/admin";
+import { generateInviteCode } from "@/lib/invites";
+import {
+  botGuilds,
+  createTrackedDiscordInvite,
+  discordConfigured,
+  DISCORD_EVENTS,
+  DISCORD_PINGS,
+  type DiscordEvent,
+  type DiscordPing,
+  getDiscordConfig,
+  md,
+  postToDiscord,
+  removeTrackedDiscordInvite,
+  saveDiscordConfig,
+  setupChannels,
+  syncTrackedDiscordInvites,
+} from "@/lib/discord";
 import { isTestUser, requireAdmin, requireDeveloper, requireUser } from "@/lib/auth";
+import { bustTag } from "@/lib/cache";
 import { claimFeedbackIssue, FEEDBACK_LIMITS, isFeedbackStatus, setFeedbackIssue, updateFeedback } from "@/lib/feedback";
 import { githubIssuesConfigured, issueFor, openIssue } from "@/lib/github-issues";
 import { parseHomeLayout } from "@/lib/home-blocks";
+import { parseSetupOrder } from "@/lib/setup-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
+import { setRoundHidden } from "@/lib/live";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
 import { refreshMember, syncAll } from "@/lib/sync";
+import { autoMatchTle, claimTle, importTleRows } from "@/lib/tle-legacy";
+import { parseTleExport } from "@/lib/tle-legacy-rules";
 import { type ReactionKind, recordTestReaction, type TestActor } from "@/lib/test-accounts";
 import { ammanDateTime, handleList } from "@/lib/track-input";
 import { canAnnounce, currentSemester, startSemester } from "@/lib/semesters";
 import { getTrack, membersByHandles } from "@/lib/tracks";
-import { notifyUser, previewScopeReach, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { sendEmail } from "@/lib/email";
+import { getNotifyConfig, notifyUser, recordEmailStatus, saveNotifyConfig, sendBroadcast } from "@/lib/notify";
+import { requireCapability } from "@/lib/policy";
 import {
-  type AudienceReach,
+  ACTIVE_NOTIFY_CATEGORY_KEYS,
   isNotifyCategory,
-  NOTIFY_CATEGORY_KEYS,
-  type NotifyCategory,
   type NotifyChannel,
   readNotifyOverrides,
   sanitizeDiscordInviteUrl,
   sanitizeNotificationUrl,
+  sanitizeSocialUrl,
 } from "@/lib/notify-rules";
 
 // Every admin action: checks the caller is an admin, does one thing, writes
@@ -73,7 +95,9 @@ function endOfDay(raw: FormDataEntryValue | null) {
   const v = String(raw ?? "");
   if (!v) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Pick a valid date.");
-  return new Date(`${v}T23:59:59+03:00`);
+  const d = new Date(`${v}T23:59:59+03:00`);
+  if (!Number.isFinite(d.getTime())) throw new Error("Pick a valid date.");
+  return d;
 }
 
 async function kindExists(slug: string) {
@@ -154,6 +178,110 @@ export async function removeFromAllowlist(form: FormData) {
 }
 
 // ---------------------------------------------------------------------------
+// Allowlist invite links
+// ---------------------------------------------------------------------------
+
+/** Create a shareable invite link that allowlists visitors when they sign in with Google. */
+export async function createAllowlistInvite(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const label = String(form.get("label") ?? "").trim().slice(0, 80);
+  if (label.length < 2) return { error: "Give the invite link a clear label (2+ characters)." };
+
+  const kind = String(form.get("kind") ?? "");
+  if (kind === "student" || !(await kindExists(kind))) return { error: "Pick a non-student member type." };
+
+  const note = String(form.get("note") ?? "").trim().slice(0, 200) || null;
+  const rawMax = String(form.get("maxUses") ?? "").trim();
+  let maxUses: number | null = null;
+  if (rawMax) {
+    const parsed = Number(rawMax);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+      return { error: "Max uses must be a whole number between 1 and 10,000 (or leave blank for unlimited)." };
+    }
+    maxUses = parsed;
+  }
+
+  let expiresAt: Date | null = null;
+  let accessExpiresAt: Date | null = null;
+  try {
+    expiresAt = endOfDay(form.get("expires"));
+    accessExpiresAt = endOfDay(form.get("accessExpires"));
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  const now = new Date();
+  if (expiresAt && expiresAt <= now) return { error: "Link expiry date is already in the past." };
+  if (accessExpiresAt && accessExpiresAt <= now) return { error: "Member access end date is already in the past." };
+
+  const sim = await testIntercept(admin, "admin", "allowlist.invite.create", `Create invite link "${label}" (${kind})`, {
+    label,
+    kind,
+    maxUses,
+  });
+  if (sim) return sim;
+
+  const code = generateInviteCode();
+  await db.insert(allowlistInvites).values({
+    code,
+    label,
+    kind,
+    note,
+    maxUses,
+    expiresAt,
+    accessExpiresAt,
+    createdBy: admin.id,
+  });
+  await logAdmin(
+    admin,
+    "allowlist.invite.create",
+    label,
+    `${kind}${maxUses ? ` · max ${maxUses}` : " · unlimited"}${expiresAt ? ` · link until ${String(form.get("expires"))}` : ""}`,
+  );
+  done();
+  return { ok: `Invite link "${label}" created. Copy and share it below.` };
+}
+
+/** Revoke or reactivate an invite link without losing its redemption history. */
+export async function toggleAllowlistInvite(form: FormData) {
+  const admin = await requireAdmin();
+  const id = String(form.get("id") ?? "");
+  const revoke = form.get("revoke") === "1";
+  if (!uuid.safeParse(id).success) return;
+  const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
+  if (!inv) return;
+  if (
+    await testIntercept(
+      admin,
+      "admin",
+      revoke ? "allowlist.invite.revoke" : "allowlist.invite.reactivate",
+      `${revoke ? "Revoke" : "Reactivate"} invite "${inv.label}"`,
+      { id },
+    )
+  ) {
+    return;
+  }
+  await db
+    .update(allowlistInvites)
+    .set({ revokedAt: revoke ? new Date() : null })
+    .where(eq(allowlistInvites.id, id));
+  await logAdmin(admin, revoke ? "allowlist.invite.revoke" : "allowlist.invite.reactivate", inv.label);
+  done();
+}
+
+/** Permanently delete an invite link record. Already-allowlisted members keep their access. */
+export async function deleteAllowlistInvite(form: FormData) {
+  const admin = await requireAdmin();
+  const id = String(form.get("id") ?? "");
+  if (!uuid.safeParse(id).success) return;
+  const [inv] = await db.select().from(allowlistInvites).where(eq(allowlistInvites.id, id));
+  if (!inv) return;
+  if (await testIntercept(admin, "admin", "allowlist.invite.delete", `Delete invite "${inv.label}"`, { id })) return;
+  await db.delete(allowlistInvites).where(eq(allowlistInvites.id, id));
+  await logAdmin(admin, "allowlist.invite.delete", inv.label);
+  done();
+}
+
+// ---------------------------------------------------------------------------
 // Member types
 // ---------------------------------------------------------------------------
 
@@ -197,11 +325,16 @@ export async function deleteKind(_prev: AdminState, form: FormData): Promise<Adm
   const [k] = await db.select().from(memberKinds).where(eq(memberKinds.slug, slug));
   if (!k) return { error: "That type no longer exists." };
   if (k.builtIn) return { error: "Built-in types can't be deleted (you can rename them)." };
-  const [[m], [a]] = await Promise.all([
+  const [[m], [a], [inv]] = await Promise.all([
     db.select({ n: count() }).from(users).where(eq(users.kind, slug)),
     db.select({ n: count() }).from(allowlist).where(eq(allowlist.kind, slug)),
+    db.select({ n: count() }).from(allowlistInvites).where(eq(allowlistInvites.kind, slug)),
   ]);
-  if (m.n || a.n) return { error: `Still used by ${m.n} member(s) and ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}. Move them to another type first.` };
+  if (m.n || a.n || inv.n) {
+    return {
+      error: `Still used by ${m.n} member(s), ${a.n} allowlist entr${a.n === 1 ? "y" : "ies"}, and ${inv.n} invite link(s). Move or delete them first.`,
+    };
+  }
   const sim = await testIntercept(admin, "admin", "kind.delete", `Delete member type "${k.label}"`, { slug });
   if (sim) return sim;
   await db.delete(memberKinds).where(eq(memberKinds.slug, slug));
@@ -275,6 +408,7 @@ export async function updateMember(form: FormData) {
       "sign-out": bump,
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
+    if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
   }
   await logAdmin(admin, `member.${action}`, label);
   done();
@@ -301,6 +435,7 @@ export async function setMemberBatch(form: FormData) {
   if (await testIntercept(admin, "admin", "member.batch", `Set member ${id} batch to ${batch ?? "cleared"}`, { id, batch })) return;
   const [m] = await db.update(users).set({ batch }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
   if (m) await logAdmin(admin, "member.batch", m.handle ?? m.email, batch ? String(batch) : "cleared");
+  bustTag("boards");
   done();
 }
 
@@ -320,6 +455,51 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
   await logAdmin(admin, "member.delete", m.cfHandle ?? m.email, m.email);
   done();
   return { ok: `Deleted ${m.cfHandle ?? m.email} and all their data.` };
+}
+
+// ---------------------------------------------------------------------------
+// GIT GUD points from the old TLE bot
+// ---------------------------------------------------------------------------
+
+export async function importTle(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const parsed = parseTleExport(String(form.get("json") ?? ""));
+  if (!parsed.ok) return { error: parsed.error };
+  const sim = await testIntercept(admin, "admin", "tle.import", `Import ${parsed.rows.length} old-bot rows`);
+  if (sim) return sim;
+  await importTleRows(parsed.rows);
+  const claimed = await autoMatchTle();
+  const gp = parsed.rows.reduce((s, r) => s + r.gp, 0);
+  await logAdmin(admin, "tle.import", `${parsed.rows.length} rows`, `${gp} GP, ${claimed} claimed`);
+  done();
+  const warn = parsed.mismatches.length ? ` Score doesn't match solves for: ${parsed.mismatches.join(", ")}.` : "";
+  return { ok: `Imported ${parsed.rows.length} people (${gp} GP). ${claimed} matched a member.${warn}` };
+}
+
+export async function autoMatchTleNow(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const sim = await testIntercept(admin, "admin", "tle.match", "Match old-bot GP to members");
+  if (sim) return sim;
+  const claimed = await autoMatchTle();
+  await logAdmin(admin, "tle.match", null, `${claimed} claimed`);
+  done();
+  return { ok: claimed ? `${claimed} more matched.` : "Nobody new matched." };
+}
+
+export async function assignTle(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  const discordId = String(form.get("discordId") ?? "");
+  const handle = String(form.get("handle") ?? "").trim().toLowerCase();
+  if (!handle) return { error: "Type the member's Codeforces handle." };
+  const [m] = await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(eq(users.cfHandleLower, handle));
+  if (!m) return { error: `No member has the handle "${handle}" yet.` };
+  const sim = await testIntercept(admin, "admin", "tle.assign", `Give old-bot GP ${discordId} to ${m.handle}`, { discordId });
+  if (sim) return sim;
+  const gp = await claimTle(discordId, m.id);
+  if (gp == null) return { error: `Not given: that row is already claimed, or ${m.handle} already has old-bot GP.` };
+  await logAdmin(admin, "tle.assign", m.handle, `${gp} GP from Discord ${discordId}`);
+  done();
+  return { ok: `Gave ${gp} GP to ${m.handle}.` };
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +645,18 @@ export async function cancelMinidivAsAdmin(form: FormData) {
   revalidatePath("/", "layout");
 }
 
+/** Hide a Codeforces round everywhere (an unrated round the name check missed), or show it again. From the Live tab. */
+export async function setLiveRoundHidden(form: FormData) {
+  const admin = await requireAdmin();
+  const hide = form.get("hide") === "1";
+  const round = { id: z.coerce.number().int().positive().parse(form.get("id")), name: z.string().trim().min(1).max(200).parse(form.get("name")) };
+  const action = hide ? "round.hide" : "round.show";
+  if (await testIntercept(admin, "admin", action, `${hide ? "Hide" : "Show"} round ${round.name}`, round)) return;
+  await setRoundHidden(round, hide);
+  await logAdmin(admin, action, round.name, String(round.id));
+  revalidatePath("/", "layout");
+}
+
 // ---------------------------------------------------------------------------
 // Club badges (Marathon finalist, PCPC team…)
 // ---------------------------------------------------------------------------
@@ -488,6 +680,7 @@ export async function createClubBadge(_prev: AdminState, form: FormData): Promis
     .insert(clubBadges)
     .values({ slug, ...parsed.data, name: parsed.data.name.toUpperCase() })
     .onConflictDoUpdate({ target: clubBadges.slug, set: { icon: parsed.data.icon, description: parsed.data.description } });
+  bustTag("badges");
   await logAdmin(admin, "badge.save", parsed.data.name.toUpperCase());
   done();
   return { ok: `Badge "${parsed.data.name.toUpperCase()}" is ready to award.` };
@@ -513,6 +706,7 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
       .insert(userBadges)
       .values(found.map((f) => ({ userId: f.id, badgeId: `club:${slug}`, awardedBy: admin.id })))
       .onConflictDoNothing();
+    bustTag("badges");
     await logAdmin(admin, "badge.award", found.map((f) => f.handle).join(", "), slug);
   }
   done();
@@ -527,6 +721,7 @@ export async function revokeClubBadge(form: FormData) {
   const userId = uuid.parse(form.get("userId"));
   if (await testIntercept(admin, "admin", "badge.revoke", `Revoke club badge "${slug}" from ${userId}`, { slug, userId })) return;
   await db.delete(userBadges).where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, `club:${slug}`)));
+  bustTag("badges");
   await logAdmin(admin, "badge.revoke", userId, slug);
   done();
 }
@@ -537,6 +732,7 @@ export async function deleteClubBadge(form: FormData) {
   if (await testIntercept(admin, "admin", "badge.delete", `Delete club badge "${slug}"`, { slug })) return;
   await db.delete(userBadges).where(eq(userBadges.badgeId, `club:${slug}`));
   await db.delete(clubBadges).where(eq(clubBadges.slug, slug));
+  bustTag("badges");
   await logAdmin(admin, "badge.delete", slug);
   done();
 }
@@ -551,7 +747,7 @@ export async function setDiscordGuild(_prev: AdminState, form: FormData): Promis
   const id = String(form.get("guild") ?? "");
   const sim = await testIntercept(admin, "discord", "discord.server", `Set Discord server to ${id}`, { guildId: id });
   if (sim) return sim;
-  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN in Vercel first." };
+  if (!discordConfigured()) return { error: "Add DISCORD_BOT_TOKEN to the environment first." };
   const guild = (await botGuilds().catch(() => [])).find((g) => g.id === id);
   if (!guild) return { error: "The bot isn't in that server. Invite it first." };
   await saveDiscordConfig({ guildId: guild.id, guildName: guild.name });
@@ -778,6 +974,7 @@ export async function saveTrackSettings(_prev: AdminState, form: FormData): Prom
     .update(tracks)
     .set({ description: parsed.data.description || null, discordChannelId: parsed.data.channel || null })
     .where(eq(tracks.slug, track.slug));
+  bustTag("tracks");
   await logAdmin(admin, "training.track.save", track.slug, parsed.data.channel ? `channel ${parsed.data.channel}` : "no channel");
   done();
   revalidatePath("/training");
@@ -850,28 +1047,163 @@ export async function startNewSemester(_prev: AdminState, form: FormData): Promi
 // ---------------------------------------------------------------------------
 
 export async function saveNotifySettings(_prev: AdminState, form: FormData): Promise<AdminState> {
-  const admin = await requireAdmin();
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  const sim = await testIntercept(admin, "admin", "notifications.config", "Save notification & social links config");
+  if (sim) return sim;
+  const current = await getNotifyConfig();
   const channels = {
     inApp: form.get("ch:inApp") === "on",
     discord: form.get("ch:discord") === "on",
     email: form.get("ch:email") === "on",
   };
-  const categories = {} as Record<NotifyCategory, boolean>;
-  for (const k of NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
+  const categories = { ...current.categories };
+  for (const k of ACTIVE_NOTIFY_CATEGORY_KEYS) categories[k] = form.get(`cat:${k}`) === "on";
   const rawInvite = String(form.get("discordInviteUrl") ?? "").trim();
   const discordInviteUrl = rawInvite ? sanitizeDiscordInviteUrl(rawInvite) : null;
   if (rawInvite && !discordInviteUrl) {
-    return { error: "Discord invite link must be a valid https:// URL (e.g. https://discord.gg/...)." };
+    return { error: "Discord invite link must be a valid https://discord.gg/<code> URL." };
   }
-  await saveNotifyConfig({ channels, categories, discordInviteUrl });
+
+  const rawInstagram = String(form.get("social:instagram") ?? "").trim();
+  const rawLinkedin = String(form.get("social:linkedin") ?? "").trim();
+  const rawWebsite = String(form.get("social:website") ?? "").trim();
+  const instagram = rawInstagram ? sanitizeSocialUrl(rawInstagram) : null;
+  const linkedin = rawLinkedin ? sanitizeSocialUrl(rawLinkedin) : null;
+  const website = rawWebsite ? sanitizeSocialUrl(rawWebsite) : null;
+  if (rawInstagram && !instagram) return { error: "Instagram link must be a valid https:// URL." };
+  if (rawLinkedin && !linkedin) return { error: "LinkedIn link must be a valid https:// URL." };
+  if (rawWebsite && !website) return { error: "Website / Linktree link must be a valid https:// URL." };
+
+  await saveNotifyConfig({
+    channels,
+    categories,
+    discordInviteUrl,
+    socialLinks: { instagram, linkedin, website },
+  });
   await logAdmin(
     admin,
     "notifications.config",
     null,
-    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"}`,
+    `inApp=${channels.inApp} discord=${channels.discord} email=${channels.email} invite=${discordInviteUrl ? "set" : "none"} socials=${[instagram && "ig", linkedin && "li", website && "web"].filter(Boolean).join(",") || "none"}`,
   );
   done();
-  return { ok: "Notification settings saved." };
+  return { ok: "Notification & social links saved." };
+}
+
+/** Generate a bot-tracked Discord invite link and optionally make it the active global notification invite. */
+export async function generateTrackedDiscordInviteAction(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  const sim = await testIntercept(admin, "discord", "discord.invite.create", "Generate tracked Discord invite link");
+  if (sim) return sim;
+  const label = String(form.get("label") ?? "").trim();
+  if (label.length < 2) return { error: "Give this invite a short label (e.g. Form Nudges or Instagram Bio)." };
+  const maxAgeSeconds = Number(form.get("maxAgeSeconds") ?? 0);
+  const maxUses = Number(form.get("maxUses") ?? 0);
+  const setAsDefault = form.get("setAsDefault") === "on";
+
+  const res = await createTrackedDiscordInvite({
+    label,
+    maxAgeSeconds: Number.isFinite(maxAgeSeconds) ? maxAgeSeconds : 0,
+    maxUses: Number.isFinite(maxUses) ? maxUses : 0,
+    createdBy: admin.cfHandle ?? admin.name,
+  });
+  if (!res.ok) return { error: res.error };
+
+  if (setAsDefault) {
+    await saveNotifyConfig({ discordInviteUrl: res.invite.url });
+  }
+  await logAdmin(
+    admin,
+    "discord.invite.create",
+    res.invite.code,
+    `${res.invite.label} (${res.invite.url})${setAsDefault ? " [active in emails]" : ""}`,
+  );
+  done();
+  return {
+    ok: `Created tracked invite ${res.invite.url}${setAsDefault ? " and set as active in notifications & emails" : ""}.`,
+  };
+}
+
+/** Refresh live join counts (`uses`) for all bot-tracked Discord invites. */
+export async function syncTrackedDiscordInvitesAction(): Promise<AdminState> {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  const sim = await testIntercept(admin, "discord", "discord.invite.sync", "Sync tracked Discord invite join counts");
+  if (sim) return sim;
+  const res = await syncTrackedDiscordInvites();
+  if (!res.ok) {
+    done();
+    return { error: res.error };
+  }
+  let clearedExpiredActive = false;
+  const cfg = await getNotifyConfig();
+  if (cfg.discordInviteUrl && res.invites.some((inv) => inv.expired && inv.url === cfg.discordInviteUrl)) {
+    await saveNotifyConfig({ discordInviteUrl: null });
+    clearedExpiredActive = true;
+  }
+  done();
+  return {
+    ok: `Synced ${res.invites.length} tracked invite${res.invites.length === 1 ? "" : "s"} (${res.updated} updated).${clearedExpiredActive ? " Cleared expired active email invite — pick a new active link." : ""}`,
+  };
+}
+
+/** Switch which tracked Discord invite is used in notification emails & form nudges. */
+export async function setActiveDiscordInviteAction(form: FormData) {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  if (await testIntercept(admin, "admin", "discord.invite.activate", "Set active notification Discord invite")) return;
+  const raw = String(form.get("url") ?? "").trim();
+  const url = sanitizeDiscordInviteUrl(raw);
+  if (!url) return;
+  await saveNotifyConfig({ discordInviteUrl: url });
+  await logAdmin(admin, "discord.invite.activate", url, "Set active notification Discord invite");
+  done();
+}
+
+/** Remove a tracked invite (and optionally revoke it on Discord). */
+export async function deleteTrackedDiscordInviteAction(form: FormData) {
+  const { user: admin } = await requireCapability("notifications.broadcast");
+  if (await testIntercept(admin, "discord", "discord.invite.delete", "Remove/revoke tracked Discord invite")) return;
+  const code = String(form.get("code") ?? "").trim();
+  const revoke = form.get("revoke") === "1";
+  if (!code) return;
+  const { removedUrl, revokedOnDiscord } = await removeTrackedDiscordInvite(code, revoke);
+  if (removedUrl) {
+    const cfg = await getNotifyConfig();
+    if (cfg.discordInviteUrl === removedUrl) {
+      await saveNotifyConfig({ discordInviteUrl: null });
+    }
+  }
+  await logAdmin(
+    admin,
+    "discord.invite.delete",
+    code,
+    revokedOnDiscord
+      ? "Revoked on Discord & removed"
+      : revoke
+        ? "Removed from tracking (Discord revoke skipped/already expired)"
+        : "Removed from tracking",
+  );
+  done();
+}
+
+/** 1-click Resend diagnostic: send a test email directly to the signed-in admin's email address. */
+export async function sendTestEmailAction(): Promise<AdminState> {
+  const admin = await requireAdmin();
+  if (!admin.email) return { error: "Your account has no email address on file." };
+  const config = await getNotifyConfig();
+  const res = await sendEmail({
+    to: admin.email,
+    userId: admin.id,
+    category: "admin_ops",
+    title: "Test email from PXL Arena",
+    body: "If you can read this, Resend email delivery is configured and working properly.",
+    url: "/admin?section=notifications",
+    discordInviteUrl: config.discordInviteUrl ?? null,
+    socialLinks: config.socialLinks,
+  });
+  await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
+  done();
+  if (!res.ok) return { error: `Resend failed: ${res.error ?? "unknown error"}` };
+  return { ok: `Test email sent to ${admin.email}.` };
 }
 
 const broadcastSchema = z.object({
@@ -934,28 +1266,17 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
   }
   done();
   revalidatePath("/", "layout");
+  const errNote = res.emailError ? ` · Email error: ${res.emailError}` : "";
+  if (testOnly && res.emailError) {
+    return {
+      error: `Test finished with email error (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}): ${res.emailError}`,
+    };
+  }
   return {
     ok: testOnly
-      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}).`
-      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}.`,
+      ? `Test sent to you (In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}).`
+      : `Sent to ${res.reached}/${res.total} target${res.total === 1 ? "" : "s"} — In-App: ${res.inApp}, Discord DM: ${res.discord}, Email: ${res.email}${res.failed ? `, Failed: ${res.failed}` : ""}${errNote}.`,
   };
-}
-
-export async function previewBroadcastReachAction(input: {
-  scope: string;
-  category: NotifyCategory;
-  critical: boolean;
-  forceEmail?: boolean;
-  onlyChannels: NotifyChannel[];
-}): Promise<AudienceReach> {
-  await requireAdmin();
-  if (!isNotifyCategory(input.category)) return { total: 0, inApp: 0, discord: 0, emailBackup: 0 };
-  return previewScopeReach(input.scope, {
-    category: input.category,
-    critical: input.critical,
-    forceEmail: input.forceEmail,
-    onlyChannels: input.onlyChannels.length ? input.onlyChannels : undefined,
-  });
 }
 
 /** Save the committee's global default order and visibility for home-page blocks. */
@@ -975,6 +1296,25 @@ export async function saveHomeLayout(_prev: AdminState, form: FormData): Promise
   revalidatePath("/");
   done();
   return { ok: "Global home layout saved. Visitors and members without a personal override will see this layout." };
+}
+
+/** Save the committee's order for setup sections on /me (admin-only). */
+export async function saveSetupOrder(_prev: AdminState, form: FormData): Promise<AdminState> {
+  const admin = await requireAdmin();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(form.get("order") ?? ""));
+  } catch {
+    return { error: "Invalid setup order." };
+  }
+  const parsed = parseSetupOrder(raw);
+  if (!parsed) return { error: "Invalid setup order." };
+  const intercepted = await testIntercept(admin, "admin", "setup.order", "Save /me setup section order", { order: parsed });
+  if (intercepted) return intercepted;
+  await saveSetupOrderAsAdmin(admin, parsed);
+  revalidatePath("/me");
+  done();
+  return { ok: "Setup section order saved. Members now see sections in this order on /me." };
 }
 
 

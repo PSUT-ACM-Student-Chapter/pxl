@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db, minidivs, users } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { board, type BoardId, profile, seasonGains } from "./boards";
@@ -7,12 +7,19 @@ import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
+import { opsCommand } from "./discord-ops";
+import type { ModalSubmitRow } from "./discord-ops-ui";
+import { DIVISIONS, LETTERS } from "./gitgud";
 import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
+import { policyForUser } from "./policy";
 import * as cf from "./cf";
 import { filterSolves, stalk } from "./stalk";
 import { weekStart } from "./scoring";
+import { addTask, getSort, setTaskStatus, todoList } from "./todo";
+import { DISCORD_BUDGET, findBlock, fitLines, LIMITS, oneLine, openInOrder } from "./todo-rules";
 import { wrapup } from "./wrapup";
+import { getOrBuildPersonalWrapped, latestLiveWrappedYear, loadDiscordSummaryForUser } from "./wrapped";
 
 // The PXL bot, phase 2: slash commands. Discord sends each command to
 // /api/discord/interactions (set as the app's "Interactions Endpoint URL");
@@ -21,7 +28,7 @@ import { wrapup } from "./wrapup";
 
 // The application's public key (Developer Portal → General Information). It is
 // public by design: it only lets us check that a request really came from Discord.
-const PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY ?? "aeac83523a13cfc892755412fd49d7a617f4bb14e7dca93226ea0f5ac4fc720d";
+const PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY?.trim() || "aeac83523a13cfc892755412fd49d7a617f4bb14e7dca93226ea0f5ac4fc720d";
 
 /** Is this request really from Discord? (Ed25519 over timestamp + body; replays older than 5 minutes are refused.) */
 export async function verifyInteraction(body: string, signature: string | null, timestamp: string | null) {
@@ -39,6 +46,7 @@ export async function verifyInteraction(body: string, signature: string | null, 
 // Command definitions (registered with Discord from /admin)
 // ---------------------------------------------------------------------------
 
+const SUBCOMMAND = 1;
 const STRING = 3;
 const INTEGER = 4;
 const BOOLEAN = 5;
@@ -59,6 +67,9 @@ const PERIOD_CHOICES = [
 ] as const;
 
 const topicOption = { type: STRING, name: "topic", description: "A topic (optional)", required: false, choices: GIMME_TOPICS.map((t) => ({ name: t, value: t })) };
+// BY LETTER, like the website's: two options, since 5 divisions × 8 letters is over Discord's 25 choices.
+const divOption = { type: STRING, name: "div", description: "BY LETTER: the division (with letter; replaces rating and topic)", required: false, choices: DIVISIONS.map((d) => ({ name: d.label, value: d.id })) };
+const letterOption = { type: STRING, name: "letter", description: "BY LETTER: the problem letter (with div)", required: false, choices: LETTERS.map((l) => ({ name: l, value: l })) };
 
 export const COMMANDS = [
   { name: "rank", description: "Your (or someone's) place on the GIT GUD boards, rating and streak", options: [{ type: USER, name: "member", description: "Someone else (leave empty for you)", required: false }] },
@@ -103,8 +114,16 @@ export const COMMANDS = [
   },
   { name: "contests", description: "The next Codeforces rounds, AtCoder contests and Mini Divs" },
   { name: "wrapup", description: "Last week's story: top gitgudders, most solves, hardest solve" },
-  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption] },
-  { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption] },
+  {
+    name: "wrapped",
+    description: "Your annual PXL Rewind trading card (Arena + Codeforces + Discord)",
+    options: [
+      { type: USER, name: "member", description: "Someone else (leave empty for you)", required: false },
+      { type: STRING, name: "handle", description: "Or a Codeforces handle", required: false },
+    ],
+  },
+  { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption, divOption, letterOption] },
+  { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption, divOption, letterOption] },
   {
     name: "duel",
     description: "Challenge someone to a 1v1 on a random problem neither of you has tried",
@@ -115,9 +134,35 @@ export const COMMANDS = [
       { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
     ],
   },
+  {
+    name: "todo",
+    description: "Your private to-do list (only you see the replies)",
+    options: [
+      {
+        type: SUBCOMMAND,
+        name: "add",
+        description: "Add a task to a block, or as a loose task",
+        options: [
+          { type: STRING, name: "task", description: "What to study (e.g. flutter 1)", required: true, max_length: LIMITS.title },
+          { type: STRING, name: "block", description: "The block's name (e.g. Mid 1); leave empty for a loose task", required: false, max_length: LIMITS.blockName },
+        ],
+      },
+      { type: SUBCOMMAND, name: "list", description: "Your open tasks, numbered", options: [{ type: STRING, name: "block", description: "Only this block (its name)", required: false, max_length: LIMITS.blockName }] },
+      { type: SUBCOMMAND, name: "done", description: "Mark a task done, by its number in /todo list", options: [{ type: INTEGER, name: "number", description: "The task's number in /todo list", required: true, min_value: 1, max_value: LIMITS.tasks }] },
+    ],
+  },
   { name: "help", description: "Suggest an add-on or report a bug to the committee" },
   { name: "link", description: "Connect your Discord to your PXL Arena account (needed for anything about you)" },
   { name: "pings", description: "Turn @Arena pings on or off for yourself (daily drop, winners, announcements)" },
+  {
+    name: "ops",
+    description: "Arena ops control panel: prod rollout, freeze, backup, sync, banner, issues (admins & devs)",
+    options: [{ type: BOOLEAN, name: "post", description: "Post the persistent panel to this channel (default: only visible to you)", required: false }],
+  },
+  {
+    name: "issue",
+    description: "Open a GitHub issue on PSUT-ACM-Student-Chapter/pxl (admins & devs)",
+  },
 ];
 
 /** Register (replace) the commands on the club server. Server commands show up instantly. */
@@ -161,14 +206,17 @@ async function memberByDiscord(discordId: string) {
 
 export type Reply = { content?: string; embeds?: Embed[]; components?: unknown[]; flags?: number; allowed_mentions?: unknown };
 const EPHEMERAL = 64;
-type Option = { name: string; value: string | number | boolean };
+// A subcommand (/todo add) arrives as one option with its own options.
+type Option = { name: string; value?: string | number | boolean; options?: Option[] };
 export type Interaction = {
   type: number;
   id: string;
   token: string;
   application_id: string;
   guild_id?: string;
-  data?: { name?: string; custom_id?: string; options?: Option[] };
+  channel_id?: string;
+  message?: { id: string };
+  data?: { name?: string; custom_id?: string; options?: Option[]; components?: ModalSubmitRow[] };
   member?: { user: { id: string; username: string; global_name?: string | null }; roles: string[] };
   user?: { id: string; username: string; global_name?: string | null };
 };
@@ -182,8 +230,14 @@ const num = (i: Interaction, name: string) => {
   return v === undefined ? undefined : Number(v);
 };
 
+/** The subcommand (/todo add) and its options, if the command has one. */
+const subcommand = (i: Interaction) => {
+  const sub = i.data?.options?.[0];
+  return { name: sub?.name, opt: (name: string) => sub?.options?.find((o) => o.name === name)?.value };
+};
+
 /** Commands whose replies only the person who ran them sees. */
-export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "help"]);
+export const PRIVATE_COMMANDS = new Set(["link", "pings", "gimme", "help", "todo"]);
 const linkHint = "Use **/link** to connect your Discord to your PXL Arena account first.";
 // /board shows the same four scoreboards as the website's HIGH SCORES page.
 
@@ -230,9 +284,116 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   const name = i.data?.name;
   const self = (i.member?.user ?? i.user)!;
 
-  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"));
-  if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"));
+  if (name === "ops") return opsCommand(self.id, opt(i, "post") === "true", i.channel_id, i.guild_id);
+  if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"), opt(i, "div"), opt(i, "letter"));
+  if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"), opt(i, "div"), opt(i, "letter"));
   if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
+
+  if (name === "todo") return todoCommand(self.id, subcommand(i));
+
+  if (name === "wrapped") {
+    const caller = await memberByDiscord(self.id);
+    const callerPolicy = await policyForUser(caller ?? null);
+    const gate = callerPolicy.feature("wrapped");
+    if (!gate.visible) {
+      return { flags: EPHEMERAL, content: gate.message ?? "✨ **PXL Rewind** is currently unavailable." };
+    }
+
+    const year = await latestLiveWrappedYear();
+    if (!year) {
+      return { content: "✨ **PXL Rewind** isn't live yet — stay tuned for the launch!" };
+    }
+
+    const handleOpt = opt(i, "handle")?.trim();
+    const targetDiscordId = opt(i, "member") ?? self.id;
+    let member: { id: string; cfHandle: string | null; hidden: boolean } | null = null;
+
+    if (handleOpt) {
+      const [m] = await db
+        .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
+        .from(users)
+        .where(and(eq(users.cfHandleLower, handleOpt.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
+        .limit(1);
+      member = m ?? null;
+    } else {
+      const m = await memberByDiscord(targetDiscordId);
+      member = m ? { id: m.id, cfHandle: m.cfHandle, hidden: m.hidden } : null;
+    }
+
+    // Linked Arena member → show their Trading Card image + full Rewind button!
+    if (member?.cfHandle) {
+      const isSelf = !opt(i, "member") && !handleOpt;
+      const built = await getOrBuildPersonalWrapped(year, member.id, { allowOnDemandCf: isSelf });
+      if (built && (built.snapshot.isPublic || isSelf)) {
+        const p = built.payload;
+        const isPublicCard = built.snapshot.isPublic;
+        const v = Math.floor(Date.now() / 300_000);
+        const champLine = p.championTitles.length ? `\n👑 **${year} PXL CHAMPION:** ${p.championTitles.join(" · ")}` : "";
+        return {
+          ...(isPublicCard ? {} : { flags: EPHEMERAL }),
+          embeds: [
+            {
+              title: `✨ ${p.handle} · PXL Rewind ${year}`,
+              url: `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`,
+              color: COLOR.acm,
+              description: `**${p.archetype.icon} ${p.archetype.title}** — *${p.archetype.tagline}*${champLine}${isPublicCard ? "" : "\n\n*🔒 Only you can see this — switch your Rewind to Shareable to show your Trading Card in Discord.*"}`,
+              ...(isPublicCard
+                ? { image: { url: `${SITE}/api/wrapped/${year}/card?handle=${encodeURIComponent(p.handle)}&format=og&v=${v}` } }
+                : {}),
+              footer: { text: `PSUT ACM · PXL Rewind ${year}` },
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [
+                linkButton(`Open ${p.handle}'s ${year} Rewind`, `${SITE}/wrapped/${year}/${encodeURIComponent(p.handle)}`, "✨"),
+                linkButton(`PSUT Club Wrapped ${year}`, `${SITE}/wrapped/${year}`, "🏆"),
+              ],
+            },
+          ],
+        };
+      }
+      if (built && !built.snapshot.isPublic) {
+        return { flags: EPHEMERAL, content: `🔒 **${md(member.cfHandle)}**'s ${year} PXL Rewind is set to private.` };
+      }
+    }
+
+    // Unlinked Discord member (Growth Hook!) → show Discord teaser + /link CTA!
+    if (!handleOpt) {
+      const dStats = await loadDiscordSummaryForUser(year, targetDiscordId);
+      if (dStats) {
+        const parts = [
+          `**${dStats.messageCount.toLocaleString()}** messages sent`,
+          dStats.reactionsReceived ? `**${dStats.reactionsReceived.toLocaleString()}** reactions earned${dStats.topEmoji ? ` (top: ${dStats.topEmoji})` : ""}` : null,
+          dStats.topChannel ? `Home channel: **#${md(dStats.topChannel.name)}**` : null,
+          dStats.legacyBotCommands ? `**${dStats.legacyBotCommands}** legacy TLE bot commands 📼` : null,
+        ].filter(Boolean);
+
+        return {
+          embeds: [
+            {
+              title: `✨ ${md(dStats.username)}'s ${year} Discord Teaser`,
+              color: COLOR.acm,
+              description: `${parts.join("\n")}\n\nWant your full **${year} PXL Rewind**, Codeforces stats, **16-bit Trading Card**, and \`REWIND '${String(year).slice(-2)}\` badge? Sign in to PXL Arena and run \`/link\`!`,
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [linkButton(`Explore PSUT Club Wrapped ${year}`, `${SITE}/wrapped/${year}`, "🏆")],
+            },
+          ],
+        };
+      }
+    }
+
+    return {
+      content: handleOpt
+        ? `No Arena member found for **${md(handleOpt)}**. Check if they're in PSUT's ${year} roster here: ${SITE}/wrapped/${year}/claim/${encodeURIComponent(handleOpt)}`
+        : `Link your Arena account with \`/link\` to unlock your **${year} PXL Rewind** & Trading Card!\n${SITE}/wrapped/${year}`,
+    };
+  }
 
   if (name === "graph") {
     const chart = GRAPH_KINDS.find((k) => k.id === opt(i, "chart"));
@@ -433,6 +594,73 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 }
 
 // ---------------------------------------------------------------------------
+// /todo: the website's To-do list (src/lib/todo.ts), private to the member
+// ---------------------------------------------------------------------------
+
+async function todoCommand(discordId: string, sub: ReturnType<typeof subcommand>): Promise<Reply> {
+  const me = await memberByDiscord(discordId);
+  if (!me) return { content: linkHint };
+  const gate = (await policyForUser(me)).feature("todo");
+  if (!gate.visible) return { content: "The To-do list is turned off right now." };
+  // Read-only (admin › POLICY) allows /todo list but no changes, like the website.
+  if (sub.name !== "list" && !gate.writable) return { content: gate.message || "The To-do list is read-only right now." };
+  const now = new Date();
+  const [{ blocks, tasks }, sort] = await Promise.all([todoList(me), getSort(me)]);
+  const open = openInOrder(blocks, tasks, sort, now);
+  const blockName = (id: string | null) => blocks.find((b) => b.id === id)?.name ?? null;
+  const web = `${SITE}/todo`;
+
+  if (sub.name === "add") {
+    const title = oneLine(String(sub.opt("task") ?? ""));
+    if (!title) return { content: "Type what to study, e.g. `/todo add task:flutter 1`." };
+    const asked = sub.opt("block");
+    const block = asked ? findBlock(blocks, String(asked)) : null;
+    if (asked && !block) return { content: `You have no block called **${md(String(asked))}**. Your blocks: ${blockList(blocks)}.` };
+    const r = await addTask(me, block?.id ?? null, title.slice(0, LIMITS.title));
+    if ("error" in r) return { content: `⚠ ${r.error}` };
+    return { content: `➕ Added **${md(title)}** ${block ? `to **${md(block.name)}**` : "as a loose task"}. [Open your list](${web})` };
+  }
+
+  if (sub.name === "done") {
+    const n = Number(sub.opt("number"));
+    const task = open[n - 1];
+    if (!task) return { content: open.length ? `There's no task ${n}: run **/todo list** to see the numbers (1 to ${open.length}).` : "Nothing left to do. 🎉" };
+    await setTaskStatus(me, task.id, "done");
+    const where = blockName(task.blockId);
+    return { content: `✔ Done: **${md(task.title)}**${where ? ` (${md(where)})` : ""}. ${open.length - 1} left. Wrong one? Undo it on [the website](${web}).` };
+  }
+
+  // list
+  const asked = sub.opt("block");
+  const block = asked ? findBlock(blocks, String(asked)) : null;
+  if (asked && !block) return { content: `You have no block called **${md(String(asked))}**. Your blocks: ${blockList(blocks)}.` };
+  // Numbers stay the ones from the whole list, so /todo done works with a filtered list too.
+  const shown = open.map((t, k) => ({ t, n: k + 1 })).filter(({ t }) => !block || t.blockId === block.id);
+  if (!shown.length) return { content: `${block ? `Nothing open in **${md(block.name)}**.` : "Nothing open on your list."} Add one with **/todo add**.` };
+  const lines: { text: string; task: boolean }[] = [];
+  let last: string | null | undefined;
+  for (const { t, n } of shown) {
+    if (t.blockId !== last) lines.push({ text: `**${md(blockName(t.blockId) ?? "Loose tasks")}**`, task: false });
+    last = t.blockId;
+    lines.push({ text: `\`${n}\` ${t.status === "doing" ? "◐ " : ""}${md(t.title)}`, task: true });
+  }
+  const kept = fitLines(lines);
+  const hidden = shown.length - kept.filter((l) => l.task).length;
+  const text = kept.map((l) => l.text);
+  if (hidden) text.push(`…and ${hidden} more on [the website](${web}).`);
+  text.push("Mark one done with **/todo done number:<n>**.");
+  return { content: text.join("\n") };
+}
+
+/** The member's block names, as many as fit in a message. */
+function blockList(blocks: { name: string; archivedAt: Date | null }[]) {
+  const names = blocks.filter((b) => !b.archivedAt).map((b) => ({ text: `**${md(b.name)}**` }));
+  if (!names.length) return "none yet (make one on the website)";
+  const kept = fitLines(names, DISCORD_BUDGET - 300);
+  return kept.map((b) => b.text).join(", ") + (kept.length < names.length ? ` and ${names.length - kept.length} more` : "");
+}
+
+// ---------------------------------------------------------------------------
 // The pinned guide (#arena-commands) and welcome (#arena-announcements)
 // ---------------------------------------------------------------------------
 
@@ -440,15 +668,15 @@ export async function slowReply(i: Interaction): Promise<Reply> {
 function guideMessages(arena: string, contests: string) {
   return [
     `# 🎮 PXL Arena commands
-Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Your **/gimme** picks, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
+Type these in <#${arena}>. They follow the website's menus: **play**, **compete** and **ranks**. Your **/gimme** picks, **/todo**, **/help**, **/link** and **/pings** are private: only you see them. Gitguds are public, so everyone sees what you're grinding (only you can press their buttons).
 
 ## 🔗 Start here
 **\`/link\`** Connect your Discord to your PXL Arena account. Do it once; everything about *you* needs it.
 **\`/pings\`** Turn **@Arena** pings on or off: the Daily Gud every midnight, the weekly winners and Arena announcements.
 
 ## ▶ Play
-**\`/gitgud\`** \`rating\` \`to\` \`topic\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**.
-**\`/gimme\`** \`rating\` \`to\` \`topic\` A problem you've never solved. One click makes it your gitgud.
+**\`/gitgud\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range, \`div\` + \`letter\` rolls BY LETTER, e.g. a Div. 2 D). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**. BY LETTER on a split problem (D1/D2): **🔀** switches versions, and after a solve **⬆ Harder version** goes on to D2.
+**\`/gimme\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
 **\`/duel\`** \`@opponent\` \`rating\` \`minutes\` A 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.
 
@@ -463,6 +691,7 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/stalk\`** \`@member\` or \`handle\` What someone has been solving: latest or hardest, by rating and topic. Works for any Codeforces handle.
 
 ## 🛒 You
+**\`/todo\`** \`add\` \`list\` \`done\` Your private to-do list (the same one as on the website): add a task to a block, see your open tasks numbered, and tick one off by its number.
 **\`/help\`** Suggest an add-on or report a bug to the committee.
 
 ## 📡 What PXL posts by itself

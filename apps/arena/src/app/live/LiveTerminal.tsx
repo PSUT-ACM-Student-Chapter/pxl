@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hms } from "@/components/format";
-import { Pxl } from "@/components/Pxl";
+import { Pagination } from "@/components/Pagination";
 import { Window } from "@/components/Window";
 import type { LiveView } from "@/lib/live";
+import { paginate } from "@/lib/pagination";
 
 const SHORT: Record<string, string> = {
   WRONG_ANSWER: "WA",
@@ -47,6 +48,10 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("all");
   const [probFilter, setProbFilter] = useState<string>("");
   const [userFilter, setUserFilter] = useState<string>("");
+  const [feedPage, setFeedPage] = useState(1);
+  const [feedPageSize, setFeedPageSize] = useState(15);
+  const [standingsPages, setStandingsPages] = useState<Record<number, number>>({});
+  const [standingsPageSize, setStandingsPageSize] = useState(20);
 
   const seen = useRef(new Set(initial.feed.map((f) => f.id)));
   const [fresh, setFresh] = useState<Set<number>>(() => new Set());
@@ -94,10 +99,20 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
     const playerNames = [...new Set(view.standings.map((s) => s.handle))];
 
     // Problem names and solve stats (keyed by contestId-index so Div. 1 + Div. 2 never collide).
-    const probMap = new Map<string, { key: string; contestId: number; index: string; name: string; solved: number; attempted: number; tries: number; firstBlood: string | null }>();
+    const probMap = new Map<
+      string,
+      { key: string; contestId: number; index: string; name: string; rating: number | null; solved: number; attempted: number; tries: number; firstBlood: string | null }
+    >();
+    for (const c of view.contests) {
+      for (const p of c.problems ?? []) {
+        const key = `${c.id}-${p.index}`;
+        probMap.set(key, { key, contestId: c.id, index: p.index, name: p.name, rating: p.rating, solved: 0, attempted: 0, tries: 0, firstBlood: null });
+      }
+    }
     for (const f of view.feed) {
       const key = `${f.contestId}-${f.index}`;
-      const cur = probMap.get(key) ?? { key, contestId: f.contestId, index: f.index, name: f.name, solved: 0, attempted: 0, tries: 0, firstBlood: null };
+      const cur = probMap.get(key) ?? { key, contestId: f.contestId, index: f.index, name: f.name, rating: null, solved: 0, attempted: 0, tries: 0, firstBlood: null };
+      if (!cur.name || cur.name === cur.index) cur.name = f.name;
       cur.tries++;
       if (f.firstBlood) cur.firstBlood = f.handle;
       probMap.set(key, cur);
@@ -107,13 +122,13 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
       contestPlayers.set(r.contestId, (contestPlayers.get(r.contestId) ?? 0) + 1);
       for (const [idx, cell] of Object.entries(r.cells)) {
         const key = `${r.contestId}-${idx}`;
-        const cur = probMap.get(key) ?? { key, contestId: r.contestId, index: idx, name: idx, solved: 0, attempted: 0, tries: 0, firstBlood: null };
+        const cur = probMap.get(key) ?? { key, contestId: r.contestId, index: idx, name: idx, rating: null, solved: 0, attempted: 0, tries: 0, firstBlood: null };
         cur.attempted++;
         if (cell.acSec != null) cur.solved++;
         probMap.set(key, cur);
       }
     }
-    const problemList = [...probMap.values()].sort((a, b) => a.contestId - b.contestId || a.index.localeCompare(b.index));
+    const problemList = [...probMap.values()];
 
     const list: Award[] = [];
 
@@ -229,7 +244,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
     }
 
     return { awards: list, problemList, players: playerNames };
-  }, [view.feed, view.standings]);
+  }, [view.contests, view.feed, view.standings]);
 
   const filteredFeed = useMemo(() => {
     return view.feed.filter((f) => {
@@ -247,28 +262,23 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-end gap-4">
-          <Pxl mood={view.isLive ? "wow" : "happy"} size={56} />
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">LIVE ROUNDS</h1>
-              {view.isLive ? (
-                <span className="border-2 border-signal bg-signal/15 px-2 py-0.5 font-pixel text-[9px] text-signal">
-                  <span className="blink">●</span> LIVE · {view.standings.length} IN
-                </span>
-              ) : (
-                <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[9px] text-ink/75">
-                  ROUND RECAP
-                </span>
-              )}
-            </div>
+      <div className={`flex flex-wrap items-center justify-between gap-4 border-2 border-line p-4 ${view.isLive ? "bg-signal/10" : "bg-surface"}`}>
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {view.isLive ? (
+              <span className="border-2 border-signal bg-signal px-2 py-0.5 font-pixel text-[9px] text-white">
+                <span className="blink">●</span> LIVE · {view.standings.length} IN
+              </span>
+            ) : (
+              <span className="border-2 border-line bg-panel px-2 py-0.5 font-pixel text-[9px] text-ink/80">
+                LAST ROUND RECAP
+              </span>
+            )}
             {view.contests.map((c) => {
               const end = c.start + c.durationSec * 1000;
               return (
-                <p key={c.id} className="font-term text-xl text-acm-dark">
-                  &gt; {view.isLive ? "active: " : "last round: "}
-                  <a href={`https://codeforces.com/contest/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold underline">
+                <span key={c.id} className="font-term text-xl text-title">
+                  <a href={`https://codeforces.com/contest/${c.id}`} target="_blank" rel="noreferrer" className="font-semibold underline hover:text-acm-dark">
                     {c.name} ↗
                   </a>{" "}
                   {view.isLive &&
@@ -277,23 +287,23 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                     ) : (
                       <span className="text-ink/75">[{c.phase === "SYSTEM_TEST" ? "system testing…" : "waiting for system tests…"}]</span>
                     ))}
-                </p>
+                </span>
               );
             })}
-            {next && (
-              <p className="font-term text-lg text-ink/75">
-                &gt; next:{" "}
-                <a href={`https://codeforces.com/contests/${next.id}`} target="_blank" rel="noreferrer" className="underline">
-                  {next.name}
-                </a>{" "}
-                in <strong className="text-title">{until(next.start - now)}</strong>
-              </p>
-            )}
           </div>
+          {next && (
+            <p className="font-term text-lg text-ink/75">
+              &gt; next:{" "}
+              <a href={`https://codeforces.com/contests/${next.id}`} target="_blank" rel="noreferrer" className="underline">
+                {next.name}
+              </a>{" "}
+              in <strong className="text-title">{until(next.start - now)}</strong>
+            </p>
+          )}
         </div>
 
         {!view.isLive && view.contests[0] && (
-          <Link href={`/ratings?round=${view.contests[0].id}`} className="btn">
+          <Link href={`/contests?tab=results&round=${view.contests[0].id}`} className="btn">
             RATING CHANGES ▶
           </Link>
         )}
@@ -326,105 +336,151 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
       )}
 
       {/* PSUT Standings */}
-      <Window title={`PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"})`}>
+      <Window
+        title={
+          !multi && view.contests[0]?.problems?.length
+            ? `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"} · ${view.contests[0].problems.length} PROBLEM${view.contests[0].problems.length === 1 ? "" : "S"})`
+            : `PSUT_STANDINGS (${view.standings.length} PLAYER${view.standings.length === 1 ? "" : "S"})`
+        }
+      >
         {view.standings.length === 0 ? (
           <p className="font-term text-xl text-ink/70">&gt; no PSUT submissions recorded yet.</p>
         ) : (
           view.contests.map((c) => {
             const rows = view.standings.filter((s) => s.contestId === c.id);
             if (!rows.length) return null;
-            const problems = [...new Set(rows.flatMap((r) => Object.keys(r.cells)))].sort();
+            const problems = c.problems?.length
+              ? c.problems.map((p) => p.index)
+              : [...new Set(rows.flatMap((r) => Object.keys(r.cells)))].sort((a, b) =>
+                  a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+                );
+            const paged = paginate(rows, standingsPages[c.id] ?? 1, standingsPageSize);
             return (
-              <div key={c.id} className="overflow-x-auto">
-                {multi && <p className="mb-2 font-semibold">{c.name}</p>}
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b-2 border-line font-pixel text-[8px] text-ink/70">
-                      <th className="py-2 pr-2">#</th>
-                      <th className="py-2 pr-3">MEMBER</th>
-                      <th className="py-2 pr-2 text-center">SOLVED</th>
-                      <th className="py-2 pr-3 text-right">PEN</th>
-                      {problems.map((p) => {
-                        const pKey = `${c.id}-${p}`;
-                        const info = problemList.find((x) => x.key === pKey);
+              <div key={c.id} className="space-y-2">
+                <div className="overflow-x-auto">
+                  {multi && (
+                    <p className="mb-2 font-semibold">
+                      {c.name}
+                      {problems.length > 0 && <span className="ml-2 font-term text-base font-normal text-ink/65">({problems.length} problems)</span>}
+                    </p>
+                  )}
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b-2 border-line font-pixel text-[8px] text-ink/70">
+                        <th className="whitespace-nowrap py-2 pr-2">#</th>
+                        <th className="whitespace-nowrap py-2 pr-3">MEMBER</th>
+                        <th className="whitespace-nowrap py-2 pr-2 text-center">SOLVED</th>
+                        <th className="whitespace-nowrap py-2 pr-3 text-right">PEN</th>
+                        {problems.map((p) => {
+                          const pKey = `${c.id}-${p}`;
+                          const info = problemList.find((x) => x.key === pKey);
+                          const untouched = !rows.some((r) => r.cells[p]);
+                          const tip = info
+                            ? `${p} · ${info.name}${info.rating ? ` (${info.rating})` : ""}${untouched ? " — no PSUT attempts yet" : ""}`
+                            : p;
+                          return (
+                            <th key={p} className="whitespace-nowrap px-1.5 py-2 text-center" title={tip}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setProbFilter(probFilter === pKey ? "" : pKey);
+                                  setFeedPage(1);
+                                }}
+                                className={`px-1.5 py-0.5 hover:underline ${
+                                  probFilter === pKey ? "bg-sky text-title" : untouched ? "text-ink/40 hover:text-ink/80" : ""
+                                }`}
+                              >
+                                {p}
+                              </button>
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-ink/10">
+                      {paged.items.map((r, i) => {
+                        const rank = paged.start + i;
                         return (
-                          <th key={p} className="px-1.5 py-2 text-center" title={info?.name}>
-                            <button
-                              type="button"
-                              onClick={() => setProbFilter(probFilter === pKey ? "" : pKey)}
-                              className={`px-1.5 py-0.5 hover:underline ${probFilter === pKey ? "bg-sky text-title" : ""}`}
-                            >
-                              {p}
-                            </button>
-                          </th>
+                          <tr key={r.handle} className={userFilter === r.handle ? "bg-sky/50" : "hover:bg-surface"}>
+                            <td className="py-2 pr-2 font-term text-lg tabular-nums text-ink/75">{rank}</td>
+                            <td className="py-2 pr-3 whitespace-nowrap">
+                              <Link href={`/u/${encodeURIComponent(r.handle)}`} className="font-semibold text-title hover:underline">
+                                {r.handle}
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUserFilter(userFilter === r.handle ? "" : r.handle);
+                                  setFeedPage(1);
+                                }}
+                                className="ml-2 text-xs text-ink/55 hover:text-acm-dark hover:underline"
+                                title={`Filter submissions by ${r.handle}`}
+                              >
+                                {userFilter === r.handle ? "[filtered]" : "[subs]"}
+                              </button>
+                            </td>
+                            <td className="py-2 pr-2 text-center font-pixel text-xs tabular-nums text-acm-dark">{r.solved}</td>
+                            <td className="py-2 pr-3 text-right font-term text-lg tabular-nums text-ink/75">{r.penalty}</td>
+                            {problems.map((p) => {
+                              const cell = r.cells[p];
+                              return (
+                                <td key={p} className="px-1.5 py-1.5 text-center">
+                                  {!cell ? (
+                                    <span className="text-ink/25">·</span>
+                                  ) : cell.acSec != null ? (
+                                    <div
+                                      className="inline-flex flex-col items-center rounded-[3px] border border-phosphor/60 bg-phosphor/15 px-2 py-0.5 leading-none"
+                                      title={`Solved at ${hms(cell.acSec)}${cell.wrong ? ` (${cell.wrong} wrong)` : ""}`}
+                                    >
+                                      <span className="font-semibold text-acm-dark">+{cell.wrong || ""}</span>
+                                      <span className="mt-0.5 font-term text-xs text-ink/70">{Math.floor(cell.acSec / 60)}m</span>
+                                    </div>
+                                  ) : cell.pending ? (
+                                    <span className="rounded-[3px] border border-acm/50 bg-acm/10 px-2 py-0.5 font-semibold text-acm-dark">?</span>
+                                  ) : (
+                                    <span className="rounded-[3px] border border-signal/50 bg-signal/10 px-2 py-0.5 font-semibold text-signal">
+                                      -{cell.wrong}
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
                         );
                       })}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-ink/10">
-                    {rows.map((r, i) => (
-                      <tr key={r.handle} className={userFilter === r.handle ? "bg-sky/50" : "hover:bg-surface"}>
-                        <td className="py-2 pr-2 font-term text-lg text-ink/75">{i + 1}</td>
-                        <td className="py-2 pr-3 whitespace-nowrap">
-                          <Link href={`/u/${encodeURIComponent(r.handle)}`} className="font-semibold text-title hover:underline">
-                            {r.handle}
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => setUserFilter(userFilter === r.handle ? "" : r.handle)}
-                            className="ml-2 text-xs text-ink/55 hover:text-acm-dark hover:underline"
-                            title={`Filter submissions by ${r.handle}`}
-                          >
-                            {userFilter === r.handle ? "[filtered]" : "[subs]"}
-                          </button>
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-line bg-surface/70 font-term text-sm text-ink/75">
+                        <td colSpan={4} className="whitespace-nowrap py-1.5 pr-3 text-right">
+                          PSUT solve rate:
                         </td>
-                        <td className="py-2 pr-2 text-center font-pixel text-xs text-acm-dark">{r.solved}</td>
-                        <td className="py-2 pr-3 text-right font-term text-lg text-ink/75">{r.penalty}</td>
                         {problems.map((p) => {
-                          const cell = r.cells[p];
+                          const solved = rows.filter((r) => r.cells[p]?.acSec != null).length;
+                          const attempted = rows.filter((r) => r.cells[p] != null).length;
+                          const pct = Math.round((solved / rows.length) * 100);
                           return (
-                            <td key={p} className="px-1.5 py-1.5 text-center">
-                              {!cell ? (
-                                <span className="text-ink/25">·</span>
-                              ) : cell.acSec != null ? (
-                                <div
-                                  className="inline-flex flex-col items-center rounded-[3px] border border-phosphor/60 bg-phosphor/15 px-2 py-0.5 leading-none"
-                                  title={`Solved at ${hms(cell.acSec)}${cell.wrong ? ` (${cell.wrong} wrong)` : ""}`}
-                                >
-                                  <span className="font-semibold text-acm-dark">+{cell.wrong || ""}</span>
-                                  <span className="mt-0.5 font-term text-xs text-ink/70">{Math.floor(cell.acSec / 60)}m</span>
-                                </div>
-                              ) : cell.pending ? (
-                                <span className="rounded-[3px] border border-acm/50 bg-acm/10 px-2 py-0.5 font-semibold text-acm-dark">?</span>
-                              ) : (
-                                <span className="rounded-[3px] border border-signal/50 bg-signal/10 px-2 py-0.5 font-semibold text-signal">
-                                  -{cell.wrong}
-                                </span>
-                              )}
+                            <td key={p} className={`px-1.5 py-1.5 text-center ${attempted === 0 ? "opacity-45" : ""}`}>
+                              <span className="font-semibold text-title">{solved}/{rows.length}</span>
+                              <span className="block text-xs leading-none text-ink/60">{pct}%</span>
                             </td>
                           );
                         })}
                       </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr className="border-t-2 border-line bg-surface/70 font-term text-sm text-ink/75">
-                      <td colSpan={4} className="py-1.5 pr-3 text-right">
-                        PSUT solve rate:
-                      </td>
-                      {problems.map((p) => {
-                        const solved = rows.filter((r) => r.cells[p]?.acSec != null).length;
-                        const pct = Math.round((solved / rows.length) * 100);
-                        return (
-                          <td key={p} className="px-1.5 py-1.5 text-center">
-                            <span className="font-semibold text-title">{solved}/{rows.length}</span>
-                            <span className="block text-xs leading-none text-ink/60">{pct}%</span>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  </tfoot>
-                </table>
+                    </tfoot>
+                  </table>
+                </div>
+                <Pagination
+                  page={paged.page}
+                  total={paged.total}
+                  pageSize={standingsPageSize}
+                  onPageChange={(p) => setStandingsPages((prev) => ({ ...prev, [c.id]: p }))}
+                  onPageSizeChange={(sz) => {
+                    setStandingsPageSize(sz);
+                    setStandingsPages({});
+                  }}
+                  pageSizeOptions={[20, 50, 100]}
+                  itemLabel="players"
+                />
               </div>
             );
           })
@@ -442,7 +498,10 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
             <select
               id="live-player"
               value={userFilter}
-              onChange={(e) => setUserFilter(e.target.value)}
+              onChange={(e) => {
+                setUserFilter(e.target.value);
+                setFeedPage(1);
+              }}
               className="field mt-1 w-44"
             >
               <option value="">All PSUT ({players.length})</option>
@@ -457,7 +516,10 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
             <select
               id="live-problem"
               value={probFilter}
-              onChange={(e) => setProbFilter(e.target.value)}
+              onChange={(e) => {
+                setProbFilter(e.target.value);
+                setFeedPage(1);
+              }}
               className="field mt-1 w-48"
             >
               <option value="">All problems</option>
@@ -482,7 +544,10 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
               <button
                 key={id}
                 type="button"
-                onClick={() => setVerdictFilter(id)}
+                onClick={() => {
+                  setVerdictFilter(id);
+                  setFeedPage(1);
+                }}
                 className={verdictFilter === id ? "btn !py-1.5 !text-[9px]" : "chip"}
               >
                 {label}
@@ -497,6 +562,7 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                 setUserFilter("");
                 setProbFilter("");
                 setVerdictFilter("all");
+                setFeedPage(1);
               }}
               className="chip"
             >
@@ -514,49 +580,66 @@ export function LiveTerminal({ initial }: { initial: LiveView }) {
                 ? "listening for PSUT submissions…"
                 : "nothing recorded for this round yet."}
           </p>
-        ) : (
-          <ul className="divide-y divide-ink/10">
-            {filteredFeed.map((f) => {
-              const ok = f.verdict === "OK";
-              const judging = f.verdict === "TESTING";
-              return (
-                <li
-                  key={f.id}
-                  className={`flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm ${fresh.has(f.id) ? "bg-sky/40" : ""}`}
-                >
-                  <span className="w-16 shrink-0 font-term text-base text-ink/65">{hms(f.sec)}</span>
-                  <Link href={`/u/${encodeURIComponent(f.handle)}`} className="w-32 shrink-0 truncate font-semibold text-title hover:underline">
-                    {f.handle}
-                  </Link>
-                  {ok ? (
-                    <span className="shrink-0 rounded-[3px] border border-phosphor/70 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
-                      ✔ PASSED
-                    </span>
-                  ) : judging ? (
-                    <span className="shrink-0 rounded-[3px] border border-acm/60 bg-acm/10 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
-                      … JUDGING
-                    </span>
-                  ) : (
-                    <span className="shrink-0 rounded-[3px] border border-signal/60 bg-signal/10 px-1.5 py-0.5 font-pixel text-[8px] text-signal">
-                      ✗ {SHORT[f.verdict] ?? f.verdict}
-                      {f.verdict !== "COMPILATION_ERROR" && f.verdict !== "SKIPPED" ? ` #${f.passedTests + 1}` : ""}
-                    </span>
-                  )}
-                  <span className="min-w-0 flex-1 truncate">
-                    <strong className="text-title">{f.index}</strong>
-                    {multi ? <span className="text-ink/60"> ({contestName(f.contestId).match(/Div\. ?\d/)?.[0] ?? f.contestId})</span> : null} ·{" "}
-                    <span className="text-ink/80">{f.name}</span>
-                  </span>
-                  {f.firstBlood && (
-                    <span className="shrink-0 whitespace-nowrap rounded-[3px] bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-paper">
-                      🩸 FIRST BLOOD
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        ) : (() => {
+          const pagedFeed = paginate(filteredFeed, feedPage, feedPageSize);
+          return (
+            <>
+              <ul className="divide-y divide-ink/10">
+                {pagedFeed.items.map((f) => {
+                  const ok = f.verdict === "OK";
+                  const judging = f.verdict === "TESTING";
+                  return (
+                    <li
+                      key={f.id}
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm ${fresh.has(f.id) ? "bg-sky/40" : ""}`}
+                    >
+                      <span className="w-16 shrink-0 font-term text-base tabular-nums text-ink/65">{hms(f.sec)}</span>
+                      <Link href={`/u/${encodeURIComponent(f.handle)}`} className="w-32 shrink-0 truncate font-semibold text-title hover:underline">
+                        {f.handle}
+                      </Link>
+                      {ok ? (
+                        <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-phosphor/70 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
+                          ✔ PASSED
+                        </span>
+                      ) : judging ? (
+                        <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-acm/60 bg-acm/10 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
+                          … JUDGING
+                        </span>
+                      ) : (
+                        <span className="shrink-0 whitespace-nowrap rounded-[3px] border border-signal/60 bg-signal/10 px-1.5 py-0.5 font-pixel text-[8px] text-signal">
+                          ✗ {SHORT[f.verdict] ?? f.verdict}
+                          {f.verdict !== "COMPILATION_ERROR" && f.verdict !== "SKIPPED" ? ` #${f.passedTests + 1}` : ""}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate">
+                        <strong className="text-title">{f.index}</strong>
+                        {multi ? <span className="text-ink/60"> ({contestName(f.contestId).match(/Div\. ?\d/)?.[0] ?? f.contestId})</span> : null} ·{" "}
+                        <span className="text-ink/80">{f.name}</span>
+                      </span>
+                      {f.firstBlood && (
+                        <span className="shrink-0 whitespace-nowrap rounded-[3px] bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-paper">
+                          🩸 FIRST BLOOD
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <Pagination
+                page={pagedFeed.page}
+                total={pagedFeed.total}
+                pageSize={feedPageSize}
+                onPageChange={setFeedPage}
+                onPageSizeChange={(sz) => {
+                  setFeedPageSize(sz);
+                  setFeedPage(1);
+                }}
+                pageSizeOptions={[15, 30, 50]}
+                itemLabel="submissions"
+              />
+            </>
+          );
+        })()}
       </Window>
     </div>
   );

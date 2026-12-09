@@ -16,6 +16,7 @@ export async function saveMyHomeLayout(layout: unknown): Promise<HomeLayoutResul
   const parsed = parseHomeLayout(layout);
   if (!parsed) return { ok: false, error: "Invalid home layout." };
   await db.update(users).set({ homeLayout: parsed }).where(eq(users.id, user.id));
+  revalidatePath("/");
   return { ok: true, layout: parsed };
 }
 
@@ -24,6 +25,7 @@ export async function resetMyHomeLayout(): Promise<HomeLayoutResult> {
   const user = await requireUser();
   await db.update(users).set({ homeLayout: null }).where(eq(users.id, user.id));
   const layout = await getGlobalHomeLayout();
+  revalidatePath("/");
   return { ok: true, layout };
 }
 

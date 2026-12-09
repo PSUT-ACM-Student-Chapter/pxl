@@ -5,7 +5,7 @@ import { contests, db, problems, quests, solves, users } from "@/db";
 import * as cf from "./cf";
 import { ABANDON_COOLDOWN_SEC, isDoubleWeek, QUEST_EXPIRY_DAYS, questGp, weekStart } from "./scoring";
 import { atRandomPosition, NEWEST_POOL, normalProblem, pickRandom } from "./filters";
-import { parsePositions, positionsLabel, ratingLabel } from "./gitgud";
+import { nextVersionAfter, parsePositions, positionsLabel, ratingLabel } from "./gitgud";
 
 // GIT GUD quests. Roll a random unsolved problem, solve it on Codeforces, get
 // Gud Points (GP). One active quest at a time; finishing quests in a row builds
@@ -151,7 +151,8 @@ export async function rerollQuest(userId: string): Promise<Result> {
   const q = await activeQuest(userId);
   if (!q) return { ok: false, error: "No active gitgud to reroll." };
   const position = parsePositions(q.chosenTag);
-  const problem = position ? await pickByPosition(userId, q.chosenTag!, [q.problemKey]) : await pickProblem(userId, q.chosenRating, q.chosenRatingTo ?? q.chosenRating, q.chosenTag, [q.problemKey]);
+  // BY LETTER skips every version of the current problem: after a switch to C2, C1 would otherwise come right back.
+  const problem = position ? await pickByPosition(userId, q.chosenTag!, [q.problemKey, ...(await versionsOf(q.problemKey)).map((v) => v.key)]) : await pickProblem(userId, q.chosenRating, q.chosenRatingTo ?? q.chosenRating, q.chosenTag, [q.problemKey]);
   if (!problem) return { ok: false, error: position ? `No other unsolved ${positionsLabel(position)} problem.` : `No other unsolved ${ratingLabel(q.chosenRating, q.chosenRatingTo)}${q.chosenTag ? ` "${q.chosenTag}"` : ""} problem.` };
   await db
     .update(quests)
@@ -165,6 +166,64 @@ export async function rerollQuest(userId: string): Promise<Result> {
     })
     .where(and(eq(quests.id, q.id), eq(quests.status, "active")));
   return { ok: true };
+}
+
+/** A split problem's versions (C1, C2, C3…), easiest first, rated ones only; [] for a plain problem like "C". */
+export async function versionsOf(problemKey: string) {
+  const [contestId, index] = problemKey.split("-");
+  if (!/^[A-Z]\d$/.test(index ?? "")) return [];
+  const rows = await db
+    .select({ key: problems.key, index: problems.index, name: problems.name, rating: problems.rating, tags: problems.tags })
+    .from(problems)
+    .where(and(eq(problems.contestId, Number(contestId)), sql`${problems.index} ~ ${`^${index[0]}[0-9]$`}`))
+    .orderBy(problems.index);
+  return rows.flatMap((r) => (r.rating ? [{ ...r, rating: r.rating }] : []));
+}
+
+/**
+ * BY LETTER: switch the active gitgud to another version of its problem (C1 ⇄ C2), up or down.
+ * Not a reroll: the roll time, rerolls and combo stay, and GP comes from the version solved.
+ */
+export async function switchVersion(userId: string, key: string): Promise<Result> {
+  const q = await activeQuest(userId);
+  if (!q) return { ok: false, error: "No active gitgud." };
+  if (!parsePositions(q.chosenTag)) return { ok: false, error: "Only BY LETTER gitguds can switch versions." };
+  const v = (await versionsOf(q.problemKey)).find((x) => x.key === key && x.key !== q.problemKey);
+  if (!v) return { ok: false, error: "That isn't another version of this problem." };
+  const [solved] = await db.select().from(solves).where(and(eq(solves.userId, userId), eq(solves.problemKey, key)));
+  if (solved) return { ok: false, error: `You've already solved ${v.index}.` };
+  await db
+    .update(quests)
+    .set({ problemKey: v.key, problemName: v.name, problemRating: v.rating, tags: v.tags })
+    .where(and(eq(quests.id, q.id), eq(quests.status, "active")));
+  return { ok: true };
+}
+
+/**
+ * After a BY LETTER gitgud is solved: the next harder version of it the member hasn't solved
+ * (C1 → C2, or C3 if C2 is solved), and the ones skipped. Null if the last gitgud wasn't a solved split problem.
+ */
+export async function harderVersion(userId: string) {
+  const [last] = await recentQuests(userId, 1);
+  if (last?.status !== "solved" || !parsePositions(last.chosenTag)) return null;
+  const versions = await versionsOf(last.problemKey);
+  if (!versions.length) return null;
+  const solved = await db
+    .select({ k: solves.problemKey })
+    .from(solves)
+    .where(and(eq(solves.userId, userId), inArray(solves.problemKey, versions.map((v) => v.key))));
+  return { tag: last.chosenTag!, ...nextVersionAfter(versions, last.problemKey.split("-")[1], new Set(solved.map((s) => s.k))) };
+}
+
+/** "Harder version": start the next version up as a new gitgud (scored like any gitgud), keeping the BY LETTER pick. */
+export async function rollHarderVersion(user: { id: string; cfRating: number | null; questCombo: number }): Promise<Result<{ message: string }>> {
+  const h = await harderVersion(user.id);
+  if (!h) return { ok: false, error: "Your last gitgud has no harder version." };
+  const already = h.skipped.length ? `You've already solved ${h.skipped.join(" and ")}` : "";
+  if (!h.next) return { ok: false, error: already ? `${already}: nothing harder left. Roll a new one!` : "That was the hardest version. Roll a new one!" };
+  const r = await rollQuest(user, 800, h.tag, { fixedKey: h.next.key });
+  if (!r.ok) return r;
+  return { ok: true, message: already ? `${already}, so here's ${h.next.index}.` : `Here's ${h.next.index}.` };
 }
 
 /** Give up (TLE's ;nogud): only after thinking for 2 hours. Breaks the combo. */

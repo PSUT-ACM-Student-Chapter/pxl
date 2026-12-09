@@ -1,20 +1,20 @@
 // The PXL shop: cosmetics members buy with GIT GUD points (GP), from their
 // profile → SHOP. Nothing here changes scores or ranks: it's all looks. Some
 // items also need a goal reached first (a streak, gitguds solved, a rating…),
-// so they're trophies as much as purchases. Holiday items (`event`) are only
-// on sale during their holidays; whoever bought one keeps it forever.
+// so they're trophies as much as purchases. Holiday and season items (`event`)
+// are only on sale during their holiday or season; whoever got one keeps it forever.
 // Shared by the server (prices, buying) and the browser (previews).
 
 import type { CSSProperties } from "react";
-import { type Holiday, LOOK_FX } from "./look-fx";
+import { LOOK_FX, type Look } from "./look-fx";
 
-export type Slot = "frame" | "skin" | "name" | "effect" | "icon" | "title" | "banner" | "badge";
+export type Slot = "frame" | "skin" | "name" | "effect" | "icon" | "title" | "banner" | "backdrop" | "badge";
 export type Equipped = Partial<Record<Slot, string>>;
 export type Rarity = "common" | "rare" | "epic" | "legendary";
 export type GoalKind = "gitguds" | "streak" | "solved" | "daily" | "rating" | "level" | "duels";
 export type Goal = { kind: GoalKind; n: number };
 
-type Base = { id: string; name: string; description: string; price: number; rarity: Rarity; goal?: Goal; event?: Holiday[] };
+type Base = { id: string; name: string; description: string; price: number; rarity: Rarity; goal?: Goal; event?: Look[] };
 export type FrameItem = Base & { slot: "frame"; ring: string; glow?: string; anim?: "spin" | "pulse" | "glitch" };
 export type SkinItem = Base & { slot: "skin"; ink: string; paper: string; eyes?: string };
 export type NameItem = Base & { slot: "name"; color?: string; gradient?: string; anim?: boolean };
@@ -23,7 +23,9 @@ export type IconItem = Base & { slot: "icon"; glyph: string };
 export type TitleItem = Base & { slot: "title"; title: string };
 export type BannerItem = Base & { slot: "banner"; background: string };
 export type BadgeItem = Base & { slot: "badge"; glyph: string; color: string };
-export type ShopItem = FrameItem | SkinItem | NameItem | EffectItem | IconItem | TitleItem | BannerItem | BadgeItem;
+// Drawn faintly (BACKDROP_OPACITY) behind the player card, so use mid-tone colors that show in light and dark mode.
+export type BackdropItem = Base & { slot: "backdrop"; pattern: string };
+export type ShopItem = FrameItem | SkinItem | NameItem | EffectItem | IconItem | TitleItem | BannerItem | BackdropItem | BadgeItem;
 
 export const SLOTS: { slot: Slot; label: string; hint: string }[] = [
   { slot: "frame", label: "OUTLINES", hint: "A ring around your avatar, everywhere it shows." },
@@ -33,6 +35,7 @@ export const SLOTS: { slot: Slot; label: string; hint: string }[] = [
   { slot: "title", label: "TITLES", hint: "« A title » under your name." },
   { slot: "skin", label: "AVATAR SKINS", hint: "New colors for your pixel invader." },
   { slot: "banner", label: "BANNERS", hint: "The band across the top of your player card." },
+  { slot: "backdrop", label: "BACKDROPS", hint: "A faint pattern behind your player card. Faint on purpose: your stats stay easy to read." },
   { slot: "badge", label: "BADGES", hint: "Collectible emblems for your profile's collection." },
 ];
 
@@ -150,6 +153,16 @@ export const SHOP_ITEMS: ShopItem[] = [
   { slot: "banner", id: "banner-rainbow", rarity: "epic", price: 700, name: "Rank rainbow", description: "Every rank color in a row.", background: "linear-gradient(90deg, #808080, #008000, #03a89e, #0000ff, #aa00aa, #ff8c00, #ff0000)" },
   { slot: "banner", id: "banner-gold", rarity: "legendary", price: 1500, goal: { kind: "gitguds", n: 50 }, name: "Hall of fame", description: "For 50 gitguds solved. Pure gold.", background: "linear-gradient(90deg, #b8860b, #fff3b0, #f2b134, #fff3b0, #b8860b)" },
 
+  // ── Backdrops behind your player card ────────────────────────────────────
+  { slot: "backdrop", id: "backdrop-grid", rarity: "common", price: 150, name: "Graph paper", description: "For plotting your rating going up.", pattern: "linear-gradient(#0085ca 1px, transparent 1px) 0 0 / 16px 16px, linear-gradient(90deg, #0085ca 1px, transparent 1px) 0 0 / 16px 16px" },
+  { slot: "backdrop", id: "backdrop-dots", rarity: "common", price: 150, name: "Polka dots", description: "Cheerful, like an AC on the first try.", pattern: "radial-gradient(#e0457b 0 3px, transparent 4px) 0 0 / 20px 20px" },
+  { slot: "backdrop", id: "backdrop-checkers", rarity: "common", price: 180, name: "Checkerboard", description: "Your move.", pattern: "conic-gradient(#5b4b9a 25%, transparent 0 50%, #5b4b9a 0 75%, transparent 0) 0 0 / 28px 28px" },
+  { slot: "backdrop", id: "backdrop-waves", rarity: "rare", price: 300, name: "Ripples", description: "Rings spreading out from the corner.", pattern: "repeating-radial-gradient(circle at 0 100%, #0085ca 0 6px, transparent 6px 18px)" },
+  { slot: "backdrop", id: "backdrop-circuit", rarity: "rare", price: 350, name: "Circuit board", description: "Traces and solder points.", pattern: "radial-gradient(#3ddc5f 0 3px, transparent 4px) 0 0 / 40px 28px, repeating-linear-gradient(90deg, #3ddc5f 0 2px, transparent 2px 40px), repeating-linear-gradient(0deg, #3ddc5f 0 2px, transparent 2px 28px)" },
+  { slot: "backdrop", id: "backdrop-sunburst", rarity: "epic", price: 700, name: "Sunburst", description: "Rays from behind your avatar.", pattern: "repeating-conic-gradient(from 0deg at 10% 50%, #f2b134 0 8deg, transparent 0 16deg)" },
+  { slot: "backdrop", id: "backdrop-stars", rarity: "epic", price: 800, name: "Starfield", description: "A sky full of tiny stars.", pattern: "radial-gradient(#f2b134 0 2px, transparent 3px) 0 0 / 34px 30px, radial-gradient(#0085ca 0 1.5px, transparent 2.5px) 17px 15px / 34px 30px, radial-gradient(#e0457b 0 1px, transparent 2px) 8px 22px / 26px 26px" },
+  { slot: "backdrop", id: "backdrop-rainbow", rarity: "legendary", price: 1600, name: "Rank rainbow", description: "Every rank color, washed across your card.", pattern: "linear-gradient(100deg, #808080, #008000, #03a89e, #0000ff, #aa00aa, #ff8c00, #ff0000)" },
+
   // ── Collectible badges ───────────────────────────────────────────────────
   { slot: "badge", id: "badge-hello", rarity: "common", price: 100, name: "Hello World", description: "Where it all started.", glyph: "👋", color: "#cfe8f7" },
   { slot: "badge", id: "badge-bug", rarity: "common", price: 100, name: "Bug Squasher", description: "It's not a bug, it's a feature.", glyph: "🐞", color: "#ffe3e6" },
@@ -178,7 +191,32 @@ SHOP_ITEMS.push(
   { slot: "title", id: "title-nashama", event: ["independence-day", "army-day"], rarity: "rare", price: 200, name: "Nashama Coder", description: "Codes for Jordan.", title: "Nashama Coder" },
   { slot: "banner", id: "banner-fireworks", event: ["new-year"], rarity: "rare", price: 300, name: "Fireworks", description: "Bursts of color at midnight.", background: "radial-gradient(circle at 20% 50%, #f2d046 0 6px, transparent 7px), radial-gradient(circle at 60% 40%, #e0457b 0 6px, transparent 7px), radial-gradient(circle at 85% 60%, #0085ca 0 6px, transparent 7px), #0b1f4b" },
   { slot: "title", id: "title-fake-gm", event: ["april-fools"], rarity: "common", price: 100, name: "Totally Legit Grandmaster", description: "Trust me.", title: "Totally Legit Grandmaster" },
+
+  // Winter (December to February in Amman).
+  { slot: "icon", id: "icon-snowflake", event: ["winter"], rarity: "common", price: 120, name: "Snowflake", description: "No two solutions alike.", glyph: "❄️" },
+  { slot: "title", id: "title-cold-start", event: ["winter"], rarity: "common", price: 120, name: "Cold Start", description: "Slow first submit, then unstoppable.", title: "Cold Start" },
+  { slot: "badge", id: "badge-scarf", event: ["winter"], rarity: "common", price: 100, name: "Warm Scarf", description: "Coding in a cold lab.", glyph: "🧣", color: "#ffe3e6" },
+  { slot: "frame", id: "frame-frost", event: ["winter"], rarity: "rare", price: 350, name: "Frost outline", description: "Ice crystals all the way round.", ring: "repeating-conic-gradient(#ffffff 0 15deg, #9fdcff 0 30deg)", glow: "0 0 10px rgba(159,220,255,0.85)" },
+  { slot: "name", id: "name-icicle", event: ["winter"], rarity: "rare", price: 350, name: "Icicle", description: "Ice blue, glinting.", gradient: "linear-gradient(90deg, #0085ca, #7fd3ff, #c7ecff, #0085ca)", anim: true },
+  { slot: "skin", id: "skin-frost", event: ["winter"], rarity: "rare", price: 300, name: "Frost invader", description: "Ice blue on a winter night.", ink: "#9fdcff", paper: "#0b1f4b", eyes: "#0b1f4b" },
+  { slot: "banner", id: "banner-snowfall", event: ["winter"], rarity: "rare", price: 300, name: "Snowfall", description: "Flakes falling on a night sky.", background: "radial-gradient(circle, #ffffff 0 2px, transparent 3px) 0 0 / 14px 14px, radial-gradient(circle, #cfe8f7 0 1px, transparent 2px) 7px 7px / 14px 14px, #0b1f4b" },
+  { slot: "backdrop", id: "backdrop-snow", event: ["winter"], rarity: "rare", price: 300, name: "Snowdrift", description: "Flakes drifting behind your card.", pattern: "radial-gradient(#7fd3ff 0 3px, transparent 4px) 0 0 / 24px 24px, radial-gradient(#0085ca 0 2px, transparent 3px) 12px 12px / 24px 24px" },
+  { slot: "frame", id: "frame-aurora", event: ["winter"], rarity: "epic", price: 800, name: "Aurora outline", description: "Northern lights, slowly turning.", ring: "conic-gradient(#3ddc5f, #03a89e, #5b4b9a, #e0457b, #3ddc5f)", glow: "0 0 14px rgba(61,220,95,0.6)", anim: "spin" },
+
+  // Christmas (20 to 30 December, like its decorations).
+  { slot: "icon", id: "icon-present", event: ["christmas"], rarity: "common", price: 120, name: "Present", description: "It's an AC. It's always an AC.", glyph: "🎁" },
+  { slot: "badge", id: "badge-stocking", event: ["christmas"], rarity: "common", price: 100, name: "Stocking", description: "Hung by the monitor with care.", glyph: "🧦", color: "#ffe3e6" },
+  { slot: "icon", id: "icon-tree", event: ["christmas"], rarity: "rare", price: 250, name: "Christmas tree", description: "A segment tree, decorated.", glyph: "🎄" },
+  { slot: "title", id: "title-santa", event: ["christmas"], rarity: "rare", price: 200, name: "Santa's Helper", description: "Delivers accepted verdicts on time.", title: "Santa's Helper" },
+  { slot: "skin", id: "skin-elf", event: ["christmas"], rarity: "rare", price: 300, name: "Elf invader", description: "Green, with rosy eyes.", ink: "#1f8a3b", paper: "#fff4e0", eyes: "#c4302b" },
+  { slot: "banner", id: "banner-lights", event: ["christmas"], rarity: "rare", price: 300, name: "Fairy lights", description: "A string of colored bulbs.", background: "radial-gradient(circle at 10% 60%, #d7263d 0 4px, transparent 5px), radial-gradient(circle at 30% 40%, #f2d046 0 4px, transparent 5px), radial-gradient(circle at 50% 60%, #3ddc5f 0 4px, transparent 5px), radial-gradient(circle at 70% 40%, #0085ca 0 4px, transparent 5px), radial-gradient(circle at 90% 60%, #e0457b 0 4px, transparent 5px), #13162b" },
+  { slot: "frame", id: "frame-wreath", event: ["christmas"], rarity: "epic", price: 700, name: "Wreath outline", description: "Pine green with red berries.", ring: "repeating-conic-gradient(#1f8a3b 0 24deg, #c4302b 0 30deg)", glow: "0 0 12px rgba(242,208,70,0.6)", anim: "pulse" },
+  { slot: "backdrop", id: "backdrop-candy", event: ["christmas"], rarity: "rare", price: 300, name: "Wrapping paper", description: "Red and green stripes, like a present.", pattern: "repeating-linear-gradient(45deg, #c4302b 0 10px, transparent 10px 20px, #1f8a3b 20px 30px, transparent 30px 40px)" },
+  { slot: "name", id: "name-tinsel", event: ["christmas"], rarity: "epic", price: 700, name: "Tinsel", description: "Red, gold and green, shimmering.", gradient: "linear-gradient(90deg, #c4302b, #f2b134, #1f8a3b, #c4302b)", anim: true },
 );
+
+/** How strongly a backdrop shows over the card's own background: low enough that text on top stays easy to read. */
+export const BACKDROP_OPACITY = 0.16;
 
 export function shopItem(id: string | undefined | null) {
   return SHOP_ITEMS.find((i) => i.id === id) ?? null;
@@ -197,8 +235,8 @@ export function nameStyle(item: NameItem | null | undefined): CSSProperties {
   return { color: item.color };
 }
 
-/** "Halloween or Christmas"… for a holiday item. */
-export function eventLabel(event: Holiday[]) {
+/** "Halloween or Christmas"… for a holiday or season item. */
+export function eventLabel(event: Look[]) {
   return event.map((h) => LOOK_FX[h].label).join(" or ");
 }
 
@@ -215,4 +253,32 @@ export function featuredIds(weekKey: string) {
     if (!picks.includes(id)) picks.push(id);
   }
   return picks;
+}
+
+// Mystery packages: a random item you don't own yet. The odds go by price
+// (1 / price), so cheap items come up most and the priciest are rare finds:
+// with today's catalog about 71% common, 24.5% rare, 4% epic, 0.3% legendary.
+// 200 GP is about what a first package is worth on average; since packages never
+// repeat an item, later ones are worth more (decided on purpose, 2026-12).
+export const PACKAGE_PRICE = 200;
+
+/** What a package can give: items on sale now, without a goal (those stay trophies), that you don't own. */
+export function packagePool<T extends ShopItem & { onSale: boolean }>(items: T[], owned: Set<string>) {
+  return items.filter((i) => i.onSale && !i.goal && !owned.has(i.id));
+}
+
+/** Each item's chance in a package: proportional to 1 / its normal price. */
+export function packageOdds<T extends { price: number }>(pool: T[]) {
+  const total = pool.reduce((s, i) => s + 1 / i.price, 0);
+  return pool.map((item) => ({ item, chance: 1 / item.price / total }));
+}
+
+/** The item a roll in [0, 1) lands on (null for an empty pool). */
+export function pickFromPackage<T extends { price: number }>(pool: T[], roll: number): T | null {
+  let left = roll;
+  for (const { item, chance } of packageOdds(pool)) {
+    left -= chance;
+    if (left < 0) return item;
+  }
+  return pool.at(-1) ?? null; // float rounding at roll ≈ 1
 }

@@ -11,16 +11,18 @@ database or network access and are safe to import from client components and uni
 | `discord.ts` | The PXL Discord bot: REST calls with `DISCORD_BOT_TOKEN`, creating `#arena` / `#arena-announcements` / `#contest-announcements`, `discordTick()` (Daily Gud, first bloods, winners, duels, rounds, Mini Divs, tournaments, HIIT, coaching DMs), `postRatedRound()`, and `discordName()` |
 | `discord-bot.ts` | PXL's slash commands: signature check, command definitions, registration, `/link` tokens, replies, and the pinned guide |
 | `discord-play.ts` | PXL's interactive commands `/gitgud`, `/gimme`, `/duel` and their buttons |
-| `contest-reminders.ts` | 1-hour contest reminder logic called every 5 minutes by `/api/cron/reminders` (replaces the removed Vercel Workflow) |
+| `contest-reminders.ts` | 1-hour contest reminder logic called every 5 minutes by `/api/cron/reminders` |
 | `notify.ts`, `notify-rules.ts` | Multi-channel notification dispatcher (In-App, Discord DM, Email via Resend), dedupe, rate limiting, batches, and pure category/role/precedence rules |
 | `email.ts` | Resend email delivery and RFC 8058 HMAC-signed per-category unsubscribe tokens |
 | `reminders.ts`, `reminder-messages.ts` | Cooldown-protected smart reminder automations (`tournament_unregistered`, `hiit_streak_risk`, etc.) evaluated during cron sync |
 | `tag-colors.ts`, `graph-kinds.ts` | Fixed colors per Codeforces topic and the charts `/api/graph` can draw |
 | `chart-data.ts` | **Pure.** Numbers behind the TLE `;plot` charts (performance, extremes, solve speed, curve, gitgud deltas, rating bands). Tested in `chart-data.test.ts` |
+| `rating-heatmap.ts` | **Pure.** Rating-based calendar heatmap aggregation, Codeforces rating tiers, and week-grid builder. Tested in `rating-heatmap.test.ts` |
 | `theme.ts`, `looks.ts`, `look-fx.ts` | Light/dark/device theme (`pxl-theme` cookie), seasonal looks, and holiday FX (kept in sync with Reviews and Site) |
 | `level.ts` | Arena level from all-time GP and next Codeforces rank |
 | `stalk.ts` | Solved list for members (DB) or any handle (live CF) |
 | `nav.ts` | Top bar sections, account menu, notification unread count, and command palette pages built per viewer (`nav.test.ts`) |
+| `tours.ts` | **Pure.** Modular role-aware PXL tours, contextual page nudges, and quick tips (`tours.test.ts`) |
 | `search.ts` | Command palette search: members and problems |
 | `today.ts`, `home-blocks.ts` | Home page's "Today" data and **pure** draggable/customizable home-block registry, normalization and ordering |
 | `feedback.ts`, `github-issues.ts` | `/help` reports (5/day), admin inbox/replies, and `OPEN AS GITHUB ISSUE` integration |
@@ -38,7 +40,7 @@ database or network access and are safe to import from client components and uni
 | `scoring.ts` | **Pure.** Core rules and constants: solve points, Amman calendar (weeks start Sunday), streaks, duel scoring & Elo, GP, Daily Gud window, below-pace math, GIT GUD trend. Tested in `scoring.test.ts` |
 | `boards.ts` | Leaderboards, season start, sleeper detection, profile data, home ticker |
 | `progress.ts`, `progress-rules.ts` | Profile PROGRESS solo-rate and topic-weakness calculations |
-| `shop.ts`, `shop-catalog.ts` | Cosmetic shop purchases, equipped cosmetics, wallet balance, and ~110-item catalog |
+| `shop.ts`, `shop-catalog.ts` | Cosmetic shop purchases, mystery packages (random unowned item, odds ∝ 1 / price), equipped cosmetics, wallet balance, and ~125-item catalog with holiday and season (e.g. winter) limited editions |
 | `duels.ts` | 1v1 CPC duels: challenge → accept → live polling → finish (Elo) → resign |
 | `minidiv.ts` | Mini Div contests: lobby, problem pick, polling, ICPC standings, finish |
 | `tournaments.ts`, `tournament-engine.ts` | Knockout (with byes) & Swiss (with Buchholz) tournaments, auto-seeding, curated problem banks, scheduled duel slots, site banner, and **pure** bracket/seeding engine |
@@ -50,6 +52,8 @@ database or network access and are safe to import from client components and uni
 | `training.ts` | Historical training ladder badge helper (`bestTraining`) |
 | `semesters.ts` | Training semesters, archive, heads of training, `canAnnounce`, `startSemester()` |
 | `tracks.ts`, `track-input.ts` | Training tracks v2: draft/scheduled/live/published lectures, attached problems/hints/checks, templates, cloning, homework matrix, and **pure** input parser |
+| `todo.ts`, `todo-rules.ts` | The To-do list (`/todo`): owner-scoped blocks and tasks, the sort choice (kv), the day-before exam reminder, and **pure** sorting, badge, time-left, link and estimate rules (`todo-rules.test.ts`) |
+| `tle-legacy.ts`, `tle-legacy-rules.ts` | GIT GUD points from the retired TLE Discord bot: the admin import (People → OLD BOT GP), claiming by Discord id or handle as one solved quest dated 2000-01-01, and **pure** export parsing and GP conversion (`tle-legacy-rules.test.ts`) |
 | `coaching.ts`, `coach-topics.ts`, `coach-stats.ts`, `coach-charts.ts`, `coach-notebook.ts`, `coach-sessions.ts` | Full coaching subsystem: roster/pool/offers/pairs/blocks/rules/DMs, learning-plan topics, **pure** stats & unified problem parser, custom dashboard charts, trainee notebook & cheat sheet export, and timed study sessions |
 | `practice.ts` | `;gimme`, `;upsolve`, `;retry` problem pickers and tag list |
 | `tle-sheet.ts`, `sheet.ts` | TLE Eliminators CP-31 sheet (800–1900) progress, picker and board |

@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   absoluteUrl,
+  emailConfigured,
+  emailFrom,
   escapeHtml,
   makeUnsubscribeToken,
   renderNotificationEmail,
+  sendEmail,
+  sendEmailBatch,
   verifyUnsubscribeToken,
 } from "./email";
 
@@ -68,6 +72,10 @@ test("renderNotificationEmail includes sanitized Discord server invite link", ()
   });
   assert.ok(withInvite.html.includes("https://discord.gg/psut-acm"));
   assert.ok(withInvite.text.includes("https://discord.gg/psut-acm"));
+  assert.ok(withInvite.html.includes("/auth/discord?src=email"));
+  assert.ok(withInvite.html.toLowerCase().includes("push"));
+  assert.ok(withInvite.text.includes("/auth/discord?src=email"));
+  assert.ok(withInvite.text.toLowerCase().includes("push"));
 
   const unsafeInvite = renderNotificationEmail({
     to: "student@std.psut.edu.jo",
@@ -78,4 +86,95 @@ test("renderNotificationEmail includes sanitized Discord server invite link", ()
     discordInviteUrl: "javascript:alert(1)",
   });
   assert.ok(!unsafeInvite.html.includes("javascript:"));
+
+  const nonInviteDiscord = renderNotificationEmail({
+    to: "student@std.psut.edu.jo",
+    userId: "user-123",
+    category: "coaching",
+    title: "New block",
+    body: "Solve 3 problems",
+    discordInviteUrl: "https://discord.com/channels/123/456",
+  });
+  assert.ok(!nonInviteDiscord.html.includes("discord.com/channels"));
+});
+
+test("renderNotificationEmail renders sanitized club social media links", () => {
+  const email = renderNotificationEmail({
+    to: "student@std.psut.edu.jo",
+    userId: "user-123",
+    category: "events",
+    title: "Cook the Code",
+    body: "See you Friday!",
+    socialLinks: {
+      instagram: "https://instagram.com/psutacm",
+      linkedin: "https://linkedin.com/company/psut-acm",
+      website: "javascript:alert(1)",
+    },
+  });
+  assert.ok(email.html.includes("https://instagram.com/psutacm"));
+  assert.ok(email.html.includes("https://linkedin.com/company/psut-acm"));
+  assert.ok(email.text.includes("Instagram (https://instagram.com/psutacm)"));
+  assert.ok(!email.html.includes("javascript:"));
+});
+
+test("emailConfigured and emailFrom ignore blank or whitespace-only env vars", () => {
+  const prevKey = process.env.RESEND_API_KEY;
+  const prevFrom = process.env.EMAIL_FROM;
+  try {
+    process.env.RESEND_API_KEY = "   ";
+    process.env.EMAIL_FROM = "";
+    assert.equal(emailConfigured(), false);
+    assert.equal(emailFrom(), "PXL Arena <arena@psutacm.com>");
+
+    process.env.RESEND_API_KEY = " re_test_123 ";
+    process.env.EMAIL_FROM = "  PSUT ACM <no-reply@psutacm.com>  ";
+    assert.equal(emailConfigured(), true);
+    assert.equal(emailFrom(), "PSUT ACM <no-reply@psutacm.com>");
+  } finally {
+    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevKey;
+    if (prevFrom === undefined) delete process.env.EMAIL_FROM;
+    else process.env.EMAIL_FROM = prevFrom;
+  }
+});
+
+test("sendEmail and sendEmailBatch surface Resend error messages and handle blank EMAIL_FROM", async () => {
+  const prevKey = process.env.RESEND_API_KEY;
+  const prevFrom = process.env.EMAIL_FROM;
+  const prevBase = process.env.EMAIL_API_BASE;
+  const origFetch = globalThis.fetch;
+  try {
+    process.env.RESEND_API_KEY = " re_test_key ";
+    process.env.EMAIL_FROM = "";
+    process.env.EMAIL_API_BASE = "";
+
+    const seen: { url: string; auth: string | null; body: unknown }[] = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      seen.push({ url: String(input), auth: headers.get("authorization"), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ message: "The psutacm.com domain is not verified." }), { status: 403 });
+    }) as typeof fetch;
+
+    const sample = { to: "student@std.psut.edu.jo", userId: "u1", category: "events" as const, title: "Hi", body: "Hello" };
+    const single = await sendEmail(sample);
+    assert.equal(single.ok, false);
+    assert.equal(single.error, "The psutacm.com domain is not verified.");
+    assert.equal(seen[0].url, "https://api.resend.com/emails");
+    assert.equal(seen[0].auth, "Bearer re_test_key");
+    assert.equal((seen[0].body as { from: string }).from, "PXL Arena <arena@psutacm.com>");
+
+    const batch = await sendEmailBatch([sample, { ...sample, userId: "u2" }]);
+    assert.equal(batch.sent, 0);
+    assert.equal(batch.failed, 2);
+    assert.equal(batch.error, "The psutacm.com domain is not verified.");
+    assert.equal(seen[1].url, "https://api.resend.com/emails/batch");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevKey;
+    if (prevFrom === undefined) delete process.env.EMAIL_FROM;
+    else process.env.EMAIL_FROM = prevFrom;
+    if (prevBase === undefined) delete process.env.EMAIL_API_BASE;
+    else process.env.EMAIL_API_BASE = prevBase;
+  }
 });

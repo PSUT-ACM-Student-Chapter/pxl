@@ -18,6 +18,7 @@ export function ScopeSelect({ value, options }: { value: string; options: { valu
           if (e.target.value === "all") q.delete("scope");
           else q.set("scope", e.target.value);
           q.delete("all");
+          q.delete("page");
           router.push(`${pathname}?${q}`);
         }}
         className="field w-auto max-w-52 py-1 font-term text-lg"

@@ -32,7 +32,7 @@ committee, timeline or other content, jump to [Updating content each year](#upda
 
 | Part | What | Version |
 | --- | --- | --- |
-| Framework | [Next.js](https://nextjs.org) App Router (`output: "standalone"`), TypeScript | `next` 16.3.8 |
+| Framework | [Next.js](https://nextjs.org) App Router (`output: "standalone"`), TypeScript | `next` 16.5.0 |
 | UI | React | 19.2.8 |
 | Styling | Tailwind CSS v4 (theme tokens in `src/app/globals.css`) | 4 |
 | Fonts | Press Start 2P (pixel titles), VT323 (terminal text), IBM Plex Mono (body), self-hosted by `next/font` | |
@@ -175,7 +175,7 @@ Security reports go to the contacts in `public/.well-known/security.txt`.
 | --- | --- | --- | --- |
 | `psutacm.com` (apex) | A | VPS IP | this site on Coolify |
 | `www` | A / CNAME | VPS IP / `psutacm.com` | redirects `www.psutacm.com` to `psutacm.com` |
-| `arena`, `dev.arena` | A / CNAME | VPS IP | PXL Arena (prod & dev) |
+| `arena`, `dev-arena` | A / CNAME | VPS IP | PXL Arena (prod & dev) |
 | `reviews` | A / CNAME | VPS IP | PXL Reviews |
 | `ide` | A / CNAME | VPS IP | PXL IDE |
 | apex | MX | `fwd1.porkbun.com`, `fwd2.porkbun.com` | Porkbun email forwarding |

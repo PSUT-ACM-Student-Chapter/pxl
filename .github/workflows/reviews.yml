@@ -1,19 +1,28 @@
-# PXL Reviews (reviews.psutacm.com): checks every push that touches apps/reviews, then deploys main
+# PXL Reviews (reviews.psutacm.com): checks every PR/push that touches apps/reviews, then deploys main
 # to production via Coolify (DB migrations run automatically on container startup before traffic shifts).
 #
 # Repository secrets: COOLIFY_TOKEN and COOLIFY_REVIEWS_WEBHOOK.
-# Without them the deploy is skipped (pushes still pass the checks).
+# Without them the deploy is skipped (PRs/pushes still pass the checks).
 name: reviews
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "apps/reviews/**"
+      - ".github/workflows/reviews.yml"
+  pull_request:
+    branches: [main]
     paths:
       - "apps/reviews/**"
       - ".github/workflows/reviews.yml"
   workflow_dispatch: # "Run workflow" button to redeploy main by hand
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -37,12 +46,14 @@ jobs:
 
   deploy:
     needs: check
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       packages: write
+    outputs:
+      deployed: ${{ steps.trigger.outputs.deployed }}
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_REVIEWS_WEBHOOK }}
@@ -84,7 +95,46 @@ jobs:
         run: echo "::notice::COOLIFY_TOKEN / COOLIFY_REVIEWS_WEBHOOK aren't set, so this push wasn't deployed."
 
       - name: Trigger Coolify deploy
+        id: trigger
         if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
         run: |
           set -euo pipefail
-          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: [check, deploy]
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify CI failure on main
+        if: needs.check.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Reviews CI failed on main"
+          description: "Checks failed on `main` — deploy to `reviews.psutacm.com` was blocked."
+          app_url: "https://reviews.psutacm.com"
+      - name: Notify deploy failure
+        if: needs.deploy.result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 Reviews deploy failed"
+          description: "Failed to trigger Coolify deployment for `reviews.psutacm.com`."
+          app_url: "https://reviews.psutacm.com"
+      - name: Notify deploy triggered
+        if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
+          status: success
+          title: "🚀 Reviews deploy triggered"
+          description: "Checks passed and Coolify rollout was triggered for `reviews.psutacm.com`."
+          app_url: "https://reviews.psutacm.com"

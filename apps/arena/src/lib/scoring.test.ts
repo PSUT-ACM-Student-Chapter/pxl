@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isUnrated,
   ammanMidnight,
   currentStreak,
   dayKey,
@@ -199,4 +200,25 @@ test("weekend warrior: consecutive Friday/Saturday weekends with a solve", () =>
   assert.equal(longestWeekendRun(["2026-10-17", "2026-10-23", "2026-10-31"]), 3);
   // Skipping a weekend restarts the run.
   assert.equal(longestWeekendRun(["2026-10-16", "2026-10-30", "2026-11-06"]), 2);
+});
+
+test("unrated rounds are told apart by name", () => {
+  for (const name of [
+    "Kotlin Heroes: Episode 12",
+    "Codeforces Round 1014 (Div. 2, unrated)",
+    "2025 ICPC Asia Pacific Championship - Online Mirror (Unrated, Online Mirror, ICPC Rules, Teams Preferred)",
+    "April Fools Day Contest 2025",
+    "Testing Round 20 (Unrated)",
+    "Kotlin Heroes: Practice 12",
+  ])
+    assert.equal(isUnrated(name), true, name);
+  for (const name of [
+    "Codeforces Round 1000 (Div. 2)",
+    "Codeforces Round 999 (Div. 1 + Div. 2)",
+    "Educational Codeforces Round 175 (Rated for Div. 2)",
+    "Codeforces Round 1010 (Div. 3)",
+    "Codeforces Round 1011 (Div. 4)",
+    "Codeforces Global Round 28",
+  ])
+    assert.equal(isUnrated(name), false, name);
 });

@@ -4,7 +4,6 @@ node_modules
 .pglite
 .env
 .env.*
-.vercel
 .tmp-test
 *.log
 **/*.md

@@ -1,13 +1,16 @@
 // /admin → FEEDBACK: an admin turns a help report into a GitHub issue. Only the
 // report's own words go out, never who sent it.
 
+const env = (k: string) => process.env[k]?.trim() || undefined;
 // GITHUB_ISSUES_REPO only exists for local testing against a throwaway repo.
-const REPO = process.env.GITHUB_ISSUES_REPO ?? "PSUT-ACM-Student-Chapter/pxl";
+const REPO = () => env("GITHUB_ISSUES_REPO") ?? env("GITHUB_OPS_REPO") ?? "PSUT-ACM-Student-Chapter/pxl";
+const API_BASE = () => env("GITHUB_API_BASE") ?? "https://api.github.com";
+const issueToken = () => env("GITHUB_ISSUES_TOKEN") ?? env("GITHUB_OPS_TOKEN");
 
-export const githubIssuesConfigured = () => Boolean(process.env.GITHUB_ISSUES_TOKEN);
+export const githubIssuesConfigured = () => Boolean(issueToken());
 
 // A zero-width space after "@" so a member's text can't ping GitHub users.
-const noPings = (s: string) => s.replace(/@(?=\w)/g, "@​");
+export const noPings = (s: string) => s.replace(/@(?=\w)/g, "@​");
 
 /** The issue for a report: title, body, page and report id, labeled bug or idea. */
 export function issueFor(f: { id: string; kind: "idea" | "bug"; title: string; body: string; page: string | null }) {
@@ -19,11 +22,13 @@ export function issueFor(f: { id: string; kind: "idea" | "bug"; title: string; b
 }
 
 /** Create the issue and return its URL. Errors say only the status, never the token. */
-export async function openIssue(issue: ReturnType<typeof issueFor>) {
-  const res = await fetch(`https://api.github.com/repos/${REPO}/issues`, {
+export async function openIssue(issue: { title: string; body: string; labels?: string[] }) {
+  const token = issueToken();
+  if (!token) throw new Error("GitHub token is not configured");
+  const res = await fetch(`${API_BASE()}/repos/${REPO()}/issues`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${process.env.GITHUB_ISSUES_TOKEN}`,
+      Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "PXL Arena (https://arena.psutacm.com, 1)",

@@ -4,20 +4,27 @@ import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
 import { TestAccountsClient } from "@/app/admin/sections/TestAccountsClient";
 import { currentUser, STUDENT_DOMAIN } from "@/lib/auth";
+import { googleAuthHref, sanitizeNextPath } from "@/lib/safe-next";
 
 const ERRORS: Record<string, string> = {
-  domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee to add your email.`,
+  domain: `Only @${STUDENT_DOMAIN} accounts can join. Graduated or a trainer? Ask the committee for an invite link or to add your email.`,
   banned: "This account has been suspended. Contact the PSUT ACM committee.",
   expired: "Your guest access has ended. Ask the committee to extend it.",
   google: "Google sign-in didn't finish. Try again.",
   setup: "Google sign-in isn't configured on this server yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+  invite_invalid: "That invite link is invalid. Double-check the URL or ask the committee for a new one.",
+  invite_revoked: "That invite link has been revoked by an admin.",
+  invite_expired: "That invite link has expired. Ask the committee for a fresh one.",
+  invite_full: "That invite link has reached its maximum number of uses.",
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  if (await currentUser()) redirect("/");
-  const { e } = await searchParams;
+  const { e, next: rawNext } = await searchParams;
+  const next = sanitizeNextPath(typeof rawNext === "string" ? rawNext : null);
+  if (await currentUser()) redirect(next ?? "/");
   const error = typeof e === "string" ? ERRORS[e] : undefined;
   const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";
+  const isFormRedirect = Boolean(next?.startsWith("/forms/"));
 
   return (
     <div className="flex flex-col items-center gap-6">
@@ -25,11 +32,20 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <Window title="LOGIN.EXE" className="w-full max-w-md">
         <div className="space-y-4">
           <p>
-            Sign in with your PSUT student Google account (<strong>@{STUDENT_DOMAIN}</strong>). Then link your Codeforces
-            handle and you&apos;re in.
+            {isFormRedirect ? (
+              <>
+                Sign in with your PSUT student Google account. Only <strong>@{STUDENT_DOMAIN}</strong> accounts are
+                allowed — we&apos;ll send you right back to your form.
+              </>
+            ) : (
+              <>
+                Sign in with your PSUT student Google account. Only <strong>@{STUDENT_DOMAIN}</strong> accounts are
+                allowed. Then link your Codeforces handle and you&apos;re in.
+              </>
+            )}
           </p>
           {error && <Flash>{error}</Flash>}
-          <a href="/auth/google" className="btn w-full">
+          <a href={googleAuthHref(next)} className="btn w-full">
             ▶ SIGN IN WITH GOOGLE
           </a>
           <p className="text-xs text-ink/70">
@@ -42,6 +58,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         <>
           <Window title="DEV_LOGIN (local only)" className="w-full max-w-md">
             <form action="/auth/dev" method="post" className="space-y-3">
+              {next && <input type="hidden" name="next" value={next} />}
               <label className="label block" htmlFor="email">Email</label>
               <input id="email" name="email" type="email" required className="field" placeholder={`you@${STUDENT_DOMAIN}`} />
               <label className="label block" htmlFor="name">Name</label>

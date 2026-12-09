@@ -3,7 +3,6 @@ node_modules
 .git
 .env
 .env.*
-.vercel
 *.log
 **/*.md
 **/*.test.ts

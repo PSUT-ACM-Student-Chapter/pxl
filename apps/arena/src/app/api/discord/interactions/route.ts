@@ -1,11 +1,13 @@
 import { after } from "next/server";
 import { api, withArenaButton } from "@/lib/discord";
 import { type Interaction, PRIVATE_COMMANDS, quickReply, type Reply, slowReply, verifyInteraction } from "@/lib/discord-bot";
+import { OPS_PREFIX, type OpsButtonResult, type OpsModalResult, opsModalFor, pressOpsButton, submitOpsModal } from "@/lib/discord-ops";
+import { safeOpsError } from "@/lib/discord-ops-ui";
 import { type ButtonResult, pressButton } from "@/lib/discord-play";
 
 // POST /api/discord/interactions — Discord's "Interactions Endpoint URL" for
-// the PXL bot. Every slash command and button press arrives here, signed by
-// Discord; anything without a valid signature is refused.
+// the PXL bot. Every slash command, button press and modal submission arrives
+// here, signed by Discord; anything without a valid signature is refused.
 //
 // Discord wants an answer within 3 seconds. We start working right away and
 // answer directly if we're done within ~2.2 s (most commands are). Otherwise
@@ -19,12 +21,18 @@ const MESSAGE = 4;
 const THINKING = 5;
 const UPDATING = 6; // a button press; its message will be edited
 const UPDATE_NOW = 7; // a button press answered by editing its message right away
+const MODAL = 9; // pop up a form modal (must be answered directly, never deferred)
 const PRIVATE = 64;
 const DIRECT_MS = 2200;
 
 const hook = (i: Interaction, path = "/messages/@original") => `/webhooks/${i.application_id}/${i.token}${path}`;
 const noPings = { allowed_mentions: { parse: [] } };
 const oops = "Something went wrong. Try again in a minute.";
+
+const followUp = (i: Interaction, body: Reply, label: string) =>
+  api(hook(i, ""), { method: "POST", body: withArenaButton({ ...noPings, ...body }) }).catch((e) =>
+    console.error(`[discord] ${label} failed`, (e as Error).message),
+  );
 
 /** Wait for `work` up to `ms`; null if it's still running (it keeps running). */
 async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
@@ -75,22 +83,93 @@ export async function POST(request: Request) {
 
   const presser = interaction.member?.user ?? interaction.user;
 
-  // A button press (quest, gimme, duel).
+  // Modal openers (/issue, ops:issue:modal, ops:banner:modal) must reply immediately with type 9.
+  const modalTrigger =
+    interaction.type === 2 && interaction.data?.name === "issue"
+      ? "issue"
+      : interaction.type === 3 && (interaction.data?.custom_id === "ops:issue:modal" || interaction.data?.custom_id === "ops:banner:modal")
+        ? interaction.data.custom_id
+        : null;
+  if (modalTrigger && presser) {
+    try {
+      const res = await opsModalFor(modalTrigger, presser.id, interaction.channel_id, interaction.guild_id);
+      if ("modal" in res) {
+        log("modal", interaction);
+        return Response.json({ type: MODAL, data: res.modal });
+      }
+      return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: res.error, ...noPings }) });
+    } catch (e) {
+      console.error("[discord] modal open failed", modalTrigger, (e as Error).message);
+      return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: safeOpsError(e, oops) }) });
+    }
+  }
+
+  // An ops modal submission (type 5).
+  if (interaction.type === 5 && presser && interaction.data?.custom_id?.startsWith(OPS_PREFIX)) {
+    const customId = interaction.data.custom_id;
+    const work: Promise<OpsModalResult> = submitOpsModal(customId, interaction.data.components, presser.id, interaction.channel_id, interaction.guild_id).catch(
+      (e: unknown) => {
+        console.error("[discord] ops modal failed", customId, e instanceof Error ? e.message : e);
+        return { ephemeral: { content: safeOpsError(e, oops) } };
+      },
+    );
+    const done = await within(work, DIRECT_MS);
+    if (done) {
+      log("modal direct", interaction);
+      if (done.announce) after(() => followUp(interaction, done.announce!, "announce"));
+      return Response.json({ type: MESSAGE, data: withArenaButton({ ...noPings, ...done.ephemeral, flags: PRIVATE }) });
+    }
+    log("modal deferred", interaction);
+    after(async () => {
+      const result = await work;
+      await editOriginal(interaction, result.ephemeral);
+      if (result.announce) await followUp(interaction, result.announce, "announce");
+      log("modal finished", interaction);
+    });
+    return Response.json({ type: THINKING, data: { flags: PRIVATE } });
+  }
+
+  // An ops control panel button press (type 3, custom_id starts with "ops:").
+  if (interaction.type === 3 && presser && interaction.data?.custom_id?.startsWith(OPS_PREFIX)) {
+    const customId = interaction.data.custom_id;
+    // Buttons on the persistent panel reply with a new ephemeral message; confirmation buttons edit their ephemeral prompt.
+    const editsPrompt = customId.includes(":run") || customId.includes(":set:") || customId === "ops:cancel";
+    const work: Promise<OpsButtonResult> = pressOpsButton(customId, presser.id, interaction.channel_id, interaction.guild_id).catch((e: unknown) => {
+      console.error("[discord] ops button failed", customId, e instanceof Error ? e.message : e);
+      const content = safeOpsError(e, oops);
+      return editsPrompt ? { edit: { content, embeds: [], components: [] } } : { ephemeral: { content } };
+    });
+    const done = await within(work, DIRECT_MS);
+    if (done) {
+      log("ops button direct", interaction);
+      if (done.announce) after(() => followUp(interaction, done.announce!, "announce"));
+      if (done.edit) return Response.json({ type: UPDATE_NOW, data: withArenaButton({ ...noPings, ...done.edit }) });
+      return Response.json({ type: MESSAGE, data: withArenaButton({ ...noPings, ...(done.ephemeral ?? { content: oops }), flags: PRIVATE }) });
+    }
+    log("ops button deferred", interaction);
+    after(async () => {
+      const result = await work;
+      const reply = editsPrompt
+        ? (result.edit ?? { embeds: [], components: [], ...(result.ephemeral ?? { content: oops }) })
+        : (result.ephemeral ?? result.edit ?? { content: oops });
+      await editOriginal(interaction, reply);
+      if (result.announce) await followUp(interaction, result.announce, "announce");
+      log("ops button finished", interaction);
+    });
+    return editsPrompt ? Response.json({ type: UPDATING }) : Response.json({ type: THINKING, data: { flags: PRIVATE } });
+  }
+
+  // A game button press (quest, gimme, duel).
   if (interaction.type === 3 && presser) {
     const work: Promise<ButtonResult> = pressButton(interaction.data?.custom_id ?? "", presser.id).catch((e: Error) => {
       console.error("[discord] button failed", interaction.data?.custom_id, e.message);
       return { whisper: oops };
     });
     // A public message the press creates (e.g. a gitgud started from /gimme), posted after the response.
-    const announce = (r: ButtonResult) =>
-      r.announce &&
-      after(() =>
-        api(hook(interaction, ""), { method: "POST", body: withArenaButton({ ...noPings, ...r.announce }) }).catch((e) => console.error("[discord] announce failed", (e as Error).message)),
-      );
     const done = await within(work, DIRECT_MS);
     if (done) {
       log("button direct", interaction);
-      announce(done);
+      if (done.announce) after(() => followUp(interaction, done.announce!, "announce"));
       if (done.edit) return Response.json({ type: UPDATE_NOW, data: withArenaButton({ ...noPings, ...done.edit }) });
       return Response.json({ type: MESSAGE, data: withArenaButton({ content: done.whisper ?? oops, flags: PRIVATE, ...noPings }) });
     }
@@ -98,8 +177,8 @@ export async function POST(request: Request) {
     after(async () => {
       const result = await work;
       if (result.edit) await editOriginal(interaction, result.edit);
-      if (result.whisper) await api(hook(interaction, ""), { method: "POST", body: withArenaButton({ content: result.whisper, flags: PRIVATE, ...noPings }) }).catch((e) => console.error("[discord] whisper failed", (e as Error).message));
-      if (result.announce) await api(hook(interaction, ""), { method: "POST", body: withArenaButton({ ...noPings, ...result.announce }) }).catch((e) => console.error("[discord] announce failed", (e as Error).message));
+      if (result.whisper) await followUp(interaction, { content: result.whisper, flags: PRIVATE }, "whisper");
+      if (result.announce) await followUp(interaction, result.announce, "announce");
       log("button finished", interaction);
     });
     return Response.json({ type: UPDATING });
@@ -108,7 +187,9 @@ export async function POST(request: Request) {
   if (interaction.type !== 2) return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: "That doesn't do anything anymore." }) });
 
   // A slash command.
-  const isPrivate = PRIVATE_COMMANDS.has(interaction.data?.name ?? "");
+  const cmdName = interaction.data?.name ?? "";
+  const opsPost = cmdName === "ops" && interaction.data?.options?.find((o) => o.name === "post")?.value === true;
+  const isPrivate = PRIVATE_COMMANDS.has(cmdName) || (cmdName === "ops" && !opsPost);
   const work: Promise<Reply> = slowReply(interaction).catch((e: Error) => {
     console.error("[discord] command failed", interaction.data?.name, e.message);
     return { content: oops, flags: PRIVATE };

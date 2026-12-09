@@ -5,7 +5,7 @@ import { useEffect, useState, useTransition } from "react";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
 import type { feedbackFor } from "@/lib/coach-notebook";
-import { assignmentState, assignmentUrl, submissionUrl, type AssignmentState } from "@/lib/coach-stats";
+import { assignmentState, assignmentUrl, isLink, submissionUrl, type AssignmentState } from "@/lib/coach-stats";
 import type { topics } from "@/lib/coach-topics";
 import type { blocks, problemSet, traineeHints } from "@/lib/coaching";
 import { toAmmanInput } from "@/lib/track-input";
@@ -184,6 +184,7 @@ export function CoachProblemsEditor({
           const isEditing = editingId === a.id;
           const isDragging = dragId === a.id;
           const isOver = overId === a.id && dragId !== a.id;
+          const link = isLink(a.problemKey);
           const state = STATE_BADGE[assignmentState(a, now)];
           const mine = hints.filter((h) => h.assignmentId === a.id);
           const said = feedback.filter((f) => f.assignmentId === a.id);
@@ -255,7 +256,8 @@ export function CoachProblemsEditor({
 
                 <div className="min-w-0 flex-1">
                   <a href={assignmentUrl(a)} target="_blank" rel="noreferrer noopener" className="font-semibold hover:underline">
-                    {a.problemKey.replace("-", "")} · <UserText as="span" text={a.name} /> ↗
+                    {!link && `${a.problemKey.replace("-", "")} · `}
+                    <UserText as="span" text={a.name} /> ↗
                   </a>
                   {a.groupCode && (
                     <>
@@ -288,7 +290,7 @@ export function CoachProblemsEditor({
                 </button>
                 <form action={unassignAction}>
                   <input type="hidden" name="assignment" value={a.id} />
-                  <ConfirmSubmit message={`Take ${a.problemKey.replace("-", "")} out of the set?`}>REMOVE</ConfirmSubmit>
+                  <ConfirmSubmit message={`Take ${link ? a.name : a.problemKey.replace("-", "")} out of the set?`}>REMOVE</ConfirmSubmit>
                 </form>
               </div>
 

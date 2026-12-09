@@ -1,7 +1,9 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
 import { Ticker } from "@/components/Ticker";
+import { HomeTipsBanner } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
@@ -9,41 +11,81 @@ import { recentUnlocks } from "@/lib/badges";
 import { memberCount, recentSolves } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
-import { cachedLiveContests } from "@/lib/live";
+import { normalizeHomeLayout } from "@/lib/home-blocks";
 import { LOOKS } from "@/lib/looks";
 import { listNotifications, unreadNotificationCount } from "@/lib/notify";
+import { checkFeature } from "@/lib/policy";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
 import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
-import { RecentNotifications, RecentNotificationsBody, recentNotificationsTitle } from "./_home/RecentNotifications";
+import { latestLiveWrappedYear } from "@/lib/wrapped";
+import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
+import { TodoCardBody } from "./_home/TodoCard";
+import { WrappedHomeButton } from "./_home/WrappedHomeButton";
+
+async function LiveFeedBody() {
+  const [ticker, unlocks, now] = await Promise.all([recentSolves(20), recentUnlocks(8), serverNow()]);
+  const tickerItems = ticker.map((s) => ({ ...s, solvedAt: s.solvedAt.getTime(), url: problemUrl(s.problemKey) }));
+  const unlockItems = unlocks.map((u) => ({ ...u, at: u.at.getTime() }));
+  return <Ticker items={tickerItems} unlocks={unlockItems} now={now} />;
+}
+
+async function UpdatesBody({ userId }: { userId: string }) {
+  const [recentNotifs, unreadNotifs] = await Promise.all([
+    listNotifications(userId, { limit: 5 }),
+    unreadNotificationCount(userId),
+  ]);
+  return <RecentNotificationsBody items={recentNotifs} unread={unreadNotifs} />;
+}
+
+async function PublicUpdates({ userId }: { userId: string }) {
+  const [recentNotifs, unreadNotifs] = await Promise.all([
+    listNotifications(userId, { limit: 5 }),
+    unreadNotificationCount(userId),
+  ]);
+  return <RecentNotifications items={recentNotifs} unread={unreadNotifs} />;
+}
+
+function BlockSkeleton() {
+  return <p className="py-2 text-sm text-ink/60">Loading…</p>;
+}
 
 // Signed-in members land on "Today" (their Daily Gud, HIIT, gitgud, training, week, duels).
 // Everyone else gets who we are, HIIT + Training spotlights, and where to go.
 export default async function Home() {
-  const [user, ticker, live, unlocks, look, globalLayout, now] = await Promise.all([
-    currentUser(),
-    recentSolves(20),
-    cachedLiveContests(),
-    recentUnlocks(8),
+  // Already resolved & React.cache()'d in RootLayout, so this resolves immediately.
+  const user = await currentUser();
+  const isVerifiedMember = Boolean(user?.cfHandle);
+
+  const [look, globalLayout, todoGate, wrappedGate, liveWrappedYear, nowMs] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
+    isVerifiedMember ? checkFeature("todo") : null,
+    checkFeature("wrapped"),
+    latestLiveWrappedYear().catch(() => null),
     serverNow(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
-  const tickerItems = ticker.map((s) => ({ ...s, solvedAt: s.solvedAt.getTime(), url: problemUrl(s.problemKey) }));
-  const unlockItems = unlocks.map((u) => ({ ...u, at: u.at.getTime() }));
+  const wrappedYear = wrappedGate.visible ? liveWrappedYear : null;
+  const daySeed = Math.floor(nowMs / 86_400_000);
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
-  const isVerifiedMember = Boolean(user?.cfHandle);
 
-  const [today, recentNotifs, unreadNotifs, members, publicHiit, trackList] = await Promise.all([
-    isVerifiedMember ? todayFor(user!.id) : null,
-    user ? listNotifications(user.id, { limit: 5 }) : [],
-    user ? unreadNotificationCount(user.id) : 0,
+  const effectiveLayout = user?.homeLayout ? normalizeHomeLayout(user.homeLayout, globalLayout) : globalLayout;
+  const hiddenSet = new Set(effectiveLayout.hidden);
+
+  const [today, members, publicHiit, trackList] = await Promise.all([
+    isVerifiedMember
+      ? todayFor(user!.id, {
+          skipDuels: hiddenSet.has("duels"),
+          skipTraining: hiddenSet.has("training"),
+          rating: user!.cfRating,
+        })
+      : null,
     isVerifiedMember ? 0 : memberCount(),
     isVerifiedMember ? null : hiitSpotlight(),
     isVerifiedMember ? [] : allTracks(),
@@ -69,28 +111,50 @@ export default async function Home() {
   }
 
   return (
-    <div className="space-y-10">
-      {live.length > 0 && (
-        <Link href="/live" className="crt block px-4 py-3 text-xl hover:brightness-125">
-          <span className="blink text-signal">●</span> LIVE NOW: {live.map((c) => c.name).join(" + ")} · watch PSUT fight it out ▶
-        </Link>
-      )}
-
+    <div className="space-y-8">
       {today && user?.cfHandle ? (
         <TodayRetro
           handle={user.cfHandle}
           t={today}
           greeting={greeting}
+          wrappedYear={wrappedYear}
           globalLayout={globalLayout}
           userLayout={user.homeLayout}
           isAdmin={user.isAdmin}
+          todoBlock={
+            todoGate?.visible
+              ? {
+                  title: "📝 TO-DO LIST",
+                  bodyClassName: "p-3.5 sm:p-5 bg-amber/15",
+                  content: hiddenSet.has("todo") ? (
+                    <BlockSkeleton />
+                  ) : (
+                    <Suspense fallback={<BlockSkeleton />}>
+                      <TodoCardBody userId={user.id} readOnly={!todoGate.writable} />
+                    </Suspense>
+                  ),
+                }
+              : undefined
+          }
           updatesBlock={{
-            title: recentNotificationsTitle(unreadNotifs),
-            content: <RecentNotificationsBody items={recentNotifs} unread={unreadNotifs} />,
+            title: "LATEST UPDATES",
+            content: hiddenSet.has("updates") ? (
+              <BlockSkeleton />
+            ) : (
+              <Suspense fallback={<BlockSkeleton />}>
+                <UpdatesBody userId={user.id} />
+              </Suspense>
+            ),
           }}
           liveFeedBlock={{
             title: "RECENT_ACTIVITY.LOG",
-            content: <Ticker items={tickerItems} unlocks={unlockItems} now={now} />,
+            content: hiddenSet.has("live-feed") ? (
+              <BlockSkeleton />
+            ) : (
+              <Suspense fallback={<BlockSkeleton />}>
+                <LiveFeedBody />
+              </Suspense>
+            ),
           }}
         />
       ) : (
@@ -104,7 +168,7 @@ export default async function Home() {
                 The PSUT scoreboard for Codeforces. Roll a GIT GUD quest and earn points for every problem you crack, race
                 the Daily Gud, then challenge a friend to a 1v1 with real CPC scoring.
               </p>
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {user ? (
                   user.cfHandle ? (
                     <>
@@ -125,6 +189,7 @@ export default async function Home() {
                     <Link href="/leaderboard" className="btn btn-ghost">▤ SCOREBOARDS</Link>
                   </>
                 )}
+                {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={user?.cfHandle} />}
               </div>
               <p className="font-term text-xl text-acm-dark">&gt; {members} PSUT player{members === 1 ? "" : "s"} in the arena</p>
             </div>
@@ -188,16 +253,21 @@ export default async function Home() {
                   ),
                 )}
               </div>
-            ) : row === "updates" ? (
-              <RecentNotifications key="updates" items={recentNotifs} unread={unreadNotifs} />
-            ) : (
+            ) : row === "updates" && user ? (
+              <Suspense key="updates" fallback={<BlockSkeleton />}>
+                <PublicUpdates userId={user.id} />
+              </Suspense>
+            ) : row === "live-feed" ? (
               <Window key="live-feed" title="RECENT_ACTIVITY.LOG">
-                <Ticker items={tickerItems} unlocks={unlockItems} now={now} />
+                <Suspense fallback={<BlockSkeleton />}>
+                  <LiveFeedBody />
+                </Suspense>
               </Window>
-            ),
+            ) : null,
           )}
         </>
       )}
+      <HomeTipsBanner seed={daySeed} />
     </div>
   );
 }

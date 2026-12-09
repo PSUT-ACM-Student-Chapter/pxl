@@ -1,8 +1,9 @@
 import "server-only";
 import { and, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { dailySolves, db, duels, quests, solves, users } from "@/db";
-import { gitGudBoard } from "./boards";
+import { board } from "./boards";
 import { dailyView } from "./daily";
+import { coachRow, coachingMenu, openCoaches, poolEntry } from "./coaching";
 import { levelFor } from "./level";
 import { contestsState } from "./live";
 import { hidesRating } from "./gitgud";
@@ -10,7 +11,7 @@ import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentSemester } from "./semesters";
 import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
 import { hiitSpotlight } from "./hiit";
-import { currentStreak, weekStart } from "./scoring";
+import { currentStreak } from "./scoring";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
@@ -42,48 +43,74 @@ async function openDuels(userId: string) {
 
 /** Whether a member has done the first things a newcomer should try (for the "getting started" card). */
 async function firstSteps(userId: string) {
-  const [[daily], [quest]] = await Promise.all([
-    db.select({ n: sql<number>`count(*)::int` }).from(dailySolves).where(eq(dailySolves.userId, userId)),
-    db.select({ n: sql<number>`count(*)::int` }).from(quests).where(eq(quests.userId, userId)),
-  ]);
-  return { daily: daily.n > 0, gitgud: quest.n > 0 };
+  const [row] = await db.execute<{ has_daily: boolean; has_quest: boolean }>(sql`
+    SELECT
+      EXISTS(SELECT 1 FROM ${dailySolves} WHERE ${dailySolves.userId} = ${userId}) AS has_daily,
+      EXISTS(SELECT 1 FROM ${quests} WHERE ${quests.userId} = ${userId}) AS has_quest
+  `);
+  return { daily: Boolean(row?.has_daily), gitgud: Boolean(row?.has_quest) };
 }
 
 export type Today = Awaited<ReturnType<typeof todayFor>>;
 
-export async function todayFor(userId: string) {
-  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList] = await Promise.all([
+export async function todayFor(userId: string, opts: { skipDuels?: boolean; skipTraining?: boolean; rating?: number | null } = {}) {
+  const trainingPromise = opts.skipTraining
+    ? currentSemester().then((semester) => ({
+        semester,
+        roles: { head: false, studies: [] as { slug: string; name: string }[], trains: [] as { slug: string; name: string }[] },
+        next: new Map(),
+        recommendations: null,
+      }))
+    : currentSemester().then(async (semester) => {
+        const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+        const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
+        const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
+        return { semester, roles, next, recommendations };
+      });
+
+  const [daily, quest, week, gp, days, duelList, contests, weekBoard, steps, hiit, trackList, trainingData, coaching] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
     allTimeGp(userId),
     solveDays(userId),
-    openDuels(userId),
-    contestsState().catch(() => null),
-    gitGudBoard(weekStart()),
+    opts.skipDuels ? Promise.resolve([]) : openDuels(userId),
+    contestsState({ backgroundRefresh: true }).catch(() => null),
+    board("gg-week"),
     firstSteps(userId),
     hiitSpotlight(userId),
-    allTracks(),
+    opts.skipTraining ? Promise.resolve([]) : allTracks(),
+    trainingPromise,
+    coachingMenu(userId),
   ]);
-  // Training this semester: the member's tracks (as student or trainer), next lecture, and personalized recommendations.
-  const semester = await currentSemester();
-  const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+  const streak = currentStreak(days);
+  const isActive = streak >= 3 || week.n >= 3;
+  let nudge: { kind: "volunteer" | "get-coach"; openCoaches: number } | null = null;
+  if (isActive && !coaching.hasCoach && coaching.trainees.length === 0 && coaching.pending === 0) {
+    const [pool, row, open] = await Promise.all([poolEntry(userId), coachRow(userId), openCoaches(userId)]);
+    const isCoach = Boolean(row && !row.leftAt);
+    if (!pool && !isCoach) {
+      if (opts.rating != null && opts.rating >= 1600) nudge = { kind: "volunteer", openCoaches: open.length };
+      else if (open.length > 0) nudge = { kind: "get-coach", openCoaches: open.length };
+    }
+  }
+  const { semester, roles, next, recommendations } = trainingData;
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
-  const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
-  const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
   const rank = weekBoard.findIndex((r) => r.id === userId);
-  const nextRound = contests?.upcoming[0] ?? null;
+  const now = Date.now();
+  const nextRound = contests?.upcoming.find((c) => c.start > now) ?? null;
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: hidesRating(quest) ? null : quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
     week: { gp: week.gp, solved: week.n, rank: rank >= 0 ? rank + 1 : null, players: weekBoard.length },
     gp,
     level: levelFor(gp),
-    streak: currentStreak(days),
+    streak,
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
     firstSteps: { ...steps, track: mine.length > 0 },
     hiit,
+    coaching: { ...coaching, nudge },
     training: {
       semester: semester.name,
       head: roles.head,

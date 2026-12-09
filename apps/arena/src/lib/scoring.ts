@@ -2,6 +2,10 @@
 
 export const TIME_ZONE = "Asia/Amman";
 
+// Unrated Codeforces rounds by name. They aren't our focus: left out of every round list and the contests table.
+export const UNRATED_ROUND = /kotlin|unrated|mirror|testing|april fools|practice/i;
+export const isUnrated = (name: string) => UNRATED_ROUND.test(name);
+
 // ---------------------------------------------------------------------------
 // Problem points: harder *for you* is worth more. A problem at your own rating
 // is worth 10; every 300 rating above doubles it, every 300 below halves it.
