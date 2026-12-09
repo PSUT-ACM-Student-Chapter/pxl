@@ -8,6 +8,7 @@ This guide covers running every app in the `pxl` monorepo locally, setting requi
 
 - **Node.js 22+** (CI and Docker use **Node 24**) and **npm**
 - Run all `npm` commands **inside the app's folder** (`apps/arena`, `apps/reviews`, `apps/ide`, or `apps/site`).
+- **Make sure you're running the current `HEAD` (and right port):** always start `npm run dev` from the **current worktree's `HEAD`** (check `git log -1 --oneline HEAD` vs `origin/main` so you aren't testing a branch created from a stale local `main`). If another version is already running on `:3000`, you can leave it running and start this version on its own port (`npm run dev -- -p 3001`), then open **that exact port** rather than `:3000`.
 
 ---
 
@@ -212,3 +213,4 @@ If you want a 100% clean slate (not just re-seeding `@seed.local` rows):
 | Signed in on Arena, but `/admin` says forbidden | Add your login email to `ADMIN_EMAILS` in `apps/arena/.env.local` (or sign in as `admin@seed.local` after `npm run db:seed`). |
 | `npm run db:seed` refuses to run | `DATABASE_URL` must point to `localhost` / `127.0.0.1` / `::1` and `NODE_ENV` must not be `production`. |
 | Port `5434` / `5433` already in use | Another `npm run db:local` process is already running — reuse it or stop the old terminal. |
+| `http://localhost:3000` shows an old version of the app | Either another worktree's dev server is already listening on `:3000` (so `next dev` bumped to `:3001` — open the port `next dev` printed, or pass `-p <port>`), or your worktree's `HEAD` was branched from a stale local `main` (check `git log -1 --oneline HEAD` vs `origin/main` and rebase/fast-forward if needed). |
