@@ -12,8 +12,9 @@ import { type BadgeData, Badges, Showcase, SHOWCASE_MAX } from "@/components/Bad
 import { ContestDnaView } from "@/components/ContestDnaView";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { GitGudStats } from "@/components/GitGudStats";
+import { PanelTabs, type PanelTabItem } from "@/components/PanelTabs";
 import { ProfileCharts } from "@/components/ProfileCharts";
-import { ProfileInsights } from "@/components/ProfileInsights";
+import { ProfileInsightChart } from "@/components/ProfileInsights";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { Pxl } from "@/components/Pxl";
 import { RatingHeatmap } from "@/components/RatingHeatmap";
@@ -512,8 +513,18 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
       {tab === "progress" && (
         <>
-          <Window title="RATING.GRAPH">
-            <RatingChart history={history} />
+          <Window title="ANALYTICS.EXE">
+            <PanelTabs
+              label="Profile analytics charts"
+              panels={[
+                { id: "rating", label: "RATING", content: <RatingChart history={history} /> },
+                { id: "perf", label: "PERFORMANCE", content: <ProfileInsightChart view="perf" history={history} solves={historySolves} /> },
+                { id: "spread", label: "DIFFICULTY SPREAD", content: <DifficultyChart buckets={p.buckets} unrated={p.unrated} /> },
+                { id: "trend", label: "DIFFICULTY TREND", content: <ProfileInsightChart view="trend" history={history} solves={historySolves} /> },
+                { id: "volume", label: "SOLVE VOLUME", content: <ProfileInsightChart view="curve" history={history} solves={historySolves} /> },
+                { id: "live", label: "LIVE CF CHARTS", content: <ProfileCharts charts={MORE_CHARTS} handle={member.cfHandle!} /> },
+              ]}
+            />
           </Window>
 
           {prog && (
@@ -527,40 +538,14 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
             </div>
           )}
 
-          {tleSummary && (
-            <Window title="TLE_CP31.TXT">
-              <TleProgress summary={tleSummary} isMe={isMe} />
-            </Window>
-          )}
-
-          {toMark && (
-            <Window title="SOLO_OR_HELP.LOG" tour="profile-solo">
-              <MarkSolves recent={toMark} action={setHelp} />
-            </Window>
-          )}
-
-          <Window title="INSIGHTS.EXE">
-            <ProfileInsights history={history} solves={historySolves} />
-          </Window>
-
-          <Window title="DIFFICULTY.SPREAD">
-            <DifficultyChart buckets={p.buckets} unrated={p.unrated} />
-          </Window>
-
-          <Window title="GIT_GUD.STATS">
-            <GitGudStats quests={doneQuests} />
-          </Window>
-
-          <Window title="MORE_CHARTS.EXE">
-            <ProfileCharts
-              charts={MORE_CHARTS}
-              handle={member.cfHandle!}
-              history={history}
-              solvePoints={p.solvePoints}
-              tags={p.tags}
-              perDay={[...p.perDay.entries()]}
-              doneQuests={doneQuests.map((q) => ({ problemRating: q.problemRating, ratingAtRoll: q.ratingAtRoll }))}
-              nowMs={now}
+          <Window title="PRACTICE.EXE">
+            <PanelTabs
+              label="Practice and trackers"
+              panels={[
+                ...(tleSummary ? [{ id: "tle", label: "TLE CP-31", content: <TleProgress summary={tleSummary} isMe={isMe} /> }] : []),
+                { id: "gitgud", label: "GITGUD STATS", content: <GitGudStats quests={doneQuests} /> },
+                ...(toMark ? [{ id: "solo", label: "SOLO / HELP LOG", content: <MarkSolves recent={toMark} action={setHelp} />, tour: "profile-solo" }] : []),
+              ] satisfies PanelTabItem[]}
             />
           </Window>
         </>
