@@ -1,7 +1,9 @@
 import "server-only";
 import { after } from "next/server";
+import { getContestFilter } from "./admin";
 import { type AtCoderContest, isMainRound, parseUpcoming } from "./atcoder-parse";
 import { bustTag, cached } from "./cache";
+import { isContestHidden } from "./contest-filter";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 
 // AtCoder has no contest API (and the community one only lists contests after
@@ -46,10 +48,18 @@ async function fetchAndStoreAtcoder(existing: AtCoderCache | null, now: number):
 }
 
 /** Upcoming AtCoder contests (cached; never throws). */
-export async function atcoderUpcoming(opts?: { backgroundRefresh?: boolean }): Promise<AtCoderContest[]> {
-  const existing = await loadAtcoderCache();
+export async function atcoderUpcoming(opts?: { backgroundRefresh?: boolean; includeHidden?: boolean }): Promise<AtCoderContest[]> {
+  const [existing, filter] = await Promise.all([loadAtcoderCache(), opts?.includeHidden ? null : getContestFilter()]);
   const now = Date.now();
-  if (existing && now - existing.at < FRESH_MS) return existing.list.filter((c) => isMainRound(c) && c.start + c.durationSec * 1000 > now);
+  const keep = (list: AtCoderContest[]) =>
+    list.filter(
+      (c) =>
+        isMainRound(c) &&
+        c.start + c.durationSec * 1000 > now &&
+        (!filter || !isContestHidden({ key: `ac:${c.id}`, name: c.name, durationSec: c.durationSec }, filter)),
+    );
+
+  if (existing && now - existing.at < FRESH_MS) return keep(existing.list);
   if (opts?.backgroundRefresh && existing) {
     try {
       after(async () => {
@@ -63,8 +73,8 @@ export async function atcoderUpcoming(opts?: { backgroundRefresh?: boolean }): P
     } catch {
       // Outside a Next.js request context — serve cached as-is.
     }
-    return existing.list.filter((c) => isMainRound(c) && c.start + c.durationSec * 1000 > now);
+    return keep(existing.list);
   }
   const list = await fetchAndStoreAtcoder(existing, now);
-  return list.filter((c) => isMainRound(c) && c.start + c.durationSec * 1000 > now);
+  return keep(list);
 }

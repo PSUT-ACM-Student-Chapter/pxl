@@ -9,7 +9,7 @@ import { requireUser } from "@/lib/auth";
 import { FEEDBACK_KINDS, type FeedbackKind, type FeedbackStatus, isFeedbackStatus, newFeedbackCount } from "@/lib/feedback";
 import { allowedAdminSections, currentPolicy } from "@/lib/policy";
 import { Access, Kinds } from "./sections/Access";
-import { Announce, Badges, Games, HomeLayout } from "./sections/Club";
+import { Announce, Badges, Contests, Games, HomeLayout } from "./sections/Club";
 import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
@@ -134,6 +134,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
               <HomeLayout />
             ) : tab === "badges" ? (
               <Badges />
+            ) : tab === "contests" ? (
+              <Contests />
             ) : tab === "games" ? (
               <Games />
             ) : (
