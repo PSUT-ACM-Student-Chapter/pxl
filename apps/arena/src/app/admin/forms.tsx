@@ -4,6 +4,12 @@ import { useActionState, useState } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
+  type ContestFilterConfig,
+  DEFAULT_CONTEST_FILTER,
+  MAX_DURATION_HOURS_MAX,
+  MAX_DURATION_HOURS_MIN,
+} from "@/lib/contest-filter";
+import {
   DEFAULT_HOME_LAYOUT,
   HOME_BLOCK_META,
   type HomeBlockId,
@@ -42,6 +48,7 @@ import {
   publishDiscordWelcome,
   registerDiscordCommands,
   rerollDaily,
+  saveContestFilterAction,
   saveHomeLayout,
   saveSetupOrder,
   saveTrackSettings,
@@ -893,6 +900,71 @@ export function TleAssignForm({ discordId }: { discordId: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <input name="handle" required maxLength={64} aria-label="Member's Codeforces handle" placeholder="their CF handle" className="field min-w-48 flex-1" />
         <SubmitButton>GIVE</SubmitButton>
+      </div>
+      <FormResult state={state} />
+    </form>
+  );
+}
+
+/** Configure max duration and title patterns for hiding contests across Arena. */
+export function ContestFilterForm({ current }: { current: ContestFilterConfig }) {
+  const [maxHours, setMaxHours] = useState(current.maxDurationHours != null ? String(current.maxDurationHours) : "");
+  const [patterns, setPatterns] = useState(current.ignorePatterns.join("\n"));
+  const [state, action] = useActionState<AdminState, FormData>(saveContestFilterAction, undefined);
+
+  const isDefault =
+    maxHours.trim() === String(DEFAULT_CONTEST_FILTER.maxDurationHours) &&
+    patterns.trim() === DEFAULT_CONTEST_FILTER.ignorePatterns.join("\n");
+
+  return (
+    <form action={action} className="space-y-4">
+      <Field
+        label="Max contest duration (hours)"
+        htmlFor="cf-max-hours"
+        hint={`Hide contests strictly longer than this (${MAX_DURATION_HOURS_MIN}–${MAX_DURATION_HOURS_MAX}h). Leave blank for no duration limit.`}
+      >
+        <input
+          id="cf-max-hours"
+          name="maxDurationHours"
+          type="number"
+          step="any"
+          min={MAX_DURATION_HOURS_MIN}
+          max={MAX_DURATION_HOURS_MAX}
+          value={maxHours}
+          onChange={(e) => setMaxHours(e.target.value)}
+          placeholder="4"
+          className="field max-w-xs"
+        />
+      </Field>
+      <Field
+        label="Ignored title patterns"
+        htmlFor="cf-ignore-patterns"
+        hint="One keyword or phrase per line (case-insensitive). Any Codeforces or AtCoder contest whose title contains a line is hidden."
+      >
+        <textarea
+          id="cf-ignore-patterns"
+          name="ignorePatterns"
+          rows={6}
+          value={patterns}
+          onChange={(e) => setPatterns(e.target.value)}
+          placeholder={"kotlin\nunrated\nmirror\ntesting\napril fools\npractice"}
+          className="field font-mono text-sm"
+        />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <SubmitButton>SAVE FILTER</SubmitButton>
+        {!isDefault && (
+          <button
+            type="button"
+            onClick={() => {
+              setMaxHours(String(DEFAULT_CONTEST_FILTER.maxDurationHours));
+              setPatterns(DEFAULT_CONTEST_FILTER.ignorePatterns.join("\n"));
+            }}
+            className="chip"
+          >
+            ↺ RESET DEFAULTS
+          </button>
+        )}
       </div>
       <FormResult state={state} />
     </form>

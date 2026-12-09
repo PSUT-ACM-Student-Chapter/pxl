@@ -2,8 +2,10 @@ import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { db, duelEvents, duels, problems, tournamentMatches, users } from "@/db";
+import { getContestFilter } from "./admin";
 import * as cf from "./cf";
 import { evaluateBadges } from "./badges";
+import { isContestHidden } from "./contest-filter";
 import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
 import { memberAuth, syncProblems } from "./sync";
 import { normalProblem } from "./filters";
@@ -209,9 +211,11 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
   let tried: Set<string>;
   try {
     // The judge queue is slow during official rounds, which would decide duels unfairly.
-    const [list, hidden] = await Promise.all([cf.contestList(), hiddenRoundIds()]);
+    const [list, hidden, filter] = await Promise.all([cf.contestList(), hiddenRoundIds(), getContestFilter()]);
     contests = list;
-    const live = contests.find((c) => c.phase === "CODING" && !cf.isUnrated(c.name) && !hidden.has(c.id));
+    const live = contests.find(
+      (c) => c.phase === "CODING" && !hidden.has(c.id) && !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSeconds }, filter),
+    );
     if (live) return { ok: false, error: `"${live.name}" is running on Codeforces right now. Duel after it ends!` };
     tried = await attempted(handles);
   } catch {
