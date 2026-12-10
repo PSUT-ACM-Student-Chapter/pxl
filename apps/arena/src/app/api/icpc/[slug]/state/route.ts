@@ -1,9 +1,25 @@
 import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems } from "@/db";
+import { db, icpcProblems, icpcTeams } from "@/db";
 import { getIcpcContestBySlug } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+
+// In-memory throttle: update icpc_teams.last_seen_at at most once per 60s per team.
+const LAST_SEEN_TOUCH_MS = 60_000;
+const lastSeenTouchByTeam = new Map<string, number>();
+
+function touchTeamLastSeen(teamId: string, nowMs: number) {
+  const prev = lastSeenTouchByTeam.get(teamId) ?? 0;
+  if (nowMs - prev < LAST_SEEN_TOUCH_MS) return;
+  if (lastSeenTouchByTeam.size > 2_000) lastSeenTouchByTeam.clear();
+  lastSeenTouchByTeam.set(teamId, nowMs);
+  void db
+    .update(icpcTeams)
+    .set({ lastSeenAt: new Date(nowMs) })
+    .where(eq(icpcTeams.id, teamId))
+    .catch(() => {});
+}
 
 export function OPTIONS(request: Request) {
   return ideOptionsResponse(request, "GET, OPTIONS");
@@ -28,6 +44,10 @@ export async function GET(
 
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  if (actor.teamId) {
+    touchTeamLastSeen(actor.teamId, Date.now());
+  }
 
   const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
   const problems =

@@ -14,6 +14,7 @@ import {
   previewTimeLimitImpactAction,
   removeIcpcAnnouncementAction,
   saveModelSolutionAction,
+  setProjectorKeyAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
@@ -30,6 +31,7 @@ type StudioContest = {
   idePolicy: "strict_ide" | "open_ide";
   submissionCooldownSec: number;
   announcements: IcpcAnnouncement[];
+  projectorKey: string | null;
   domjudgeContestId: string | null;
   balloonRules: IcpcBalloonRules;
   startsAtLabel: string;
@@ -67,6 +69,7 @@ type StudioTeam = {
   loginUsername: string;
   passcode: string;
   domjudgeTeamId: string | null;
+  lastSeenAt: string | null;
   members: Array<{ id: string; displayName: string; email: string | null; userId: string | null }>;
 };
 
@@ -89,6 +92,7 @@ export function AdminContestStudio({
   contest,
   problems,
   teams,
+  serverNowMs,
   balloonSummary,
   availableForms,
   domjudge,
@@ -96,6 +100,7 @@ export function AdminContestStudio({
   contest: StudioContest;
   problems: StudioProblem[];
   teams: StudioTeam[];
+  serverNowMs: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
@@ -109,6 +114,7 @@ export function AdminContestStudio({
   const [cooldownSec, setCooldownSec] = useState(contest.submissionCooldownSec);
   const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
   const [annText, setAnnText] = useState("");
+  const [projectorKey, setProjectorKey] = useState<string | null>(contest.projectorKey);
   const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
 
   // Problems tweak state
@@ -903,6 +909,72 @@ export function AdminContestStudio({
                   ))}
                 </div>
               )}
+            </div>
+
+            <div className="space-y-2 border-t border-line/30 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-term text-base font-semibold">Private Projector Scoreboard</p>
+                  <p className="font-term text-sm text-ink/70">
+                    TV / hall display URL protected by a secret key (never public without the link).
+                  </p>
+                </div>
+                <span className="border border-line/40 bg-paper px-2 py-0.5 font-mono text-xs">
+                  {projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    start(async () => {
+                      const res = await setProjectorKeyAction(contest.slug, "rotate");
+                      notify(res);
+                      if (res.ok && res.data) setProjectorKey(res.data.projectorKey);
+                    })
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  {projectorKey ? "ROTATE SECRET KEY" : "GENERATE SECRET LINK"}
+                </button>
+                {projectorKey && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${window.location.origin}/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(projectorKey)}`;
+                        void navigator.clipboard.writeText(url);
+                        setFlash({ kind: "ok", text: "Private projector URL copied to clipboard." });
+                      }}
+                      className="btn btn-ghost text-xs"
+                    >
+                      COPY PRIVATE LINK
+                    </button>
+                    <Link
+                      href={`/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(projectorKey)}`}
+                      target="_blank"
+                      className="btn btn-ghost text-xs"
+                    >
+                      OPEN PROJECTOR ↗
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() =>
+                        start(async () => {
+                          const res = await setProjectorKeyAction(contest.slug, "revoke");
+                          notify(res);
+                          if (res.ok) setProjectorKey(null);
+                        })
+                      }
+                      className="font-mono text-xs text-signal underline"
+                    >
+                      Revoke
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </section>
 
@@ -1748,6 +1820,106 @@ export function AdminContestStudio({
               </button>
             </form>
           </div>
+
+          {/* Live Lab Check-In Desk Grid */}
+          {teams.length > 0 && (() => {
+            const FIVE_MIN_MS = 5 * 60 * 1000;
+            const onlineCount = teams.filter(
+              (t) => t.lastSeenAt && serverNowMs - Date.parse(t.lastSeenAt) <= FIVE_MIN_MS,
+            ).length;
+            const seenEarlierCount = teams.filter(
+              (t) => t.lastSeenAt && serverNowMs - Date.parse(t.lastSeenAt) > FIVE_MIN_MS,
+            ).length;
+            const notCheckedInCount = teams.length - onlineCount - seenEarlierCount;
+
+            const byLab = new Map<string, StudioTeam[]>();
+            for (const t of teams) {
+              const labName = t.lab?.trim() || "Unassigned Lab";
+              const list = byLab.get(labName) ?? [];
+              list.push(t);
+              byLab.set(labName, list);
+            }
+            const labEntries = Array.from(byLab.entries()).sort(([a], [b]) => a.localeCompare(b));
+
+            return (
+              <div className="border-2 border-line bg-panel p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-pixel text-sm text-title">LIVE LAB CHECK-IN DESK</h3>
+                    <p className="font-term text-sm text-ink/70">
+                      Teams light up automatically as soon as their lab PC signs in to the Arena or IDE Cockpit.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                    <span className="border border-emerald-500/50 bg-emerald-500/10 px-2 py-1 text-emerald-700">
+                      ● {onlineCount} ONLINE (≤5m)
+                    </span>
+                    <span className="border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-amber-800">
+                      ● {seenEarlierCount} SEEN EARLIER
+                    </span>
+                    <span className="border border-line/40 bg-paper px-2 py-1 text-ink/70">
+                      ○ {notCheckedInCount} NOT CHECKED IN
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => router.refresh()}
+                      className="btn btn-ghost text-xs"
+                    >
+                      REFRESH
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  {labEntries.map(([labName, labTeams]) => (
+                    <div key={labName} className="space-y-2">
+                      <p className="font-mono text-xs font-bold uppercase text-ink/75">
+                        {labName} ({labTeams.length})
+                      </p>
+                      <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                        {labTeams.map((t) => {
+                          const ageMs = t.lastSeenAt ? serverNowMs - Date.parse(t.lastSeenAt) : null;
+                          const state =
+                            ageMs === null ? "missing" : ageMs <= FIVE_MIN_MS ? "online" : "seen";
+                          const cardCls =
+                            state === "online"
+                              ? "border-emerald-500/60 bg-emerald-500/10"
+                              : state === "seen"
+                                ? "border-amber-500/60 bg-amber-500/10"
+                                : "border-line/30 bg-paper/60 opacity-80";
+                          const dotCls =
+                            state === "online"
+                              ? "bg-emerald-500"
+                              : state === "seen"
+                                ? "bg-amber-500"
+                                : "bg-ink/30";
+                          return (
+                            <div
+                              key={t.id}
+                              className={`border-2 px-2.5 py-2 ${cardCls}`}
+                              title={
+                                t.lastSeenAt
+                                  ? `${t.name} · Last seen ${new Date(t.lastSeenAt).toLocaleTimeString()}`
+                                  : `${t.name} · Not checked in yet`
+                              }
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-mono text-[11px] font-bold">
+                                  {t.seat || "No seat"}
+                                </span>
+                                <span className={`inline-block h-2 w-2 rounded-full ${dotCls}`} />
+                              </div>
+                              <p className="truncate font-term text-sm font-semibold">{t.name}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Roster Table */}
           <div className="border-2 border-line bg-panel p-5 space-y-4">

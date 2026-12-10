@@ -1,5 +1,6 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray } from "drizzle-orm";
 import {
@@ -235,6 +236,33 @@ export async function removeIcpcAnnouncementAction(
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}`);
   return { ok: true, message: "Announcement removed." };
+}
+
+export async function setProjectorKeyAction(
+  slug: string,
+  mode: "rotate" | "revoke",
+): Promise<ActionResult<{ projectorKey: string | null }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const nextKey = mode === "rotate" ? randomBytes(24).toString("base64url") : null;
+  await db
+    .update(icpcContests)
+    .set({ projectorKey: nextKey, updatedAt: new Date() })
+    .where(eq(icpcContests.id, contest.id));
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  return {
+    ok: true,
+    message: nextKey ? "Private projector key generated." : "Private projector key revoked.",
+    data: { projectorKey: nextKey },
+  };
 }
 
 // ---------------------------------------------------------------------------
