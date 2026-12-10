@@ -12,8 +12,13 @@ const lastSeenTouchByTeam = new Map<string, number>();
 function touchTeamLastSeen(teamId: string, nowMs: number) {
   const prev = lastSeenTouchByTeam.get(teamId) ?? 0;
   if (nowMs - prev < LAST_SEEN_TOUCH_MS) return;
-  if (lastSeenTouchByTeam.size > 2_000) lastSeenTouchByTeam.clear();
+  lastSeenTouchByTeam.delete(teamId);
   lastSeenTouchByTeam.set(teamId, nowMs);
+  while (lastSeenTouchByTeam.size > 2_000) {
+    const oldest = lastSeenTouchByTeam.keys().next().value;
+    if (oldest === undefined) break;
+    lastSeenTouchByTeam.delete(oldest);
+  }
   void db
     .update(icpcTeams)
     .set({ lastSeenAt: new Date(nowMs) })
@@ -45,7 +50,7 @@ export async function GET(
   const actor = await resolveIcpcApiActor(request, contest.id);
   if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
 
-  if (actor.teamId) {
+  if (actor.teamId && contest.status !== "ended" && contest.status !== "archived") {
     touchTeamLastSeen(actor.teamId, Date.now());
   }
 

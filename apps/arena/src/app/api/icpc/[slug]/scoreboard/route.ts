@@ -1,6 +1,7 @@
 import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcTeams } from "@/db";
-import { getIcpcContestBySlug } from "@/lib/icpc";
+import { currentUser } from "@/lib/auth";
+import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
@@ -12,7 +13,7 @@ export function OPTIONS(request: Request) {
 
 /**
  * GET /api/icpc/[slug]/scoreboard
- * Single-source fanout cached scoreboard (gated by auth OR private projector ?key=, aligned by problem ID).
+ * Single-source fanout cached scoreboard (gated by auth OR private projector key, aligned by problem ID).
  */
 export async function GET(
   request: Request,
@@ -26,12 +27,30 @@ export async function GET(
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
 
-  const actor = await resolveIcpcApiActor(request, contest.id);
-  const providedKey = new URL(request.url).searchParams.get("key");
-  const isProjectorKey = !actor && verifyProjectorKey(contest.projectorKey, providedKey);
-  if (!actor && !isProjectorKey) return reply({ ok: false, error: "Unauthorized." }, 401);
+  const providedKey =
+    request.headers.get("x-projector-key") ?? new URL(request.url).searchParams.get("key");
 
-  const isStaff = Boolean(actor?.isStaff);
+  let isStaff = false;
+  let actorTeamId: string | null = null;
+
+  if (providedKey !== null) {
+    // Key-authenticated projector requests ALWAYS run in public/frozen mode — never fall back to staff cookies.
+    if (!verifyProjectorKey(contest.projectorKey, providedKey)) {
+      return reply({ ok: false, error: "Unauthorized." }, 401);
+    }
+  } else {
+    const actor = await resolveIcpcApiActor(request, contest.id);
+    if (actor) {
+      isStaff = actor.isStaff;
+      actorTeamId = actor.teamId;
+    } else {
+      const user = await currentUser();
+      const isBalloonRunner = await hasIcpcPermission(user, "icpc.balloons.run", contest.id);
+      if (!isBalloonRunner) return reply({ ok: false, error: "Unauthorized." }, 401);
+      isStaff = true;
+    }
+  }
+
   const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
   const meta = {
     serverNowMs: Date.now(),
@@ -88,7 +107,7 @@ export async function GET(
           teamId: team?.id ?? r.team_id,
           teamName: team?.name ?? `Team ${r.team_id}`,
           affiliation: team?.affiliation ?? null,
-          isMe: Boolean(actor?.teamId && team?.id === actor.teamId),
+          isMe: Boolean(actorTeamId && team?.id === actorTeamId),
           solved: r.score.num_solved,
           penalty: r.score.total_time,
           // Always align row cells in exact `problems` header order by domjudgeProblemId.

@@ -71,26 +71,44 @@ export function ProjectorScoreboardClient({
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [clockLabel, setClockLabel] = useState("--:--:--");
   const [autoScroll, setAutoScroll] = useState(false);
+  const [revoked, setRevoked] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const scrollDirRef = useRef<1 | -1>(1);
 
-  // Poll scoreboard every 10s (pauses when tab hidden)
+  // Poll scoreboard every 10s via X-Projector-Key header (avoids secret in proxy logs); stop on 401/archived
   useEffect(() => {
     let active = true;
-    const url = projectorKey
-      ? `/api/icpc/${encodeURIComponent(slug)}/scoreboard?key=${encodeURIComponent(projectorKey)}`
-      : `/api/icpc/${encodeURIComponent(slug)}/scoreboard`;
+    let stopped = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | null = null;
+    const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard`;
 
     async function load() {
-      if (document.hidden) return;
+      if (document.hidden || stopped) return;
+      controller?.abort();
+      controller = new AbortController();
       try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok || !active) return;
+        const res = await fetch(url, {
+          cache: "no-store",
+          signal: controller.signal,
+          headers: projectorKey ? { "X-Projector-Key": projectorKey } : undefined,
+        });
+        if (!active) return;
+        if (res.status === 401 || res.status === 403) {
+          stopped = true;
+          setRevoked(true);
+          setRows([]);
+          return;
+        }
+        if (!res.ok) return;
         const data = (await res.json()) as ScoreboardApiResponse;
         if (!data.ok || !active) return;
         if (data.problems) setProblems(data.problems);
         if (data.rows) setRows(data.rows);
-        if (data.status) setStatus(data.status);
+        if (data.status) {
+          setStatus(data.status);
+          if (data.status === "archived") stopped = true;
+        }
         if (typeof data.isFrozen === "boolean") setIsFrozen(data.isFrozen);
         if (data.startsAt && data.endsAt) {
           setWindowBounds({ startsAt: data.startsAt, endsAt: data.endsAt });
@@ -104,13 +122,20 @@ export function ProjectorScoreboardClient({
       }
     }
 
-    void load();
-    const timer = window.setInterval(() => {
-      void load();
-    }, 10_000);
+    const schedule = (delayMs: number) => {
+      if (!active || stopped) return;
+      timerId = setTimeout(async () => {
+        await load();
+        if (active && !stopped) schedule(10_000);
+      }, delayMs);
+    };
+
+    schedule(0);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      stopped = true;
+      controller?.abort();
+      if (timerId !== undefined) clearTimeout(timerId);
     };
   }, [slug, projectorKey]);
 
@@ -118,7 +143,8 @@ export function ProjectorScoreboardClient({
   useEffect(() => {
     const startMs = Date.parse(windowBounds.startsAt);
     const endMs = Date.parse(windowBounds.endsAt);
-    function tick() {
+    const tick = () => {
+      if (document.hidden) return;
       const now = Date.now() + clockOffsetMs;
       if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
         setClockLabel("--:--:--");
@@ -127,23 +153,34 @@ export function ProjectorScoreboardClient({
       if (now < startMs) setClockLabel(`T-${formatHms(startMs - now)}`);
       else if (now < endMs) setClockLabel(formatHms(endMs - now));
       else setClockLabel("00:00:00");
-    }
-    tick();
-    const id = window.setInterval(tick, 1_000);
-    return () => window.clearInterval(id);
+    };
+    const t = setTimeout(tick, 0);
+    const id = setInterval(tick, 1_000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(id);
+    };
   }, [windowBounds.startsAt, windowBounds.endsAt, clockOffsetMs]);
 
-  // Optional smooth auto-scroll for hall TVs / projectors
+  // Optional smooth auto-scroll for hall TVs / projectors (pauses when hidden or on manual scroll)
   useEffect(() => {
     if (!autoScroll) return;
+    const stopOnManual = () => setAutoScroll(false);
+    window.addEventListener("wheel", stopOnManual, { passive: true });
+    window.addEventListener("touchstart", stopOnManual, { passive: true });
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const maxY = document.documentElement.scrollHeight - window.innerHeight;
       if (maxY <= 20) return;
       if (window.scrollY >= maxY - 4) scrollDirRef.current = -1;
       else if (window.scrollY <= 4) scrollDirRef.current = 1;
       window.scrollBy({ top: scrollDirRef.current * 2, behavior: "auto" });
     }, 50);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("wheel", stopOnManual);
+      window.removeEventListener("touchstart", stopOnManual);
+    };
   }, [autoScroll]);
 
   function toggleFullscreen() {
@@ -162,15 +199,18 @@ export function ProjectorScoreboardClient({
             <h1 className="font-pixel text-lg md:text-2xl tracking-wide text-white">{title}</h1>
             <span
               className={`rounded px-2.5 py-0.5 font-mono text-xs font-bold uppercase ${
-                isFrozen
-                  ? "bg-sky-500/20 text-sky-300 border border-sky-400/40"
-                  : status === "running"
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
-                    : "bg-slate-700 text-slate-300"
+                status === "running"
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+                  : "bg-slate-700 text-slate-300"
               }`}
             >
-              {isFrozen ? "FROZEN" : status}
+              {status}
             </span>
+            {isFrozen && (
+              <span className="rounded border border-sky-400/40 bg-sky-500/20 px-2.5 py-0.5 font-mono text-xs font-bold uppercase text-sky-300">
+                FROZEN
+              </span>
+            )}
           </div>
           <p className="font-mono text-xs text-slate-400">
             {rows.length} teams · {problems.length} problems
@@ -203,6 +243,12 @@ export function ProjectorScoreboardClient({
         </div>
       </header>
 
+      {revoked && (
+        <div className="mb-5 rounded border border-rose-400/60 bg-rose-500/15 px-4 py-3 font-mono text-sm text-rose-200">
+          Projector access revoked or key rotated. Generate a new Private Projector Link in Admin Studio.
+        </div>
+      )}
+
       <div className="overflow-x-auto rounded border border-slate-700/80 bg-slate-900/60">
         <table className="w-full border-collapse text-left">
           <thead>
@@ -226,10 +272,7 @@ export function ProjectorScoreboardClient({
           </thead>
           <tbody className="divide-y divide-slate-800/90 font-mono text-sm">
             {rows.map((row) => (
-              <tr
-                key={row.teamId}
-                className="transition-colors hover:bg-slate-800/50"
-              >
+              <tr key={row.teamId} className="transition-colors hover:bg-slate-800/50">
                 <td className="px-3 py-3 text-center text-base font-bold text-slate-300">
                   {row.rank}
                 </td>
@@ -274,7 +317,7 @@ export function ProjectorScoreboardClient({
                 })}
               </tr>
             ))}
-            {rows.length === 0 && (
+            {rows.length === 0 && !revoked && (
               <tr>
                 <td colSpan={4 + problems.length} className="px-4 py-12 text-center text-slate-400">
                   Waiting for standings from DOMjudge…
