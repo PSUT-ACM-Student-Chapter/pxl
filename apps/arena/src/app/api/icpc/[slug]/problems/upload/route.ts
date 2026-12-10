@@ -121,10 +121,31 @@ async function persistProblem(opts: {
     .where(eq(icpcProblems.id, problemId));
 }
 
+function isSameOriginPost(request: Request): boolean {
+  const secFetchSite = request.headers.get("sec-fetch-site");
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+  const origin = request.headers.get("origin");
+  if (origin) {
+    const host = (request.headers.get("x-forwarded-host") || request.headers.get("host") || "").split(",")[0].trim();
+    try {
+      if (host && new URL(origin).host !== host) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ slug: string }> },
 ) {
+  if (!isSameOriginPost(request)) {
+    return NextResponse.json({ ok: false, error: "Cross-origin upload rejected." }, { status: 403, headers: NO_STORE });
+  }
+
   const { slug } = await params;
   const user = await currentUser();
   if (!user) {
@@ -154,8 +175,9 @@ export async function POST(
 
   const file = formData.get("zip");
   const letter = String(formData.get("letter") ?? "A").trim().toUpperCase();
-  const balloonColor = String(formData.get("balloonColor") ?? "#3B82F6").trim();
-  const balloonLabel = String(formData.get("balloonLabel") ?? "Blue").trim();
+  const rawColor = String(formData.get("balloonColor") ?? "#3B82F6").trim();
+  const balloonColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : "#3B82F6";
+  const balloonLabel = String(formData.get("balloonLabel") ?? "Blue").trim().slice(0, 40) || "Blue";
 
   if (!(file instanceof File) || file.size === 0) {
     return NextResponse.json(
@@ -176,12 +198,20 @@ export async function POST(
     return NextResponse.json({ ok: false, error: "Problem letter must be A–Z." }, { status: 400, headers: NO_STORE });
   }
 
+  let bundle;
   try {
     const rawBytes = new Uint8Array(await file.arrayBuffer());
-    const bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`);
+    bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`);
+  } catch (err) {
+    return NextResponse.json(
+      { ok: false, error: err instanceof Error ? err.message : "Invalid problem ZIP package." },
+      { status: 400, headers: NO_STORE },
+    );
+  }
 
+  const imported: string[] = [];
+  try {
     if (bundle.kind === "contest") {
-      const imported: string[] = [];
       for (let i = 0; i < bundle.problems.length; i++) {
         const entry = bundle.problems[i];
         const [color, label] = DEFAULT_BALLOON_PALETTE[i % DEFAULT_BALLOON_PALETTE.length];
@@ -196,7 +226,6 @@ export async function POST(
         });
         imported.push(entry.letter);
       }
-      revalidatePath(`/icpc/${slug}/admin`);
       return NextResponse.json(
         {
           ok: true,
@@ -216,7 +245,7 @@ export async function POST(
       balloonLabel,
       parsed,
     });
-    revalidatePath(`/icpc/${slug}/admin`);
+    imported.push(letter);
     return NextResponse.json(
       {
         ok: true,
@@ -225,9 +254,15 @@ export async function POST(
       { headers: NO_STORE },
     );
   } catch (err) {
+    console.error("[icpc] problem upload persistence failed:", err);
+    const partial = imported.length > 0 ? ` (already imported: ${imported.join(", ")})` : "";
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Failed to parse problem package." },
-      { status: 400, headers: NO_STORE },
+      { ok: false, error: `Failed to save or sync problem to DOMjudge${partial}.` },
+      { status: 502, headers: NO_STORE },
     );
+  } finally {
+    if (imported.length > 0) {
+      revalidatePath(`/icpc/${slug}/admin`);
+    }
   }
 }

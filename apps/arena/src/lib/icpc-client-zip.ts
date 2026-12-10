@@ -53,7 +53,9 @@ function normalizePath(raw: string): string | null {
 function findEocd(buf: Uint8Array): number {
   const minOffset = Math.max(0, buf.length - 65557);
   for (let i = buf.length - 22; i >= minOffset; i--) {
-    if (readU32(buf, i) === SIG_EOCD) return i;
+    if (readU32(buf, i) === SIG_EOCD && i + 22 + readU16(buf, i + 20) === buf.length) {
+      return i;
+    }
   }
   return -1;
 }
@@ -64,11 +66,17 @@ function parseRawZip(buf: Uint8Array): RawZipEntry[] {
 
   const cdCount = readU16(buf, eocd + 10);
   const cdOffset = readU32(buf, eocd + 16);
+  if (cdCount === 0xffff || cdOffset === 0xffffffff) {
+    throw new Error("ZIP64 contest archives are not supported in-browser. Select individual problem .zip files instead.");
+  }
+
   const out: RawZipEntry[] = [];
   let pos = cdOffset;
 
   for (let i = 0; i < cdCount; i++) {
-    if (pos + 46 > buf.length || readU32(buf, pos) !== SIG_CENTRAL) break;
+    if (pos + 46 > buf.length || readU32(buf, pos) !== SIG_CENTRAL) {
+      throw new Error("Corrupt ZIP central directory.");
+    }
     const flags = readU16(buf, pos + 8);
     const method = readU16(buf, pos + 10);
     const dosTime = readU16(buf, pos + 12);
@@ -81,16 +89,24 @@ function parseRawZip(buf: Uint8Array): RawZipEntry[] {
     const commentLen = readU16(buf, pos + 32);
     const localOffset = readU32(buf, pos + 42);
 
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error("ZIP64 entries are not supported in-browser. Select individual problem .zip files instead.");
+    }
+
     const rawName = utf8Dec.decode(buf.subarray(pos + 46, pos + 46 + nameLen));
     pos += 46 + nameLen + extraLen + commentLen;
 
     const clean = normalizePath(rawName);
     if (!clean) continue;
-    if (localOffset + 30 > buf.length || readU32(buf, localOffset) !== SIG_LOCAL) continue;
+    if (localOffset + 30 > buf.length || readU32(buf, localOffset) !== SIG_LOCAL) {
+      throw new Error(`Corrupt ZIP local header for ${clean}.`);
+    }
     const localNameLen = readU16(buf, localOffset + 26);
     const localExtraLen = readU16(buf, localOffset + 28);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    if (dataStart + compSize > buf.length) continue;
+    if (dataStart + compSize > buf.length) {
+      throw new Error(`Truncated ZIP entry data for ${clean}.`);
+    }
 
     out.push({
       path: clean,
@@ -109,12 +125,18 @@ function parseRawZip(buf: Uint8Array): RawZipEntry[] {
 
 /** Re-pack raw entries into a valid ZIP without decompressing or recompressing their payloads. */
 function buildRawZip(entries: Array<RawZipEntry & { outPath: string }>): Uint8Array {
+  if (entries.length >= 0xffff) {
+    throw new Error("Problem archive has too many entries for standard ZIP.");
+  }
   const encodedNames = entries.map((e) => utf8Enc.encode(e.outPath));
   let totalLocal = 0;
   let totalCentral = 0;
   for (let i = 0; i < entries.length; i++) {
     totalLocal += 30 + encodedNames[i].length + entries[i].compData.length;
     totalCentral += 46 + encodedNames[i].length;
+  }
+  if (totalLocal + totalCentral + 22 > 0xffffffff) {
+    throw new Error("Problem archive exceeds 4 GB ZIP limit.");
   }
 
   const out = new Uint8Array(totalLocal + totalCentral + 22);
@@ -179,7 +201,8 @@ function buildRawZip(entries: Array<RawZipEntry & { outPath: string }>): Uint8Ar
 }
 
 async function inflateEntry(entry: RawZipEntry): Promise<Uint8Array> {
-  if (entry.method === 0) return entry.compData;
+  // Slice stored entries so callers do not retain the entire parent contest ArrayBuffer.
+  if (entry.method === 0) return entry.compData.slice();
   if (entry.method !== 8) {
     throw new Error(`Unsupported ZIP compression method ${entry.method} on ${entry.path}`);
   }
@@ -276,11 +299,25 @@ export async function splitPolygonContestZipInBrowser(
     return false;
   };
 
+  const nextUnusedLetter = (): string => {
+    for (let c = 0; c < 26; c++) {
+      const ch = String.fromCharCode(65 + c);
+      if (!usedLetters.has(ch)) return ch;
+    }
+    for (let c = 0; c < 26; c++) {
+      const ch = `A${String.fromCharCode(65 + c)}`;
+      if (!usedLetters.has(ch)) return ch;
+    }
+    return "ZZ";
+  };
+
   for (let i = 0; i < problemTags.length; i++) {
     const tag = problemTags[i];
     const indexRaw = tag.match(/\bindex="([^"]+)"/i)?.[1]?.trim().toUpperCase();
-    const letter = indexRaw && /^[A-Z]{1,2}$/.test(indexRaw) ? indexRaw : String.fromCharCode(65 + Math.min(25, i));
-    if (usedLetters.has(letter)) continue;
+    const letter =
+      indexRaw && /^[A-Z]{1,2}$/.test(indexRaw) && !usedLetters.has(indexRaw)
+        ? indexRaw
+        : nextUnusedLetter();
 
     const urlRaw = tag.match(/\burl="([^"]+)"/i)?.[1]?.trim();
     const pathRaw = tag.match(/\bpath="([^"]+)"/i)?.[1]?.trim();
@@ -293,6 +330,7 @@ export async function splitPolygonContestZipInBrowser(
       const slug = urlRaw.replace(/\/+$/, "").split("/").pop();
       if (slug) candidates.push(slug);
     }
+    if (indexRaw) candidates.push(indexRaw, indexRaw.toLowerCase());
     candidates.push(letter, letter.toLowerCase());
     await pushMatch(letter, candidates);
   }

@@ -171,33 +171,53 @@ export function AdminContestStudio({
       ["#E11D48", "Rose"],
     ];
 
-    type Job = { id: string; letter: string; color: string; label: string; filename: string; blob: Blob };
+    const MAX_SINGLE_BYTES = 95 * 1024 * 1024;
+    type Job = {
+      id: string;
+      sourceFile: File;
+      letter: string;
+      color: string;
+      label: string;
+      filename: string;
+      blob: Blob;
+    };
     const jobs: Job[] = [];
-    const startChar = (uploadStartLetter.trim().toUpperCase() || "A").charCodeAt(0);
+    const preErrors: Array<{ id: string; label: string; status: "err"; detail: string }> = [];
+    const startChar = (uploadStartLetter.trim().toUpperCase().replace(/[^A-Z]/g, "") || "A").charCodeAt(0);
     const startIdx = Math.max(0, Math.min(25, startChar - 65));
 
     try {
       let nextIdx = startIdx;
       for (const file of uploadFiles) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
         let splitParts = null;
         try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
           splitParts = await splitPolygonContestZipInBrowser(bytes);
-        } catch {
-          splitParts = null;
+        } catch (err) {
+          preErrors.push({
+            id: `err:${file.name}`,
+            label: file.name,
+            status: "err",
+            detail: err instanceof Error ? err.message : "Could not read ZIP archive.",
+          });
+          continue;
         }
+
         if (splitParts && splitParts.length > 0) {
           splitParts.forEach((part, idx) => {
             const [color, label] = palette[idx % palette.length];
-            const copy = new Uint8Array(part.bytes.byteLength);
-            copy.set(part.bytes);
+            const buf = part.bytes.buffer as ArrayBuffer;
+            const blob = new Blob([buf.slice(part.bytes.byteOffset, part.bytes.byteOffset + part.bytes.byteLength)], {
+              type: "application/zip",
+            });
             jobs.push({
               id: `${file.name}:${part.letter}:${idx}`,
+              sourceFile: file,
               letter: part.letter,
               color,
               label,
               filename: part.filename,
-              blob: new Blob([copy], { type: "application/zip" }),
+              blob,
             });
           });
         } else {
@@ -208,6 +228,7 @@ export function AdminContestStudio({
               : palette[nextIdx % palette.length];
           jobs.push({
             id: `${file.name}:${letter}:${nextIdx}`,
+            sourceFile: file,
             letter,
             color,
             label,
@@ -218,19 +239,38 @@ export function AdminContestStudio({
         }
       }
 
-      setUploadLog(
-        jobs.map((j) => ({
+      setUploadLog([
+        ...preErrors,
+        ...jobs.map((j) => ({
           id: j.id,
           label: `Problem ${j.letter} (${j.filename} · ${(j.blob.size / (1024 * 1024)).toFixed(1)} MB)`,
-          status: "pending",
+          status: "pending" as const,
         })),
-      );
+      ]);
 
       let okCount = 0;
-      let errCount = 0;
+      let errCount = preErrors.length;
+      const failedSourceFiles = new Set<File>();
       const endpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload`;
 
       for (const job of jobs) {
+        if (job.blob.size > MAX_SINGLE_BYTES) {
+          errCount++;
+          failedSourceFiles.add(job.sourceFile);
+          setUploadLog((prev) =>
+            prev.map((x) =>
+              x.id === job.id
+                ? {
+                    ...x,
+                    status: "err",
+                    detail: `Problem ZIP is ${(job.blob.size / (1024 * 1024)).toFixed(1)} MB (exceeds 95 MB limit).`,
+                  }
+                : x,
+            ),
+          );
+          continue;
+        }
+
         setUploadLog((prev) => prev.map((x) => (x.id === job.id ? { ...x, status: "uploading" } : x)));
         const fd = new FormData();
         fd.set("letter", job.letter);
@@ -250,6 +290,7 @@ export function AdminContestStudio({
             );
           } else {
             errCount++;
+            failedSourceFiles.add(job.sourceFile);
             const errMsg =
               data?.error ??
               (res.status === 413
@@ -261,23 +302,23 @@ export function AdminContestStudio({
           }
         } catch {
           errCount++;
+          failedSourceFiles.add(job.sourceFile);
           setUploadLog((prev) =>
             prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: "Network error." } : x)),
           );
         }
       }
 
-      if (okCount > 0) {
-        router.refresh();
-        setUploadStartLetter(String.fromCharCode(65 + Math.min(25, problems.length + okCount)));
-      }
+      if (okCount > 0) router.refresh();
+      // Keep only files that failed so retrying does not duplicate already-imported problems.
+      setUploadFiles((prev) => prev.filter((f) => failedSourceFiles.has(f)));
+
       if (errCount === 0) {
-        setUploadFiles([]);
         notify({ ok: true, message: `Imported ${okCount} problem(s) successfully.` });
       } else {
         notify({
           ok: false,
-          error: `Imported ${okCount}/${jobs.length} problem(s). See details in the upload log below.`,
+          error: `Imported ${okCount}/${jobs.length + preErrors.length} problem(s). See details in the upload log below.`,
         });
       }
     } finally {
@@ -628,25 +669,31 @@ export function AdminContestStudio({
             <label
               onDragOver={(e) => {
                 e.preventDefault();
-                setDragOver(true);
+                if (!uploading) setDragOver(true);
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
+                if (uploading) return;
                 const dropped = Array.from(e.dataTransfer.files).filter((f) =>
                   f.name.toLowerCase().endsWith(".zip"),
                 );
                 if (dropped.length > 0) setUploadFiles((prev) => [...prev, ...dropped]);
               }}
-              className={`block cursor-pointer border-2 border-dashed p-6 text-center transition ${
-                dragOver ? "border-acm bg-acm/10" : "border-line/60 bg-paper hover:border-line"
+              className={`block border-2 border-dashed p-6 text-center transition ${
+                uploading
+                  ? "cursor-not-allowed opacity-60 border-line/40 bg-paper"
+                  : dragOver
+                    ? "cursor-pointer border-acm bg-acm/10"
+                    : "cursor-pointer border-line/60 bg-paper hover:border-line"
               }`}
             >
               <input
                 type="file"
                 accept=".zip"
                 multiple
+                disabled={uploading}
                 className="sr-only"
                 onChange={(e) => {
                   const picked = Array.from(e.target.files ?? []);

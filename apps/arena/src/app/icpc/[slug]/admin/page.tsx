@@ -27,22 +27,24 @@ async function loadDomjudgeHealth() {
     totalJudgehosts: 0,
   };
   if (!dj) return base;
-  try {
-    const [ping, hosts] = await Promise.all([dj.ping(), dj.getJudgehosts()]);
-    const visible = hosts.filter((h) => !h.hidden);
-    const nowSec = Date.now() / 1000;
-    return {
-      configured: true,
-      ok: ping.ok,
-      version: ping.domjudgeVersion,
-      activeJudgehosts: visible.filter(
-        (h) => Boolean(h.enabled ?? h.active) && h.polltime != null && nowSec - h.polltime < 120,
-      ).length,
-      totalJudgehosts: visible.length,
-    };
-  } catch {
-    return base;
-  }
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 3_000));
+  const [pingRes, hostsRes] = await Promise.allSettled([
+    Promise.race([dj.ping(), timeout]),
+    Promise.race([dj.getJudgehosts(), timeout]),
+  ]);
+  if (pingRes.status !== "fulfilled" || !pingRes.value.ok) return base;
+  const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
+  const visible = hosts.filter((h) => !h.hidden);
+  const nowSec = Date.now() / 1000;
+  return {
+    configured: true,
+    ok: true,
+    version: pingRes.value.domjudgeVersion,
+    activeJudgehosts: visible.filter(
+      (h) => Boolean(h.enabled ?? h.active) && h.polltime != null && nowSec - h.polltime < 120,
+    ).length,
+    totalJudgehosts: visible.length,
+  };
 }
 
 export default async function IcpcAdminStudioPage({

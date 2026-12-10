@@ -30,11 +30,7 @@ import {
   getDomjudgeClient,
   type TimeLimitImpactReport,
 } from "@/lib/icpc-client";
-import {
-  parsePolygonContestOrProblemZip,
-  patchCdpZip,
-  type ParsedProblemPackage,
-} from "@/lib/icpc-package";
+import { patchCdpZip } from "@/lib/icpc-package";
 import {
   assignLabSeats,
   extractTeamsFromFormResponses,
@@ -51,7 +47,6 @@ export type ActionResult<T = undefined> =
   | { ok: true; message?: string; data?: T }
   | { ok: false; error: string };
 
-const MAX_ZIP_BYTES = 50 * 1024 * 1024; // 50 MB
 const MAX_PDF_BYTES = 20 * 1024 * 1024; // 20 MB
 const MAX_IMPORT_TEAMS = 500;
 const ALLOWED_LANGUAGES = new Set(["cpp", "java", "python"] as const);
@@ -147,187 +142,8 @@ export async function updateIcpcContestSettingsAction(
 }
 
 // ---------------------------------------------------------------------------
-// Problems, Package Upload & Easy Mid-Contest Tweaks
+// Problems & Easy Mid-Contest Tweaks (ZIP uploads use /api/icpc/[slug]/problems/upload)
 // ---------------------------------------------------------------------------
-
-const DEFAULT_BALLOON_PALETTE: Array<[string, string]> = [
-  ["#EF4444", "Red"],
-  ["#3B82F6", "Blue"],
-  ["#10B981", "Green"],
-  ["#F59E0B", "Amber"],
-  ["#8B5CF6", "Purple"],
-  ["#EC4899", "Pink"],
-  ["#06B6D4", "Cyan"],
-  ["#F97316", "Orange"],
-  ["#84CC16", "Lime"],
-  ["#6366F1", "Indigo"],
-  ["#14B8A6", "Teal"],
-  ["#E11D48", "Rose"],
-];
-
-async function persistNormalizedProblem(opts: {
-  contestId: string;
-  domjudgeContestId: string | null;
-  userId: string;
-  letter: string;
-  balloonColor: string;
-  balloonLabel: string;
-  parsed: ParsedProblemPackage;
-}) {
-  const { contestId, domjudgeContestId, userId, letter, balloonColor, balloonLabel, parsed } = opts;
-
-  const [existing] = await db
-    .select()
-    .from(icpcProblems)
-    .where(and(eq(icpcProblems.contestId, contestId), eq(icpcProblems.letter, letter)))
-    .limit(1);
-
-  let domjudgeProblemId = existing?.domjudgeProblemId ?? null;
-  const dj = getDomjudgeClient();
-  if (dj && domjudgeContestId) {
-    const uploaded = await dj.uploadProblemZip(domjudgeContestId, parsed.cdpZip, {
-      problemId: domjudgeProblemId ?? undefined,
-      filename: `${letter}.zip`,
-    });
-    domjudgeProblemId = uploaded.problem_id;
-  }
-
-  const problemId = await db.transaction(async (tx) => {
-    let id: string;
-    if (existing) {
-      id = existing.id;
-      await tx
-        .update(icpcProblems)
-        .set({
-          title: parsed.title,
-          domjudgeProblemId,
-          balloonColor: parsed.balloonColor || balloonColor,
-          balloonLabel,
-          timeLimitMs: parsed.timeLimitMs,
-          memoryLimitMb: parsed.memoryLimitMb,
-          samples: parsed.samples,
-          statementVersion: parsed.statementPdf ? existing.statementVersion + 1 : existing.statementVersion,
-          updatedAt: new Date(),
-        })
-        .where(eq(icpcProblems.id, id));
-    } else {
-      const [inserted] = await tx
-        .insert(icpcProblems)
-        .values({
-          contestId,
-          domjudgeProblemId,
-          letter,
-          title: parsed.title,
-          balloonColor: parsed.balloonColor || balloonColor,
-          balloonLabel,
-          timeLimitMs: parsed.timeLimitMs,
-          memoryLimitMb: parsed.memoryLimitMb,
-          samples: parsed.samples,
-        })
-        .returning({ id: icpcProblems.id });
-      id = inserted.id;
-    }
-
-    if (parsed.modelSolutions.length > 0) {
-      await tx.delete(icpcProblemSolutions).where(eq(icpcProblemSolutions.problemId, id));
-      await tx.insert(icpcProblemSolutions).values(
-        parsed.modelSolutions.map((s) => ({
-          problemId: id,
-          name: s.name,
-          language: s.language,
-          sourceCode: s.sourceCode,
-          expectedVerdict: s.expectedVerdict,
-          createdBy: userId,
-        })),
-      );
-    }
-
-    return id;
-  });
-
-  const saved = await saveProblemPackageFiles(contestId, problemId, {
-    cdpZip: parsed.cdpZip,
-    statementPdf: parsed.statementPdf,
-  });
-  await db
-    .update(icpcProblems)
-    .set({
-      packagePath: saved.packagePath,
-      ...(saved.statementPath ? { statementPath: saved.statementPath } : {}),
-    })
-    .where(eq(icpcProblems.id, problemId));
-}
-
-export async function uploadIcpcProblemAction(slug: string, formData: FormData): Promise<ActionResult> {
-  const user = await requireUser();
-  const contest = await getIcpcContestBySlug(slug);
-  if (!contest) return { ok: false, error: "Contest not found." };
-  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
-    return { ok: false, error: "You need icpc.problems.edit permission." };
-  }
-
-  const file = formData.get("zip");
-  const letter = String(formData.get("letter") ?? "").trim().toUpperCase();
-  const balloonColor = String(formData.get("balloonColor") ?? "#3B82F6").trim();
-  const balloonLabel = String(formData.get("balloonLabel") ?? "Blue").trim();
-
-  if (!(file instanceof File) || file.size === 0) {
-    return { ok: false, error: "Please attach a Polygon Linux or ICPC CDP .zip package." };
-  }
-  if (file.size > MAX_ZIP_BYTES) {
-    return { ok: false, error: "Package exceeds the 50 MB upload limit. For huge contests, select individual problem .zip files together." };
-  }
-  if (!/^[A-Z]{1,2}$/.test(letter)) {
-    return { ok: false, error: "Problem letter must be A–Z." };
-  }
-
-  try {
-    const rawBytes = new Uint8Array(await file.arrayBuffer());
-    const bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`);
-
-    if (bundle.kind === "contest") {
-      const imported: string[] = [];
-      for (let i = 0; i < bundle.problems.length; i++) {
-        const entry = bundle.problems[i];
-        const [color, label] = DEFAULT_BALLOON_PALETTE[i % DEFAULT_BALLOON_PALETTE.length];
-        await persistNormalizedProblem({
-          contestId: contest.id,
-          domjudgeContestId: contest.domjudgeContestId,
-          userId: user.id,
-          letter: entry.letter,
-          balloonColor: color,
-          balloonLabel: label,
-          parsed: entry.pkg,
-        });
-        imported.push(entry.letter);
-      }
-      revalidatePath(`/icpc/${slug}/admin`);
-      return {
-        ok: true,
-        message: `Imported ${imported.length} problems (${imported.join(", ")}) from Polygon contest package.`,
-      };
-    }
-
-    const parsed = bundle.problem;
-    await persistNormalizedProblem({
-      contestId: contest.id,
-      domjudgeContestId: contest.domjudgeContestId,
-      userId: user.id,
-      letter,
-      balloonColor,
-      balloonLabel,
-      parsed,
-    });
-
-    revalidatePath(`/icpc/${slug}/admin`);
-    return {
-      ok: true,
-      message: `Problem ${letter} (${parsed.title}) imported from ${parsed.format.toUpperCase()} package (${parsed.samples.length} samples, ${parsed.modelSolutions.length} model solutions).`,
-    };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "Failed to parse problem package." };
-  }
-}
 
 export async function tweakIcpcProblemAction(slug: string, formData: FormData): Promise<ActionResult> {
   const user = await requireUser();

@@ -375,9 +375,30 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
       if (/sample="true"/i.test(tag)) sampleIndices.add(idx + 1);
     });
 
-    const hasCustomChecker = entries.has("check.cpp");
+    // Detect standard Polygon testlib checkers that DOMjudge's default validator already handles.
+    const checkerName = xml.match(/<checker[^>]*name="([^"]+)"/i)?.[1]?.trim() ?? "";
+    const stdDefaultCheckers = new Set([
+      "std::wcmp.cpp",
+      "std::ncmp.cpp",
+      "std::lcmp.cpp",
+      "std::hcmp.cpp",
+      "std::icmp.cpp",
+      "std::yesno.cpp",
+      "std::nyesno.cpp",
+      "std::fcmp.cpp",
+    ]);
+    const floatToleranceByChecker: Record<string, string> = {
+      "std::rcmp4.cpp": "float_tolerance 1e-4",
+      "std::rcmp6.cpp": "float_tolerance 1e-6",
+      "std::rcmp9.cpp": "float_tolerance 1e-9",
+    };
+    const floatFlag = floatToleranceByChecker[checkerName];
+    const hasCustomChecker = entries.has("check.cpp") && !stdDefaultCheckers.has(checkerName) && !floatFlag;
+
     const cdpEntries = new Map<string, Uint8Array>();
-    cdpEntries.set("problem.yaml", bytesOf(buildProblemYaml({ title, memoryLimitMb, customValidation: hasCustomChecker })));
+    const yamlBase = buildProblemYaml({ title, memoryLimitMb, customValidation: hasCustomChecker });
+    const yamlFull = floatFlag ? `${yamlBase}validator_flags: ${floatFlag}\n` : yamlBase;
+    cdpEntries.set("problem.yaml", bytesOf(yamlFull));
     cdpEntries.set("domjudge-problem.ini", bytesOf(buildDomjudgeIni({ title, timeLimitMs })));
 
     // Copy tests into data/sample or data/secret
@@ -395,9 +416,9 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
       cdpEntries.set(`data/${bucket}/${padded}.${isAns ? "ans" : "in"}`, data);
     }
 
-    if (testInputsFound > 0 && testAnswersFound === 0) {
+    if (testTags.length > 0 && (testInputsFound === 0 || testAnswersFound === 0)) {
       throw new Error(
-        "This looks like a Polygon Standard package (missing pre-generated test answers). In Polygon → Packages, download the Linux (Full) package instead.",
+        "This looks like a Polygon Standard package (missing pre-generated test inputs/answers). In Polygon → Packages, download the Linux (Full) package instead.",
       );
     }
 
@@ -421,12 +442,37 @@ function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle 
       cdpEntries.set("problem_statement/problem.en.pdf", statementPdf);
     }
 
-    // Custom checker + testlib.h if present
+    // Custom testlib.h checker: wrap with DOMjudge build + run adapter (stdin -> temp file, exit 0->42 / non-zero->43)
     if (hasCustomChecker) {
       cdpEntries.set("output_validators/checker/checker.cpp", entries.get("check.cpp")!);
       if (entries.has("files/testlib.h")) {
         cdpEntries.set("output_validators/checker/testlib.h", entries.get("files/testlib.h")!);
       }
+      cdpEntries.set(
+        "output_validators/checker/build",
+        bytesOf("#!/bin/sh\nset -e\ng++ -O2 -std=c++17 -I. checker.cpp -o checker_bin\n"),
+      );
+      cdpEntries.set(
+        "output_validators/checker/run",
+        bytesOf(
+          [
+            "#!/bin/sh",
+            'INPUT="$1"',
+            'ANSWER="$2"',
+            'FEEDBACK="$3"',
+            'TEAM_OUT="$(mktemp)"',
+            'trap \'rm -f "$TEAM_OUT"\' EXIT',
+            'cat > "$TEAM_OUT"',
+            'DIR="$(dirname "$0")"',
+            'if "$DIR/checker_bin" "$INPUT" "$TEAM_OUT" "$ANSWER" 2>"$FEEDBACK/judgemessage.txt"; then',
+            "  exit 42",
+            "else",
+            "  exit 43",
+            "fi",
+            "",
+          ].join("\n"),
+        ),
+      );
     }
 
     // Model / jury solutions (bounded within each <solution>...</solution> tag)
