@@ -205,7 +205,7 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
    * **Temporary Cloud VPS:** Boot a 4–16 core Ubuntu VPS with `infra/domjudge/burst-vps-cloud-init.yaml` in User Data (auto-installs Docker and runs `$(nproc)` workers in ~60s). Delete the VPS **and rotate the `judgehost` password** in DOMjudge right after the contest.
    * **Committee Laptop (Linux / WSL2 with Docker):** Run `./infra/domjudge/burst-laptop.sh` with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
 6. **Health checks & tight-resource alerts (recommended before any live contest):**
-   * `judgehost-1` includes a Docker `healthcheck` (`pgrep -f judgedaemon`) so Coolify shows `Running (healthy)` and triggers Discord alerts if a judgehost crashes.
+   * `judgehost-1` includes a Docker `healthcheck` (`pgrep -f [j]udgedaemon`) so Coolify shows `Running (healthy)` and triggers Discord alerts if a judgehost crashes.
    * In **Coolify → Servers → localhost → Notifications**, enable **CPU**, **Memory**, and **Disk** usage threshold alerts to Discord (e.g., Disk > 80%, Memory > 85%) so you know immediately if VPS resources get tight during a judging burst.
-   * Arena's Admin Studio (`/icpc/[slug]/admin`) also displays live pending queue depth, oldest wait time, and a tight-resource warning banner whenever 0 judgehosts are active or the judging queue backs up.
+   * Arena's Admin Studio (`/icpc/[slug]/admin`) also checks pending queue depth, oldest wait time, and active judgehost count on load/refresh while a contest is running, displaying a tight-resource warning banner whenever 0 judgehosts are active or the judging queue backs up.
 

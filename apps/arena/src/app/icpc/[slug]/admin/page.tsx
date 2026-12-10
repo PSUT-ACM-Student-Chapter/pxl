@@ -17,7 +17,10 @@ function extractFormFields(schema: unknown): Array<{ id: string; label: string }
     .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
 }
 
-async function loadDomjudgeHealth(domjudgeContestId: string | null) {
+async function loadDomjudgeHealth(
+  domjudgeContestId: string | null,
+  contestStatus: "draft" | "scheduled" | "running" | "ended" | "archived",
+) {
   const dj = getDomjudgeClient();
   const base = {
     configured: Boolean(dj),
@@ -27,19 +30,38 @@ async function loadDomjudgeHealth(domjudgeContestId: string | null) {
     totalJudgehosts: 0,
     pendingSubmissions: 0,
     oldestPendingSec: 0,
+    queueTracked: false,
+    telemetryError: false,
     pressure: "ok" as "ok" | "tight" | "critical",
   };
   if (!dj) return base;
-  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 3_000));
-  const [pingRes, hostsRes, subsRes, judgRes] = await Promise.allSettled([
-    Promise.race([dj.ping(), timeout]),
-    Promise.race([dj.getJudgehosts(), timeout]),
-    domjudgeContestId ? Promise.race([dj.listSubmissionsCached(domjudgeContestId, 4_000), timeout]) : Promise.resolve([]),
-    domjudgeContestId ? Promise.race([dj.listJudgementsCached(domjudgeContestId, 4_000), timeout]) : Promise.resolve([]),
-  ]);
-  if (pingRes.status !== "fulfilled" || !pingRes.value.ok) {
-    return { ...base, pressure: "critical" as const };
+
+  const trackQueue = Boolean(domjudgeContestId && contestStatus === "running");
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => reject(new Error("timeout")), 3_000);
+  });
+
+  let pingRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.ping>>>;
+  let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehosts>>>;
+  let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
+  let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
+  try {
+    [pingRes, hostsRes, subsRes, judgRes] = await Promise.allSettled([
+      Promise.race([dj.ping(), timeout]),
+      Promise.race([dj.getJudgehosts(), timeout]),
+      trackQueue ? Promise.race([dj.listSubmissionsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
+      trackQueue ? Promise.race([dj.listJudgementsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
+    ]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
   }
+
+  if (pingRes.status !== "fulfilled" || !pingRes.value.ok) {
+    return { ...base, pressure: contestStatus === "running" || contestStatus === "scheduled" ? ("critical" as const) : ("ok" as const) };
+  }
+
+  const hostsError = hostsRes.status !== "fulfilled";
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
   const visible = hosts.filter((h) => !h.hidden);
   const nowMs = Date.now();
@@ -50,25 +72,31 @@ async function loadDomjudgeHealth(domjudgeContestId: string | null) {
 
   let pendingSubmissions = 0;
   let oldestPendingSec = 0;
-  if (subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
+  const queueError = trackQueue && (subsRes.status !== "fulfilled" || judgRes.status !== "fulfilled");
+  if (trackQueue && subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
     const latest = latestJudgementsBySubmission(judgRes.value);
     for (const s of subsRes.value) {
       const j = latest.get(s.id);
       if (!j || j.verdict === "PENDING") {
         pendingSubmissions++;
         const subMs = Date.parse(s.time);
-        if (Number.isFinite(subMs)) {
-          const ageSec = Math.max(0, Math.round((nowMs - subMs) / 1000));
+        const refMs = j && j.startMs > 0 ? Math.max(Number.isFinite(subMs) ? subMs : 0, j.startMs) : subMs;
+        if (Number.isFinite(refMs) && refMs > 0) {
+          const ageSec = Math.max(0, Math.round((nowMs - refMs) / 1000));
           if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
         }
       }
     }
   }
 
+  const telemetryError = hostsError || queueError;
+  const enforceActiveHosts = contestStatus === "running" || contestStatus === "scheduled";
   const pressure: "ok" | "tight" | "critical" =
-    activeJudgehosts === 0 || pendingSubmissions >= 20 || oldestPendingSec >= 60
+    (!hostsError && enforceActiveHosts && activeJudgehosts === 0) ||
+    pendingSubmissions >= 20 ||
+    oldestPendingSec >= 60
       ? "critical"
-      : pendingSubmissions >= 8 || oldestPendingSec >= 20
+      : telemetryError || pendingSubmissions >= 8 || oldestPendingSec >= 20
         ? "tight"
         : "ok";
 
@@ -80,6 +108,8 @@ async function loadDomjudgeHealth(domjudgeContestId: string | null) {
     totalJudgehosts: visible.length,
     pendingSubmissions,
     oldestPendingSec,
+    queueTracked: trackQueue && !queueError,
+    telemetryError,
     pressure,
   };
 }
@@ -97,7 +127,7 @@ export default async function IcpcAdminStudioPage({
 
   const [data, domjudge] = await Promise.all([
     getContestStudioData(contest.id),
-    loadDomjudgeHealth(contest.domjudgeContestId),
+    loadDomjudgeHealth(contest.domjudgeContestId, contest.status),
   ]);
 
   return (

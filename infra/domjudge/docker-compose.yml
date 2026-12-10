@@ -88,7 +88,7 @@ services:
       - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
       - DAEMON_ID=0
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f judgedaemon >/dev/null || exit 1"]
+      test: ["CMD", "pgrep", "-f", "[j]udgedaemon"]
       interval: 20s
       timeout: 5s
       retries: 3
