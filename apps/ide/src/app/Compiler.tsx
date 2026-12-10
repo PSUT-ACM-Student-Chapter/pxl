@@ -10,6 +10,7 @@ import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
 import { OutputDiff } from "@/components/OutputDiff";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   mergeWorkspaces,
@@ -1100,11 +1101,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const run = useCallback(async () => {
     if (running || !file) return;
     setShowIo(true);
+    const expected = showExpected && file.expected.trim() ? file.expected : undefined;
+    captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
     enqueueContestSnapshot("run", file);
     void flushContestEvents();
 
-    const expected = showExpected && file.expected.trim() ? file.expected : undefined;
     const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
     const cachedRun = lastRunRef.current;
     if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
@@ -1144,6 +1146,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const share = async () => {
     if (!file) return;
+    captureIdeEvent("ide_share", { language: file.language });
     const url = `${window.location.origin}/#${await encodeShare({ name: file.name, language: file.language, code: file.code, input: file.input })}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -1519,7 +1522,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       {note && (
         <div
           role="status"
-          className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
+          className="ph-no-capture ph-mask fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
         >
           <span className="min-w-0 flex-1 break-words">{note.text}</span>
           {note.undoId && (
@@ -1808,7 +1811,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </div>
           )}
 
-          <div className="min-h-0 flex-1">
+          <div className="ph-no-capture ph-mask min-h-0 flex-1">
             {file ? (
               <Editor
                 docId={file.id}
@@ -1916,7 +1919,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 rows={6}
                 spellCheck={false}
                 placeholder="what your program reads (stdin)"
-                className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
               />
               {showExpected && (
                 <>
@@ -1929,12 +1932,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     rows={3}
                     spellCheck={false}
                     placeholder="expected output"
-                    className={`w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                    className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
                   />
                 </>
               )}
             </div>
-            <div aria-live="polite" className="min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
+            <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
               <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
               {output}
             </div>

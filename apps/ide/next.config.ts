@@ -1,8 +1,8 @@
 import type { NextConfig } from "next";
 
 // Code runs on PXL Arena's sandboxed runner (no login), so the
-// page may connect there and nowhere else. The page is static, so Next's
-// inline bootstrap scripts need 'unsafe-inline'; nothing a visitor or a third
+// page may connect there, to Pyodide, and to its own origin. Next's inline
+// bootstrap/theme scripts need 'unsafe-inline'; nothing a visitor or a third
 // party controls is ever rendered as HTML (code and output are plain text).
 const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL || "https://arena.psutacm.com/api/ide/public-run").origin;
 
@@ -13,7 +13,7 @@ const csp = [
   `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ${PYODIDE_ORIGIN}${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
   "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  "img-src 'self' data: blob:",
   "font-src 'self'",
   `connect-src 'self' ${process.env.NODE_ENV === "development" ? "ws: " : ""}wss: ${RUN_ORIGIN} ${PYODIDE_ORIGIN}`,
   "object-src 'none'",
@@ -37,6 +37,8 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
+  skipTrailingSlashRedirect: true,
   typescript: {
     // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
     ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",
