@@ -49,6 +49,8 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 * `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` — optional Discord OAuth2 credentials for 1-click **Connect Discord** on the website (add `https://<domain>/auth/discord/callback` under **Developer Portal → OAuth2 → Redirects**)
 * `RESEND_API_KEY` — Resend API key for outbound notification emails (required for email delivery; verify your sending domain in Resend)
 * `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
+* `POSTHOG_KEY` — optional PostHog project API key (`phc_...`) for click heatmaps, CTR, funnels, and masked session replays via `/ingest` (set on **`arena-prod` only** so `arena-dev` stays untracked)
+* `POSTHOG_HOST` — optional PostHog ingestion host (defaults to `https://us.i.posthog.com`; set `https://eu.i.posthog.com` for EU Cloud)
 
 ### `reviews`
 * `DATABASE_URL` — `postgres://reviews_prod:<pass>@<postgres-host>:5432/reviews_prod`
@@ -58,6 +60,7 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 
 ### `ide`
 * `DATABASE_URL` — `postgres://ide_prod:<pass>@<postgres-host>:5432/ide_prod` *(for persistent live collaborative rooms; auto-creates `ide_rooms` on startup; `NEXT_PUBLIC_RUN_URL` is baked into the image by GitHub Actions)*
+* `POSTHOG_KEY`, `POSTHOG_HOST` — optional PostHog project key & host for UI heatmaps/CTR/replays via `/ingest` (code editor, stdin/expected, output, and `#hash` share links are always masked/stripped)
 
 ---
 
