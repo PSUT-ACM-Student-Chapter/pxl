@@ -128,6 +128,130 @@ export function AdminContestStudio({
     Array<{ id: string; label: string; status: "pending" | "uploading" | "ok" | "err"; detail?: string }>
   >([]);
 
+  // Direct Codeforces Polygon API Pull & Sync state (creds stay in memory only, never saved to DB)
+  type PolygonRow = {
+    letter: string;
+    polygonProblemId: number;
+    name: string;
+    revision: number;
+    latestLinuxPackageId: number | null;
+    latestLinuxRevision: number | null;
+    outdated: boolean;
+  };
+  const [polyContestId, setPolyContestId] = useState("");
+  const [polyKey, setPolyKey] = useState("");
+  const [polySecret, setPolySecret] = useState("");
+  const [polyRows, setPolyRows] = useState<PolygonRow[]>([]);
+  const [polySelected, setPolySelected] = useState<Record<string, boolean>>({});
+  const [polyBusy, setPolyBusy] = useState(false);
+
+  async function handlePolygonFetch() {
+    if (!polyContestId.trim() || polyBusy) return;
+    setPolyBusy(true);
+    setFlash(null);
+    try {
+      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/polygon`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "list",
+          polygonContestId: Number(polyContestId.trim()),
+          apiKey: polyKey.trim() || undefined,
+          apiSecret: polySecret.trim() || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { ok: true; problems: PolygonRow[] }
+        | { ok: false; error?: string }
+        | null;
+      if (res.ok && data?.ok) {
+        setPolyRows(data.problems);
+        const sel: Record<string, boolean> = {};
+        for (const p of data.problems) {
+          sel[p.letter] = p.latestLinuxPackageId !== null;
+        }
+        setPolySelected(sel);
+        notify({ ok: true, message: `Found ${data.problems.length} problem(s) in Polygon contest ${polyContestId}.` });
+      } else {
+        notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
+      }
+    } catch {
+      notify({ ok: false, error: "Network error reaching Arena Polygon sync endpoint." });
+    } finally {
+      setPolyBusy(false);
+    }
+  }
+
+  async function handlePolygonPullSelected() {
+    const targets = polyRows.filter((p) => polySelected[p.letter] && p.latestLinuxPackageId !== null);
+    if (targets.length === 0 || polyBusy) return;
+    setPolyBusy(true);
+    setFlash(null);
+    setUploadLog(
+      targets.map((p) => ({
+        id: `poly:${p.letter}`,
+        label: `Problem ${p.letter} · ${p.name} (Polygon rev ${p.latestLinuxRevision ?? p.revision})`,
+        status: "pending",
+      })),
+    );
+
+    let okCount = 0;
+    let errCount = 0;
+    const endpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/polygon`;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const p = targets[i];
+        const logId = `poly:${p.letter}`;
+        setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, status: "uploading" } : x)));
+        try {
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "pull",
+              polygonProblemId: p.polygonProblemId,
+              packageId: p.latestLinuxPackageId,
+              letter: p.letter,
+              paletteIndex: i,
+              apiKey: polyKey.trim() || undefined,
+              apiSecret: polySecret.trim() || undefined,
+            }),
+          });
+          const data = (await res.json().catch(() => null)) as
+            | { ok: boolean; message?: string; error?: string }
+            | null;
+          if (res.ok && data?.ok) {
+            okCount++;
+            setUploadLog((prev) =>
+              prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail: data.message } : x)),
+            );
+          } else {
+            errCount++;
+            setUploadLog((prev) =>
+              prev.map((x) =>
+                x.id === logId ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
+              ),
+            );
+          }
+        } catch {
+          errCount++;
+          setUploadLog((prev) =>
+            prev.map((x) => (x.id === logId ? { ...x, status: "err", detail: "Network/timeout error." } : x)),
+          );
+        }
+      }
+      if (okCount > 0) router.refresh();
+      if (errCount === 0) {
+        notify({ ok: true, message: `Synced ${okCount} problem(s) directly from Polygon.` });
+      } else {
+        notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the log below.` });
+      }
+    } finally {
+      setPolyBusy(false);
+    }
+  }
+
   // Teams & Forms state
   const [selectedFormId, setSelectedFormId] = useState(availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
@@ -656,6 +780,135 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-6">
+          {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
+          <div className="border-2 border-acm bg-panel p-6 space-y-4">
+            <div>
+              <h2 className="font-pixel text-sm text-title">⚡ PULL / SYNC DIRECTLY FROM CODEFORCES POLYGON</h2>
+              <p className="font-term text-base text-ink/70 mt-1">
+                Server downloads built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update DOMjudge, tests, and PDFs in place.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">Polygon Contest ID</label>
+                <input
+                  value={polyContestId}
+                  onChange={(e) => setPolyContestId(e.target.value.replace(/\D/g, ""))}
+                  placeholder="e.g. 42150"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">API Key (or server env)</label>
+                <input
+                  value={polyKey}
+                  onChange={(e) => setPolyKey(e.target.value)}
+                  placeholder="polygon.codeforces.com → Settings"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">API Secret (not stored)</label>
+                <input
+                  type="password"
+                  value={polySecret}
+                  onChange={(e) => setPolySecret(e.target.value)}
+                  placeholder="••••••••••••••••"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  disabled={polyBusy || !polyContestId.trim()}
+                  onClick={() => void handlePolygonFetch()}
+                  className="btn btn-primary w-full"
+                >
+                  {polyBusy ? "WORKING…" : "FETCH CONTEST"}
+                </button>
+              </div>
+            </div>
+
+            {polyRows.length > 0 && (
+              <div className="space-y-3 border-t-2 border-line/30 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-bold uppercase text-ink/75">
+                    Polygon Problems ({polyRows.filter((r) => polySelected[r.letter]).length}/{polyRows.length} selected)
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={polyBusy}
+                      onClick={() => {
+                        const next: Record<string, boolean> = {};
+                        for (const r of polyRows) next[r.letter] = r.latestLinuxPackageId !== null;
+                        setPolySelected(next);
+                      }}
+                      className="font-mono text-xs underline text-ink/70"
+                    >
+                      Select ready
+                    </button>
+                    <button
+                      type="button"
+                      disabled={polyBusy}
+                      onClick={() => setPolySelected({})}
+                      className="font-mono text-xs underline text-ink/70"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {polyRows.map((r) => {
+                    const ready = r.latestLinuxPackageId !== null;
+                    return (
+                      <label
+                        key={r.letter}
+                        className={`flex items-center justify-between gap-2 border px-3 py-2 font-mono text-xs ${
+                          ready ? "cursor-pointer border-line/50 bg-paper" : "opacity-65 border-signal/40 bg-signal/5"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            disabled={!ready || polyBusy}
+                            checked={Boolean(polySelected[r.letter])}
+                            onChange={(e) => setPolySelected((prev) => ({ ...prev, [r.letter]: e.target.checked }))}
+                          />
+                          <strong className="shrink-0">{r.letter}</strong>
+                          <span className="truncate font-term text-sm">{r.name}</span>
+                        </span>
+                        <span className="shrink-0 text-[11px]">
+                          {ready ? (
+                            r.outdated ? (
+                              <span className="text-amber font-bold">
+                                pkg rev {r.latestLinuxRevision} (latest {r.revision})
+                              </span>
+                            ) : (
+                              <span className="text-acm-dark">✓ Linux rev {r.latestLinuxRevision}</span>
+                            )
+                          ) : (
+                            <span className="text-signal">No Linux pkg</span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={polyBusy || polyRows.every((r) => !polySelected[r.letter])}
+                  onClick={() => void handlePolygonPullSelected()}
+                  className="btn btn-primary"
+                >
+                  {polyBusy ? "PULLING FROM POLYGON…" : "PULL & SYNC SELECTED PROBLEMS"}
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Upload Polygon (Full Contest .zip or Multi-Problem .zips) or ICPC CDP .zip */}
           <div className="border-2 border-line bg-panel p-6 space-y-5">
             <div>
