@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
-import { getCurrentIcpcTeamSession, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { getCurrentIcpcTeamSession, getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 
@@ -25,14 +25,17 @@ export default async function IcpcContestHubPage({
     db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)).orderBy(asc(icpcProblems.letter)),
   ]);
 
-  const canManage = await hasIcpcPermission(user, "icpc.manage", contest.id);
+  const [canManage, isStaff] = await Promise.all([
+    hasIcpcPermission(user, "icpc.manage", contest.id),
+    hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id),
+  ]);
   const activeTeam =
     teamSession && teamSession.contestId === contest.id
       ? (await db.select().from(icpcTeams).where(eq(icpcTeams.id, teamSession.teamId)).limit(1))[0] ?? null
       : null;
 
-  const statementsOpen =
-    canManage || contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const statementsOpen = isStaff || (contestStarted && Boolean(activeTeam));
 
   return (
     <div className="space-y-6">
@@ -73,7 +76,12 @@ export default async function IcpcContestHubPage({
               TEAM LOGIN
             </Link>
           )}
-          <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="btn btn-primary text-xs">
+          <a
+            href={`/api/ide/launch?icpc=${encodeURIComponent(contest.slug)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-primary text-xs"
+          >
             OPEN PXL IDE ↗
           </a>
           {canManage && (

@@ -1,0 +1,153 @@
+import { asc, eq } from "drizzle-orm";
+import { db, icpcProblems } from "@/db";
+import { getIcpcContestBySlug } from "@/lib/icpc";
+import { getDomjudgeClient } from "@/lib/icpc-client";
+import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+
+export function OPTIONS(request: Request) {
+  return ideOptionsResponse(request, "GET, OPTIONS");
+}
+
+/**
+ * GET /api/icpc/[slug]/state
+ * Single fanout endpoint polled by PXL IDE Contest Cockpit: returns contest clock,
+ * team info, problem list with cached samples, full problemVerdicts map, and recent submissions.
+ */
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ slug: string }> },
+) {
+  const { slug } = await context.params;
+  const cors = ideCorsHeaders(request.headers.get("origin"), "GET, OPTIONS");
+  const reply = (data: unknown, status = 200) =>
+    Response.json(data, { status, headers: { ...cors, "Cache-Control": "no-store" } });
+
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
+
+  const actor = await resolveIcpcApiActor(request, contest.id);
+  if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const problems =
+    actor.isStaff || contestStarted
+      ? await db
+          .select()
+          .from(icpcProblems)
+          .where(eq(icpcProblems.contestId, contest.id))
+          .orderBy(asc(icpcProblems.letter))
+      : [];
+
+  const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p]));
+
+  type TeamSubView = {
+    id: string;
+    problemId: string;
+    problemLetter: string;
+    language: string;
+    verdict: string;
+    maxRunTimeMs: number | null;
+    contestTime: string;
+    time: string;
+  };
+  let submissions: TeamSubView[] = [];
+  const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
+
+  const dj = getDomjudgeClient();
+  if (dj && contest.domjudgeContestId && actor.domjudgeTeamId && contestStarted) {
+    try {
+      const [allSubs, allJudgements] = await Promise.all([
+        dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
+        dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
+      ]);
+      // Compare start_time so non-chronological rejudges never get overwritten by older judgements.
+      const latestJudgementBySub = new Map<
+        string,
+        { verdict: string; maxRunTimeMs: number | null; startMs: number }
+      >();
+      for (const j of allJudgements) {
+        if (j.valid === false) continue;
+        const startMs = Date.parse(j.start_time) || 0;
+        const prev = latestJudgementBySub.get(j.submission_id);
+        if (prev && startMs < prev.startMs) continue;
+        latestJudgementBySub.set(j.submission_id, {
+          verdict: j.judgement_type_id ?? "PENDING",
+          maxRunTimeMs: j.max_run_time !== null ? Math.round(j.max_run_time * 1000) : null,
+          startMs,
+        });
+      }
+
+      const teamSubs = allSubs.filter((s) => s.team_id === actor.domjudgeTeamId);
+
+      // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
+      for (const s of teamSubs) {
+        const p = probByDjId.get(s.problem_id);
+        const pid = p?.id ?? s.problem_id;
+        const prev = problemVerdicts[pid];
+        if (prev === "AC") continue;
+        const v = (latestJudgementBySub.get(s.id)?.verdict ?? "PENDING").toUpperCase();
+        if (v === "AC") problemVerdicts[pid] = "AC";
+        else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") problemVerdicts[pid] = "PENDING";
+        else if (!prev) problemVerdicts[pid] = "ATTEMPTED";
+      }
+
+      submissions = teamSubs
+        .slice(-50)
+        .reverse()
+        .map((s) => {
+          const p = probByDjId.get(s.problem_id);
+          const j = latestJudgementBySub.get(s.id);
+          return {
+            id: s.id,
+            problemId: p?.id ?? s.problem_id,
+            problemLetter: p?.letter ?? "?",
+            language: s.language_id,
+            verdict: j?.verdict ?? "PENDING",
+            maxRunTimeMs: j?.maxRunTimeMs ?? null,
+            contestTime: s.contest_time,
+            time: s.time,
+          };
+        });
+    } catch {
+      // Keep cockpit responsive even if DOMjudge is momentarily unreachable
+    }
+  }
+
+  return reply({
+    ok: true,
+    serverNowMs: Date.now(),
+    contest: {
+      id: contest.id,
+      slug: contest.slug,
+      shortCode: contest.shortCode,
+      title: contest.title,
+      status: contest.status,
+      isFrozen: contest.isFrozen,
+      idePolicy: contest.idePolicy,
+      startsAt: contest.startsAt.toISOString(),
+      endsAt: contest.endsAt.toISOString(),
+    },
+    actor: {
+      teamId: actor.teamId,
+      teamName: actor.teamName,
+      lab: actor.lab,
+      seat: actor.seat,
+      isStaff: actor.isStaff,
+    },
+    problems: problems.map((p) => ({
+      id: p.id,
+      letter: p.letter,
+      title: p.title,
+      balloonColor: p.balloonColor,
+      balloonLabel: p.balloonLabel,
+      timeLimitMs: p.timeLimitMs,
+      memoryLimitMb: p.memoryLimitMb,
+      statementVersion: p.statementVersion,
+      hasStatementPdf: Boolean(p.statementPath),
+      samples: p.samples,
+    })),
+    problemVerdicts,
+    submissions,
+  });
+}

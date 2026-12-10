@@ -1,43 +1,24 @@
 import { and, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeamMembers, icpcTeams } from "@/db";
-import { currentUser } from "@/lib/auth";
-import {
-  getCurrentIcpcTeamSession,
-  getIcpcContestBySlug,
-  hasAnyIcpcPermission,
-  readProblemStatementPdf,
-  UUID_RE,
-} from "@/lib/icpc";
-import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
-
-function corsWithCreds(origin: string | null): Record<string, string> {
-  const base = ideCorsHeaders(origin, "GET, OPTIONS");
-  if (origin && isAllowedIdeOrigin(origin)) {
-    return { ...base, "Access-Control-Allow-Credentials": "true" };
-  }
-  return base;
-}
+import { db, icpcProblems } from "@/db";
+import { getIcpcContestBySlug, readProblemStatementPdf, UUID_RE } from "@/lib/icpc";
+import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export function OPTIONS(request: Request) {
-  const res = ideOptionsResponse(request, "GET, OPTIONS");
-  const origin = request.headers.get("origin");
-  if (origin && isAllowedIdeOrigin(origin)) {
-    res.headers.set("Access-Control-Allow-Credentials", "true");
-  }
-  return res;
+  return ideOptionsResponse(request, "GET, OPTIONS");
 }
 
 /**
  * GET /api/icpc/[slug]/problems/[problemId]/statement
- * Serves the cached PDF statement with immutable versioned ETag so minute-0 opens
- * never hit DOMjudge. Gated by contest start time and participant/staff authorization.
+ * Serves the cached PDF statement with versioned ETag (`private, no-cache` + `Vary: Origin, Authorization`)
+ * so browsers revalidate cleanly on logout/switch while getting instant 304s during the contest.
  */
 export async function GET(
   request: Request,
   context: { params: Promise<{ slug: string; problemId: string }> },
 ) {
   const { slug, problemId } = await context.params;
-  const cors = corsWithCreds(request.headers.get("origin"));
+  const cors = ideCorsHeaders(request.headers.get("origin"), "GET, OPTIONS");
 
   if (!UUID_RE.test(problemId)) {
     return new Response("Problem not found", { status: 404, headers: cors });
@@ -46,36 +27,14 @@ export async function GET(
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return new Response("Contest not found", { status: 404, headers: cors });
 
+  const actor = await resolveIcpcApiActor(request, contest.id);
   const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
-  const teamSession = await getCurrentIcpcTeamSession();
-  const hasValidTeamCookie = Boolean(teamSession && teamSession.contestId === contest.id);
 
-  // Fast path for authenticated contest teams during an open contest (zero extra permission queries).
-  let authorized = contestStarted && hasValidTeamCookie;
-
-  if (!authorized) {
-    const user = await currentUser();
-    const isStaff = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id);
-    if (isStaff) {
-      authorized = true;
-    } else if (!contestStarted) {
-      return new Response("Statements unlock when the contest begins.", { status: 403, headers: cors });
-    } else if (contest.status === "ended" || contest.status === "archived") {
-      authorized = Boolean(user);
-    } else if (user) {
-      // During a running contest, require actual team membership for Arena-account users.
-      const [member] = await db
-        .select({ id: icpcTeamMembers.id })
-        .from(icpcTeamMembers)
-        .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-        .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
-        .limit(1);
-      authorized = Boolean(member);
-    }
-  }
-
-  if (!authorized) {
+  if (!actor) {
     return new Response("Sign in with a registered team to view problem statements.", { status: 401, headers: cors });
+  }
+  if (!actor.isStaff && !contestStarted) {
+    return new Response("Statements unlock when the contest begins.", { status: 403, headers: cors });
   }
 
   const [problem] = await db
@@ -86,8 +45,9 @@ export async function GET(
   if (!problem) return new Response("Problem not found", { status: 404, headers: cors });
 
   const etag = `"icpc-${problem.id}-v${problem.statementVersion}"`;
+  const vary = "Origin, Authorization";
   if (request.headers.get("if-none-match") === etag) {
-    return new Response(null, { status: 304, headers: { ...cors, ETag: etag } });
+    return new Response(null, { status: 304, headers: { ...cors, ETag: etag, Vary: vary } });
   }
 
   const pdfBytes = await readProblemStatementPdf(contest.id, problem.id);
@@ -102,7 +62,8 @@ export async function GET(
       "Content-Type": "application/pdf",
       "Content-Disposition": `inline; filename="Problem-${problem.letter}.pdf"`,
       ETag: etag,
-      "Cache-Control": "private, max-age=3600",
+      Vary: vary,
+      "Cache-Control": "private, no-cache",
     },
   });
 }

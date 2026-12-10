@@ -1,13 +1,21 @@
 import { NextResponse } from "next/server";
+import { and, eq } from "drizzle-orm";
+import { db, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
+import {
+  getCurrentIcpcTeamSession,
+  getIcpcContestBySlug,
+  hasAnyIcpcPermission,
+  mintTeamSessionToken,
+} from "@/lib/icpc";
 import { mintIdeToken } from "@/lib/ide-contest";
 import { isAllowedIdeOrigin } from "@/lib/ide-cors";
 
 // GET /api/ide/launch — seamless, verified Arena -> PXL IDE handoff.
-// Mints a short-lived HMAC-signed identity token for the currently signed-in
-// Arena user and redirects to ide.psutacm.com/#arena-auth=<token> (the #hash
-// is never sent in HTTP requests or Referer headers).
+// Supports both standard Arena users (`#arena-auth=<token>`) and ICPC contests
+// (`?icpc=<slug>` -> `#icpc=<slug>&icpc-token=<token>`), including standalone
+// lab-PC team sessions with zero Google OAuth required.
 
 const IDE_URL = (process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com").replace(/\/+$/, "");
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -26,8 +34,67 @@ function resolveIdeOrigin(raw: string | null): string | null {
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const code = url.searchParams.get("code")?.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) ?? "";
+  const icpcSlug = url.searchParams.get("icpc")?.trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 64) ?? "";
   const returnOrigin = resolveIdeOrigin(url.searchParams.get("return_to"));
-  const user = await currentUser();
+  const targetOrigin = returnOrigin ?? IDE_URL;
+
+  const [user, teamSession] = await Promise.all([currentUser(), getCurrentIcpcTeamSession()]);
+
+  // ICPC contest launch path (supports standalone lab team cookie OR Arena teammate/staff).
+  if (icpcSlug) {
+    const contest = await getIcpcContestBySlug(icpcSlug);
+    if (!contest) {
+      return new NextResponse("Contest not found.", { status: 404, headers: NO_STORE });
+    }
+
+    // 1. Standalone lab-PC team cookie: verify team still exists, and NEVER attach a leftover
+    //    `arena-auth` token from another user on a shared lab machine.
+    if (teamSession && teamSession.contestId === contest.id) {
+      const [existingTeam] = await db
+        .select({ id: icpcTeams.id })
+        .from(icpcTeams)
+        .where(and(eq(icpcTeams.id, teamSession.teamId), eq(icpcTeams.contestId, contest.id)))
+        .limit(1);
+      if (existingTeam) {
+        const icpcToken = mintTeamSessionToken(contest.id, existingTeam.id);
+        const hashParts = [
+          `icpc=${encodeURIComponent(contest.slug)}`,
+          `icpc-token=${encodeURIComponent(icpcToken)}`,
+        ];
+        if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
+        return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
+      }
+    }
+
+    // 2. Linked Arena teammate or contest staff
+    if (user) {
+      let icpcToken: string | null = null;
+      const [m] = await db
+        .select({ teamId: icpcTeams.id })
+        .from(icpcTeamMembers)
+        .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+        .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
+        .limit(1);
+      if (m) {
+        icpcToken = mintTeamSessionToken(contest.id, m.teamId);
+      } else if (await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id)) {
+        icpcToken = mintIdeToken(user);
+      }
+
+      if (icpcToken) {
+        const hashParts = [
+          `icpc=${encodeURIComponent(contest.slug)}`,
+          `icpc-token=${encodeURIComponent(icpcToken)}`,
+          `arena-auth=${encodeURIComponent(mintIdeToken(user))}`,
+        ];
+        if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
+        return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
+      }
+    }
+
+    const base = await baseUrl();
+    return NextResponse.redirect(new URL(`/c/${contest.shortCode}`, base), { headers: NO_STORE });
+  }
 
   if (!user) {
     const base = await baseUrl();
@@ -42,6 +109,5 @@ export async function GET(request: Request) {
   const token = mintIdeToken(user);
   const hashParts = [`arena-auth=${encodeURIComponent(token)}`];
   if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
-  const targetOrigin = returnOrigin ?? IDE_URL;
   return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
 }
