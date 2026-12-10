@@ -6,7 +6,6 @@ import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
-const SUBMIT_COOLDOWN_MS = 10_000;
 const lastSubmitByTeam = new Map<string, number>();
 
 const LANG_MAP: Record<string, { domjudgeLang: string; ext: string }> = {
@@ -68,17 +67,24 @@ export async function POST(
   }
 
   // Reserve cooldown slot synchronously BEFORE any await to prevent double-submit TOCTOU races.
+  const cooldownSec = Math.max(0, Math.min(300, contest.submissionCooldownSec ?? 10));
+  const cooldownMs = cooldownSec * 1000;
   const cooldownKey = `${contest.id}:${actor.teamId ?? actor.userId}`;
   const now = Date.now();
   const prev = lastSubmitByTeam.get(cooldownKey) ?? 0;
-  if (now - prev < SUBMIT_COOLDOWN_MS) {
-    const waitSec = Math.ceil((SUBMIT_COOLDOWN_MS - (now - prev)) / 1000);
-    return reply({ ok: false, error: `Please wait ${waitSec}s before submitting again.` }, 429);
+  if (cooldownMs > 0 && now - prev < cooldownMs) {
+    const retryAfterSec = Math.ceil((cooldownMs - (now - prev)) / 1000);
+    return reply(
+      { ok: false, error: `Please wait ${retryAfterSec}s before submitting again.`, retryAfterSec },
+      429,
+    );
   }
-  lastSubmitByTeam.set(cooldownKey, now);
-  if (lastSubmitByTeam.size > 2000) {
-    for (const [k, t] of lastSubmitByTeam) {
-      if (now - t > SUBMIT_COOLDOWN_MS * 2) lastSubmitByTeam.delete(k);
+  if (cooldownMs > 0) {
+    lastSubmitByTeam.set(cooldownKey, now);
+    if (lastSubmitByTeam.size > 2000) {
+      for (const [k, t] of lastSubmitByTeam) {
+        if (now - t > 600_000) lastSubmitByTeam.delete(k);
+      }
     }
   }
 
@@ -112,6 +118,7 @@ export async function POST(
 
     return reply({
       ok: true,
+      cooldownSec,
       submission: {
         id: sub.id,
         problemId: problem.id,

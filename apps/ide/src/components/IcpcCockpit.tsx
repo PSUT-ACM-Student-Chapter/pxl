@@ -394,6 +394,29 @@ export function IcpcCockpit({
         </div>
       </div>
 
+      {/* Pinned Private Contest Announcements */}
+      {(state.contest.announcements?.length ?? 0) > 0 && (
+        <div className="divide-y divide-line/20 border-b border-line/40">
+          {state.contest.announcements!.map((a) => (
+            <div
+              key={a.id}
+              className={`px-3 py-1 font-mono text-xs ${
+                a.severity === "urgent"
+                  ? "bg-signal/20 text-signal font-bold"
+                  : a.severity === "warning"
+                    ? "bg-amber/20 text-ink"
+                    : "bg-acm/15 text-ink"
+              }`}
+            >
+              <span className="mr-2 uppercase font-bold">
+                {a.severity === "urgent" ? "🚨 URGENT:" : a.severity === "warning" ? "⚠ NOTICE:" : "📢 INFO:"}
+              </span>
+              <span>{a.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Submit Verdict Banner */}
       {submitBanner && (
         <div

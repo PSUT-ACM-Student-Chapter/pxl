@@ -2278,6 +2278,13 @@ export type IcpcProblemSample = {
   output: string;
 };
 
+export type IcpcAnnouncement = {
+  id: string;
+  severity: "info" | "warning" | "urgent";
+  text: string;
+  createdAt: string;
+};
+
 export const DEFAULT_ICPC_BALLOON_RULES: IcpcBalloonRules = {
   regularCount: 1,
   firstProblemSolveCount: 2,
@@ -2302,6 +2309,9 @@ export const icpcContests = pgTable(
     freezeMinutesBeforeEnd: integer("freeze_minutes_before_end").notNull().default(60),
     isFrozen: boolean("is_frozen").notNull().default(false),
     idePolicy: text("ide_policy", { enum: ["strict_ide", "open_ide"] }).notNull().default("strict_ide"),
+    submissionCooldownSec: integer("submission_cooldown_sec").notNull().default(10),
+    announcements: jsonb("announcements").$type<IcpcAnnouncement[]>().notNull().default([]),
+    projectorKey: text("projector_key"),
     ideContestSessionId: uuid("ide_contest_session_id").references(() => ideContestSessions.id, { onDelete: "set null" }),
     sourceFormId: uuid("source_form_id").references(() => forms.id, { onDelete: "set null" }),
     balloonRules: jsonb("balloon_rules").$type<IcpcBalloonRules>().notNull().default(DEFAULT_ICPC_BALLOON_RULES),
@@ -2386,6 +2396,7 @@ export const icpcTeams = pgTable(
     passcodeHash: text("passcode_hash").notNull(),
     passcodeEncrypted: text("passcode_encrypted").notNull(),
     sourceResponseId: uuid("source_response_id").references(() => formResponses.id, { onDelete: "set null" }),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

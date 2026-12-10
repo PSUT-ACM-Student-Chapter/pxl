@@ -114,6 +114,8 @@ export async function updateIcpcContestSettingsAction(
     idePolicy?: "strict_ide" | "open_ide";
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
+    submissionCooldownSec?: number;
+    announcements?: Array<{ id: string; severity: "info" | "warning" | "urgent"; text: string; createdAt: string }>;
   },
 ): Promise<ActionResult> {
   const user = await requireUser();
@@ -123,6 +125,27 @@ export async function updateIcpcContestSettingsAction(
     return { ok: false, error: "Permission denied." };
   }
 
+  const safeCooldown =
+    patch.submissionCooldownSec !== undefined
+      ? Math.max(0, Math.min(300, Math.round(Number(patch.submissionCooldownSec) || 0)))
+      : undefined;
+
+  const safeAnnouncements =
+    patch.announcements !== undefined
+      ? patch.announcements
+          .slice(0, 10)
+          .map((a) => ({
+            id: String(a.id || "").slice(0, 64) || crypto.randomUUID(),
+            severity: (a.severity === "warning" || a.severity === "urgent" ? a.severity : "info") as
+              | "info"
+              | "warning"
+              | "urgent",
+            text: String(a.text ?? "").trim().slice(0, 500),
+            createdAt: String(a.createdAt || new Date().toISOString()).slice(0, 40),
+          }))
+          .filter((a) => a.text.length > 0)
+      : undefined;
+
   await db
     .update(icpcContests)
     .set({
@@ -131,12 +154,15 @@ export async function updateIcpcContestSettingsAction(
       ...(patch.idePolicy !== undefined ? { idePolicy: patch.idePolicy } : {}),
       ...(patch.domjudgeContestId !== undefined ? { domjudgeContestId: patch.domjudgeContestId } : {}),
       ...(patch.balloonRules !== undefined ? { balloonRules: patch.balloonRules } : {}),
+      ...(safeCooldown !== undefined ? { submissionCooldownSec: safeCooldown } : {}),
+      ...(safeAnnouncements !== undefined ? { announcements: safeAnnouncements } : {}),
       updatedAt: new Date(),
     })
     .where(eq(icpcContests.id, contest.id));
 
   invalidateIcpcCache();
   revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
   revalidatePath("/icpc");
   return { ok: true, message: "Contest settings updated." };
 }

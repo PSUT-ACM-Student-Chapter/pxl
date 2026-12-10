@@ -125,6 +125,8 @@ export async function GET(
       status: contest.status,
       isFrozen: contest.isFrozen,
       idePolicy: contest.idePolicy,
+      submissionCooldownSec: contest.submissionCooldownSec,
+      announcements: contest.announcements ?? [],
       startsAt: contest.startsAt.toISOString(),
       endsAt: contest.endsAt.toISOString(),
     },

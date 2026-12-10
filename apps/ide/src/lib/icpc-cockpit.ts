@@ -39,6 +39,13 @@ export type IcpcSubmissionInfo = {
   time: string;
 };
 
+export type IcpcAnnouncementItem = {
+  id: string;
+  severity: "info" | "warning" | "urgent";
+  text: string;
+  createdAt: string;
+};
+
 export type IcpcContestState = {
   ok: true;
   serverNowMs: number;
@@ -50,6 +57,8 @@ export type IcpcContestState = {
     status: string;
     isFrozen: boolean;
     idePolicy: "strict_ide" | "open_ide";
+    submissionCooldownSec?: number;
+    announcements?: IcpcAnnouncementItem[];
     startsAt: string;
     endsAt: string;
   };

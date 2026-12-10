@@ -70,6 +70,8 @@ export default async function IcpcAdminStudioPage({
         status: contest.status,
         isFrozen: contest.isFrozen,
         idePolicy: contest.idePolicy,
+        submissionCooldownSec: contest.submissionCooldownSec,
+        announcements: contest.announcements ?? [],
         domjudgeContestId: contest.domjudgeContestId,
         balloonRules: contest.balloonRules,
         startsAtLabel: dateTimeFmt.format(contest.startsAt),

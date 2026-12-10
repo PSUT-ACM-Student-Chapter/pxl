@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import type { IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
+import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import {
@@ -26,6 +26,8 @@ type StudioContest = {
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
   isFrozen: boolean;
   idePolicy: "strict_ide" | "open_ide";
+  submissionCooldownSec: number;
+  announcements: IcpcAnnouncement[];
   domjudgeContestId: string | null;
   balloonRules: IcpcBalloonRules;
   startsAtLabel: string;
@@ -102,6 +104,9 @@ export function AdminContestStudio({
 
   // Overview state
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
+  const [cooldownSec, setCooldownSec] = useState(contest.submissionCooldownSec);
+  const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
+  const [annText, setAnnText] = useState("");
   const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
 
   // Problems tweak state
@@ -783,6 +788,129 @@ export function AdminContestStudio({
                   SAVE ID
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-2 border-t border-line/30 pt-4">
+              <label className="block font-term text-sm uppercase text-ink/70">Submission Cooldown (seconds)</label>
+              <p className="font-term text-sm text-ink/65">
+                Minimum wait time between submissions per team (0s disables cooldown; helps prevent judgehost spam).
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={cooldownSec}
+                  onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Number(e.target.value) || 0)))}
+                  className="w-28 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                />
+                {[0, 10, 30, 60].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCooldownSec(preset)}
+                    className={`border px-2.5 py-1 font-mono text-xs ${
+                      cooldownSec === preset ? "border-line bg-acm text-white" : "border-line/40 bg-paper"
+                    }`}
+                  >
+                    {preset}s
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    start(async () => {
+                      notify(
+                        await updateIcpcContestSettingsAction(contest.slug, {
+                          submissionCooldownSec: cooldownSec,
+                        }),
+                      );
+                    })
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  SAVE COOLDOWN
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">Pinned Private Announcements</p>
+                <p className="font-term text-sm text-ink/70">
+                  Shown live across Contest Hub &amp; PXL IDE Cockpit for authenticated teams and staff only.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={annSeverity}
+                  onChange={(e) => setAnnSeverity(e.target.value as "info" | "warning" | "urgent")}
+                  className="border-2 border-line bg-paper px-2.5 py-1.5 font-mono text-xs"
+                >
+                  <option value="info">INFO</option>
+                  <option value="warning">WARNING</option>
+                  <option value="urgent">URGENT</option>
+                </select>
+                <input
+                  value={annText}
+                  onChange={(e) => setAnnText(e.target.value)}
+                  maxLength={500}
+                  placeholder="e.g. Contest extended by 15 minutes · Lunch in Hall B"
+                  className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                />
+                <button
+                  type="button"
+                  disabled={pending || !annText.trim()}
+                  onClick={() =>
+                    start(async () => {
+                      const next = [
+                        {
+                          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                          severity: annSeverity,
+                          text: annText.trim(),
+                          createdAt: new Date().toISOString(),
+                        },
+                        ...contest.announcements,
+                      ];
+                      const res = await updateIcpcContestSettingsAction(contest.slug, { announcements: next });
+                      notify(res);
+                      if (res.ok) setAnnText("");
+                    })
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  PIN ANNOUNCEMENT
+                </button>
+              </div>
+              {contest.announcements.length > 0 && (
+                <div className="space-y-1.5">
+                  {contest.announcements.map((a) => (
+                    <div
+                      key={a.id}
+                      className="flex items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2 text-sm"
+                    >
+                      <span className="font-term">
+                        <strong className="mr-1.5 font-mono text-xs uppercase">[{a.severity}]</strong>
+                        {a.text}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() =>
+                          start(async () => {
+                            const next = contest.announcements.filter((x) => x.id !== a.id);
+                            notify(await updateIcpcContestSettingsAction(contest.slug, { announcements: next }));
+                          })
+                        }
+                        className="font-mono text-xs text-signal underline shrink-0"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
 
