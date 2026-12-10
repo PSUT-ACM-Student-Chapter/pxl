@@ -17,6 +17,36 @@ function extractFormFields(schema: unknown): Array<{ id: string; label: string }
     .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
 }
 
+async function loadDomjudgeHealth() {
+  const dj = getDomjudgeClient();
+  const base = {
+    configured: Boolean(dj),
+    ok: false,
+    version: undefined as string | undefined,
+    activeJudgehosts: 0,
+    totalJudgehosts: 0,
+  };
+  if (!dj) return base;
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 3_000));
+  const [pingRes, hostsRes] = await Promise.allSettled([
+    Promise.race([dj.ping(), timeout]),
+    Promise.race([dj.getJudgehosts(), timeout]),
+  ]);
+  if (pingRes.status !== "fulfilled" || !pingRes.value.ok) return base;
+  const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
+  const visible = hosts.filter((h) => !h.hidden);
+  const nowSec = Date.now() / 1000;
+  return {
+    configured: true,
+    ok: true,
+    version: pingRes.value.domjudgeVersion,
+    activeJudgehosts: visible.filter(
+      (h) => Boolean(h.enabled ?? h.active) && h.polltime != null && nowSec - h.polltime < 120,
+    ).length,
+    totalJudgehosts: visible.length,
+  };
+}
+
 export default async function IcpcAdminStudioPage({
   params,
 }: {
@@ -28,25 +58,7 @@ export default async function IcpcAdminStudioPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
-  const data = await getContestStudioData(contest.id);
-
-  // Best-effort DOMjudge health & judgehost count (never blocks page render if offline)
-  const dj = getDomjudgeClient();
-  let domjudge = { configured: Boolean(dj), ok: false, version: undefined as string | undefined, activeJudgehosts: 0, totalJudgehosts: 0 };
-  if (dj) {
-    try {
-      const [ping, hosts] = await Promise.all([dj.ping(), dj.getJudgehosts()]);
-      domjudge = {
-        configured: true,
-        ok: ping.ok,
-        version: ping.domjudgeVersion,
-        activeJudgehosts: hosts.filter((h) => h.active).length,
-        totalJudgehosts: hosts.length,
-      };
-    } catch {
-      domjudge.ok = false;
-    }
-  }
+  const [data, domjudge] = await Promise.all([getContestStudioData(contest.id), loadDomjudgeHealth()]);
 
   return (
     <AdminContestStudio

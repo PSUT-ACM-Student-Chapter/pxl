@@ -20,9 +20,9 @@ const nextConfig: NextConfig = {
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
   skipTrailingSlashRedirect: true,
   experimental: {
-    // Allow Polygon / DOMjudge problem ZIP uploads up to 64 MB (enforced to 50 MB in actions).
+    // Allow mid-contest PDF statement replacement uploads up to 24 MB (ZIPs use /api/icpc/[slug]/problems/upload).
     serverActions: {
-      bodySizeLimit: "64mb",
+      bodySizeLimit: "24mb",
     },
   },
   typescript: {

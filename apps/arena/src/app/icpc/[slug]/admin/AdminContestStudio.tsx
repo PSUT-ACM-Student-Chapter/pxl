@@ -1,9 +1,11 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
+import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import {
   createWalkInTeamAction,
   importTeamsCsvAction,
@@ -14,7 +16,6 @@ import {
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
   updateTeamSeatAction,
-  uploadIcpcProblemAction,
 } from "../../actions";
 
 type StudioContest = {
@@ -112,6 +113,21 @@ export function AdminContestStudio({
     modelCheck: ReturnType<typeof evaluateModelSolutions>;
   } | null>(null);
 
+  const router = useRouter();
+
+  // Multi-file & full Polygon contest upload state
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadStartLetter, setUploadStartLetter] = useState(
+    String.fromCharCode(65 + Math.min(25, problems.length)),
+  );
+  const [uploadColor, setUploadColor] = useState("#3B82F6");
+  const [uploadLabel, setUploadLabel] = useState("Blue");
+  const [dragOver, setDragOver] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadLog, setUploadLog] = useState<
+    Array<{ id: string; label: string; status: "pending" | "uploading" | "ok" | "err"; detail?: string }>
+  >([]);
+
   // Teams & Forms state
   const [selectedFormId, setSelectedFormId] = useState(availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
@@ -133,6 +149,181 @@ export function AdminContestStudio({
   function notify(res: { ok: boolean; message?: string; error?: string }) {
     if (res.ok) setFlash({ kind: "ok", text: res.message ?? "Saved." });
     else setFlash({ kind: "err", text: res.error ?? "Action failed." });
+  }
+
+  async function handleUploadBatch() {
+    if (uploadFiles.length === 0 || uploading) return;
+    setUploading(true);
+    setFlash(null);
+
+    const palette: Array<[string, string]> = [
+      ["#EF4444", "Red"],
+      ["#3B82F6", "Blue"],
+      ["#10B981", "Green"],
+      ["#F59E0B", "Amber"],
+      ["#8B5CF6", "Purple"],
+      ["#EC4899", "Pink"],
+      ["#06B6D4", "Cyan"],
+      ["#F97316", "Orange"],
+      ["#84CC16", "Lime"],
+      ["#6366F1", "Indigo"],
+      ["#14B8A6", "Teal"],
+      ["#E11D48", "Rose"],
+    ];
+
+    const MAX_SINGLE_BYTES = 95 * 1024 * 1024;
+    type Job = {
+      id: string;
+      sourceFile: File;
+      letter: string;
+      color: string;
+      label: string;
+      filename: string;
+      blob: Blob;
+    };
+    const jobs: Job[] = [];
+    const preErrors: Array<{ id: string; label: string; status: "err"; detail: string }> = [];
+    const startChar = (uploadStartLetter.trim().toUpperCase().replace(/[^A-Z]/g, "") || "A").charCodeAt(0);
+    const startIdx = Math.max(0, Math.min(25, startChar - 65));
+
+    try {
+      let nextIdx = startIdx;
+      for (const file of uploadFiles) {
+        let splitParts = null;
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          splitParts = await splitPolygonContestZipInBrowser(bytes);
+        } catch (err) {
+          preErrors.push({
+            id: `err:${file.name}`,
+            label: file.name,
+            status: "err",
+            detail: err instanceof Error ? err.message : "Could not read ZIP archive.",
+          });
+          continue;
+        }
+
+        if (splitParts && splitParts.length > 0) {
+          splitParts.forEach((part, idx) => {
+            const [color, label] = palette[idx % palette.length];
+            const buf = part.bytes.buffer as ArrayBuffer;
+            const blob = new Blob([buf.slice(part.bytes.byteOffset, part.bytes.byteOffset + part.bytes.byteLength)], {
+              type: "application/zip",
+            });
+            jobs.push({
+              id: `${file.name}:${part.letter}:${idx}`,
+              sourceFile: file,
+              letter: part.letter,
+              color,
+              label,
+              filename: part.filename,
+              blob,
+            });
+          });
+        } else {
+          const letter = String.fromCharCode(65 + Math.min(25, nextIdx));
+          const [color, label] =
+            jobs.length === 0 && uploadFiles.length === 1
+              ? [uploadColor, uploadLabel]
+              : palette[nextIdx % palette.length];
+          jobs.push({
+            id: `${file.name}:${letter}:${nextIdx}`,
+            sourceFile: file,
+            letter,
+            color,
+            label,
+            filename: file.name,
+            blob: file,
+          });
+          nextIdx++;
+        }
+      }
+
+      setUploadLog([
+        ...preErrors,
+        ...jobs.map((j) => ({
+          id: j.id,
+          label: `Problem ${j.letter} (${j.filename} · ${(j.blob.size / (1024 * 1024)).toFixed(1)} MB)`,
+          status: "pending" as const,
+        })),
+      ]);
+
+      let okCount = 0;
+      let errCount = preErrors.length;
+      const failedSourceFiles = new Set<File>();
+      const endpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload`;
+
+      for (const job of jobs) {
+        if (job.blob.size > MAX_SINGLE_BYTES) {
+          errCount++;
+          failedSourceFiles.add(job.sourceFile);
+          setUploadLog((prev) =>
+            prev.map((x) =>
+              x.id === job.id
+                ? {
+                    ...x,
+                    status: "err",
+                    detail: `Problem ZIP is ${(job.blob.size / (1024 * 1024)).toFixed(1)} MB (exceeds 95 MB limit).`,
+                  }
+                : x,
+            ),
+          );
+          continue;
+        }
+
+        setUploadLog((prev) => prev.map((x) => (x.id === job.id ? { ...x, status: "uploading" } : x)));
+        const fd = new FormData();
+        fd.set("letter", job.letter);
+        fd.set("balloonColor", job.color);
+        fd.set("balloonLabel", job.label);
+        fd.set("zip", job.blob, job.filename);
+
+        try {
+          const res = await fetch(endpoint, { method: "POST", body: fd });
+          const data = (await res.json().catch(() => null)) as
+            | { ok: boolean; message?: string; error?: string }
+            | null;
+          if (res.ok && data?.ok) {
+            okCount++;
+            setUploadLog((prev) =>
+              prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
+            );
+          } else {
+            errCount++;
+            failedSourceFiles.add(job.sourceFile);
+            const errMsg =
+              data?.error ??
+              (res.status === 413
+                ? "File exceeded 100 MB proxy limit."
+                : `Upload failed (HTTP ${res.status}).`);
+            setUploadLog((prev) =>
+              prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: errMsg } : x)),
+            );
+          }
+        } catch {
+          errCount++;
+          failedSourceFiles.add(job.sourceFile);
+          setUploadLog((prev) =>
+            prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: "Network error." } : x)),
+          );
+        }
+      }
+
+      if (okCount > 0) router.refresh();
+      // Keep only files that failed so retrying does not duplicate already-imported problems.
+      setUploadFiles((prev) => prev.filter((f) => failedSourceFiles.has(f)));
+
+      if (errCount === 0) {
+        notify({ ok: true, message: `Imported ${okCount} problem(s) successfully.` });
+      } else {
+        notify({
+          ok: false,
+          error: `Imported ${okCount}/${jobs.length + preErrors.length} problem(s). See details in the upload log below.`,
+        });
+      }
+    } finally {
+      setUploading(false);
+    }
   }
 
   return (
@@ -465,120 +656,167 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-6">
-          {/* Upload Polygon (single or full contest.xml) or ICPC CDP zip(s) */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = e.currentTarget;
-              const fileInput = form.elements.namedItem("zip") as HTMLInputElement | null;
-              const files = Array.from(fileInput?.files ?? []);
-              if (files.length === 0) return;
-
-              const startLetter = String(new FormData(form).get("letter") ?? "A").trim().toUpperCase() || "A";
-              const baseColor = String(new FormData(form).get("balloonColor") ?? "#3B82F6").trim();
-              const baseLabel = String(new FormData(form).get("balloonLabel") ?? "Blue").trim();
-              const palette: Array<[string, string]> = [
-                ["#EF4444", "Red"],
-                ["#3B82F6", "Blue"],
-                ["#10B981", "Green"],
-                ["#F59E0B", "Amber"],
-                ["#8B5CF6", "Purple"],
-                ["#EC4899", "Pink"],
-                ["#06B6D4", "Cyan"],
-                ["#F97316", "Orange"],
-                ["#84CC16", "Lime"],
-                ["#6366F1", "Indigo"],
-                ["#14B8A6", "Teal"],
-                ["#E11D48", "Rose"],
-              ];
-
-              start(async () => {
-                if (files.length === 1) {
-                  const fd = new FormData(form);
-                  const res = await uploadIcpcProblemAction(contest.slug, fd);
-                  notify(res);
-                  if (res.ok) form.reset();
-                  return;
-                }
-
-                const startIdx = Math.max(0, Math.min(25, startLetter.charCodeAt(0) - 65));
-                const okList: string[] = [];
-                const errList: string[] = [];
-                for (let i = 0; i < files.length; i++) {
-                  const letter = String.fromCharCode(65 + Math.min(25, startIdx + i));
-                  const [color, label] = i === 0 ? [baseColor, baseLabel] : palette[(startIdx + i) % palette.length];
-                  const fd = new FormData();
-                  fd.set("letter", letter);
-                  fd.set("balloonColor", color);
-                  fd.set("balloonLabel", label);
-                  fd.set("zip", files[i]);
-                  const res = await uploadIcpcProblemAction(contest.slug, fd);
-                  if (res.ok) okList.push(letter);
-                  else errList.push(`${files[i].name}: ${res.error}`);
-                }
-                if (errList.length === 0) {
-                  notify({ ok: true, message: `Imported ${okList.length} problem packages (${okList.join(", ")}).` });
-                  form.reset();
-                } else {
-                  notify({
-                    ok: false,
-                    error: `Imported ${okList.length}/${files.length}. Errors: ${errList.slice(0, 3).join(" · ")}`,
-                  });
-                }
-              });
-            }}
-            className="border-2 border-line bg-panel p-6 space-y-4"
-          >
+          {/* Upload Polygon (Full Contest .zip or Multi-Problem .zips) or ICPC CDP .zip */}
+          <div className="border-2 border-line bg-panel p-6 space-y-5">
             <div>
-              <h2 className="font-pixel text-sm text-title">UPLOAD PROBLEM OR FULL POLYGON CONTEST PACKAGE</h2>
-              <p className="font-term text-base text-ink/70">
-                Drop a <strong>Full Polygon Contest Linux .zip</strong> (auto-imports all problems from <code>contest.xml</code>), a single <strong>Polygon Linux / DOMjudge CDP .zip</strong>, or select <strong>multiple .zip files</strong> at once.
+              <h2 className="font-pixel text-sm text-title">IMPORT POLYGON CONTEST OR PROBLEM PACKAGES</h2>
+              <p className="font-term text-base text-ink/70 mt-1">
+                Drop a <strong>Full Polygon Contest Linux .zip</strong> (split automatically in your browser so even 200+ MB archives upload cleanly), select <strong>multiple problem .zip files</strong> at once, or upload a single <strong>Polygon Linux / DOMjudge CDP .zip</strong>.
               </p>
             </div>
-            <div className="grid gap-4 sm:grid-cols-4">
+
+            {/* Drag & Drop Zone */}
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!uploading) setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                if (uploading) return;
+                const dropped = Array.from(e.dataTransfer.files).filter((f) =>
+                  f.name.toLowerCase().endsWith(".zip"),
+                );
+                if (dropped.length > 0) setUploadFiles((prev) => [...prev, ...dropped]);
+              }}
+              className={`block border-2 border-dashed p-6 text-center transition ${
+                uploading
+                  ? "cursor-not-allowed opacity-60 border-line/40 bg-paper"
+                  : dragOver
+                    ? "cursor-pointer border-acm bg-acm/10"
+                    : "cursor-pointer border-line/60 bg-paper hover:border-line"
+              }`}
+            >
+              <input
+                type="file"
+                accept=".zip"
+                multiple
+                disabled={uploading}
+                className="sr-only"
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files ?? []);
+                  if (picked.length > 0) setUploadFiles((prev) => [...prev, ...picked]);
+                  e.target.value = "";
+                }}
+              />
+              <p className="font-pixel text-xs text-title">
+                📦 DROP FULL CONTEST .ZIP OR MULTIPLE PROBLEM .ZIPS HERE
+              </p>
+              <p className="mt-1 font-term text-sm text-ink/70">
+                Click to browse · Use Polygon <strong>Linux (Full)</strong> packages (not Standard)
+              </p>
+            </label>
+
+            {uploadFiles.length > 0 && (
+              <div className="space-y-2 border-2 border-line/40 bg-paper p-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs font-bold uppercase text-ink/70">
+                    Selected ({uploadFiles.length} file{uploadFiles.length === 1 ? "" : "s"})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => setUploadFiles([])}
+                    className="font-mono text-xs underline text-ink/60 hover:text-ink"
+                  >
+                    Clear all
+                  </button>
+                </div>
+                <ul className="space-y-1 font-mono text-xs">
+                  {uploadFiles.map((f, idx) => (
+                    <li key={`${f.name}-${idx}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {f.name} <span className="text-ink/55">({(f.size / (1024 * 1024)).toFixed(1)} MB)</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => setUploadFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-signal underline"
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-3">
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Start Letter</label>
+                <label className="block font-term text-sm text-ink/75">Start Letter (for single/multi files)</label>
                 <input
-                  name="letter"
-                  required
+                  value={uploadStartLetter}
+                  onChange={(e) => setUploadStartLetter(e.target.value.toUpperCase().slice(0, 2))}
                   maxLength={2}
-                  defaultValue={String.fromCharCode(65 + Math.min(25, problems.length))}
                   className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-base uppercase"
                 />
               </div>
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Balloon Color</label>
+                <label className="block font-term text-sm text-ink/75">Balloon Color (single upload)</label>
                 <input
-                  name="balloonColor"
                   type="color"
-                  defaultValue="#3B82F6"
+                  value={uploadColor}
+                  onChange={(e) => setUploadColor(e.target.value)}
                   className="h-10 w-full border-2 border-line bg-paper p-1"
                 />
               </div>
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Balloon Name</label>
+                <label className="block font-term text-sm text-ink/75">Balloon Name (single upload)</label>
                 <input
-                  name="balloonLabel"
-                  defaultValue="Blue"
+                  value={uploadLabel}
+                  onChange={(e) => setUploadLabel(e.target.value)}
                   className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Package(s) (.zip)</label>
-                <input
-                  name="zip"
-                  type="file"
-                  accept=".zip"
-                  multiple
-                  required
-                  className="w-full border-2 border-line bg-paper px-2 py-1.5 text-sm"
-                />
-              </div>
             </div>
-            <button type="submit" disabled={pending} className="btn btn-primary">
-              {pending ? "UPLOADING & PARSING..." : "UPLOAD PACKAGE(S)"}
+
+            <button
+              type="button"
+              disabled={uploading || uploadFiles.length === 0}
+              onClick={() => void handleUploadBatch()}
+              className="btn btn-primary"
+            >
+              {uploading
+                ? "SPLITTING & UPLOADING…"
+                : uploadFiles.length > 1
+                  ? `IMPORT ${uploadFiles.length} PACKAGES`
+                  : "IMPORT PACKAGE(S)"}
             </button>
-          </form>
+
+            {uploadLog.length > 0 && (
+              <div className="space-y-1.5 border-t-2 border-line/30 pt-4 font-mono text-xs">
+                {uploadLog.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 border px-3 py-2 ${
+                      item.status === "ok"
+                        ? "border-acm bg-acm/10 text-acm-dark"
+                        : item.status === "err"
+                          ? "border-signal bg-signal/10 text-signal"
+                          : item.status === "uploading"
+                            ? "border-amber bg-amber/15"
+                            : "border-line/30 bg-paper text-ink/70"
+                    }`}
+                  >
+                    <span>
+                      {item.status === "ok"
+                        ? "✓ "
+                        : item.status === "err"
+                          ? "✗ "
+                          : item.status === "uploading"
+                            ? "⟳ "
+                            : "• "}
+                      {item.label}
+                    </span>
+                    {item.detail && <span className="font-term text-sm">{item.detail}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Problem Cards */}
           <div className="space-y-4">

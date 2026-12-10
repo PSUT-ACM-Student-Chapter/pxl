@@ -89,6 +89,9 @@ describe("parseAndNormalizeProblemZip", () => {
     assert.ok(cdpEntries.has("data/secret/02.in"));
     assert.ok(cdpEntries.has("output_validators/checker/checker.cpp"));
     assert.ok(cdpEntries.has("output_validators/checker/testlib.h"));
+    assert.ok(cdpEntries.has("output_validators/checker/build"));
+    assert.ok(cdpEntries.has("output_validators/checker/run"));
+    assert.match(Buffer.from(cdpEntries.get("output_validators/checker/run")!).toString("utf8"), /exit 42/);
   });
 
   it("patches a cached CDP zip for mid-contest limit, statement, and test tweaks", () => {

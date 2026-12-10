@@ -71,6 +71,7 @@ services:
     image: domjudge/judgehost:8.3.1
     restart: unless-stopped
     privileged: true
+    cgroup: host
     depends_on:
       domserver:
         condition: service_healthy
