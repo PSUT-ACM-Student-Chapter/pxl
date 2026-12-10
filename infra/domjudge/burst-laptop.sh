@@ -32,6 +32,7 @@ for i in $(seq 0 $((WORKERS - 1))); do
   docker run -d \
     --name "$NAME" \
     --privileged \
+    --cgroupns=host \
     --hostname "laptop-${HOST_TAG}-${i}" \
     -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     -e CONTAINER_TIMEZONE=Asia/Amman \

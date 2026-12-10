@@ -119,8 +119,11 @@ export type ClicsScoreboard = {
 };
 
 export type DomjudgeJudgehost = {
+  id?: string;
   hostname: string;
-  active: boolean;
+  enabled?: boolean;
+  active?: boolean;
+  hidden?: boolean;
   polltime: number | null;
 };
 

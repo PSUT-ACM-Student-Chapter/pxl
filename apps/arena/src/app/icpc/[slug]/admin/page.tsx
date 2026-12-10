@@ -36,12 +36,16 @@ export default async function IcpcAdminStudioPage({
   if (dj) {
     try {
       const [ping, hosts] = await Promise.all([dj.ping(), dj.getJudgehosts()]);
+      const visible = hosts.filter((h) => !h.hidden);
+      const nowSec = Date.now() / 1000;
       domjudge = {
         configured: true,
         ok: ping.ok,
         version: ping.domjudgeVersion,
-        activeJudgehosts: hosts.filter((h) => h.active).length,
-        totalJudgehosts: hosts.length,
+        activeJudgehosts: visible.filter(
+          (h) => Boolean(h.enabled ?? h.active) && h.polltime != null && nowSec - h.polltime < 120,
+        ).length,
+        totalJudgehosts: visible.length,
       };
     } catch {
       domjudge.ok = false;

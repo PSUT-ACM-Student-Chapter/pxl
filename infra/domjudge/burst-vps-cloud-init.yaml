@@ -22,6 +22,7 @@ runcmd:
         --name "pxl-burst-judgehost-$i" \
         --restart unless-stopped \
         --privileged \
+        --cgroupns=host \
         --hostname "burst-$(hostname)-$i" \
         -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
         -e CONTAINER_TIMEZONE=Asia/Amman \
