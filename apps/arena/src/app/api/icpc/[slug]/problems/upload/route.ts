@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
-import { DEFAULT_BALLOON_PALETTE, isSameOriginPost, persistIcpcProblem } from "@/lib/icpc-persist";
-import { parsePolygonContestOrProblemZip } from "@/lib/icpc-package";
+import { importProblemArchive, isSameOriginPost, VALID_PROBLEM_LETTER_RE } from "@/lib/icpc-persist";
 
-// Dedicated multipart upload endpoint for Polygon/CDP problem ZIPs and full Polygon contest ZIPs.
-// Avoids Next.js Server Action body-size crashes (`error.tsx`) and always returns structured JSON.
+// Dedicated multipart upload endpoint for small (<= 8 MB) Polygon/CDP problem ZIPs.
+// Large files (> 8 MB) automatically use /api/icpc/[slug]/problems/upload/chunk.
 
-const MAX_UPLOAD_BYTES = 95 * 1024 * 1024; // 95 MB (just under Cloudflare's 100 MB cap)
+const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 const NO_STORE = { "Cache-Control": "no-store" };
 
 export async function POST(
@@ -60,82 +58,31 @@ export async function POST(
   }
   if (file.size > MAX_UPLOAD_BYTES) {
     return NextResponse.json(
-      {
-        ok: false,
-        error: `File is ${(file.size / (1024 * 1024)).toFixed(1)} MB (max 95 MB per problem).`,
-      },
+      { ok: false, error: `File is ${(file.size / (1024 * 1024)).toFixed(1)} MB (use chunked upload).` },
       { status: 413, headers: NO_STORE },
     );
   }
-  if (!/^[A-Z]{1,2}$/.test(letter)) {
-    return NextResponse.json({ ok: false, error: "Problem letter must be A–Z." }, { status: 400, headers: NO_STORE });
-  }
-
-  let bundle;
-  try {
-    const rawBytes = new Uint8Array(await file.arrayBuffer());
-    bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`);
-  } catch (err) {
+  if (!VALID_PROBLEM_LETTER_RE.test(letter)) {
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Invalid problem ZIP package." },
+      { ok: false, error: "Problem letter must be 1–2 characters starting with A–Z." },
       { status: 400, headers: NO_STORE },
     );
   }
 
-  const imported: string[] = [];
-  try {
-    if (bundle.kind === "contest") {
-      for (let i = 0; i < bundle.problems.length; i++) {
-        const entry = bundle.problems[i];
-        const [color, label] = DEFAULT_BALLOON_PALETTE[i % DEFAULT_BALLOON_PALETTE.length];
-        await persistIcpcProblem({
-          contestId: contest.id,
-          domjudgeContestId: contest.domjudgeContestId,
-          userId: user.id,
-          letter: entry.letter,
-          balloonColor: color,
-          balloonLabel: label,
-          parsed: entry.pkg,
-        });
-        imported.push(entry.letter);
-      }
-      return NextResponse.json(
-        {
-          ok: true,
-          message: `Imported ${imported.length} problems (${imported.join(", ")}) from Polygon contest package.`,
-        },
-        { headers: NO_STORE },
-      );
-    }
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const result = await importProblemArchive({
+    slug,
+    contestId: contest.id,
+    domjudgeContestId: contest.domjudgeContestId,
+    userId: user.id,
+    rawBytes,
+    letter,
+    balloonColor,
+    balloonLabel,
+  });
 
-    const parsed = bundle.problem;
-    const { updated } = await persistIcpcProblem({
-      contestId: contest.id,
-      domjudgeContestId: contest.domjudgeContestId,
-      userId: user.id,
-      letter,
-      balloonColor,
-      balloonLabel,
-      parsed,
-    });
-    imported.push(letter);
-    return NextResponse.json(
-      {
-        ok: true,
-        message: `Problem ${letter} (${parsed.title}) ${updated ? "updated" : "imported"} from ${parsed.format.toUpperCase()} (${parsed.samples.length} samples, ${parsed.modelSolutions.length} solutions).`,
-      },
-      { headers: NO_STORE },
-    );
-  } catch (err) {
-    console.error("[icpc] problem upload persistence failed:", err);
-    const partial = imported.length > 0 ? ` (already imported: ${imported.join(", ")})` : "";
-    return NextResponse.json(
-      { ok: false, error: `Failed to save or sync problem to DOMjudge${partial}.` },
-      { status: 502, headers: NO_STORE },
-    );
-  } finally {
-    if (imported.length > 0) {
-      revalidatePath(`/icpc/${slug}/admin`);
-    }
+  if (result.ok) {
+    return NextResponse.json({ ok: true, message: result.message }, { status: 200, headers: NO_STORE });
   }
+  return NextResponse.json({ ok: false, error: result.error }, { status: result.status, headers: NO_STORE });
 }

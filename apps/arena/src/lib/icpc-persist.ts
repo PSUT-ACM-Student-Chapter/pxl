@@ -1,9 +1,12 @@
 import "server-only";
+import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcProblemSolutions } from "@/db";
 import { saveProblemPackageFiles } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
-import type { ParsedProblemPackage } from "@/lib/icpc-package";
+import { parsePolygonContestOrProblemZip, type ParsedProblemPackage } from "@/lib/icpc-package";
+
+export const VALID_PROBLEM_LETTER_RE = /^[A-Z][A-Z0-9]?$/;
 
 export const DEFAULT_BALLOON_PALETTE: Array<[string, string]> = [
   ["#EF4444", "Red"],
@@ -20,24 +23,41 @@ export const DEFAULT_BALLOON_PALETTE: Array<[string, string]> = [
   ["#E11D48", "Rose"],
 ];
 
-/** Verifies same-origin for cookie-authenticated POST Route Handlers. */
+/**
+ * Fail-closed same-origin check for cookie-authenticated POST Route Handlers.
+ * Requires either `Sec-Fetch-Site: same-origin` or a matching `Origin`/`Referer` host.
+ */
 export function isSameOriginPost(request: Request): boolean {
   const secFetchSite = request.headers.get("sec-fetch-site");
-  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-    return false;
+  if (secFetchSite) {
+    if (secFetchSite !== "same-origin") return false;
   }
+
+  const host = (request.headers.get("x-forwarded-host") || request.headers.get("host") || "")
+    .split(",")[0]
+    .trim();
   const origin = request.headers.get("origin");
   if (origin) {
-    const host = (request.headers.get("x-forwarded-host") || request.headers.get("host") || "")
-      .split(",")[0]
-      .trim();
+    if (!host) return false;
     try {
-      if (host && new URL(origin).host !== host) return false;
+      return new URL(origin).host === host;
     } catch {
       return false;
     }
   }
-  return true;
+
+  if (secFetchSite === "same-origin") return true;
+
+  const referer = request.headers.get("referer");
+  if (referer && host) {
+    try {
+      return new URL(referer).host === host;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -137,4 +157,87 @@ export async function persistIcpcProblem(opts: {
     .where(eq(icpcProblems.id, problemId));
 
   return { problemId, updated: Boolean(existing) };
+}
+
+/**
+ * Shared parse + persist + revalidate flow for single-shot and chunked ZIP upload routes.
+ */
+export async function importProblemArchive(opts: {
+  slug: string;
+  contestId: string;
+  domjudgeContestId: string | null;
+  userId: string;
+  rawBytes: Uint8Array;
+  letter: string;
+  balloonColor: string;
+  balloonLabel: string;
+  sourceLabel?: string;
+}): Promise<{ ok: true; status: 200; message: string } | { ok: false; status: 400 | 502; error: string }> {
+  const { slug, contestId, domjudgeContestId, userId, rawBytes, letter, balloonColor, balloonLabel, sourceLabel } =
+    opts;
+
+  let bundle;
+  try {
+    bundle = parsePolygonContestOrProblemZip(rawBytes, `Problem ${letter}`);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 400,
+      error: err instanceof Error ? err.message : "Invalid problem ZIP package.",
+    };
+  }
+
+  const imported: string[] = [];
+  try {
+    if (bundle.kind === "contest") {
+      for (let i = 0; i < bundle.problems.length; i++) {
+        const entry = bundle.problems[i];
+        const [color, label] = DEFAULT_BALLOON_PALETTE[i % DEFAULT_BALLOON_PALETTE.length];
+        await persistIcpcProblem({
+          contestId,
+          domjudgeContestId,
+          userId,
+          letter: entry.letter,
+          balloonColor: color,
+          balloonLabel: label,
+          parsed: entry.pkg,
+        });
+        imported.push(entry.letter);
+      }
+      return {
+        ok: true,
+        status: 200,
+        message: `Imported ${imported.length} problems (${imported.join(", ")}) from ${sourceLabel ?? "Polygon contest package"}.`,
+      };
+    }
+
+    const parsed = bundle.problem;
+    const { updated } = await persistIcpcProblem({
+      contestId,
+      domjudgeContestId,
+      userId,
+      letter,
+      balloonColor,
+      balloonLabel,
+      parsed,
+    });
+    imported.push(letter);
+    return {
+      ok: true,
+      status: 200,
+      message: `Problem ${letter} (${parsed.title}) ${updated ? "updated" : "imported"} from ${parsed.format.toUpperCase()} (${parsed.samples.length} samples, ${parsed.modelSolutions.length} solutions).`,
+    };
+  } catch (err) {
+    console.error("[icpc] problem archive persistence failed:", err);
+    const partial = imported.length > 0 ? ` (already imported: ${imported.join(", ")})` : "";
+    return {
+      ok: false,
+      status: 502,
+      error: `Failed to save or sync problem to DOMjudge${partial}.`,
+    };
+  } finally {
+    if (imported.length > 0) {
+      revalidatePath(`/icpc/${slug}/admin`);
+    }
+  }
 }

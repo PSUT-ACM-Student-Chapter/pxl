@@ -179,9 +179,31 @@ export async function downloadPolygonLinuxPackage(
     );
   }
 
-  const ab = await res.arrayBuffer();
-  if (ab.byteLength > MAX_POLYGON_DOWNLOAD_BYTES) {
-    throw new PolygonApiError("Polygon package exceeds 200 MB server cap.", 413);
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > MAX_POLYGON_DOWNLOAD_BYTES) {
+      throw new PolygonApiError("Polygon package exceeds 200 MB server cap.", 413);
+    }
+    return new Uint8Array(ab);
   }
-  return new Uint8Array(ab);
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_POLYGON_DOWNLOAD_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new PolygonApiError("Polygon package exceeds 200 MB server cap.", 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }

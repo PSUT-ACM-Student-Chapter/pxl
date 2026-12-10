@@ -5,8 +5,8 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import type { IcpcProblemSample } from "@/db/schema";
 
-const MAX_ZIP_ENTRIES = 2000;
-const MAX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024; // 128 MB hard guard against zip bombs
+const MAX_ZIP_ENTRIES = 8000;
+const MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024; // 512 MB guard against zip bombs
 
 export type ZipEntry = {
   path: string;

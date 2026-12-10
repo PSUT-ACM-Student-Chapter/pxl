@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
-import { DEFAULT_BALLOON_PALETTE, isSameOriginPost, persistIcpcProblem } from "@/lib/icpc-persist";
+import {
+  DEFAULT_BALLOON_PALETTE,
+  isSameOriginPost,
+  persistIcpcProblem,
+  VALID_PROBLEM_LETTER_RE,
+} from "@/lib/icpc-persist";
 import { parseAndNormalizeProblemZip } from "@/lib/icpc-package";
 import {
   downloadPolygonLinuxPackage,
@@ -15,17 +20,31 @@ import {
 
 // Server-to-server Codeforces Polygon API sync endpoint.
 // Supports:
-//   - action: "list" -> lists all problems in a Polygon contest + their latest READY Linux package
+//   - action: "list" -> lists active problems in a Polygon contest + their latest READY Linux package
 //   - action: "pull" -> downloads one problem's Linux package directly on the VPS, converts to CDP,
 //                       and creates or updates it in Arena + DOMjudge.
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
-function resolveCreds(body: { apiKey?: string; apiSecret?: string }): PolygonCreds | null {
-  const apiKey = body.apiKey?.trim() || process.env.POLYGON_API_KEY?.trim() || "";
-  const apiSecret = body.apiSecret?.trim() || process.env.POLYGON_API_SECRET?.trim() || "";
+function resolveCreds(body: { apiKey?: string; apiSecret?: string }, allowServerEnv: boolean): PolygonCreds | null {
+  const apiKey = body.apiKey?.trim() || (allowServerEnv ? process.env.POLYGON_API_KEY?.trim() : "") || "";
+  const apiSecret = body.apiSecret?.trim() || (allowServerEnv ? process.env.POLYGON_API_SECRET?.trim() : "") || "";
   if (!apiKey || !apiSecret) return null;
   return { apiKey, apiSecret };
+}
+
+/** Run async work with bounded concurrency so we stay comfortably under Polygon's ~5 req/s rate limit. */
+async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let idx = 0;
+  async function worker() {
+    while (idx < items.length) {
+      const cur = idx++;
+      out[cur] = await fn(items[cur]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return out;
 }
 
 export async function POST(
@@ -69,7 +88,8 @@ export async function POST(
     return NextResponse.json({ ok: false, error: "Invalid JSON body." }, { status: 400, headers: NO_STORE });
   }
 
-  const creds = resolveCreds(body);
+  // Only global admins may use shared server-side POLYGON_API_KEY/SECRET env fallback.
+  const creds = resolveCreds(body, Boolean(user.isAdmin));
   if (!creds) {
     return NextResponse.json(
       {
@@ -90,35 +110,34 @@ export async function POST(
     }
 
     try {
-      const entries = await listPolygonContestProblems(contestId, creds);
-      // Query each problem's packages in parallel (bounded naturally by contest size ~5-20 problems)
-      const detailed = await Promise.all(
-        entries.map(async ({ letter, problem }) => {
-          try {
-            const pkgs = await listPolygonProblemPackages(problem.id, creds);
-            const linuxPkg = pickLatestReadyLinuxPackage(pkgs);
-            return {
-              letter,
-              polygonProblemId: problem.id,
-              name: problem.name,
-              revision: problem.revision,
-              latestLinuxPackageId: linuxPkg?.id ?? null,
-              latestLinuxRevision: linuxPkg?.revision ?? null,
-              outdated: Boolean(linuxPkg && linuxPkg.revision < problem.revision),
-            };
-          } catch {
-            return {
-              letter,
-              polygonProblemId: problem.id,
-              name: problem.name,
-              revision: problem.revision,
-              latestLinuxPackageId: null,
-              latestLinuxRevision: null,
-              outdated: false,
-            };
-          }
-        }),
-      );
+      const entries = (await listPolygonContestProblems(contestId, creds)).filter((e) => !e.problem.deleted);
+      const detailed = await mapBounded(entries, 3, async ({ letter, problem }) => {
+        try {
+          const pkgs = await listPolygonProblemPackages(problem.id, creds);
+          const linuxPkg = pickLatestReadyLinuxPackage(pkgs);
+          return {
+            letter,
+            polygonProblemId: problem.id,
+            name: problem.name,
+            revision: problem.revision,
+            latestLinuxPackageId: linuxPkg?.id ?? null,
+            latestLinuxRevision: linuxPkg?.revision ?? null,
+            outdated: Boolean(problem.modified || (linuxPkg && linuxPkg.revision < problem.revision)),
+            fetchError: null as string | null,
+          };
+        } catch (err) {
+          return {
+            letter,
+            polygonProblemId: problem.id,
+            name: problem.name,
+            revision: problem.revision,
+            latestLinuxPackageId: null,
+            latestLinuxRevision: null,
+            outdated: false,
+            fetchError: err instanceof PolygonApiError ? err.message : "Could not check packages",
+          };
+        }
+      });
       return NextResponse.json({ ok: true, problems: detailed }, { headers: NO_STORE });
     } catch (err) {
       if (err instanceof PolygonApiError) {
@@ -147,13 +166,38 @@ export async function POST(
         { status: 400, headers: NO_STORE },
       );
     }
-    if (!/^[A-Z]{1,2}$/.test(letter)) {
-      return NextResponse.json({ ok: false, error: "Problem letter must be A–Z." }, { status: 400, headers: NO_STORE });
+    if (!VALID_PROBLEM_LETTER_RE.test(letter)) {
+      return NextResponse.json(
+        { ok: false, error: "Problem index must be 1–2 characters starting with A–Z (e.g. A, B, D1)." },
+        { status: 400, headers: NO_STORE },
+      );
+    }
+
+    let zipBytes: Uint8Array;
+    try {
+      zipBytes = await downloadPolygonLinuxPackage(polygonProblemId, packageId, creds);
+    } catch (err) {
+      if (err instanceof PolygonApiError) {
+        return NextResponse.json({ ok: false, error: err.message }, { status: 400, headers: NO_STORE });
+      }
+      console.error("[icpc] polygon download failed:", err);
+      return NextResponse.json(
+        { ok: false, error: "Could not download package from polygon.codeforces.com." },
+        { status: 502, headers: NO_STORE },
+      );
+    }
+
+    let parsed;
+    try {
+      parsed = parseAndNormalizeProblemZip(zipBytes, `Problem ${letter}`);
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : "Failed to parse Polygon Linux package." },
+        { status: 400, headers: NO_STORE },
+      );
     }
 
     try {
-      const zipBytes = await downloadPolygonLinuxPackage(polygonProblemId, packageId, creds);
-      const parsed = parseAndNormalizeProblemZip(zipBytes, `Problem ${letter}`);
       const [color, label] =
         DEFAULT_BALLOON_PALETTE[Math.abs(paletteIndex) % DEFAULT_BALLOON_PALETTE.length];
 
@@ -177,15 +221,9 @@ export async function POST(
         { headers: NO_STORE },
       );
     } catch (err) {
-      if (err instanceof PolygonApiError) {
-        return NextResponse.json({ ok: false, error: err.message }, { status: 400, headers: NO_STORE });
-      }
-      console.error("[icpc] polygon pull failed:", err);
+      console.error("[icpc] polygon persist failed:", err);
       return NextResponse.json(
-        {
-          ok: false,
-          error: err instanceof Error ? err.message : "Failed to download or import problem from Polygon.",
-        },
+        { ok: false, error: "Downloaded from Polygon, but failed to save or sync to DOMjudge." },
         { status: 502, headers: NO_STORE },
       );
     }
