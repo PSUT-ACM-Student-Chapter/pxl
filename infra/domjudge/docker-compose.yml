@@ -87,6 +87,12 @@ services:
       - JUDGEDAEMON_USERNAME=judgehost
       - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
       - DAEMON_ID=0
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f judgedaemon >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     networks:
       - domjudge-internal
 

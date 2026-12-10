@@ -79,6 +79,9 @@ type DomjudgeStatus = {
   version?: string;
   activeJudgehosts: number;
   totalJudgehosts: number;
+  pendingSubmissions: number;
+  oldestPendingSec: number;
+  pressure: "ok" | "tight" | "critical";
 };
 
 export function AdminContestStudio({
@@ -376,6 +379,28 @@ export function AdminContestStudio({
         </div>
       </div>
 
+      {/* Resource & Judgehost Pressure Alert Banner */}
+      {domjudge.configured && domjudge.pressure !== "ok" && (
+        <div
+          className={`border-2 px-4 py-3 font-term text-base ${
+            domjudge.pressure === "critical"
+              ? "border-signal bg-signal/10 text-signal"
+              : "border-amber bg-amber/15 text-ink"
+          }`}
+        >
+          <p className="font-mono text-xs font-bold uppercase">
+            {domjudge.pressure === "critical" ? "⚠ JUDGE RESOURCES CRITICAL" : "⚠ JUDGING QUEUE TIGHT"}
+          </p>
+          <p className="mt-0.5">
+            {!domjudge.ok
+              ? "DOMjudge API is unreachable from Arena. Check pxl-domjudge in Coolify."
+              : domjudge.activeJudgehosts === 0
+                ? "0 active judgehosts are polling DOMjudge — submissions will remain PENDING until a judgehost comes online."
+                : `${domjudge.pendingSubmissions} submission(s) waiting (oldest ${domjudge.oldestPendingSec}s). Consider attaching a burst committee laptop (burst-laptop.sh) or temporary cloud judgehost.`}
+          </p>
+        </div>
+      )}
+
       {/* Key Insights Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border-2 border-line bg-panel p-4">
@@ -385,7 +410,7 @@ export function AdminContestStudio({
           </p>
           <p className="mt-1 font-term text-sm text-ink/70">
             {domjudge.configured
-              ? `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts active`
+              ? `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts · ${domjudge.pendingSubmissions} pending${domjudge.oldestPendingSec > 0 ? ` (${domjudge.oldestPendingSec}s)` : ""}`
               : "Set DOMJUDGE_API_URL in Coolify"}
           </p>
         </div>
