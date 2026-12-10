@@ -54,6 +54,7 @@ export function IcpcCockpit({
 
   // Submit state
   const [submitting, setSubmitting] = useState(false);
+  const [cooldownUntilMs, setCooldownUntilMs] = useState(0);
   const [submitBanner, setSubmitBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Clarifications & Scoreboard drawer data
@@ -240,8 +241,10 @@ export function IcpcCockpit({
         ? `T-${formatCountdownMs(startMs - nowMs)}`
         : formatCountdownMs(endMs - nowMs);
 
+  const cooldownRemSec = cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0;
+
   async function handleSubmit() {
-    if (!activeProblem || submitting || !currentLanguage || currentCode === null) return;
+    if (!activeProblem || submitting || cooldownRemSec > 0 || !currentLanguage || currentCode === null) return;
     if (!currentCode.trim()) {
       setSubmitBanner({ ok: false, text: "Editor is empty — write your solution before submitting." });
       return;
@@ -256,12 +259,17 @@ export function IcpcCockpit({
         filename: currentFileName ?? undefined,
       });
       if (res.ok) {
+        const cd = res.cooldownSec ?? state?.contest.submissionCooldownSec ?? 0;
+        if (cd > 0) setCooldownUntilMs(Date.now() + clockOffsetMs + cd * 1000);
         setSubmitBanner({
           ok: true,
           text: `Submitted Problem ${activeProblem.letter} (${currentLanguage.toUpperCase()}) — judging…`,
         });
         void pollState();
       } else {
+        if (res.retryAfterSec && res.retryAfterSec > 0) {
+          setCooldownUntilMs(Date.now() + clockOffsetMs + res.retryAfterSec * 1000);
+        }
         setSubmitBanner({ ok: false, text: res.error });
       }
     } finally {
@@ -374,11 +382,15 @@ export function IcpcCockpit({
 
           <button
             type="button"
-            disabled={!activeProblem || !currentLanguage || currentCode === null || submitting}
+            disabled={!activeProblem || !currentLanguage || currentCode === null || submitting || cooldownRemSec > 0}
             onClick={() => void handleSubmit()}
             className="h-7 border-2 border-line bg-acm px-2.5 font-mono text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
           >
-            {submitting ? "SUBMITTING…" : `SUBMIT ${activeProblem?.letter ?? ""}`}
+            {submitting
+              ? "SUBMITTING…"
+              : cooldownRemSec > 0
+                ? `WAIT ${cooldownRemSec}s`
+                : `SUBMIT ${activeProblem?.letter ?? ""}`}
           </button>
 
           {!strictLocked && (

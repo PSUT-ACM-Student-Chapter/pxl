@@ -10,7 +10,9 @@ import {
   createWalkInTeamAction,
   importTeamsCsvAction,
   importTeamsFromFormAction,
+  pinIcpcAnnouncementAction,
   previewTimeLimitImpactAction,
+  removeIcpcAnnouncementAction,
   saveModelSolutionAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
@@ -801,7 +803,7 @@ export function AdminContestStudio({
                   min={0}
                   max={300}
                   value={cooldownSec}
-                  onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Number(e.target.value) || 0)))}
+                  onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))))}
                   className="w-28 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
                 />
                 {[0, 10, 30, 60].map((preset) => (
@@ -839,7 +841,7 @@ export function AdminContestStudio({
               <div>
                 <p className="font-term text-base font-semibold">Pinned Private Announcements</p>
                 <p className="font-term text-sm text-ink/70">
-                  Shown live across Contest Hub &amp; PXL IDE Cockpit for authenticated teams and staff only.
+                  Shown live in PXL IDE Cockpit and on Contest Hub (on load/refresh) for authenticated teams and staff only.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -864,16 +866,7 @@ export function AdminContestStudio({
                   disabled={pending || !annText.trim()}
                   onClick={() =>
                     start(async () => {
-                      const next = [
-                        {
-                          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                          severity: annSeverity,
-                          text: annText.trim(),
-                          createdAt: new Date().toISOString(),
-                        },
-                        ...contest.announcements,
-                      ];
-                      const res = await updateIcpcContestSettingsAction(contest.slug, { announcements: next });
+                      const res = await pinIcpcAnnouncementAction(contest.slug, annSeverity, annText.trim());
                       notify(res);
                       if (res.ok) setAnnText("");
                     })
@@ -899,8 +892,7 @@ export function AdminContestStudio({
                         disabled={pending}
                         onClick={() =>
                           start(async () => {
-                            const next = contest.announcements.filter((x) => x.id !== a.id);
-                            notify(await updateIcpcContestSettingsAction(contest.slug, { announcements: next }));
+                            notify(await removeIcpcAnnouncementAction(contest.slug, a.id));
                           })
                         }
                         className="font-mono text-xs text-signal underline shrink-0"

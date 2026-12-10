@@ -46,7 +46,8 @@ export async function POST(
 ) {
   const { slug } = await context.params;
   const cors = ideCorsHeaders(request.headers.get("origin"), "POST, OPTIONS");
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: cors });
+  const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+    Response.json(data, { status, headers: { ...cors, ...extraHeaders } });
 
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
@@ -77,16 +78,25 @@ export async function POST(
     return reply(
       { ok: false, error: `Please wait ${retryAfterSec}s before submitting again.`, retryAfterSec },
       429,
+      { "Retry-After": String(retryAfterSec) },
     );
   }
   if (cooldownMs > 0) {
+    lastSubmitByTeam.delete(cooldownKey);
     lastSubmitByTeam.set(cooldownKey, now);
-    if (lastSubmitByTeam.size > 2000) {
-      for (const [k, t] of lastSubmitByTeam) {
-        if (now - t > 600_000) lastSubmitByTeam.delete(k);
-      }
+    while (lastSubmitByTeam.size > 2000) {
+      const oldest = lastSubmitByTeam.keys().next().value;
+      if (oldest === undefined) break;
+      lastSubmitByTeam.delete(oldest);
     }
   }
+
+  const rollbackCooldown = () => {
+    if (cooldownMs > 0 && lastSubmitByTeam.get(cooldownKey) === now) {
+      if (prev > 0) lastSubmitByTeam.set(cooldownKey, prev);
+      else lastSubmitByTeam.delete(cooldownKey);
+    }
+  };
 
   const [problem] = await db
     .select()
@@ -94,13 +104,13 @@ export async function POST(
     .where(and(eq(icpcProblems.id, parsed.data.problemId), eq(icpcProblems.contestId, contest.id)))
     .limit(1);
   if (!problem || !problem.domjudgeProblemId) {
-    lastSubmitByTeam.delete(cooldownKey);
+    rollbackCooldown();
     return reply({ ok: false, error: "Problem is not linked to DOMjudge yet." }, 404);
   }
 
   const dj = getDomjudgeClient();
   if (!dj || !contest.domjudgeContestId) {
-    lastSubmitByTeam.delete(cooldownKey);
+    rollbackCooldown();
     return reply({ ok: false, error: "Judge backend is not connected." }, 503);
   }
 
@@ -131,7 +141,7 @@ export async function POST(
       },
     });
   } catch (err) {
-    lastSubmitByTeam.delete(cooldownKey);
+    rollbackCooldown();
     return reply(
       { ok: false, error: err instanceof Error ? err.message : "Judge rejected the submission." },
       502,

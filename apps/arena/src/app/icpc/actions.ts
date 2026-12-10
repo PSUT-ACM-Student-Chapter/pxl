@@ -115,7 +115,6 @@ export async function updateIcpcContestSettingsAction(
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
     submissionCooldownSec?: number;
-    announcements?: Array<{ id: string; severity: "info" | "warning" | "urgent"; text: string; createdAt: string }>;
   },
 ): Promise<ActionResult> {
   const user = await requireUser();
@@ -125,26 +124,14 @@ export async function updateIcpcContestSettingsAction(
     return { ok: false, error: "Permission denied." };
   }
 
-  const safeCooldown =
-    patch.submissionCooldownSec !== undefined
-      ? Math.max(0, Math.min(300, Math.round(Number(patch.submissionCooldownSec) || 0)))
-      : undefined;
-
-  const safeAnnouncements =
-    patch.announcements !== undefined
-      ? patch.announcements
-          .slice(0, 10)
-          .map((a) => ({
-            id: String(a.id || "").slice(0, 64) || crypto.randomUUID(),
-            severity: (a.severity === "warning" || a.severity === "urgent" ? a.severity : "info") as
-              | "info"
-              | "warning"
-              | "urgent",
-            text: String(a.text ?? "").trim().slice(0, 500),
-            createdAt: String(a.createdAt || new Date().toISOString()).slice(0, 40),
-          }))
-          .filter((a) => a.text.length > 0)
-      : undefined;
+  let safeCooldown: number | undefined;
+  if (patch.submissionCooldownSec !== undefined) {
+    const n = Number(patch.submissionCooldownSec);
+    if (!Number.isFinite(n)) {
+      return { ok: false, error: "Submission cooldown must be a valid number of seconds (0–300)." };
+    }
+    safeCooldown = Math.max(0, Math.min(300, Math.round(n)));
+  }
 
   await db
     .update(icpcContests)
@@ -155,7 +142,6 @@ export async function updateIcpcContestSettingsAction(
       ...(patch.domjudgeContestId !== undefined ? { domjudgeContestId: patch.domjudgeContestId } : {}),
       ...(patch.balloonRules !== undefined ? { balloonRules: patch.balloonRules } : {}),
       ...(safeCooldown !== undefined ? { submissionCooldownSec: safeCooldown } : {}),
-      ...(safeAnnouncements !== undefined ? { announcements: safeAnnouncements } : {}),
       updatedAt: new Date(),
     })
     .where(eq(icpcContests.id, contest.id));
@@ -165,6 +151,90 @@ export async function updateIcpcContestSettingsAction(
   revalidatePath(`/icpc/${slug}`);
   revalidatePath("/icpc");
   return { ok: true, message: "Contest settings updated." };
+}
+
+export async function pinIcpcAnnouncementAction(
+  slug: string,
+  severity: "info" | "warning" | "urgent",
+  text: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const cleanText = String(text ?? "").trim().slice(0, 500);
+  if (!cleanText) return { ok: false, error: "Announcement text cannot be empty." };
+  const safeSeverity: "info" | "warning" | "urgent" =
+    severity === "warning" || severity === "urgent" ? severity : "info";
+
+  const result = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ announcements: icpcContests.announcements })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contest.id))
+      .for("update");
+    const current = Array.isArray(row?.announcements) ? row.announcements : [];
+    if (current.length >= 10) {
+      return { ok: false as const, error: "Maximum 10 pinned announcements. Remove an old one first." };
+    }
+    const next = [
+      {
+        id: crypto.randomUUID(),
+        severity: safeSeverity,
+        text: cleanText,
+        createdAt: new Date().toISOString(),
+      },
+      ...current,
+    ];
+    await tx
+      .update(icpcContests)
+      .set({ announcements: next, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+    return { ok: true as const };
+  });
+
+  if (!result.ok) return result;
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  return { ok: true, message: "Announcement pinned." };
+}
+
+export async function removeIcpcAnnouncementAction(
+  slug: string,
+  announcementId: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const targetId = String(announcementId ?? "").trim();
+  if (!targetId) return { ok: false, error: "Invalid announcement ID." };
+
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ announcements: icpcContests.announcements })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contest.id))
+      .for("update");
+    const current = Array.isArray(row?.announcements) ? row.announcements : [];
+    const next = current.filter((a) => a.id !== targetId);
+    await tx
+      .update(icpcContests)
+      .set({ announcements: next, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+  });
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  return { ok: true, message: "Announcement removed." };
 }
 
 // ---------------------------------------------------------------------------
