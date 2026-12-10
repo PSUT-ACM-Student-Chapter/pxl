@@ -1,0 +1,33 @@
+#cloud-config
+# 1-Click Burst DOMjudge Judgehost for Large Contests (Temporary Cloud VPS).
+# Paste this into your cloud provider's User Data / Cloud-Init field (e.g. Hetzner / DigitalOcean)
+# on a temporary 4-16 core Ubuntu 24.04 VPS, replacing the 2 placeholders below.
+#
+# SECURITY: Cloud-init user-data is stored in provider metadata. Delete the VPS AND
+# rotate the `judgehost` user password in DOMjudge immediately after the contest.
+
+package_update: true
+packages:
+  - docker.io
+
+runcmd:
+  - systemctl enable --now docker
+  - |
+    DOMSERVER_URL="https://YOUR-WIREGUARD-OR-IP-ALLOWLISTED-DOMSERVER-URL/"
+    JUDGEDAEMON_PASS="YOUR-DOMJUDGE-JUDGEDAEMON-PASS"
+    WORKERS="$(nproc)"
+    docker pull domjudge/judgehost:8.3.1
+    for i in $(seq 0 $((WORKERS - 1))); do
+      docker run -d \
+        --name "pxl-burst-judgehost-$i" \
+        --restart unless-stopped \
+        --privileged \
+        --hostname "burst-$(hostname)-$i" \
+        -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+        -e CONTAINER_TIMEZONE=Asia/Amman \
+        -e DOMSERVER_BASEURL="$DOMSERVER_URL" \
+        -e JUDGEDAEMON_USERNAME=judgehost \
+        -e JUDGEDAEMON_PASSWORD="$JUDGEDAEMON_PASS" \
+        -e DAEMON_ID="$i" \
+        domjudge/judgehost:8.3.1
+    done

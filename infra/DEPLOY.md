@@ -171,3 +171,37 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
 
 * **Coolify → Notifications → Discord:** Enable Discord notifications with your webhook URL to receive container build/deploy failures, container restarts, scheduled task failures, DB backup failures, and server disk warnings directly from the VPS.
 * **GitHub Actions:** All app deploy workflows, `arena-prod.yml`, `arena-sync.yml`, and `uptime.yml` (external `/api/health` checks every 15 minutes) post to `DISCORD_ALERTS_WEBHOOK` / `DISCORD_DEPLOYS_WEBHOOK`. To test the webhook right away, run **Actions → uptime monitor → Run workflow** with `notify_ok` checked.
+
+---
+
+## 10. DOMjudge (ICPC Contest Judge) Setup on Coolify & VPS
+
+1. **Verify cgroup memory accounting on the VPS (one-time check):**
+   ```bash
+   grep -E "cgroup_enable=memory|swapaccount=1" /etc/default/grub || true
+   ```
+   DOMjudge's `judgehost` needs Linux cgroups (enabled by default on modern Ubuntu 22.04/24.04 cgroup v2 kernels). If `judgehost-1` logs a cgroup/memory warning on first boot, add `cgroup_enable=memory swapaccount=1` to `GRUB_CMDLINE_LINUX_DEFAULT`, run `sudo update-grub`, and reboot once during off-peak hours.
+2. **Create the `pxl-domjudge` Docker Compose resource in Coolify:**
+   * Type: **Docker Compose** pointing at `infra/domjudge/docker-compose.yml` (pulls official prebuilt `domjudge/domserver:8.3.1` and `domjudge/judgehost:8.3.1` directly — zero VPS builds).
+   * Enable **Connect to Predefined Network** and leave domains empty (internal only).
+   * Set initial Coolify environment variables on `pxl-domjudge` (`openssl rand -base64 24` for each DB password):
+     * `DOMJUDGE_DB_PASSWORD`
+     * `DOMJUDGE_DB_ROOT_PASSWORD`
+     * `DOMJUDGE_JUDGEDAEMON_PASS=placeholder` *(updated in Step 3 after first boot)*
+3. **Read the generated DOMjudge passwords once after first boot:**
+   In Coolify → `pxl-domjudge` → `domserver` Terminal, run:
+   ```bash
+   cat /opt/domjudge/domserver/etc/initial_admin_password.secret
+   cat /opt/domjudge/domserver/etc/restapi.secret
+   ```
+   * Copy the `judgehost` password from `restapi.secret` into `DOMJUDGE_JUDGEDAEMON_PASS` on `pxl-domjudge` and redeploy so `judgehost-1` connects.
+4. **Connect Arena (`arena-dev` & `arena-prod`) to DOMjudge:**
+   Add these runtime environment variables in Coolify on `arena-prod` (and optionally `arena-dev`):
+   * `DOMJUDGE_API_URL=http://pxl-domserver/api/v4`
+   * `DOMJUDGE_API_USER=admin`
+   * `DOMJUDGE_API_PASS=<password from initial_admin_password.secret>`
+5. **Scaling for large contests (100+ teams):**
+   * For remote burst `judgehost` workers, expose `domserver` over **WireGuard/Tailscale or IP-allowlisted TLS** — do **not** place an outer HTTP Basic Auth proxy or Cloudflare Access in front of it (they collide with `judgedaemon`'s own Basic Auth header / non-browser requests).
+   * **Temporary Cloud VPS:** Boot a 4–16 core Ubuntu VPS with `infra/domjudge/burst-vps-cloud-init.yaml` in User Data (auto-installs Docker and runs `$(nproc)` workers in ~60s). Delete the VPS **and rotate the `judgehost` password** in DOMjudge right after the contest.
+   * **Committee Laptop (Linux / WSL2 with Docker):** Run `./infra/domjudge/burst-laptop.sh` with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
+

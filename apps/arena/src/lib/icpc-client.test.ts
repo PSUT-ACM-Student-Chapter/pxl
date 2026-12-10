@@ -1,0 +1,191 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  analyzeTimeLimitImpact,
+  DomjudgeApiError,
+  DomjudgeClient,
+  encodeSegment,
+  evaluateModelSolutions,
+  IcpcFanoutCache,
+} from "./icpc-client";
+
+describe("encodeSegment", () => {
+  it("encodes normal IDs and rejects traversal or empty segments", () => {
+    assert.equal(encodeSegment("contest-1"), "contest-1");
+    assert.throws(() => encodeSegment(""), RangeError);
+    assert.throws(() => encodeSegment("."), RangeError);
+    assert.throws(() => encodeSegment(".."), RangeError);
+    assert.throws(() => encodeSegment("../judgehosts"), RangeError);
+    assert.throws(() => encodeSegment("a\\b"), RangeError);
+  });
+});
+
+describe("analyzeTimeLimitImpact", () => {
+  it("classifies AC->TLE flips, near-limit ACs, unknown runtimes, ignores valid:false, and only flags TLEs when raising TL", () => {
+    const lowering = analyzeTimeLimitImpact(
+      [
+        { submissionId: "s1", teamId: "t1", judgementTypeId: "AC", maxRunTimeSec: 0.4 },
+        { submissionId: "s2", teamId: "t2", judgementTypeId: "AC", maxRunTimeSec: 1.42 }, // >= 1.35
+        { submissionId: "s3", teamId: "t3", judgementTypeId: "AC", maxRunTimeSec: 1.75 }, // > 1.5
+        { submissionId: "s4", teamId: "t4", judgementTypeId: "TLE", maxRunTimeSec: 2.0 }, // NOT flagged when lowering
+        { submissionId: "s5", teamId: "t5", judgementTypeId: "AC", maxRunTimeSec: null }, // unknown runtime
+        { submissionId: "s6", teamId: "t6", judgementTypeId: "AC", maxRunTimeSec: 0.1, valid: false }, // superseded
+      ],
+      1.5,
+      { oldTimeLimitSec: 2.0, marginRatio: 0.1 },
+    );
+
+    assert.equal(lowering.totalJudged, 5);
+    assert.equal(lowering.safeAcCount, 1);
+    assert.deepEqual(lowering.acNearLimit.map((x) => x.submissionId), ["s2"]);
+    assert.deepEqual(lowering.acToTle.map((x) => x.submissionId), ["s3"]);
+    assert.deepEqual(lowering.unknownRuntimeAc.map((x) => x.submissionId), ["s5"]);
+    assert.deepEqual(lowering.tleMayPass, []);
+
+    const raising = analyzeTimeLimitImpact(
+      [{ submissionId: "s4", teamId: "t4", judgementTypeId: "TLE", maxRunTimeSec: 2.0 }],
+      3.0,
+      { oldTimeLimitSec: 2.0 },
+    );
+    assert.deepEqual(raising.tleMayPass.map((x) => x.submissionId), ["s4"]);
+
+    assert.throws(() => analyzeTimeLimitImpact([], 0), RangeError);
+    assert.throws(() => analyzeTimeLimitImpact([], Number.NaN), RangeError);
+  });
+});
+
+describe("evaluateModelSolutions", () => {
+  it("requires at least one solution, flags mismatches and tight AC headroom (>50% of TL)", () => {
+    const empty = evaluateModelSolutions([], 2000);
+    assert.equal(empty.allPassed, false);
+
+    assert.throws(() => evaluateModelSolutions([], 0), RangeError);
+
+    const check = evaluateModelSolutions(
+      [
+        { id: "1", name: "main_ac.cpp", expectedVerdict: "AC", actualVerdict: "AC", maxRunTimeMs: 420 },
+        { id: "2", name: "slow_ac.cpp", expectedVerdict: "AC", actualVerdict: "AC", maxRunTimeMs: 1350 },
+        { id: "3", name: "brute_tle.cpp", expectedVerdict: "TLE", actualVerdict: "TLE", maxRunTimeMs: 2000 },
+        { id: "4", name: "broken_tle.cpp", expectedVerdict: "TLE", actualVerdict: "AC", maxRunTimeMs: 900 },
+      ],
+      2000,
+    );
+
+    assert.equal(check.allPassed, false);
+    assert.equal(check.hasWarnings, true);
+    assert.equal(check.results[0].ok, true);
+    assert.equal(check.results[0].tightHeadroom, false);
+    assert.equal(check.results[1].ok, true);
+    assert.equal(check.results[1].tightHeadroom, true);
+    assert.equal(check.results[2].ok, true);
+    assert.equal(check.results[3].ok, false);
+  });
+});
+
+describe("IcpcFanoutCache", () => {
+  it("deduplicates concurrent calls, prevents stale writeback on invalidation, and caps size", async () => {
+    const clock = 1000;
+    const cache = new IcpcFanoutCache({ now: () => clock, maxEntries: 2 });
+    let calls = 0;
+
+    const loader = async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 15));
+      return { calls, at: clock };
+    };
+
+    const [a, b] = await Promise.all([
+      cache.getOrLoad("k1", 5000, loader),
+      cache.getOrLoad("k1", 5000, loader),
+    ]);
+    assert.equal(calls, 1);
+    assert.deepEqual(a, b);
+
+    // Stale in-flight race: invalidate while request is still in-flight
+    let resolveSlow!: (v: string) => void;
+    const slowP = cache.getOrLoad("race", 5000, () => new Promise<string>((r) => { resolveSlow = r; }));
+    cache.invalidatePrefix("race");
+    resolveSlow("stale");
+    assert.equal(await slowP, "stale");
+    // Next call must NOT see "stale" cached
+    const fresh = await cache.getOrLoad("race", 5000, async () => "fresh");
+    assert.equal(fresh, "fresh");
+
+    // Bounded size eviction (maxEntries = 2)
+    await cache.getOrLoad("m1", 5000, async () => 1);
+    await cache.getOrLoad("m2", 5000, async () => 2);
+    await cache.getOrLoad("m3", 5000, async () => 3);
+    assert.ok(cache.size <= 2);
+
+    // ttlMs <= 0 bypasses cache completely
+    let zeroCalls = 0;
+    await cache.getOrLoad("z", 0, async () => ++zeroCalls);
+    await cache.getOrLoad("z", 0, async () => ++zeroCalls);
+    assert.equal(zeroCalls, 2);
+  });
+});
+
+describe("DomjudgeClient", () => {
+  it("sends Basic auth, uses PUT/POST for upsertTeam, caches scoreboard, and caps error bodies", async () => {
+    const requests: Array<{ url: string; method: string; auth: string | null }> = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        auth: headers.get("Authorization"),
+      });
+
+      if (url.endsWith("/version")) {
+        return new Response(JSON.stringify({ api_version: "4", domjudge_version: "8.3.1" }), { status: 200 });
+      }
+      if (url.includes("/scoreboard")) {
+        return new Response(
+          JSON.stringify({ time: "2026-12-10T09:00:00Z", contest_time: "0:10:00", rows: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/problems") && init?.method === "POST") {
+        return new Response(JSON.stringify({ problem_id: "prob-1" }), { status: 200 });
+      }
+      if (url.endsWith("/teams") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "t-new", name: "New Team" }), { status: 200 });
+      }
+      if (url.endsWith("/teams/t-1") && init?.method === "PUT") {
+        return new Response(JSON.stringify({ id: "t-1", name: "Updated Team" }), { status: 200 });
+      }
+      return new Response("x".repeat(5000), { status: 404 });
+    };
+
+    const client = new DomjudgeClient(
+      { baseUrl: "http://pxl-domserver/api/v4/", username: "admin", password: "secret" },
+      { fetchFn: fakeFetch },
+    );
+
+    const ping = await client.ping();
+    assert.equal(ping.ok, true);
+    assert.equal(requests[0].auth, `Basic ${Buffer.from("admin:secret").toString("base64")}`);
+
+    await Promise.all([
+      client.getScoreboardCached("c1", { publicOnly: true, ttlMs: 10_000 }),
+      client.getScoreboardCached("c1", { publicOnly: true, ttlMs: 10_000 }),
+    ]);
+    assert.equal(requests.filter((r) => r.url.includes("/scoreboard")).length, 1);
+
+    const created = await client.upsertTeam("c1", { name: "New Team" });
+    assert.equal(created.id, "t-new");
+    const updated = await client.upsertTeam("c1", { id: "t-1", name: "Updated Team" });
+    assert.equal(updated.id, "t-1");
+
+    const uploaded = await client.uploadProblemZip("c1", new Uint8Array([80, 75, 3, 4]), { filename: "a.zip" });
+    assert.equal(uploaded.problem_id, "prob-1");
+
+    await assert.rejects(
+      () => client.getContest("missing"),
+      (err: unknown) => err instanceof DomjudgeApiError && err.status === 404 && err.body.length <= 2050,
+    );
+
+    await assert.rejects(() => client.getContest(".."), RangeError);
+  });
+});

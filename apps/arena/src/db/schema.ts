@@ -2259,3 +2259,222 @@ export const wrappedSnapshots = pgTable(
     index("wrapped_snapshots_year_idx").on(t.year),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// ICPC Contests (DOMjudge / CLICS-backed hosted contests)
+// ---------------------------------------------------------------------------
+
+export type IcpcBalloonRules = {
+  regularCount: number;
+  firstProblemSolveCount: number;
+  firstProblemBadge?: string;
+  firstEverSolveCount: number;
+  firstEverBadge?: string;
+};
+
+export type IcpcProblemSample = {
+  name: string;
+  input: string;
+  output: string;
+};
+
+export const DEFAULT_ICPC_BALLOON_RULES: IcpcBalloonRules = {
+  regularCount: 1,
+  firstProblemSolveCount: 2,
+  firstProblemBadge: "First to Solve",
+  firstEverSolveCount: 3,
+  firstEverBadge: "First Blood",
+};
+
+/** Hosted ICPC-style contest backed by DOMjudge over the internal CLICS adapter. */
+export const icpcContests = pgTable(
+  "icpc_contests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slug: text("slug").notNull().unique(),
+    // Short memorable code for fast lab-PC login URL (/c/<shortCode>).
+    shortCode: text("short_code").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description"),
+    domjudgeContestId: text("domjudge_contest_id"),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    freezeMinutesBeforeEnd: integer("freeze_minutes_before_end").notNull().default(60),
+    isFrozen: boolean("is_frozen").notNull().default(false),
+    idePolicy: text("ide_policy", { enum: ["strict_ide", "open_ide"] }).notNull().default("strict_ide"),
+    ideContestSessionId: uuid("ide_contest_session_id").references(() => ideContestSessions.id, { onDelete: "set null" }),
+    sourceFormId: uuid("source_form_id").references(() => forms.id, { onDelete: "set null" }),
+    balloonRules: jsonb("balloon_rules").$type<IcpcBalloonRules>().notNull().default(DEFAULT_ICPC_BALLOON_RULES),
+    status: text("status", { enum: ["draft", "scheduled", "running", "ended", "archived"] }).notNull().default("draft"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_contests_status_starts_idx").on(t.status, t.startsAt),
+  ],
+);
+
+/** Problem belonging to an ICPC contest, with cached samples and CDP package path for quick mid-contest tweaks. */
+export const icpcProblems = pgTable(
+  "icpc_problems",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    domjudgeProblemId: text("domjudge_problem_id"),
+    letter: text("letter").notNull(),
+    title: text("title").notNull(),
+    balloonColor: text("balloon_color").notNull().default("#3B82F6"),
+    balloonLabel: text("balloon_label").notNull().default("Blue"),
+    timeLimitMs: integer("time_limit_ms").notNull().default(2000),
+    memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
+    statementVersion: integer("statement_version").notNull().default(1),
+    samples: jsonb("samples").$type<IcpcProblemSample[]>().notNull().default([]),
+    statementPath: text("statement_path"),
+    packagePath: text("package_path"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_problems_contest_letter_uniq").on(t.contestId, t.letter),
+    uniqueIndex("icpc_problems_contest_dj_uniq")
+      .on(t.contestId, t.domjudgeProblemId)
+      .where(sql`${t.domjudgeProblemId} IS NOT NULL`),
+    index("icpc_problems_contest_idx").on(t.contestId),
+  ],
+);
+
+/** Model / jury reference solutions per problem used for shadow verification when limits or tests change. */
+export const icpcProblemSolutions = pgTable(
+  "icpc_problem_solutions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    problemId: uuid("problem_id")
+      .notNull()
+      .references(() => icpcProblems.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    language: text("language", { enum: ["cpp", "java", "python"] }).notNull().default("cpp"),
+    sourceCode: text("source_code").notNull(),
+    expectedVerdict: text("expected_verdict", { enum: ["AC", "TLE", "WA", "MLE", "RTE"] }).notNull().default("AC"),
+    lastVerdict: text("last_verdict"),
+    lastMaxRuntimeMs: integer("last_max_runtime_ms"),
+    lastTestedAt: timestamp("last_tested_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("icpc_problem_solutions_problem_idx").on(t.problemId),
+  ],
+);
+
+/** Registered team in an ICPC contest, supporting both linked Arena accounts and standalone lab credentials. */
+export const icpcTeams = pgTable(
+  "icpc_teams",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    domjudgeTeamId: text("domjudge_team_id"),
+    name: text("name").notNull(),
+    affiliation: text("affiliation"),
+    category: text("category", { enum: ["official", "unofficial", "guest"] }).notNull().default("official"),
+    lab: text("lab"),
+    seat: text("seat"),
+    loginUsername: text("login_username").notNull(),
+    passcodeHash: text("passcode_hash").notNull(),
+    passcodeEncrypted: text("passcode_encrypted").notNull(),
+    sourceResponseId: uuid("source_response_id").references(() => formResponses.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("icpc_teams_contest_username_uniq").on(t.contestId, t.loginUsername),
+    uniqueIndex("icpc_teams_contest_dj_uniq")
+      .on(t.contestId, t.domjudgeTeamId)
+      .where(sql`${t.domjudgeTeamId} IS NOT NULL`),
+    index("icpc_teams_contest_lab_idx").on(t.contestId, t.lab, t.seat),
+    index("icpc_teams_source_response_idx").on(t.sourceResponseId),
+  ],
+);
+
+/** Members belonging to an ICPC team (optionally linked to Arena user accounts). */
+export const icpcTeamMembers = pgTable(
+  "icpc_team_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    displayName: text("display_name").notNull(),
+    email: text("email"),
+  },
+  (t) => [
+    index("icpc_team_members_team_idx").on(t.teamId),
+    index("icpc_team_members_user_idx").on(t.userId),
+  ],
+);
+
+/** Balloon & special-prize delivery queue with atomic claim/release/deliver state. */
+export const icpcBalloons = pgTable(
+  "icpc_balloons",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => icpcTeams.id, { onDelete: "cascade" }),
+    problemId: uuid("problem_id").references(() => icpcProblems.id, { onDelete: "set null" }),
+    domjudgeSubmissionId: text("domjudge_submission_id"),
+    solvedAt: timestamp("solved_at", { withTimezone: true }).notNull().defaultNow(),
+    isFirstSolve: boolean("is_first_solve").notNull().default(false),
+    isFirstEverSolve: boolean("is_first_ever_solve").notNull().default(false),
+    balloonCount: integer("balloon_count").notNull().default(1),
+    prizeLabel: text("prize_label"),
+    extraItems: text("extra_items"),
+    runnerNote: text("runner_note"),
+    isManual: boolean("is_manual").notNull().default(false),
+    status: text("status", { enum: ["unclaimed", "claimed", "delivered"] }).notNull().default("unclaimed"),
+    claimedBy: uuid("claimed_by").references(() => users.id, { onDelete: "set null" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    deliveredBy: uuid("delivered_by").references(() => users.id, { onDelete: "set null" }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("icpc_balloons_auto_uniq")
+      .on(t.contestId, t.teamId, t.problemId)
+      .where(sql`${t.isManual} = false AND ${t.problemId} IS NOT NULL`),
+    uniqueIndex("icpc_balloons_first_ever_uniq")
+      .on(t.contestId)
+      .where(sql`${t.isFirstEverSolve} = true`),
+    uniqueIndex("icpc_balloons_first_problem_uniq")
+      .on(t.contestId, t.problemId)
+      .where(sql`${t.isFirstSolve} = true AND ${t.problemId} IS NOT NULL`),
+    index("icpc_balloons_contest_status_idx").on(t.contestId, t.status, t.solvedAt),
+    index("icpc_balloons_claimed_by_idx").on(t.contestId, t.claimedBy),
+  ],
+);
+
+/** Per-contest staff assignments so volunteers can act as judges or balloon runners for a single contest. */
+export const icpcStaff = pgTable(
+  "icpc_staff",
+  {
+    contestId: uuid("contest_id")
+      .notNull()
+      .references(() => icpcContests.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["admin", "judge", "balloon_runner"] }).notNull(),
+    assignedBy: uuid("assigned_by").references(() => users.id, { onDelete: "set null" }),
+    assignedAt: timestamp("assigned_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.contestId, t.userId, t.role] }),
+    index("icpc_staff_user_idx").on(t.userId),
+  ],
+);
+
