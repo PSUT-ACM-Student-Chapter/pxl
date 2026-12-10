@@ -1,6 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildZip, normalizeZipPath, parseAndNormalizeProblemZip, patchCdpZip, readZipEntries } from "./icpc-package";
+import {
+  buildZip,
+  normalizeZipPath,
+  parseAndNormalizeProblemZip,
+  parsePolygonContestOrProblemZip,
+  patchCdpZip,
+  readZipEntries,
+} from "./icpc-package";
 
 const enc = (s: string) => new Uint8Array(Buffer.from(s, "utf8"));
 
@@ -104,5 +111,83 @@ describe("parseAndNormalizeProblemZip", () => {
     assert.equal(reparsed.timeLimitMs, 3000);
     assert.equal(reparsed.balloonColor, "#EF4444");
     assert.equal(Buffer.from(reparsed.statementPdf!).toString("utf8"), "%PDF-1.7 updated");
+  });
+
+  it("ignores <test-count> when mapping Polygon sample indices and rejects unbuilt Standard packages", () => {
+    const polygonXml = `<?xml version="1.0" encoding="utf-8"?>
+<problem>
+  <names><name language="english" value="RGB Problem"/></names>
+  <judging>
+    <testset name="tests">
+      <time-limit>1000</time-limit>
+      <memory-limit>268435456</memory-limit>
+      <test-count>3</test-count>
+      <tests>
+        <test method="manual" sample="true"/>
+        <test method="manual" sample="true"/>
+        <test method="generated"/>
+      </tests>
+    </testset>
+  </judging>
+</problem>`;
+
+    const fullZip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("1\n") },
+      { path: "tests/01.a", data: enc("YES\n") },
+      { path: "tests/02", data: enc("2\n") },
+      { path: "tests/02.a", data: enc("NO\n") },
+      { path: "tests/03", data: enc("3\n") },
+      { path: "tests/03.a", data: enc("YES\n") },
+    ]);
+    const parsed = parseAndNormalizeProblemZip(fullZip);
+    assert.deepEqual(
+      parsed.samples.map((s) => s.name),
+      ["01", "02"],
+    );
+
+    const standardZip = buildZip([
+      { path: "problem.xml", data: enc(polygonXml) },
+      { path: "tests/01", data: enc("1\n") },
+      { path: "tests/02", data: enc("2\n") },
+    ]);
+    assert.throws(() => parseAndNormalizeProblemZip(standardZip), /Linux \(Full\) package/i);
+  });
+
+  it("parses a full Polygon contest package (contest.xml) with folder and nested zip problems", () => {
+    const probXml = (name: string) => `<?xml version="1.0" encoding="utf-8"?>
+<problem><names><name language="english" value="${name}"/></names>
+<judging><testset name="tests"><time-limit>2000</time-limit><memory-limit>268435456</memory-limit>
+<tests><test method="manual" sample="true"/></tests></testset></judging></problem>`;
+
+    const probBZip = buildZip([
+      { path: "problem.xml", data: enc(probXml("Beta Diff")) },
+      { path: "tests/01", data: enc("5 2\n") },
+      { path: "tests/01.a", data: enc("3\n") },
+    ]);
+
+    const contestZip = buildZip([
+      {
+        path: "contest.xml",
+        data: enc(`<contest><problems>
+          <problem index="A" url="https://polygon.codeforces.com/p/u/alpha-sum"/>
+          <problem index="B" url="https://polygon.codeforces.com/p/u/beta-diff"/>
+        </problems></contest>`),
+      },
+      { path: "problems/alpha-sum/problem.xml", data: enc(probXml("Alpha Sum")) },
+      { path: "problems/alpha-sum/tests/01", data: enc("1 2\n") },
+      { path: "problems/alpha-sum/tests/01.a", data: enc("3\n") },
+      { path: "problems/beta-diff.zip", data: probBZip },
+    ]);
+
+    const bundle = parsePolygonContestOrProblemZip(contestZip);
+    assert.equal(bundle.kind, "contest");
+    if (bundle.kind === "contest") {
+      assert.equal(bundle.problems.length, 2);
+      assert.equal(bundle.problems[0].letter, "A");
+      assert.equal(bundle.problems[0].pkg.title, "Alpha Sum");
+      assert.equal(bundle.problems[1].letter, "B");
+      assert.equal(bundle.problems[1].pkg.title, "Beta Diff");
+    }
   });
 });

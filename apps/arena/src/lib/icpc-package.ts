@@ -350,9 +350,7 @@ function extractCdpSolutions(entries: Map<string, Uint8Array>): ParsedModelSolut
  * Parse either a native ICPC/Kattis/DOMjudge CDP `.zip` OR a Codeforces Polygon Linux `.zip`.
  * Polygon zips are automatically converted into a valid DOMjudge CDP `.zip`.
  */
-export function parseAndNormalizeProblemZip(zipBytes: Uint8Array, fallbackTitle = "Untitled Problem"): ParsedProblemPackage {
-  const entries = stripSingleRootFolder(readZipEntries(zipBytes));
-
+function parseNormalizedEntries(entries: Map<string, Uint8Array>, fallbackTitle = "Untitled Problem"): ParsedProblemPackage {
   // --- Branch A: Codeforces Polygon Linux Package (`problem.xml`) ---
   if (entries.has("problem.xml")) {
     const xml = textOf(entries.get("problem.xml"));
@@ -372,7 +370,7 @@ export function parseAndNormalizeProblemZip(zipBytes: Uint8Array, fallbackTitle 
       xml.match(/<testset\b[^>]*>([\s\S]*?)<\/testset>/i);
     const testsetXml = mainTestsetMatch?.[1] ?? "";
     const sampleIndices = new Set<number>();
-    const testTags = testsetXml.match(/<test\b[^>]*>/gi) ?? [];
+    const testTags = testsetXml.match(/<test(?=\s|\/?>)[^>]*>/gi) ?? [];
     testTags.forEach((tag, idx) => {
       if (/sample="true"/i.test(tag)) sampleIndices.add(idx + 1);
     });
@@ -383,14 +381,24 @@ export function parseAndNormalizeProblemZip(zipBytes: Uint8Array, fallbackTitle 
     cdpEntries.set("domjudge-problem.ini", bytesOf(buildDomjudgeIni({ title, timeLimitMs })));
 
     // Copy tests into data/sample or data/secret
+    let testInputsFound = 0;
+    let testAnswersFound = 0;
     for (const [path, data] of entries) {
       const testMatch = path.match(/^tests\/(\d+)(\.a)?$/);
       if (!testMatch) continue;
       const num = Number.parseInt(testMatch[1], 10);
       const isAns = Boolean(testMatch[2]);
+      if (isAns) testAnswersFound++;
+      else testInputsFound++;
       const bucket = sampleIndices.has(num) ? "sample" : "secret";
       const padded = String(num).padStart(2, "0");
       cdpEntries.set(`data/${bucket}/${padded}.${isAns ? "ans" : "in"}`, data);
+    }
+
+    if (testInputsFound > 0 && testAnswersFound === 0) {
+      throw new Error(
+        "This looks like a Polygon Standard package (missing pre-generated test answers). In Polygon → Packages, download the Linux (Full) package instead.",
+      );
     }
 
     // Statement PDF (prefer English PDF)
@@ -483,6 +491,125 @@ export function parseAndNormalizeProblemZip(zipBytes: Uint8Array, fallbackTitle 
     modelSolutions: extractCdpSolutions(entries),
     cdpZip: buildZip(entries),
   };
+}
+
+/**
+ * Parse either a native ICPC/Kattis/DOMjudge CDP `.zip` OR a Codeforces Polygon Linux `.zip`.
+ * Polygon zips are automatically converted into a valid DOMjudge CDP `.zip`.
+ */
+export function parseAndNormalizeProblemZip(zipBytes: Uint8Array, fallbackTitle = "Untitled Problem"): ParsedProblemPackage {
+  const entries = stripSingleRootFolder(readZipEntries(zipBytes));
+  return parseNormalizedEntries(entries, fallbackTitle);
+}
+
+export type ParsedUploadBundle =
+  | { kind: "single"; problem: ParsedProblemPackage }
+  | { kind: "contest"; problems: Array<{ letter: string; pkg: ParsedProblemPackage }> };
+
+function extractSubEntries(entries: Map<string, Uint8Array>, prefix: string): Map<string, Uint8Array> {
+  const out = new Map<string, Uint8Array>();
+  for (const [k, v] of entries) {
+    if (k.startsWith(prefix)) {
+      out.set(k.slice(prefix.length), v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Auto-detects whether a `.zip` is a single problem package (Polygon/CDP) OR a
+ * full Codeforces Polygon Contest package (`contest.xml` + `problems/...`).
+ */
+export function parsePolygonContestOrProblemZip(
+  zipBytes: Uint8Array,
+  fallbackTitle = "Untitled Problem",
+): ParsedUploadBundle {
+  const entries = stripSingleRootFolder(readZipEntries(zipBytes));
+  if (!entries.has("contest.xml")) {
+    return { kind: "single", problem: parseNormalizedEntries(entries, fallbackTitle) };
+  }
+
+  const contestXml = textOf(entries.get("contest.xml"));
+  const problemTags = contestXml.match(/<problem(?=\s|\/?>)[^>]*>/gi) ?? [];
+
+  // Index available problem folders (`problems/<name>/problem.xml`) and nested zips (`problems/<name>.zip`)
+  const folderByKey = new Map<string, string>();
+  const zipByKey = new Map<string, string>();
+  for (const path of entries.keys()) {
+    const dirMatch = path.match(/^problems\/([^/]+)\/problem\.xml$/i);
+    if (dirMatch) {
+      folderByKey.set(dirMatch[1].toLowerCase(), `problems/${dirMatch[1]}/`);
+      continue;
+    }
+    const zipMatch = path.match(/^problems\/([^/]+)\.zip$/i);
+    if (zipMatch) {
+      zipByKey.set(zipMatch[1].toLowerCase(), path);
+    }
+  }
+
+  const parsedProblems: Array<{ letter: string; pkg: ParsedProblemPackage }> = [];
+  const usedLetters = new Set<string>();
+
+  const loadByCandidate = (letter: string, candidates: string[]): boolean => {
+    for (const raw of candidates) {
+      const key = raw.toLowerCase();
+      const folderPrefix = folderByKey.get(key);
+      if (folderPrefix) {
+        const sub = extractSubEntries(entries, folderPrefix);
+        parsedProblems.push({ letter, pkg: parseNormalizedEntries(sub, `Problem ${letter}`) });
+        usedLetters.add(letter);
+        return true;
+      }
+      const zipPath = zipByKey.get(key);
+      if (zipPath) {
+        const nestedBytes = entries.get(zipPath);
+        if (nestedBytes) {
+          parsedProblems.push({ letter, pkg: parseAndNormalizeProblemZip(nestedBytes, `Problem ${letter}`) });
+          usedLetters.add(letter);
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < problemTags.length; i++) {
+    const tag = problemTags[i];
+    const indexRaw = tag.match(/\bindex="([^"]+)"/i)?.[1]?.trim().toUpperCase();
+    const letter = indexRaw && /^[A-Z]{1,2}$/.test(indexRaw) ? indexRaw : String.fromCharCode(65 + Math.min(25, i));
+    if (usedLetters.has(letter)) continue;
+
+    const urlRaw = tag.match(/\burl="([^"]+)"/i)?.[1]?.trim();
+    const pathRaw = tag.match(/\bpath="([^"]+)"/i)?.[1]?.trim();
+    const candidates: string[] = [];
+    if (pathRaw) {
+      const clean = pathRaw.replace(/^problems\//i, "").replace(/\/+$/, "").replace(/\.zip$/i, "");
+      if (clean) candidates.push(clean);
+    }
+    if (urlRaw) {
+      const slug = urlRaw.replace(/\/+$/, "").split("/").pop();
+      if (slug) candidates.push(slug);
+    }
+    candidates.push(letter, letter.toLowerCase());
+    loadByCandidate(letter, candidates);
+  }
+
+  // Fallback if contest.xml tags didn't match folder names directly: load all discovered problem folders/zips sorted
+  if (parsedProblems.length === 0) {
+    const allKeys = Array.from(new Set([...folderByKey.keys(), ...zipByKey.keys()])).sort();
+    allKeys.forEach((key, idx) => {
+      const letter = String.fromCharCode(65 + Math.min(25, idx));
+      loadByCandidate(letter, [key]);
+    });
+  }
+
+  if (parsedProblems.length === 0) {
+    throw new Error(
+      "Found contest.xml, but no problem packages inside problems/. In Polygon, export the Linux (Full) contest package.",
+    );
+  }
+
+  return { kind: "contest", problems: parsedProblems };
 }
 
 export type CdpPatch = {

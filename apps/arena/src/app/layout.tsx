@@ -159,6 +159,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const hiitDot = Boolean(hiit && hiit.dayNumber > 0 && !hiit.solvedToday);
   const isTrainerOrHead = Boolean(training?.head || (training?.trains.length ?? 0) > 0);
   const contestModeManager = Boolean(policy.isSuper || policy.can("forms.manage") || isTrainerOrHead);
+  const icpcStaff = Boolean(
+    policy.isSuper ||
+      policy.can("icpc.manage") ||
+      policy.can("icpc.problems.edit") ||
+      policy.can("icpc.judge") ||
+      policy.can("icpc.balloons.run") ||
+      policy.can("icpc.balloons.manage"),
+  );
   const tournamentCreator = Boolean(
     policy.can("tournaments.manage") ||
       (member && tournamentRoles.includes("members")) ||
@@ -179,6 +187,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
     formsManager: policy.can("forms.manage"),
     contestModeManager,
+    icpcStaff,
     activeContestModes: contestModeManager ? activeContestModes : 0,
     gifts,
     live: live.map((c) => c.name),

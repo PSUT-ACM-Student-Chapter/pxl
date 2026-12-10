@@ -19,6 +19,12 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
   skipTrailingSlashRedirect: true,
+  experimental: {
+    // Allow Polygon / DOMjudge problem ZIP uploads up to 64 MB (enforced to 50 MB in actions).
+    serverActions: {
+      bodySizeLimit: "64mb",
+    },
+  },
   typescript: {
     // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
     ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",
