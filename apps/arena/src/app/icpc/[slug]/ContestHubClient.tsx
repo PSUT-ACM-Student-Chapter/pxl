@@ -1,15 +1,51 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   detectHubVerdictTransitions,
   formatHubCountdown,
+  isHubPendingVerdict,
   launchHubConfetti,
   playHubChime,
   sendHubNotification,
   type HubSubmission,
   type HubToastEvent,
 } from "@/lib/icpc-hub-alerts";
+
+function ContestCountdown({
+  startsAtMs,
+  endsAtMs,
+  offsetMsRef,
+}: {
+  startsAtMs: number;
+  endsAtMs: number;
+  offsetMsRef: React.RefObject<number>;
+}) {
+  const [label, setLabel] = useState<string>("");
+
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      const now = Date.now() + offsetMsRef.current;
+      if (now < startsAtMs) setLabel(`Starts in ${formatHubCountdown(startsAtMs - now)}`);
+      else if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
+      else setLabel("Contest Ended");
+    };
+    const t = setTimeout(tick, 0);
+    const id = setInterval(tick, 1_000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(id);
+    };
+  }, [startsAtMs, endsAtMs, offsetMsRef]);
+
+  if (!label) return null;
+  return (
+    <span className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold text-phosphor">
+      ⏱ {label}
+    </span>
+  );
+}
 
 type HubProblem = {
   id: string;
@@ -77,36 +113,60 @@ export function ContestHubClient({
   const [clarStatus, setClarStatus] = useState<string | null>(null);
   const [clarSending, setClarSending] = useState(false);
 
-  // Live submissions, synced contest clock & verdict alerts
+  // Live submissions, synced contest clock & verdict alerts (SSR-safe defaults)
   const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
-  const [clockInfo, setClockInfo] = useState<{ startsAtMs: number; endsAtMs: number; offsetMs: number } | null>(null);
-  const [nowMs, setNowMs] = useState(0);
+  const [clockBounds, setClockBounds] = useState<{ startsAtMs: number; endsAtMs: number } | null>(null);
+  const clockOffsetRef = useRef(0);
   const [toasts, setToasts] = useState<HubToastEvent[]>([]);
-  const [soundEnabled, setSoundEnabled] = useState(() => {
-    if (typeof window === "undefined") return true;
-    return localStorage.getItem(HUB_SOUND_KEY) !== "0";
-  });
-  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() => {
-    if (typeof window === "undefined" || typeof Notification === "undefined") return "unsupported";
-    return Notification.permission;
-  });
-  const prevSubsRef = useRef<HubSubmission[] | null>(null);
-  const soundEnabledRef = useRef(soundEnabled);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("unsupported");
+  const soundEnabledRef = useRef(true);
+  const knownVerdictsRef = useRef<Map<string, string> | null>(null);
+  const knownSolvedRef = useRef<Set<string>>(new Set());
+  const pollSeqRef = useRef(0);
+  const hasPendingRef = useRef(false);
+  const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
+  const confettiCleanupRef = useRef<(() => void) | null>(null);
+  const balloonByLetterRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
+    balloonByLetterRef.current = new Map(problems.map((p) => [p.letter, p.balloonColor]));
+  }, [problems]);
 
-  const balloonByLetter = useMemo(
-    () => new Map(problems.map((p) => [p.letter, p.balloonColor])),
-    [problems],
-  );
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const pref = localStorage.getItem(HUB_SOUND_KEY) !== "0";
+        soundEnabledRef.current = pref;
+        setSoundEnabled(pref);
+      } catch {
+        // ignore storage errors
+      }
+      if (typeof Notification !== "undefined") {
+        setNotifPerm(Notification.permission);
+      }
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = null;
+    };
+  }, []);
 
   const pushVerdictEvents = useCallback((events: HubToastEvent[]) => {
     if (events.length === 0) return;
-    setToasts((prev) => [...events, ...prev].slice(0, 4));
+    setToasts((prev) => {
+      const ids = new Set(events.map((e) => e.id));
+      return [...events, ...prev.filter((t) => !ids.has(t.id))].slice(0, 4);
+    });
+    const firstAc = events.find((e) => e.isFirstAc);
+    if (firstAc) {
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = launchHubConfetti(firstAc.balloonColor);
+    }
+    if (soundEnabledRef.current) {
+      playHubChime(events.some((e) => e.kind === "ac") ? "ac" : "wrong");
+    }
     for (const ev of events) {
-      if (ev.isFirstAc) launchHubConfetti(ev.balloonColor);
-      if (soundEnabledRef.current) playHubChime(ev.kind);
       sendHubNotification(ev.title, ev.body, ev.id);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== ev.id));
@@ -121,54 +181,114 @@ export function ContestHubClient({
   const [subBanner, setSubBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const hasPending = submissions.some((s) => s.verdict === "PENDING");
+  const hasPending = submissions.some((s) => isHubPendingVerdict(s.verdict));
 
-  // Background poll /state for live submissions, verdict alerts & synced clock
+  // Background poll /state with monotonic sequence guard, auth stop, and hidden-tab background cadence
   useEffect(() => {
     let cancelled = false;
-    const loadState = () => {
-      void fetch(`/api/icpc/${encodeURIComponent(slug)}/state`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (cancelled || !d?.ok) return;
-          const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
-          if (prevSubsRef.current !== null) {
-            const events = detectHubVerdictTransitions(prevSubsRef.current, nextSubs, balloonByLetter);
-            pushVerdictEvents(events);
+    let authStopped = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const loadState = async () => {
+      const seq = ++pollSeqRef.current;
+      try {
+        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/state`);
+        if (cancelled || seq !== pollSeqRef.current) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          authStopped = true;
+          return;
+        }
+        if (!res.ok) return;
+        const d = (await res.json()) as {
+          ok?: boolean;
+          serverNowMs?: number;
+          contest?: { status?: string; startsAt?: string; endsAt?: string };
+          problems?: Array<{ id: string; letter: string }>;
+          problemVerdicts?: Record<string, string>;
+          submissions?: HubSubmission[];
+        };
+        if (cancelled || seq !== pollSeqRef.current || !d?.ok) return;
+
+        if (d.problemVerdicts && Array.isArray(d.problems)) {
+          const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+          for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+            if (v === "AC") {
+              const letter = letterById.get(pid);
+              if (letter) knownSolvedRef.current.add(letter);
+            }
           }
-          prevSubsRef.current = nextSubs;
-          setSubmissions(nextSubs);
-          if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
-            const offsetMs = d.serverNowMs - Date.now();
-            setClockInfo({
-              startsAtMs: Date.parse(d.contest.startsAt),
-              endsAtMs: Date.parse(d.contest.endsAt),
-              offsetMs,
-            });
-            setNowMs(d.serverNowMs);
+        }
+
+        const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
+        if (knownVerdictsRef.current === null) {
+          const seed = new Map<string, string>();
+          for (const s of nextSubs) {
+            seed.set(s.id, s.verdict);
+            if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
           }
-        })
-        .catch(() => {});
+          knownVerdictsRef.current = seed;
+        } else if (nextSubs.length > 0) {
+          const events = detectHubVerdictTransitions(
+            knownVerdictsRef.current,
+            knownSolvedRef.current,
+            nextSubs,
+            balloonByLetterRef.current,
+          );
+          for (const s of nextSubs) {
+            knownVerdictsRef.current.set(s.id, s.verdict);
+            if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+          }
+          pushVerdictEvents(events);
+        }
+
+        hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
+        contestEndedRef.current = d.contest?.status === "ended" || d.contest?.status === "archived";
+        setSubmissions(nextSubs);
+
+        if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
+          clockOffsetRef.current = d.serverNowMs - Date.now();
+          const sMs = Date.parse(d.contest.startsAt);
+          const eMs = Date.parse(d.contest.endsAt);
+          setClockBounds((prev) =>
+            prev && prev.startsAtMs === sMs && prev.endsAtMs === eMs
+              ? prev
+              : { startsAtMs: sMs, endsAtMs: eMs },
+          );
+        }
+      } catch {
+        // ignore transient network errors
+      }
     };
-    const t = setTimeout(loadState, 0);
-    const id = setInterval(() => {
-      if (!document.hidden) loadState();
-    }, hasPending ? 4_000 : 10_000);
+
+    const schedule = (delayMs: number) => {
+      if (cancelled || authStopped) return;
+      timerId = setTimeout(async () => {
+        await loadState();
+        if (cancelled || authStopped) return;
+        if (contestEndedRef.current && !hasPendingRef.current) return;
+        const nextDelay = document.hidden
+          ? (hasPendingRef.current ? 10_000 : 25_000)
+          : (hasPendingRef.current ? 4_000 : 10_000);
+        schedule(nextDelay);
+      }, delayMs);
+    };
+
+    const onVisChange = () => {
+      if (!document.hidden && !cancelled && !authStopped) {
+        if (timerId !== undefined) clearTimeout(timerId);
+        schedule(0);
+      }
+    };
+
+    schedule(0);
+    document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      clearTimeout(t);
-      clearInterval(id);
+      pollSeqRef.current++;
+      if (timerId !== undefined) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisChange);
     };
-  }, [slug, hasPending, balloonByLetter, pushVerdictEvents]);
-
-  // 1s synced clock ticker
-  useEffect(() => {
-    if (!clockInfo) return;
-    const id = setInterval(() => {
-      setNowMs(Date.now() + clockInfo.offsetMs);
-    }, 1000);
-    return () => clearInterval(id);
-  }, [clockInfo]);
+  }, [slug, pushVerdictEvents]);
 
   useEffect(() => {
     if (tab !== "scoreboard" && tab !== "clarifications") return;
@@ -260,13 +380,6 @@ export function ContestHubClient({
     }
   }
 
-  const countdownText = useMemo(() => {
-    if (!clockInfo || nowMs === 0) return null;
-    if (nowMs < clockInfo.startsAtMs) return `Starts in ${formatHubCountdown(clockInfo.startsAtMs - nowMs)}`;
-    if (nowMs < clockInfo.endsAtMs) return `Remaining ${formatHubCountdown(clockInfo.endsAtMs - nowMs)}`;
-    return "Contest Ended";
-  }, [clockInfo, nowMs]);
-
   return (
     <div className="space-y-5">
       {/* Floating Live Verdict Toasts */}
@@ -334,15 +447,18 @@ export function ContestHubClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {countdownText && (
-            <span className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold text-phosphor">
-              ⏱ {countdownText}
-            </span>
+          {clockBounds && (
+            <ContestCountdown
+              startsAtMs={clockBounds.startsAtMs}
+              endsAtMs={clockBounds.endsAtMs}
+              offsetMsRef={clockOffsetRef}
+            />
           )}
           <button
             type="button"
             onClick={() => {
               const next = !soundEnabled;
+              soundEnabledRef.current = next;
               setSoundEnabled(next);
               try {
                 localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
@@ -360,7 +476,13 @@ export function ContestHubClient({
               type="button"
               onClick={() => {
                 if (notifPerm === "default" && typeof Notification !== "undefined") {
-                  void Notification.requestPermission().then((p) => setNotifPerm(p));
+                  try {
+                    void Promise.resolve(Notification.requestPermission())
+                      .then((p) => setNotifPerm(p))
+                      .catch(() => {});
+                  } catch {
+                    // ignore
+                  }
                 }
               }}
               className={`btn text-xs ${notifPerm === "granted" ? "btn-primary" : "btn-ghost"}`}

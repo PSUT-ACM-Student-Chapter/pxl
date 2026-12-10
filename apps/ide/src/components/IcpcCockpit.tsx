@@ -18,6 +18,7 @@ import {
 import {
   detectNewJudgeClarifications,
   detectVerdictTransitions,
+  isPendingVerdict,
   launchBalloonConfetti,
   playVerdictChime,
   sendBrowserNotification,
@@ -52,33 +53,67 @@ export function IcpcCockpit({
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(0);
 
-  // Monotonic poll sequence to drop out-of-order responses
+  // Monotonic poll sequence & alert baselines (transient empty polls never wipe history)
   const pollSeqRef = useRef(0);
-  const prevSubsRef = useRef<IcpcContestState["submissions"] | null>(null);
+  const knownVerdictsRef = useRef<Map<string, string> | null>(null);
+  const knownSolvedRef = useRef<Set<string>>(new Set());
   const seenClarIdsRef = useRef<Set<string> | null>(null);
+  const confettiCleanupRef = useRef<(() => void) | null>(null);
+  const hasPendingRef = useRef(false);
+  const contestEndedRef = useRef(false);
+  const clarsOpenRef = useRef(false);
+  useEffect(() => {
+    clarsOpenRef.current = drawer === "clarifications";
+  }, [drawer]);
 
-  // Live Verdict Toasts, Sound Chime & Desktop Notification state
+  // Live Verdict Toasts, Sound Chime & Desktop Notification state (SSR-safe defaults, hydrated in effect)
   const [toasts, setToasts] = useState<VerdictToastEvent[]>([]);
   const [unreadClars, setUnreadClars] = useState(0);
-  const [soundEnabled, setSoundEnabled] = useState(() => {
-    if (typeof window === "undefined") return true;
-    return localStorage.getItem(SOUND_PREF_KEY) !== "0";
-  });
-  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() => {
-    if (typeof window === "undefined" || typeof Notification === "undefined") return "unsupported";
-    return Notification.permission;
-  });
-  const soundEnabledRef = useRef(soundEnabled);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("unsupported");
+  const soundEnabledRef = useRef(true);
+
   useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
+    const t = setTimeout(() => {
+      try {
+        const pref = localStorage.getItem(SOUND_PREF_KEY) !== "0";
+        soundEnabledRef.current = pref;
+        setSoundEnabled(pref);
+      } catch {
+        // ignore storage errors
+      }
+      if (typeof Notification !== "undefined") {
+        setNotifPerm(Notification.permission);
+      }
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = null;
+    };
+  }, []);
 
   const pushEvents = useCallback((events: VerdictToastEvent[]) => {
     if (events.length === 0) return;
-    setToasts((prev) => [...events, ...prev].slice(0, 4));
+    setToasts((prev) => {
+      const ids = new Set(events.map((e) => e.id));
+      return [...events, ...prev.filter((t) => !ids.has(t.id))].slice(0, 4);
+    });
+
+    const firstAc = events.find((e) => e.isFirstAc);
+    if (firstAc) {
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = launchBalloonConfetti(firstAc.balloonColor);
+    }
+    if (soundEnabledRef.current) {
+      const chimeKind = events.some((e) => e.kind === "ac")
+        ? "ac"
+        : events.some((e) => e.kind === "clar")
+          ? "clar"
+          : "wrong";
+      playVerdictChime(chimeKind);
+    }
     for (const ev of events) {
-      if (ev.isFirstAc) launchBalloonConfetti(ev.balloonColor);
-      if (soundEnabledRef.current) playVerdictChime(ev.kind);
       sendBrowserNotification(ev.title, ev.body, ev.id);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== ev.id));
@@ -115,13 +150,41 @@ export function IcpcCockpit({
     setSessionExpired(false);
     const next = res.state;
 
-    // Detect verdict transitions only after the initial baseline snapshot
-    if (prevSubsRef.current !== null) {
+    // Seed solved letters from authoritative full problemVerdicts map (handles >50 submissions)
+    const letterByProbId = new Map(next.problems.map((p) => [p.id, p.letter]));
+    if (next.problemVerdicts) {
+      for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+        if (v === "AC") {
+          const letter = letterByProbId.get(pid);
+          if (letter) knownSolvedRef.current.add(letter);
+        }
+      }
+    }
+
+    if (knownVerdictsRef.current === null) {
+      const seed = new Map<string, string>();
+      for (const s of next.submissions) {
+        seed.set(s.id, s.verdict);
+        if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+      }
+      knownVerdictsRef.current = seed;
+    } else if (next.submissions.length > 0) {
       const balloonByLetter = new Map(next.problems.map((p) => [p.letter, p.balloonColor]));
-      const events = detectVerdictTransitions(prevSubsRef.current, next.submissions, balloonByLetter);
+      const events = detectVerdictTransitions(
+        knownVerdictsRef.current,
+        knownSolvedRef.current,
+        next.submissions,
+        balloonByLetter,
+      );
+      for (const s of next.submissions) {
+        knownVerdictsRef.current.set(s.id, s.verdict);
+        if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+      }
       pushEvents(events);
     }
-    prevSubsRef.current = next.submissions;
+
+    hasPendingRef.current = next.submissions.some((s) => isPendingVerdict(s.verdict));
+    contestEndedRef.current = next.contest.status === "ended" || next.contest.status === "archived";
 
     setState(next);
     const localNow = Date.now();
@@ -133,25 +196,46 @@ export function IcpcCockpit({
     });
   }, [arenaOrigin, creds, pushEvents]);
 
-  const hasPendingSub = Boolean(state?.submissions.some((s) => s.verdict === "PENDING"));
-
-  // Adaptive polling: 3s while judging PENDING submissions, 8s otherwise
+  // Adaptive recursive-timeout polling: 3s while judging, 8s active, 15s background (so OS notifications fire!)
   useEffect(() => {
     if (sessionExpired) return;
-    const t = setTimeout(() => void pollState(), 0);
-    const id = setInterval(() => {
-      if (!document.hidden) void pollState();
-    }, hasPendingSub ? 3_000 : 8_000);
-    return () => {
-      clearTimeout(t);
-      clearInterval(id);
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = setTimeout(async () => {
+        await pollState();
+        if (cancelled) return;
+        if (contestEndedRef.current && !hasPendingRef.current) return;
+        const nextDelay = document.hidden
+          ? (hasPendingRef.current ? 10_000 : 20_000)
+          : (hasPendingRef.current ? 3_000 : 8_000);
+        schedule(nextDelay);
+      }, delayMs);
     };
-  }, [pollState, sessionExpired, hasPendingSub]);
+
+    const onVisChange = () => {
+      if (!document.hidden && !cancelled) {
+        if (timerId !== undefined) clearTimeout(timerId);
+        schedule(0);
+      }
+    };
+
+    schedule(0);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      cancelled = true;
+      pollSeqRef.current++;
+      if (timerId !== undefined) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, [pollState, sessionExpired]);
 
   // 1s countdown ticker
   useEffect(() => {
     const id = setInterval(() => {
-      setNowMs(Date.now() + clockOffsetMs);
+      if (!document.hidden) setNowMs(Date.now() + clockOffsetMs);
     }, 1000);
     return () => clearInterval(id);
   }, [clockOffsetMs]);
@@ -229,38 +313,44 @@ export function IcpcCockpit({
     };
   }, []);
 
-  // Poll clarifications in background (20s closed, 10s open) so teams never miss judge broadcasts
+  // Background clarification polling (10s when drawer open, 20s closed, 30s hidden) without drawer churn
   useEffect(() => {
     if (sessionExpired) return;
     let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    const loadClars = () => {
-      void fetchIcpcClarifications(arenaOrigin, creds).then((rows) => {
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = setTimeout(async () => {
+        const rows = await fetchIcpcClarifications(arenaOrigin, creds);
         if (cancelled) return;
-        setClarifications(rows);
-        if (seenClarIdsRef.current !== null) {
-          const newEvents = detectNewJudgeClarifications(seenClarIdsRef.current, rows);
-          if (newEvents.length > 0) {
-            pushEvents(newEvents);
-            if (drawer !== "clarifications") {
-              setUnreadClars((n) => n + newEvents.length);
+        if (rows !== null) {
+          setClarifications(rows);
+          if (seenClarIdsRef.current === null) {
+            seenClarIdsRef.current = new Set(rows.map((r) => r.id));
+          } else {
+            const newEvents = detectNewJudgeClarifications(seenClarIdsRef.current, rows);
+            for (const r of rows) seenClarIdsRef.current.add(r.id);
+            if (newEvents.length > 0) {
+              pushEvents(newEvents);
+              if (!clarsOpenRef.current) {
+                setUnreadClars((n) => n + newEvents.length);
+              }
             }
           }
         }
-        seenClarIdsRef.current = new Set(rows.map((r) => r.id));
-      });
+        if (contestEndedRef.current) return;
+        const nextDelay = document.hidden ? 30_000 : clarsOpenRef.current ? 10_000 : 20_000;
+        schedule(nextDelay);
+      }, delayMs);
     };
 
-    const t = setTimeout(loadClars, 1_500);
-    const id = setInterval(() => {
-      if (!document.hidden) loadClars();
-    }, drawer === "clarifications" ? 10_000 : 20_000);
+    schedule(1_500);
     return () => {
       cancelled = true;
-      clearTimeout(t);
-      clearInterval(id);
+      if (timerId !== undefined) clearTimeout(timerId);
     };
-  }, [drawer, arenaOrigin, creds, sessionExpired, pushEvents]);
+  }, [arenaOrigin, creds, sessionExpired, pushEvents]);
 
   // Load & refresh Scoreboard when its drawer tab is open
   useEffect(() => {
@@ -357,7 +447,7 @@ export function IcpcCockpit({
       if (res.ok) {
         setClarText("");
         const updated = await fetchIcpcClarifications(arenaOrigin, creds);
-        setClarifications(updated);
+        if (updated !== null) setClarifications(updated);
       } else {
         setClarError(res.error ?? "Could not send clarification.");
       }
@@ -457,6 +547,7 @@ export function IcpcCockpit({
             type="button"
             onClick={() => {
               const next = !soundEnabled;
+              soundEnabledRef.current = next;
               setSoundEnabled(next);
               try {
                 localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
@@ -475,7 +566,13 @@ export function IcpcCockpit({
               type="button"
               onClick={() => {
                 if (notifPerm === "default" && typeof Notification !== "undefined") {
-                  void Notification.requestPermission().then((p) => setNotifPerm(p));
+                  try {
+                    void Promise.resolve(Notification.requestPermission())
+                      .then((p) => setNotifPerm(p))
+                      .catch(() => {});
+                  } catch {
+                    // ignore
+                  }
                 }
               }}
               title={

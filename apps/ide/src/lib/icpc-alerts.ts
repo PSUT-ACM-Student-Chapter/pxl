@@ -12,29 +12,35 @@ export type VerdictToastEvent = {
   isFirstAc?: boolean;
 };
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+let sharedAudioCtx: AudioContext | null = null;
+
+export function isPendingVerdict(verdict: string | null | undefined): boolean {
+  if (!verdict) return true;
+  const v = verdict.toUpperCase();
+  return v === "PENDING" || v === "QUEUED" || v === "RUNNING";
+}
+
 /**
- * Pure diff: detects submissions that transitioned from PENDING (or newly appeared
- * already judged after initial snapshot) into a final verdict.
+ * Pure diff against monotonic maps so transient empty polls never wipe baselines
+ * and >50-submission contests never misreport First AC.
  */
 export function detectVerdictTransitions(
-  prevSubs: readonly IcpcSubmissionInfo[],
+  knownVerdicts: ReadonlyMap<string, string>,
+  knownSolvedLetters: ReadonlySet<string>,
   nextSubs: readonly IcpcSubmissionInfo[],
   balloonByLetter: ReadonlyMap<string, string>,
 ): VerdictToastEvent[] {
-  const prevById = new Map(prevSubs.map((s) => [s.id, s]));
-  const alreadySolved = new Set(
-    prevSubs.filter((s) => s.verdict === "AC").map((s) => s.problemLetter),
-  );
   const newlySolved = new Set<string>();
   const events: VerdictToastEvent[] = [];
 
   for (const s of nextSubs) {
-    if (!s.verdict || s.verdict === "PENDING") continue;
-    const prev = prevById.get(s.id);
-    if (prev && prev.verdict === s.verdict) continue;
+    if (isPendingVerdict(s.verdict)) continue;
+    const prevVerdict = knownVerdicts.get(s.id);
+    if (prevVerdict && prevVerdict.toUpperCase() === s.verdict.toUpperCase()) continue;
 
-    const isAc = s.verdict === "AC";
-    const isFirstAc = isAc && !alreadySolved.has(s.problemLetter) && !newlySolved.has(s.problemLetter);
+    const isAc = s.verdict.toUpperCase() === "AC";
+    const isFirstAc = isAc && !knownSolvedLetters.has(s.problemLetter) && !newlySolved.has(s.problemLetter);
     if (isAc) newlySolved.add(s.problemLetter);
 
     const rt = s.maxRunTimeMs !== null ? ` (${s.maxRunTimeMs}ms)` : "";
@@ -80,13 +86,18 @@ export function detectNewJudgeClarifications(
   return events;
 }
 
-/** Synthesizes a subtle, pleasant Web Audio chime (zero audio asset downloads). */
+/** Synthesizes a subtle Web Audio chime using a single shared AudioContext. */
 export function playVerdictChime(kind: "ac" | "wrong" | "clar"): void {
   if (typeof window === "undefined") return;
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
     const now = ctx.currentTime;
 
     const playTone = (freq: number, startOffset: number, dur: number, vol = 0.08) => {
@@ -113,16 +124,16 @@ export function playVerdictChime(kind: "ac" | "wrong" | "clar"): void {
     } else {
       playTone(311.13, 0, 0.2, 0.06);
     }
-    setTimeout(() => void ctx.close().catch(() => {}), 800);
   } catch {
     // Autoplay blocked or AudioContext unavailable
   }
 }
 
-/** Sends a native browser OS notification when permission is granted. */
+/** Sends a native browser OS notification when the tab is hidden or unfocused. */
 export function sendBrowserNotification(title: string, body: string, tag?: string): void {
-  if (typeof window === "undefined" || typeof Notification === "undefined") return;
+  if (typeof window === "undefined" || typeof document === "undefined" || typeof Notification === "undefined") return;
   if (Notification.permission !== "granted") return;
+  if (!document.hidden && document.hasFocus()) return;
   try {
     new Notification(title, { body, tag });
   } catch {
@@ -130,11 +141,12 @@ export function sendBrowserNotification(title: string, body: string, tag?: strin
   }
 }
 
-/** Lightweight zero-dep canvas confetti burst tinted with the problem's balloon color. */
-export function launchBalloonConfetti(primaryColor = "#22C55E"): void {
-  if (typeof window === "undefined" || typeof document === "undefined") return;
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+/** Lightweight zero-dep canvas confetti burst tinted with the problem's balloon color. Returns cleanup fn. */
+export function launchBalloonConfetti(primaryColor = "#22C55E"): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return () => {};
 
+  const primary = HEX_COLOR_RE.test(primaryColor) ? primaryColor : "#22C55E";
   const canvas = document.createElement("canvas");
   canvas.style.cssText =
     "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9999;";
@@ -145,10 +157,10 @@ export function launchBalloonConfetti(primaryColor = "#22C55E"): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     canvas.remove();
-    return;
+    return () => {};
   }
 
-  const colors = [primaryColor, "#FACC15", "#FFFFFF", "#38BDF8", "#4ADE80"];
+  const colors = [primary, "#FACC15", "#FFFFFF", "#38BDF8", "#4ADE80"];
   const particles = Array.from({ length: 72 }, () => {
     const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.4;
     const speed = 7 + Math.random() * 10;
@@ -161,35 +173,44 @@ export function launchBalloonConfetti(primaryColor = "#22C55E"): void {
       rot: Math.random() * Math.PI * 2,
       vrot: (Math.random() - 0.5) * 0.25,
       color: colors[Math.floor(Math.random() * colors.length)],
-      alpha: 1,
     };
   });
 
   const startedAt = performance.now();
   const durationMs = 2100;
+  let rafId = 0;
+  let stopped = false;
+
+  function cleanup() {
+    stopped = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    canvas.remove();
+  }
 
   function tick(now: number) {
+    if (stopped) return;
     const elapsed = now - startedAt;
     if (elapsed >= durationMs || !ctx) {
-      canvas.remove();
+      cleanup();
       return;
     }
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const fade = elapsed > 1400 ? Math.max(0, 1 - (elapsed - 1400) / 700) : 1;
+    ctx.globalAlpha = fade;
     for (const p of particles) {
       p.x += p.vx;
       p.y += p.vy;
       p.vy += 0.28;
       p.rot += p.vrot;
       ctx.save();
-      ctx.globalAlpha = fade;
       ctx.translate(p.x, p.y);
       ctx.rotate(p.rot);
       ctx.fillStyle = p.color;
       ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
       ctx.restore();
     }
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   }
-  requestAnimationFrame(tick);
+  rafId = requestAnimationFrame(tick);
+  return cleanup;
 }
