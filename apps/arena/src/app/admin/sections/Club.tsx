@@ -96,13 +96,15 @@ export async function Badges() {
                           <input type="hidden" name="slug" value={c.slug} />
                           <input type="hidden" name="userId" value={h.userId} />
                           {h.handle ?? h.email}
-                          <button
+                          <ConfirmButton
+                            title="REVOKE CLUB BADGE"
+                            message={`Revoke the "${c.name}" badge from ${h.handle ?? h.email}?`}
+                            confirmLabel="REVOKE BADGE"
+                            buttonTitle={`Revoke from ${h.handle ?? h.email}`}
                             className="border-l-2 border-line px-1.5 py-0.5 text-signal hover:bg-signal hover:text-white"
-                            aria-label={`Revoke from ${h.handle ?? h.email}`}
-                            title="Revoke"
                           >
                             ✕
-                          </button>
+                          </ConfirmButton>
                         </form>
                       ))
                     )}

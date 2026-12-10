@@ -1,8 +1,10 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { showUndoToast } from "@/components/UndoToast";
 import {
   type ContestFilterConfig,
   DEFAULT_CONTEST_FILTER,
@@ -265,6 +267,8 @@ export function SyncForm() {
 
 export function AnnouncementForm({ current }: { current: { text: string; tone: string; until: string; link: string } | null }) {
   const [state, action] = useActionState<AdminState, FormData>(setAnnouncement, undefined);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
   return (
     <form action={action} className="space-y-3">
       <Field label="Message" htmlFor="ann-text" hint="Up to 280 characters. Shown at the top of every page.">
@@ -299,11 +303,40 @@ export function AnnouncementForm({ current }: { current: { text: string; tone: s
       <div className="flex flex-wrap gap-3">
         <SubmitButton>{current ? "UPDATE" : "▶ PUBLISH"}</SubmitButton>
         {current && (
-          <button name="clear" value="1" className="btn btn-ghost">
+          <button type="button" onClick={() => setConfirmRemove(true)} className="btn btn-ghost">
             REMOVE
           </button>
         )}
       </div>
+      <ConfirmModal
+        open={confirmRemove}
+        title="REMOVE ANNOUNCEMENT"
+        message="Remove the current site-wide announcement banner from the top of every page?"
+        confirmLabel="REMOVE BANNER"
+        onCancel={() => setConfirmRemove(false)}
+        onConfirm={async () => {
+          setConfirmRemove(false);
+          const prev = current;
+          const fd = new FormData();
+          fd.set("clear", "1");
+          const res = await setAnnouncement(undefined, fd);
+          if (res?.error) return;
+          if (prev) {
+            showUndoToast({
+              message: "Announcement banner removed.",
+              onUndo: async () => {
+                const restore = new FormData();
+                restore.set("text", prev.text);
+                restore.set("tone", prev.tone);
+                restore.set("link", prev.link);
+                restore.set("until", prev.until);
+                const undoRes = await setAnnouncement(undefined, restore);
+                if (undoRes?.error) throw new Error(undoRes.error);
+              },
+            });
+          }
+        }}
+      />
       <FormResult state={state} />
     </form>
   );

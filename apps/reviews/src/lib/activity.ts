@@ -44,6 +44,7 @@ export function describe(e: AuditEntry): string {
     case "comment.keep_hidden": return `kept a held comment hidden on ${t}`;
     case "comment.hide": return `hid a comment on ${t}`;
     case "comment.unhide": return `un-hid a comment on ${t}`;
+    case "comment.rehold": return `returned a comment to held on ${t}`;
     case "comment.report": return `reported a comment on ${t}`;
     case "review.delete": return `deleted a review on ${t}`;
     case "semester.start": return `started semester ${t} (closed ${d.previous}${d.deactivated ? `, deactivated ${n(d.deactivated)} trainer(s)` : ""})`;

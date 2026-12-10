@@ -363,7 +363,13 @@ async function FeaturesTab() {
                     {saved && (
                       <form action={resetFeaturePolicyAction} className="mt-2">
                         <input type="hidden" name="key" value={def.key} />
-                        <button className="btn btn-ghost !px-3 !py-1 !text-[9px]">RESET TO DEFAULT</button>
+                        <ConfirmSubmit
+                          label="RESET TO DEFAULT"
+                          title="RESET_POLICY.EXE"
+                          message={`Reset the "${def.label}" feature policy back to its built-in default? Any custom mode, schedule, or status message will be cleared.`}
+                          confirmLabel="RESET POLICY"
+                          className="btn btn-ghost !px-3 !py-1 !text-[9px]"
+                        />
                       </form>
                     )}
                   </details>
@@ -448,7 +454,13 @@ async function FeaturesTab() {
                   <input type="hidden" name="actorType" value={o.actorType} />
                   <input type="hidden" name="actorId" value={o.actorId} />
                   <input type="hidden" name="featureKey" value={o.featureKey} />
-                  <button className="btn btn-danger !px-2 !py-1 !text-[8px]">REMOVE</button>
+                  <ConfirmSubmit
+                    label="REMOVE"
+                    title="REMOVE_OVERRIDE.EXE"
+                    message={`Remove the ${o.effect.toUpperCase()} override on "${o.featureKey}" for ${o.actorName}? They will fall back to the default feature policy.`}
+                    confirmLabel="REMOVE OVERRIDE"
+                    className="btn btn-danger !px-2 !py-1 !text-[8px]"
+                  />
                 </form>
               </li>
             ))}

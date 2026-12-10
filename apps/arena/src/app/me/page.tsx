@@ -253,7 +253,14 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
           <button className="btn btn-ghost">⏏ LOG OUT</button>
         </form>
         <form action={logoutEverywhere}>
-          <button className="btn btn-ghost">⏏ LOG OUT EVERYWHERE</button>
+          <ConfirmButton
+            title="LOG OUT EVERYWHERE"
+            message="Sign out of PXL Arena on every browser and device? You will need to sign in again."
+            confirmLabel="LOG OUT EVERYWHERE"
+            className="btn btn-ghost"
+          >
+            ⏏ LOG OUT EVERYWHERE
+          </ConfirmButton>
         </form>
       </div>
     </div>
