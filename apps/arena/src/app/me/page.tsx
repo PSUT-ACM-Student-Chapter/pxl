@@ -10,6 +10,7 @@ import { TipsPreferenceToggle } from "@/components/TipsAndTricks";
 import { Window } from "@/components/Window";
 import { getSetupOrder } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";
+import { batchFromStudentEmail } from "@/lib/batch";
 import { problemUrl } from "@/lib/cf";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { emailConfigured } from "@/lib/email";
@@ -135,14 +136,17 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
         )}
       </Window>
     ) : null,
-    settings: (
-      <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
-        <div className="space-y-4">
-          <SettingsForm batch={user.batch} hidden={user.hidden} />
-          <TipsPreferenceToggle />
-        </div>
-      </Window>
-    ),
+    settings: (() => {
+      const inferredBatch = user.batch == null ? batchFromStudentEmail(user.email) : null;
+      return (
+        <Window key="settings" title="SETTINGS.CFG" tour="me-settings">
+          <div className="space-y-4">
+            <SettingsForm batch={user.batch ?? inferredBatch} batchInferred={inferredBatch != null} hidden={user.hidden} />
+            <TipsPreferenceToggle />
+          </div>
+        </Window>
+      );
+    })(),
     notifications: (
       <div key="notifications" id="notifications" className="scroll-mt-20">
         <Window title="NOTIFICATIONS.CFG" tour="me-notifications">

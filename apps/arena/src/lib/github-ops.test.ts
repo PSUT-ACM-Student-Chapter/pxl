@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareProdAhead, dispatchWorkflow, getProdPaused, issueFromDiscord, latestWorkflowRun, setProdPaused } from "./github-ops";
+import { commitTitle, compareProdAhead, dispatchWorkflow, getProdPaused, issueFromDiscord, latestWorkflowRun, setProdPaused } from "./github-ops";
+
+test("commitTitle: extracts PR title from GitHub merge commits and truncates cleanly", () => {
+  assert.equal(
+    commitTitle("Merge pull request #289 from PSUT-ACM-Student-Chapter/user_click_heatmap_metrics\n\nfeat(arena,ide): add PostHog heatmaps"),
+    "#289 · feat(arena,ide): add PostHog heatmaps",
+  );
+  assert.equal(commitTitle("Merge pull request #42 from org/branch"), "Merge pull request #42 from org/branch");
+  assert.equal(commitTitle("fix(arena): handle edge case\n\nbody details"), "fix(arena): handle edge case");
+  assert.equal(commitTitle(""), "(no title)");
+  assert.equal(commitTitle("a".repeat(100), 10), "aaaaaaaaa…");
+});
 
 test("issueFromDiscord: formats title, body, label and neutralizes @mentions", () => {
   const issue = issueFromDiscord({ title: "Fix @admin crash", body: "Ping @everyone please", kind: "bug", author: "@ali" });
@@ -111,14 +122,23 @@ test("compareProdAhead: handles 404 and slices newest 5 commits", async () => {
   );
 });
 
-test("latestWorkflowRun: parses run or returns null when empty", async () => {
+test("latestWorkflowRun: parses run with head commit title or returns null when empty", async () => {
   await withMockFetch(() => Response.json({ workflow_runs: [] }), async () => {
     assert.equal(await latestWorkflowRun("arena-prod.yml"), null);
   });
   await withMockFetch(
     () =>
       Response.json({
-        workflow_runs: [{ status: "completed", conclusion: "success", created_at: "2026-12-07T00:00:00Z", html_url: "https://github.com/org/repo/actions/runs/1" }],
+        workflow_runs: [
+          {
+            status: "completed",
+            conclusion: "success",
+            created_at: "2026-12-07T00:00:00Z",
+            html_url: "https://github.com/org/repo/actions/runs/1",
+            head_sha: "a9b5bf9123456",
+            head_commit: { message: "Merge pull request #280 from org/branch\n\nPrepopulate batch" },
+          },
+        ],
       }),
     async () => {
       const run = await latestWorkflowRun("arena-prod.yml");
@@ -127,6 +147,8 @@ test("latestWorkflowRun: parses run or returns null when empty", async () => {
         conclusion: "success",
         createdAt: "2026-12-07T00:00:00Z",
         url: "https://github.com/org/repo/actions/runs/1",
+        headSha: "a9b5bf9",
+        headTitle: "#280 · Prepopulate batch",
       });
     },
   );

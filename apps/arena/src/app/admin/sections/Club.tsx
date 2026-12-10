@@ -3,11 +3,15 @@ import { and, asc, count, desc, eq, inArray, like } from "drizzle-orm";
 import Link from "next/link";
 import { clubBadges, dailySolves, db, duels, minidivs, userBadges, users } from "@/db";
 import { Window } from "@/components/Window";
-import { getAnnouncement, getGlobalHomeLayout, getSetupOrder } from "@/lib/admin";
+import { getAnnouncement, getContestFilter, getGlobalHomeLayout, getSetupOrder } from "@/lib/admin";
+import { atcoderUpcoming } from "@/lib/atcoder";
+import { contestHideReason } from "@/lib/contest-filter";
+import { length } from "@/lib/contest-reminders";
 import { ensureDaily } from "@/lib/daily";
+import { hiddenRoundIds, rawContestsState } from "@/lib/live";
 import { dayKey } from "@/lib/scoring";
-import { cancelDuelAsAdmin, cancelMinidivAsAdmin, deleteClubBadge, revokeClubBadge } from "../actions";
-import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, HomeLayoutForm, RerollForm, SetupOrderForm } from "../forms";
+import { cancelDuelAsAdmin, cancelMinidivAsAdmin, deleteClubBadge, revokeClubBadge, setContestFilterOverrideAction } from "../actions";
+import { AnnouncementForm, AwardForm, ClubBadgeForm, ConfirmButton, ContestFilterForm, HomeLayoutForm, RerollForm, SetupOrderForm } from "../forms";
 import { dateTimeFmt } from "@/components/format";
 
 /** Club badges for real chapter events: summary stats, award/create forms, and a 2-column badge card grid. */
@@ -255,6 +259,132 @@ export async function Games() {
           </ul>
         )}
       </Window>
+    </div>
+  );
+}
+
+/** Configure which Codeforces & AtCoder contests are hidden across /contests, /live, calendar, duels and Discord. */
+export async function Contests() {
+  const [filter, cfRaw, atcoderRaw, manualHidden] = await Promise.all([
+    getContestFilter(),
+    rawContestsState({ backgroundRefresh: true }).catch(() => null),
+    atcoderUpcoming({ backgroundRefresh: true, includeHidden: true }).catch(() => []),
+    hiddenRoundIds().catch(() => new Set<number>()),
+  ]);
+
+  const all = [
+    ...[...(cfRaw?.live ?? []), ...(cfRaw?.upcoming ?? [])].map((c) => {
+      const key = `cf:${c.id}`;
+      const manual = manualHidden.has(c.id);
+      return {
+        key,
+        site: "Codeforces",
+        name: c.name,
+        durationSec: c.durationSec,
+        url: `https://codeforces.com/contests/${c.id}`,
+        reason: manual ? "manually hidden" : contestHideReason({ key, name: c.name, durationSec: c.durationSec }, filter),
+      };
+    }),
+    ...atcoderRaw.map((c) => {
+      const key = `ac:${c.id}`;
+      return {
+        key,
+        site: "AtCoder",
+        name: c.name,
+        durationSec: c.durationSec,
+        url: `https://atcoder.jp/contests/${c.id}`,
+        reason: contestHideReason({ key, name: c.name, durationSec: c.durationSec }, filter),
+      };
+    }),
+  ];
+
+  const hidden = all.filter((c): c is typeof c & { reason: string } => c.reason !== null);
+  const byKey = new Map(all.map((c) => [c.key, c]));
+  const overridden = filter.allowedIds
+    .filter((key) => !(key.startsWith("cf:") && manualHidden.has(Number(key.slice(3)))))
+    .map((key) => {
+      const found = byKey.get(key);
+      if (found) return found;
+      const isCf = key.startsWith("cf:");
+      const id = key.slice(3);
+      return {
+        key,
+        site: isCf ? "Codeforces" : "AtCoder",
+        name: `${isCf ? "Codeforces" : "AtCoder"} #${id}`,
+        durationSec: null as number | null,
+        url: isCf ? `https://codeforces.com/contests/${id}` : `https://atcoder.jp/contests/${id}`,
+      };
+    });
+
+  return (
+    <div className="space-y-6">
+      <Window title="CONTEST_FILTER.CFG">
+        <p className="mb-4 text-sm">
+          Hide noisy or unrated contests from{" "}
+          <Link href="/contests" className="underline">
+            /contests
+          </Link>
+          ,{" "}
+          <Link href="/live" className="underline">
+            /live
+          </Link>
+          , the calendar feed, duels, and Discord reminders. Changes take effect immediately.
+        </p>
+        <ContestFilterForm key={`${filter.maxDurationHours ?? ""}|${filter.ignorePatterns.join("\n")}`} current={filter} />
+      </Window>
+
+      <Window title={`CURRENTLY_HIDDEN (${hidden.length})`}>
+        {hidden.length === 0 ? (
+          <p className="font-term text-xl text-ink/70">&gt; no live or upcoming contests are hidden by the current rules.</p>
+        ) : (
+          <ul className="divide-y-2 divide-ink/10 text-sm">
+            {hidden.map((c) => (
+              <li key={c.key} className="flex flex-wrap items-center gap-3 py-2.5">
+                <span className="border-2 border-line bg-surface px-1.5 font-pixel text-[7px] leading-relaxed">{c.site.toUpperCase()}</span>
+                <div className="min-w-0 flex-1">
+                  <a href={c.url} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
+                    {c.name}
+                  </a>
+                  <div className="text-xs text-ink/75">
+                    {length(c.durationSec)} · hidden: {c.reason}
+                  </div>
+                </div>
+                <form action={setContestFilterOverrideAction}>
+                  <input type="hidden" name="key" value={c.key} />
+                  <input type="hidden" name="name" value={c.name} />
+                  <input type="hidden" name="allow" value="1" />
+                  <button className="chip">SHOW ANYWAY</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Window>
+
+      {overridden.length > 0 && (
+        <Window title={`OVERRIDDEN_CONTESTS (${overridden.length})`}>
+          <p className="mb-3 text-sm">Contests explicitly allowed despite matching the duration or title rules.</p>
+          <ul className="divide-y-2 divide-ink/10 text-sm">
+            {overridden.map((c) => (
+              <li key={c.key} className="flex flex-wrap items-center gap-3 py-2.5">
+                <span className="border-2 border-line bg-phosphor px-1.5 font-pixel text-[7px] leading-relaxed">{c.site.toUpperCase()}</span>
+                <div className="min-w-0 flex-1">
+                  <a href={c.url} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
+                    {c.name}
+                  </a>
+                  {c.durationSec != null && <div className="text-xs text-ink/75">{length(c.durationSec)} · shown by override</div>}
+                </div>
+                <form action={setContestFilterOverrideAction}>
+                  <input type="hidden" name="key" value={c.key} />
+                  <input type="hidden" name="name" value={c.name} />
+                  <input type="hidden" name="allow" value="0" />
+                  <button className="chip chip-danger">REMOVE OVERRIDE</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </Window>
+      )}
     </div>
   );
 }

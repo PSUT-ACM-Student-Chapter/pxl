@@ -67,12 +67,19 @@ function yearOrMonthTicks(t0: number, t1: number, innerW: number) {
 }
 
 /**
- * Interactive, theme-aware student analytics replacing the static PNGs in
- * MORE_CHARTS.EXE: Performance vs. Rating (with 5-round moving average),
- * Problem Difficulty Trend (with rolling median), and Cumulative Solves.
+ * Interactive, theme-aware student analytics chart: Performance vs. Rating
+ * (with 5-round moving average), Problem Difficulty Trend (with rolling median),
+ * or Cumulative Solve Volume.
  */
-export function ProfileInsights({ history, solves }: { history: HistoryPoint[]; solves: SolvePoint[] }) {
-  const [view, setView] = useState<View>("perf");
+export function ProfileInsightChart({
+  view,
+  history,
+  solves,
+}: {
+  view: View;
+  history: HistoryPoint[];
+  solves: SolvePoint[];
+}) {
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
 
@@ -85,28 +92,7 @@ export function ProfileInsights({ history, solves }: { history: HistoryPoint[]; 
   }, []);
 
   return (
-    <div ref={wrap} className="space-y-3">
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Student analytics charts">
-        {(
-          [
-            ["perf", "PERFORMANCE VS RATING"],
-            ["trend", "DIFFICULTY TREND"],
-            ["curve", "SOLVE VOLUME"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={view === id}
-            onClick={() => setView(id)}
-            className={view === id ? "btn !py-1 !text-[9px]" : "chip"}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
+    <div ref={wrap}>
       {view === "perf" && <PerfChart history={history} width={width} />}
       {view === "trend" && <DifficultyTrendChart solves={solves} width={width} />}
       {view === "curve" && <SolveCurveChart solves={solves} width={width} />}

@@ -42,7 +42,9 @@ import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournam
 import { isDevSite } from "@/lib/env";
 import { accountItems, navGroups, searchEntries, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
+import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
+import { readPostHogConfig } from "@/lib/posthog";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -129,6 +131,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
+  const posthog = readPostHogConfig();
   const [policy, theme, look, counts, live, announcement, tournamentBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, nowMs, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
@@ -449,6 +452,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
         <PxlTour context={tourContext} />
         <UndoToastHost />
+        {posthog && (
+          <PostHogAnalytics
+            apiKey={posthog.apiKey}
+            uiHost={posthog.hosts.uiHost}
+            signedIn={Boolean(user)}
+            disabled={isTest}
+          />
+        )}
       </body>
     </html>
   );

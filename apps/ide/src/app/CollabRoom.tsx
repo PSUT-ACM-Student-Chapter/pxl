@@ -670,7 +670,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               <button type="button" onClick={addFile} className="shrink-0 px-3 py-1.5 font-mono text-sm text-ink/70 hover:bg-ink/5 md:hidden" aria-label="New file">＋</button>
             )}
           </div>
-          <div className="min-h-0 flex-1">
+          <div className="ph-no-capture ph-mask min-h-0 flex-1">
             <Editor
               docId={file.id}
               value={file.code}
@@ -705,12 +705,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
                   <button type="button" onClick={() => setShowIo(false)} className="hidden h-5 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex" aria-label="Collapse I/O">›</button>
                 </span>
               </div>
-              <textarea id="collab-stdin" value={file.input} readOnly={isViewer} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className="w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
+              <textarea id="collab-stdin" value={file.input} readOnly={isViewer} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
               {showExpected && (
-                <textarea value={file.expected} readOnly={isViewer} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" aria-label="Expected output" className="w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
+                <textarea value={file.expected} readOnly={isViewer} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" aria-label="Expected output" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
               )}
             </div>
-            <div aria-live="polite" className="min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
+            <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
                 {file.runningBy ? (
