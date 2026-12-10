@@ -1,12 +1,18 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { asc, eq } from "drizzle-orm";
-import { db, icpcProblems, icpcTeams } from "@/db";
+import { and, asc, eq } from "drizzle-orm";
+import { db, icpcProblems, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser } from "@/lib/auth";
-import { getCurrentIcpcTeamSession, getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
+import {
+  getCurrentIcpcTeamSession,
+  getIcpcContestBySlug,
+  hasAnyIcpcPermission,
+  hasIcpcPermission,
+} from "@/lib/icpc";
 import { dateTimeFmt } from "@/components/format";
 import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
+import { ContestHubClient } from "./ContestHubClient";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
 
@@ -19,23 +25,58 @@ export default async function IcpcContestHubPage({
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) notFound();
 
-  const [user, teamSession, problems] = await Promise.all([
-    currentUser(),
-    getCurrentIcpcTeamSession(),
-    db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)).orderBy(asc(icpcProblems.letter)),
-  ]);
+  const [user, teamSession] = await Promise.all([currentUser(), getCurrentIcpcTeamSession()]);
 
-  const [canManage, isStaff] = await Promise.all([
+  const [canManage, canJudge, canBalloons, isStaff] = await Promise.all([
     hasIcpcPermission(user, "icpc.manage", contest.id),
+    hasIcpcPermission(user, "icpc.judge", contest.id),
+    hasAnyIcpcPermission(user, ["icpc.balloons.run", "icpc.balloons.manage"], contest.id),
     hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id),
   ]);
-  const activeTeam =
-    teamSession && teamSession.contestId === contest.id
-      ? (await db.select().from(icpcTeams).where(eq(icpcTeams.id, teamSession.teamId)).limit(1))[0] ?? null
-      : null;
+
+  let activeTeam: { id: string; name: string; lab: string | null; seat: string | null } | null = null;
+  let hasTeamCookie = false;
+
+  if (teamSession && teamSession.contestId === contest.id) {
+    const [team] = await db
+      .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.id, teamSession.teamId))
+      .limit(1);
+    if (team) {
+      activeTeam = team;
+      hasTeamCookie = true;
+    }
+  } else if (user) {
+    const [linked] = await db
+      .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+      .from(icpcTeamMembers)
+      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+      .where(and(eq(icpcTeamMembers.userId, user.id), eq(icpcTeams.contestId, contest.id)))
+      .limit(1);
+    if (linked) activeTeam = linked;
+  }
 
   const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
   const statementsOpen = isStaff || (contestStarted && Boolean(activeTeam));
+
+  const problems = statementsOpen
+    ? await db
+        .select({
+          id: icpcProblems.id,
+          letter: icpcProblems.letter,
+          title: icpcProblems.title,
+          balloonColor: icpcProblems.balloonColor,
+          balloonLabel: icpcProblems.balloonLabel,
+          timeLimitMs: icpcProblems.timeLimitMs,
+          memoryLimitMb: icpcProblems.memoryLimitMb,
+          samples: icpcProblems.samples,
+          statementPath: icpcProblems.statementPath,
+        })
+        .from(icpcProblems)
+        .where(eq(icpcProblems.contestId, contest.id))
+        .orderBy(asc(icpcProblems.letter))
+    : [];
 
   return (
     <div className="space-y-6">
@@ -65,11 +106,13 @@ export default async function IcpcContestHubPage({
                 {activeTeam.lab ? ` · ${activeTeam.lab}` : ""}
                 {activeTeam.seat ? ` / ${activeTeam.seat}` : ""}
               </span>
-              <form action={teamLogoutAction.bind(null, `/c/${contest.shortCode}`)}>
-                <button type="submit" className="font-mono text-xs underline text-ink/70 hover:text-ink">
-                  SIGN OUT
-                </button>
-              </form>
+              {hasTeamCookie && (
+                <form action={teamLogoutAction.bind(null, `/c/${contest.shortCode}`)}>
+                  <button type="submit" className="font-mono text-xs underline text-ink/70 hover:text-ink">
+                    SIGN OUT
+                  </button>
+                </form>
+              )}
             </div>
           ) : (
             <Link href={`/c/${contest.shortCode}`} className="btn btn-primary text-xs">
@@ -84,6 +127,16 @@ export default async function IcpcContestHubPage({
           >
             OPEN PXL IDE ↗
           </a>
+          {canBalloons && (
+            <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
+              BALLOONS
+            </Link>
+          )}
+          {canJudge && (
+            <Link href={`/icpc/${contest.slug}/judge`} className="btn btn-ghost text-xs">
+              JUDGE CONSOLE
+            </Link>
+          )}
           {canManage && (
             <Link href={`/icpc/${contest.slug}/admin`} className="btn btn-ghost text-xs">
               ADMIN STUDIO
@@ -94,47 +147,33 @@ export default async function IcpcContestHubPage({
 
       {!statementsOpen ? (
         <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
-          <p className="font-pixel text-sm text-title">CONTEST HAS NOT STARTED YET</p>
+          <p className="font-pixel text-sm text-title">
+            {contestStarted ? "SIGN IN WITH YOUR TEAM TO PARTICIPATE" : "CONTEST HAS NOT STARTED YET"}
+          </p>
           <p className="font-term text-base text-ink/70">
-            Problem statements and sample test cases will unlock automatically when the contest begins.
+            {contestStarted
+              ? "Use your desk credentials or linked Arena account via Team Login above to view problems, scoreboard, and clarifications."
+              : "Problem statements and sample test cases will unlock automatically when the contest begins."}
           </p>
         </div>
-      ) : problems.length === 0 ? (
-        <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
-          <p className="font-pixel text-sm text-title">NO PROBLEMS PUBLISHED YET</p>
-          <p className="font-term text-base text-ink/70">Problems will appear here once uploaded by the judges.</p>
-        </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {problems.map((p) => (
-            <div key={p.id} className="border-2 border-line bg-panel p-5 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <span
-                  className="flex h-10 w-10 items-center justify-center border-2 border-line font-pixel text-sm text-white"
-                  style={{ backgroundColor: p.balloonColor }}
-                >
-                  {p.letter}
-                </span>
-                <div>
-                  <h2 className="font-pixel text-sm text-title">{p.title}</h2>
-                  <p className="font-term text-sm text-ink/70">
-                    {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.samples.length} sample(s)
-                  </p>
-                </div>
-              </div>
-              {p.statementPath && (
-                <a
-                  href={`/api/icpc/${contest.slug}/problems/${p.id}/statement`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-ghost text-xs"
-                >
-                  STATEMENT PDF ↗
-                </a>
-              )}
-            </div>
-          ))}
-        </div>
+        <ContestHubClient
+          slug={contest.slug}
+          idePolicy={contest.idePolicy}
+          contestStatus={contest.status}
+          canSubmit={Boolean(activeTeam)}
+          problems={problems.map((p) => ({
+            id: p.id,
+            letter: p.letter,
+            title: p.title,
+            balloonColor: p.balloonColor,
+            balloonLabel: p.balloonLabel,
+            timeLimitMs: p.timeLimitMs,
+            memoryLimitMb: p.memoryLimitMb,
+            sampleCount: p.samples.length,
+            hasStatementPdf: Boolean(p.statementPath),
+          }))}
+        />
       )}
     </div>
   );

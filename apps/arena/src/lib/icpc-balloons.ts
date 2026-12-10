@@ -1,0 +1,352 @@
+import "server-only";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { db, icpcBalloons, icpcContests, icpcProblems, icpcTeams, users } from "@/db";
+import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
+import { computeBalloonAward } from "./icpc-rules";
+
+export type EnrichedBalloon = {
+  id: string;
+  contestId: string;
+  teamId: string;
+  teamName: string;
+  lab: string | null;
+  seat: string | null;
+  problemId: string | null;
+  problemLetter: string | null;
+  problemTitle: string | null;
+  balloonColor: string;
+  balloonLabel: string;
+  solvedAt: string;
+  isFirstSolve: boolean;
+  isFirstEverSolve: boolean;
+  balloonCount: number;
+  prizeLabel: string | null;
+  extraItems: string | null;
+  runnerNote: string | null;
+  isManual: boolean;
+  status: "unclaimed" | "claimed" | "delivered";
+  claimedBy: string | null;
+  claimedByName: string | null;
+  claimedAt: string | null;
+  deliveredBy: string | null;
+  deliveredByName: string | null;
+  deliveredAt: string | null;
+};
+
+// In-memory singleflight + 4s cooldown so N runners refreshing every 6s trigger at most 1 sync.
+const syncInflight = new Map<string, Promise<{ added: number }>>();
+const lastSyncAt = new Map<string, number>();
+const SYNC_COOLDOWN_MS = 4_000;
+
+/**
+ * Sync newly accepted DOMjudge submissions into `icpc_balloons`.
+ * Serialized per contest via singleflight + Postgres transaction advisory lock so
+ * concurrent syncs never race on First Blood / First-to-Solve partial unique indexes.
+ */
+export async function syncBalloonsFromDomjudge(
+  contestId: string,
+  opts?: { force?: boolean },
+): Promise<{ added: number }> {
+  const now = Date.now();
+  if (!opts?.force && now - (lastSyncAt.get(contestId) ?? 0) < SYNC_COOLDOWN_MS) {
+    return { added: 0 };
+  }
+  const existing = syncInflight.get(contestId);
+  if (existing) return existing;
+
+  const task = runBalloonSync(contestId)
+    .then((res) => {
+      lastSyncAt.set(contestId, Date.now());
+      return res;
+    })
+    .finally(() => {
+      syncInflight.delete(contestId);
+    });
+
+  syncInflight.set(contestId, task);
+  return task;
+}
+
+async function runBalloonSync(contestId: string): Promise<{ added: number }> {
+  const [contest] = await db
+    .select({
+      id: icpcContests.id,
+      domjudgeContestId: icpcContests.domjudgeContestId,
+      balloonRules: icpcContests.balloonRules,
+    })
+    .from(icpcContests)
+    .where(eq(icpcContests.id, contestId))
+    .limit(1);
+  if (!contest || !contest.domjudgeContestId) return { added: 0 };
+
+  const dj = getDomjudgeClient();
+  if (!dj) return { added: 0 };
+
+  let allSubs;
+  let allJudgements;
+  try {
+    [allSubs, allJudgements] = await Promise.all([
+      dj.listSubmissionsCached(contest.domjudgeContestId, 4_000),
+      dj.listJudgementsCached(contest.domjudgeContestId, 4_000),
+    ]);
+  } catch {
+    return { added: 0 };
+  }
+
+  const latestBySub = latestJudgementsBySubmission(allJudgements);
+  const acSubs = allSubs
+    .filter((s) => latestBySub.get(s.id)?.verdict === "AC")
+    .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+
+  if (acSubs.length === 0) return { added: 0 };
+
+  // Serialize balloon creation per contest inside Postgres with a transaction-scoped advisory lock.
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`icpc-balloons:${contestId}`}))`);
+
+    const [problems, teams, existingBalloons] = await Promise.all([
+      tx
+        .select({ id: icpcProblems.id, domjudgeProblemId: icpcProblems.domjudgeProblemId })
+        .from(icpcProblems)
+        .where(eq(icpcProblems.contestId, contestId)),
+      tx
+        .select({ id: icpcTeams.id, domjudgeTeamId: icpcTeams.domjudgeTeamId })
+        .from(icpcTeams)
+        .where(eq(icpcTeams.contestId, contestId)),
+      tx
+        .select({
+          teamId: icpcBalloons.teamId,
+          problemId: icpcBalloons.problemId,
+          isFirstSolve: icpcBalloons.isFirstSolve,
+          isFirstEverSolve: icpcBalloons.isFirstEverSolve,
+          isManual: icpcBalloons.isManual,
+        })
+        .from(icpcBalloons)
+        .where(eq(icpcBalloons.contestId, contestId)),
+    ]);
+
+    const probByDjId = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.id]));
+    const teamByDjId = new Map(teams.filter((t) => t.domjudgeTeamId).map((t) => [t.domjudgeTeamId!, t.id]));
+
+    const existingAutoKeys = new Set(
+      existingBalloons.filter((b) => !b.isManual && b.problemId).map((b) => `${b.teamId}:${b.problemId}`),
+    );
+    let hasFirstEver = existingBalloons.some((b) => b.isFirstEverSolve);
+    const firstSolvedProblems = new Set(
+      existingBalloons.filter((b) => b.isFirstSolve && b.problemId).map((b) => b.problemId!),
+    );
+
+    const toInsert: Array<typeof icpcBalloons.$inferInsert> = [];
+    for (const s of acSubs) {
+      const teamId = teamByDjId.get(s.team_id);
+      const problemId = probByDjId.get(s.problem_id);
+      if (!teamId || !problemId) continue;
+
+      const key = `${teamId}:${problemId}`;
+      if (existingAutoKeys.has(key)) continue;
+
+      const isFirstEverSolve = !hasFirstEver;
+      const isFirstSolve = !firstSolvedProblems.has(problemId);
+      const award = computeBalloonAward(contest.balloonRules, { isFirstSolve, isFirstEverSolve });
+      const parsedMs = Date.parse(s.time);
+
+      toInsert.push({
+        contestId,
+        teamId,
+        problemId,
+        domjudgeSubmissionId: s.id,
+        solvedAt: new Date(Number.isFinite(parsedMs) ? parsedMs : Date.now()),
+        isFirstSolve,
+        isFirstEverSolve,
+        balloonCount: award.balloonCount,
+        prizeLabel: award.prizeLabel,
+        isManual: false,
+        status: "unclaimed",
+      });
+
+      existingAutoKeys.add(key);
+      if (isFirstEverSolve) hasFirstEver = true;
+      if (isFirstSolve) firstSolvedProblems.add(problemId);
+    }
+
+    if (toInsert.length === 0) return { added: 0 };
+
+    const inserted = await tx
+      .insert(icpcBalloons)
+      .values(toInsert)
+      .onConflictDoNothing()
+      .returning({ id: icpcBalloons.id });
+
+    return { added: inserted.length };
+  });
+}
+
+/**
+ * Atomic claim: only ONE runner can take an unclaimed balloon.
+ * Immediately removes the balloon from the unclaimed Queue for all other runners.
+ */
+export async function claimBalloonAtomic(
+  contestId: string,
+  balloonId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const updated = await db
+    .update(icpcBalloons)
+    .set({
+      status: "claimed",
+      claimedBy: userId,
+      claimedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(icpcBalloons.id, balloonId),
+        eq(icpcBalloons.contestId, contestId),
+        eq(icpcBalloons.status, "unclaimed"),
+      ),
+    )
+    .returning({ id: icpcBalloons.id });
+
+  if (updated.length === 0) {
+    return { ok: false, error: "Already taken by another runner." };
+  }
+  return { ok: true };
+}
+
+export async function releaseBalloon(
+  contestId: string,
+  balloonId: string,
+  userId: string,
+  isManager: boolean,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const cond = isManager
+    ? and(eq(icpcBalloons.id, balloonId), eq(icpcBalloons.contestId, contestId), eq(icpcBalloons.status, "claimed"))
+    : and(
+        eq(icpcBalloons.id, balloonId),
+        eq(icpcBalloons.contestId, contestId),
+        eq(icpcBalloons.status, "claimed"),
+        eq(icpcBalloons.claimedBy, userId),
+      );
+
+  const updated = await db
+    .update(icpcBalloons)
+    .set({ status: "unclaimed", claimedBy: null, claimedAt: null })
+    .where(cond)
+    .returning({ id: icpcBalloons.id });
+
+  if (updated.length === 0) {
+    return { ok: false, error: "Cannot release this balloon (not claimed by you)." };
+  }
+  return { ok: true };
+}
+
+export async function deliverBalloon(
+  contestId: string,
+  balloonId: string,
+  userId: string,
+  isManager: boolean,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const cond = isManager
+    ? and(
+        eq(icpcBalloons.id, balloonId),
+        eq(icpcBalloons.contestId, contestId),
+        ne(icpcBalloons.status, "delivered"),
+      )
+    : and(
+        eq(icpcBalloons.id, balloonId),
+        eq(icpcBalloons.contestId, contestId),
+        eq(icpcBalloons.status, "claimed"),
+        eq(icpcBalloons.claimedBy, userId),
+      );
+
+  const updated = await db
+    .update(icpcBalloons)
+    .set({ status: "delivered", deliveredBy: userId, deliveredAt: new Date() })
+    .where(cond)
+    .returning({ id: icpcBalloons.id });
+
+  if (updated.length === 0) {
+    return { ok: false, error: isManager ? "Already delivered." : "Claim this balloon first before marking it delivered." };
+  }
+  return { ok: true };
+}
+
+/**
+ * Single-pass loader for `/icpc/[slug]/balloons`: fetches balloons, teams, problems,
+ * and ONLY the distinct runner user IDs referenced by claimed/delivered rows.
+ */
+export async function getBalloonQueuePageData(contestId: string) {
+  const [rows, teams, problems] = await Promise.all([
+    db
+      .select()
+      .from(icpcBalloons)
+      .where(eq(icpcBalloons.contestId, contestId))
+      .orderBy(asc(icpcBalloons.solvedAt), desc(icpcBalloons.isFirstEverSolve)),
+    db
+      .select({ id: icpcTeams.id, name: icpcTeams.name, lab: icpcTeams.lab, seat: icpcTeams.seat })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, contestId))
+      .orderBy(asc(icpcTeams.name)),
+    db
+      .select({
+        id: icpcProblems.id,
+        letter: icpcProblems.letter,
+        title: icpcProblems.title,
+        balloonColor: icpcProblems.balloonColor,
+        balloonLabel: icpcProblems.balloonLabel,
+      })
+      .from(icpcProblems)
+      .where(eq(icpcProblems.contestId, contestId))
+      .orderBy(asc(icpcProblems.letter)),
+  ]);
+
+  const runnerIds = Array.from(
+    new Set(
+      rows
+        .flatMap((b) => [b.claimedBy, b.deliveredBy])
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const runnerRows =
+    runnerIds.length > 0
+      ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, runnerIds))
+      : [];
+
+  const teamMap = new Map(teams.map((t) => [t.id, t]));
+  const probMap = new Map(problems.map((p) => [p.id, p]));
+  const userMap = new Map(runnerRows.map((u) => [u.id, u.name]));
+
+  const balloons: EnrichedBalloon[] = rows.map((b) => {
+    const team = teamMap.get(b.teamId);
+    const prob = b.problemId ? probMap.get(b.problemId) : null;
+    return {
+      id: b.id,
+      contestId: b.contestId,
+      teamId: b.teamId,
+      teamName: team?.name ?? "Unknown Team",
+      lab: team?.lab ?? null,
+      seat: team?.seat ?? null,
+      problemId: b.problemId,
+      problemLetter: prob?.letter ?? null,
+      problemTitle: prob?.title ?? null,
+      balloonColor: prob?.balloonColor ?? "#F59E0B",
+      balloonLabel: prob?.balloonLabel ?? "Special Prize",
+      solvedAt: b.solvedAt.toISOString(),
+      isFirstSolve: b.isFirstSolve,
+      isFirstEverSolve: b.isFirstEverSolve,
+      balloonCount: b.balloonCount,
+      prizeLabel: b.prizeLabel,
+      extraItems: b.extraItems,
+      runnerNote: b.runnerNote,
+      isManual: b.isManual,
+      status: b.status,
+      claimedBy: b.claimedBy,
+      claimedByName: b.claimedBy ? (userMap.get(b.claimedBy) ?? "Runner") : null,
+      claimedAt: b.claimedAt?.toISOString() ?? null,
+      deliveredBy: b.deliveredBy,
+      deliveredByName: b.deliveredBy ? (userMap.get(b.deliveredBy) ?? "Runner") : null,
+      deliveredAt: b.deliveredAt?.toISOString() ?? null,
+    };
+  });
+
+  return { balloons, teams, problems };
+}

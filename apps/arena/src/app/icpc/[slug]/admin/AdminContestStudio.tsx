@@ -170,6 +170,12 @@ export function AdminContestStudio({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
+            BALLOONS
+          </Link>
+          <Link href={`/icpc/${contest.slug}/judge`} className="btn btn-ghost text-xs">
+            JUDGE CONSOLE
+          </Link>
           <Link href={`/c/${contest.shortCode}`} target="_blank" className="btn btn-ghost text-xs">
             LAB LOGIN ↗
           </Link>

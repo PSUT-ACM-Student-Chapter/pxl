@@ -165,6 +165,28 @@ export type ModelSolutionCheckResult = {
 };
 
 /**
+ * Reduce CLICS judgements to the latest valid judgement per submission_id
+ * by chronological `start_time` (ignoring superseded `valid: false` rows).
+ */
+export function latestJudgementsBySubmission(
+  judgements: readonly ClicsJudgement[],
+): Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }> {
+  const map = new Map<string, { verdict: string; maxRunTimeMs: number | null; startMs: number }>();
+  for (const j of judgements) {
+    if (j.valid === false) continue;
+    const startMs = Date.parse(j.start_time) || 0;
+    const prev = map.get(j.submission_id);
+    if (prev && startMs < prev.startMs) continue;
+    map.set(j.submission_id, {
+      verdict: j.judgement_type_id ?? "PENDING",
+      maxRunTimeMs: j.max_run_time !== null ? Math.round(j.max_run_time * 1000) : null,
+      startMs,
+    });
+  }
+  return map;
+}
+
+/**
  * Pure safety analysis before applying a new time limit to a problem.
  * Skips superseded (`valid === false`) judgements, tracks unknown-runtime ACs
  * separately, flags AC->TLE flips & near-limit ACs, and only flags TLEs as
