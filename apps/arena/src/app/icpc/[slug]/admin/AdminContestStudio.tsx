@@ -465,24 +465,79 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-6">
-          {/* Upload Polygon or ICPC CDP zip */}
+          {/* Upload Polygon (single or full contest.xml) or ICPC CDP zip(s) */}
           <form
-            action={(fd) =>
+            onSubmit={(e) => {
+              e.preventDefault();
+              const form = e.currentTarget;
+              const fileInput = form.elements.namedItem("zip") as HTMLInputElement | null;
+              const files = Array.from(fileInput?.files ?? []);
+              if (files.length === 0) return;
+
+              const startLetter = String(new FormData(form).get("letter") ?? "A").trim().toUpperCase() || "A";
+              const baseColor = String(new FormData(form).get("balloonColor") ?? "#3B82F6").trim();
+              const baseLabel = String(new FormData(form).get("balloonLabel") ?? "Blue").trim();
+              const palette: Array<[string, string]> = [
+                ["#EF4444", "Red"],
+                ["#3B82F6", "Blue"],
+                ["#10B981", "Green"],
+                ["#F59E0B", "Amber"],
+                ["#8B5CF6", "Purple"],
+                ["#EC4899", "Pink"],
+                ["#06B6D4", "Cyan"],
+                ["#F97316", "Orange"],
+                ["#84CC16", "Lime"],
+                ["#6366F1", "Indigo"],
+                ["#14B8A6", "Teal"],
+                ["#E11D48", "Rose"],
+              ];
+
               start(async () => {
-                notify(await uploadIcpcProblemAction(contest.slug, fd));
-              })
-            }
+                if (files.length === 1) {
+                  const fd = new FormData(form);
+                  const res = await uploadIcpcProblemAction(contest.slug, fd);
+                  notify(res);
+                  if (res.ok) form.reset();
+                  return;
+                }
+
+                const startIdx = Math.max(0, Math.min(25, startLetter.charCodeAt(0) - 65));
+                const okList: string[] = [];
+                const errList: string[] = [];
+                for (let i = 0; i < files.length; i++) {
+                  const letter = String.fromCharCode(65 + Math.min(25, startIdx + i));
+                  const [color, label] = i === 0 ? [baseColor, baseLabel] : palette[(startIdx + i) % palette.length];
+                  const fd = new FormData();
+                  fd.set("letter", letter);
+                  fd.set("balloonColor", color);
+                  fd.set("balloonLabel", label);
+                  fd.set("zip", files[i]);
+                  const res = await uploadIcpcProblemAction(contest.slug, fd);
+                  if (res.ok) okList.push(letter);
+                  else errList.push(`${files[i].name}: ${res.error}`);
+                }
+                if (errList.length === 0) {
+                  notify({ ok: true, message: `Imported ${okList.length} problem packages (${okList.join(", ")}).` });
+                  form.reset();
+                } else {
+                  notify({
+                    ok: false,
+                    error: `Imported ${okList.length}/${files.length}. Errors: ${errList.slice(0, 3).join(" · ")}`,
+                  });
+                }
+              });
+            }}
             className="border-2 border-line bg-panel p-6 space-y-4"
           >
             <div>
-              <h2 className="font-pixel text-sm text-title">UPLOAD OR REPLACE PROBLEM PACKAGE</h2>
+              <h2 className="font-pixel text-sm text-title">UPLOAD PROBLEM OR FULL POLYGON CONTEST PACKAGE</h2>
               <p className="font-term text-base text-ink/70">
-                Drop a <strong>Codeforces Polygon Linux .zip</strong> or a native <strong>ICPC / DOMjudge CDP .zip</strong> — Arena auto-converts Polygon packages, caches samples &amp; PDFs, imports model solutions, and pushes to DOMjudge.
+                Drop a <strong>Full Polygon Contest Linux .zip</strong> (auto-imports all problems from <code>contest.xml</code>), a single <strong>Polygon Linux / DOMjudge CDP .zip</strong>, or select <strong>multiple .zip files</strong> at once.
               </p>
             </div>
             <div className="grid gap-4 sm:grid-cols-4">
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Letter</label>
+                <label className="block font-term text-sm text-ink/75">Start Letter</label>
                 <input
                   name="letter"
                   required
@@ -509,18 +564,19 @@ export function AdminContestStudio({
                 />
               </div>
               <div className="space-y-1">
-                <label className="block font-term text-sm text-ink/75">Package (.zip)</label>
+                <label className="block font-term text-sm text-ink/75">Package(s) (.zip)</label>
                 <input
                   name="zip"
                   type="file"
                   accept=".zip"
+                  multiple
                   required
                   className="w-full border-2 border-line bg-paper px-2 py-1.5 text-sm"
                 />
               </div>
             </div>
             <button type="submit" disabled={pending} className="btn btn-primary">
-              {pending ? "UPLOADING & PARSING..." : "UPLOAD PROBLEM PACKAGE"}
+              {pending ? "UPLOADING & PARSING..." : "UPLOAD PACKAGE(S)"}
             </button>
           </form>
 

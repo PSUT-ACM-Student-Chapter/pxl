@@ -20,6 +20,7 @@ export type Viewer = {
   coaching: { hasCoach: boolean; trainees: string[]; manager: boolean; pending?: number };
   formsManager?: boolean;
   contestModeManager?: boolean;
+  icpcStaff?: boolean;
   activeContestModes?: number;
   gifts: { show: boolean; open: boolean; daysLeft: number };
   live: string[];
@@ -95,6 +96,9 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
     ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" }] : []),
     ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }] : []),
+    ...(v.features?.icpc === true || v.icpcStaff
+      ? [{ href: "/icpc", label: "ICPC Contests", hint: "hosted ICPC team contests, PXL IDE cockpit, judging & balloons" }]
+      : []),
     ...(v.contestModeManager
       ? [
           {
@@ -127,7 +131,7 @@ export function navGroups(v: Viewer): NavGroup[] {
   const groups: NavGroup[] = [
     ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
-    ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/contest-mode"], items: competeItems }] : []),
+    ...(competeItems.length ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/icpc", "/contest-mode"], items: competeItems }] : []),
     ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
   ];
   return groups;
@@ -167,6 +171,7 @@ export function accountItems(v: Viewer): NavItem[] {
     { href: "/help", label: "Help", hint: v.replies ? "the committee replied" : "ideas and bug reports", badge: v.replies },
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena", event: "pxl:tour" },
     ...(v.formsManager && featOn(v, "forms") ? [{ href: "/forms/new", label: "Create a form", hint: "event registration, contest or membership form" }] : []),
+    ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloon queues" }] : []),
     ...(v.contestModeManager ? [{ href: "/contest-mode", label: "IDE Contest Mode", hint: "start proctoring & view audits", badge: v.activeContestModes || undefined }] : []),
     ...(v.adminLabel ? [{ href: "/admin", label: "Admin panel", hint: v.adminLabel }] : []),
   ];
