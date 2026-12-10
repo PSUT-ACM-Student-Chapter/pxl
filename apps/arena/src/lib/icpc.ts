@@ -1,0 +1,474 @@
+import "server-only";
+import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { cookies } from "next/headers";
+import { and, asc, count, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import {
+  db,
+  formResponses,
+  forms,
+  icpcBalloons,
+  icpcContests,
+  icpcProblems,
+  icpcProblemSolutions,
+  icpcStaff,
+  icpcTeamMembers,
+  icpcTeams,
+  users,
+} from "@/db";
+import type { User } from "./auth";
+import { bustTag, cached } from "./cache";
+import { decrypt, encrypt, hmac, safeEqual } from "./crypto";
+import { policyForUser } from "./policy";
+import type { ArenaCapability } from "./policy-catalog";
+
+const scryptAsync = promisify(scryptCb);
+
+export const ICPC_TAG = "icpc";
+export const ICPC_TEAM_COOKIE = "pxl_icpc_team";
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const TEAM_COOKIE_TTL_SEC = 12 * 3600;
+// Grace window after endsAt so forgetting to click "Ended" never permanently stalls crons or locks students out.
+const RUNNING_GRACE_MS = 15 * 60_000;
+
+// ---------------------------------------------------------------------------
+// Async Passcode Hashing (scrypt) + Encrypted Passcode for Desk Packet Printing
+// ---------------------------------------------------------------------------
+
+export async function hashPasscode(passcode: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const normalized = passcode.trim().toUpperCase();
+  const key = (await scryptAsync(normalized, salt, 32)) as Buffer;
+  return `${salt}:${key.toString("hex")}`;
+}
+
+export async function verifyPasscode(passcode: string, storedHash: string): Promise<boolean> {
+  const [salt, expectedHex] = storedHash.split(":");
+  if (!salt || !expectedHex) return false;
+  const normalized = passcode.trim().toUpperCase();
+  const actual = (await scryptAsync(normalized, salt, 32)) as Buffer;
+  const expected = Buffer.from(expectedHex, "hex");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export function encryptPasscode(passcode: string): string {
+  return encrypt(passcode.trim().toUpperCase());
+}
+
+export function decryptPasscode(box: string): string | null {
+  try {
+    return decrypt(box);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Signed Standalone Team Session Cookie (`pxl_icpc_team`)
+// ---------------------------------------------------------------------------
+
+export type IcpcTeamSession = {
+  contestId: string;
+  teamId: string;
+  exp: number;
+};
+
+export function mintTeamSessionToken(contestId: string, teamId: string): string {
+  const payload: IcpcTeamSession = {
+    contestId,
+    teamId,
+    exp: Math.floor(Date.now() / 1000) + TEAM_COOKIE_TTL_SEC,
+  };
+  const b64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${b64}.${hmac(`icpc-team:${b64}`)}`;
+}
+
+export function verifyTeamSessionToken(token: string | undefined): IcpcTeamSession | null {
+  if (!token) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const b64 = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!safeEqual(sig, hmac(`icpc-team:${b64}`))) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as IcpcTeamSession;
+    if (!parsed.contestId || !parsed.teamId || typeof parsed.exp !== "number") return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function getCurrentIcpcTeamSession(): Promise<IcpcTeamSession | null> {
+  const store = await cookies();
+  return verifyTeamSessionToken(store.get(ICPC_TEAM_COOKIE)?.value);
+}
+
+export async function setIcpcTeamSessionCookie(contestId: string, teamId: string): Promise<void> {
+  const store = await cookies();
+  store.set(ICPC_TEAM_COOKIE, mintTeamSessionToken(contestId, teamId), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: TEAM_COOKIE_TTL_SEC,
+  });
+}
+
+export async function clearIcpcTeamSessionCookie(): Promise<void> {
+  const store = await cookies();
+  store.delete(ICPC_TEAM_COOKIE);
+}
+
+// ---------------------------------------------------------------------------
+// Permissions (Policy Engine + Per-Contest Volunteer Staff)
+// ---------------------------------------------------------------------------
+
+export async function hasAnyIcpcPermission(
+  user: User | null | undefined,
+  capabilities: readonly ArenaCapability[],
+  contestId?: string,
+): Promise<boolean> {
+  if (!user || capabilities.length === 0) return false;
+  const policy = await policyForUser(user);
+  if (capabilities.some((cap) => policy.can(cap))) return true;
+  if (!contestId) return false;
+
+  const staffRows = await db
+    .select({ role: icpcStaff.role })
+    .from(icpcStaff)
+    .where(and(eq(icpcStaff.contestId, contestId), eq(icpcStaff.userId, user.id)));
+
+  const roles = new Set(staffRows.map((r) => r.role));
+  if (roles.has("admin")) return true;
+  for (const cap of capabilities) {
+    if ((cap === "icpc.judge" || cap === "icpc.problems.edit") && roles.has("judge")) return true;
+    if (cap === "icpc.balloons.run" && (roles.has("balloon_runner") || roles.has("judge"))) return true;
+  }
+  return false;
+}
+
+export async function hasIcpcPermission(
+  user: User | null | undefined,
+  capability: ArenaCapability,
+  contestId?: string,
+): Promise<boolean> {
+  return hasAnyIcpcPermission(user, [capability], contestId);
+}
+
+// ---------------------------------------------------------------------------
+// Contest Priority Mode & Targeted Arena Contest Lockdown
+// ---------------------------------------------------------------------------
+
+/**
+ * Fast cached check (30s) whether any ICPC contest is currently running within its
+ * scheduled end time (+15m grace), triggering Contest Priority Mode.
+ */
+export const isIcpcContestPriorityActive = cached(
+  async (): Promise<boolean> => {
+    const cutoff = new Date(Date.now() - RUNNING_GRACE_MS);
+    const running = await db
+      .select({ id: icpcContests.id })
+      .from(icpcContests)
+      .where(and(eq(icpcContests.status, "running"), gt(icpcContests.endsAt, cutoff)))
+      .limit(1);
+    return running.length > 0;
+  },
+  ["icpc-priority-active"],
+  { revalidate: 30, tags: [ICPC_TAG] },
+);
+
+export function invalidateIcpcCache(): void {
+  bustTag(ICPC_TAG);
+}
+
+/**
+ * Returns the active locked contest if the visitor (standalone team cookie OR linked Arena member)
+ * is participating in a running `strict_ide` ICPC contest. Staff/admins are never locked out
+ * even when testing `/c/[shortCode]`.
+ */
+export async function getActiveLockedIcpcContest(
+  user: User | null,
+): Promise<{ id: string; slug: string; shortCode: string; title: string } | null> {
+  if (!(await isIcpcContestPriorityActive())) return null;
+  if (user && (await hasIcpcPermission(user, "icpc.manage"))) return null;
+
+  const cutoff = new Date(Date.now() - RUNNING_GRACE_MS);
+  const teamSession = await getCurrentIcpcTeamSession();
+  if (teamSession) {
+    const [contest] = await db
+      .select({
+        id: icpcContests.id,
+        slug: icpcContests.slug,
+        shortCode: icpcContests.shortCode,
+        title: icpcContests.title,
+        status: icpcContests.status,
+        idePolicy: icpcContests.idePolicy,
+        endsAt: icpcContests.endsAt,
+      })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, teamSession.contestId))
+      .limit(1);
+
+    if (contest && contest.status === "running" && contest.idePolicy === "strict_ide" && contest.endsAt > cutoff) {
+      if (user && (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], contest.id))) {
+        return null;
+      }
+      return { id: contest.id, slug: contest.slug, shortCode: contest.shortCode, title: contest.title };
+    }
+  }
+
+  if (!user) return null;
+
+  const memberships = await db
+    .select({
+      contestId: icpcContests.id,
+      slug: icpcContests.slug,
+      shortCode: icpcContests.shortCode,
+      title: icpcContests.title,
+    })
+    .from(icpcTeamMembers)
+    .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+    .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+    .where(
+      and(
+        eq(icpcTeamMembers.userId, user.id),
+        eq(icpcContests.status, "running"),
+        eq(icpcContests.idePolicy, "strict_ide"),
+        gt(icpcContests.endsAt, cutoff),
+      ),
+    )
+    .limit(1);
+
+  if (memberships.length === 0) return null;
+  const hit = memberships[0];
+  if (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], hit.contestId)) return null;
+
+  return { id: hit.contestId, slug: hit.slug, shortCode: hit.shortCode, title: hit.title };
+}
+
+// ---------------------------------------------------------------------------
+// Package Disk Cache (Canonical CDP Zips + Statement PDFs)
+// ---------------------------------------------------------------------------
+
+function storageRoot(): string {
+  return process.env.ICPC_STORAGE_DIR?.trim() || path.join(process.cwd(), ".icpc-data");
+}
+
+function problemDir(contestId: string, problemId: string): string {
+  if (!UUID_RE.test(contestId) || !UUID_RE.test(problemId)) {
+    throw new RangeError("Invalid contest or problem UUID for storage path");
+  }
+  return path.join(storageRoot(), contestId, problemId);
+}
+
+export async function saveProblemPackageFiles(
+  contestId: string,
+  problemId: string,
+  files: { cdpZip?: Uint8Array; statementPdf?: Uint8Array | null },
+): Promise<{ packagePath: string | null; statementPath: string | null }> {
+  const dir = problemDir(contestId, problemId);
+  await mkdir(dir, { recursive: true });
+
+  let packagePath: string | null = null;
+  if (files.cdpZip) {
+    packagePath = path.join(dir, "package.zip");
+    await writeFile(packagePath, files.cdpZip);
+  }
+
+  let statementPath: string | null = null;
+  if (files.statementPdf) {
+    statementPath = path.join(dir, "statement.pdf");
+    await writeFile(statementPath, files.statementPdf);
+  }
+  return { packagePath, statementPath };
+}
+
+export async function readProblemZip(contestId: string, problemId: string): Promise<Uint8Array | null> {
+  try {
+    const buf = await readFile(path.join(problemDir(contestId, problemId), "package.zip"));
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+export async function readProblemStatementPdf(contestId: string, problemId: string): Promise<Uint8Array | null> {
+  try {
+    const buf = await readFile(path.join(problemDir(contestId, problemId), "statement.pdf"));
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Queries for Directory, Admin Contest Studio & Lightweight Printable Packets
+// ---------------------------------------------------------------------------
+
+export async function listIcpcContests() {
+  return db.select().from(icpcContests).orderBy(desc(icpcContests.startsAt));
+}
+
+export async function getIcpcContestBySlug(slug: string) {
+  const [row] = await db.select().from(icpcContests).where(eq(icpcContests.slug, slug)).limit(1);
+  return row ?? null;
+}
+
+export async function getIcpcContestByShortCode(shortCode: string) {
+  const [row] = await db
+    .select()
+    .from(icpcContests)
+    .where(eq(icpcContests.shortCode, shortCode.trim().toUpperCase()))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function getContestStudioData(contestId: string) {
+  const [problems, teams, staff, balloonGroups, availableForms] = await Promise.all([
+    db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contestId)).orderBy(asc(icpcProblems.letter)),
+    db
+      .select()
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, contestId))
+      .orderBy(asc(icpcTeams.lab), asc(icpcTeams.seat), asc(icpcTeams.name)),
+    db
+      .select({
+        userId: icpcStaff.userId,
+        role: icpcStaff.role,
+        name: users.name,
+        email: users.email,
+      })
+      .from(icpcStaff)
+      .innerJoin(users, eq(icpcStaff.userId, users.id))
+      .where(eq(icpcStaff.contestId, contestId)),
+    db
+      .select({ status: icpcBalloons.status, n: count() })
+      .from(icpcBalloons)
+      .where(eq(icpcBalloons.contestId, contestId))
+      .groupBy(icpcBalloons.status),
+    db
+      .select({ id: forms.id, title: forms.title, slug: forms.slug, category: forms.category, schema: forms.schema })
+      .from(forms)
+      .where(isNull(forms.deletedAt))
+      .orderBy(desc(forms.updatedAt))
+      .limit(40),
+  ]);
+
+  const problemIds = problems.map((p) => p.id);
+  const teamIds = teams.map((t) => t.id);
+
+  const [solutions, members] = await Promise.all([
+    problemIds.length > 0
+      ? db
+          .select()
+          .from(icpcProblemSolutions)
+          .where(inArray(icpcProblemSolutions.problemId, problemIds))
+          .orderBy(asc(icpcProblemSolutions.name))
+      : Promise.resolve([]),
+    teamIds.length > 0
+      ? db.select().from(icpcTeamMembers).where(inArray(icpcTeamMembers.teamId, teamIds))
+      : Promise.resolve([]),
+  ]);
+
+  const membersByTeam = new Map<string, typeof members>();
+  for (const m of members) {
+    const list = membersByTeam.get(m.teamId) ?? [];
+    list.push(m);
+    membersByTeam.set(m.teamId, list);
+  }
+
+  const solutionsByProblem = new Map<string, typeof solutions>();
+  for (const s of solutions) {
+    const list = solutionsByProblem.get(s.problemId) ?? [];
+    list.push(s);
+    solutionsByProblem.set(s.problemId, list);
+  }
+
+  const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
+
+  return {
+    problems: problems.map((p) => ({
+      ...p,
+      solutions: solutionsByProblem.get(p.id) ?? [],
+    })),
+    teams: teams.map((t) => ({
+      ...t,
+      passcode: decryptPasscode(t.passcodeEncrypted) ?? "••••••••",
+      members: membersByTeam.get(t.id) ?? [],
+    })),
+    staff,
+    balloonSummary: {
+      unclaimed: countByStatus.get("unclaimed") ?? 0,
+      claimed: countByStatus.get("claimed") ?? 0,
+      delivered: countByStatus.get("delivered") ?? 0,
+    },
+    availableForms,
+  };
+}
+
+/** Lightweight loader for `/icpc/[slug]/print` — fetches only the requested team(s) and problems. */
+export async function getPrintablePacketData(
+  contestId: string,
+  opts?: { teamId?: string; lab?: string },
+) {
+  const teamWhere =
+    opts?.teamId && UUID_RE.test(opts.teamId)
+      ? and(eq(icpcTeams.contestId, contestId), eq(icpcTeams.id, opts.teamId))
+      : opts?.lab
+        ? and(eq(icpcTeams.contestId, contestId), eq(icpcTeams.lab, opts.lab))
+        : eq(icpcTeams.contestId, contestId);
+
+  const [teams, problems, allTeamLabs] = await Promise.all([
+    db
+      .select()
+      .from(icpcTeams)
+      .where(teamWhere)
+      .orderBy(asc(icpcTeams.lab), asc(icpcTeams.seat), asc(icpcTeams.name)),
+    db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contestId)).orderBy(asc(icpcProblems.letter)),
+    db.select({ lab: icpcTeams.lab }).from(icpcTeams).where(eq(icpcTeams.contestId, contestId)),
+  ]);
+
+  const teamIds = teams.map((t) => t.id);
+  const members =
+    teamIds.length > 0
+      ? await db.select().from(icpcTeamMembers).where(inArray(icpcTeamMembers.teamId, teamIds))
+      : [];
+
+  const membersByTeam = new Map<string, typeof members>();
+  for (const m of members) {
+    const list = membersByTeam.get(m.teamId) ?? [];
+    list.push(m);
+    membersByTeam.set(m.teamId, list);
+  }
+
+  const allLabs = Array.from(new Set(allTeamLabs.map((r) => r.lab).filter((x): x is string => Boolean(x)))).sort();
+
+  return {
+    teams: teams.map((t) => ({
+      ...t,
+      passcode: decryptPasscode(t.passcodeEncrypted) ?? "••••••••",
+      members: membersByTeam.get(t.id) ?? [],
+    })),
+    problems,
+    allLabs,
+    totalTeamCount: allTeamLabs.length,
+  };
+}
+
+export async function loadFormResponsesForImport(formId: string) {
+  return db
+    .select({
+      id: formResponses.id,
+      respondentName: formResponses.respondentName,
+      respondentEmail: formResponses.respondentEmail,
+      answers: formResponses.answers,
+    })
+    .from(formResponses)
+    .where(eq(formResponses.formId, formId))
+    .orderBy(asc(formResponses.submittedAt));
+}
