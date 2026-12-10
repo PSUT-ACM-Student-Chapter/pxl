@@ -16,6 +16,7 @@ const csp = [
   "img-src 'self' data: blob:",
   "font-src 'self'",
   `connect-src 'self' ${process.env.NODE_ENV === "development" ? "ws: " : ""}wss: ${RUN_ORIGIN} ${PYODIDE_ORIGIN}`,
+  "frame-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",

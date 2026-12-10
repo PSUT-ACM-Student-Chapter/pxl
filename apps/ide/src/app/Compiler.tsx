@@ -9,7 +9,9 @@ import type { Jump } from "@/components/Editor";
 import { FileExplorer } from "@/components/FileExplorer";
 import { FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
+import { IcpcCockpit } from "@/components/IcpcCockpit";
 import { OutputDiff } from "@/components/OutputDiff";
+import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
@@ -199,6 +201,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Contest Mode & Arena identity state
   const [arenaToken, setArenaToken] = useState<string | null>(null);
+  const [icpcSession, setIcpcSession] = useState<IcpcSessionCreds | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [activeContest, setActiveContest] = useState<ActiveContestSession | null>(null);
@@ -554,12 +557,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } catch {}
       const initialHash = window.location.hash;
       const authHash = parseArenaAuthHash(initialHash);
+      const icpcHash = parseIcpcHash(initialHash);
+      let icpcCreds = loadSavedIcpcSession();
+      if (icpcHash) {
+        icpcCreds = icpcHash;
+        saveIcpcSession(icpcHash);
+      }
       if (authHash) {
         token = authHash.token;
         joinCode = authHash.joinCode ?? null;
         try {
           localStorage.setItem(ARENA_TOKEN_KEY, token);
         } catch {}
+      }
+      if (authHash || icpcHash) {
         history.replaceState(null, "", window.location.pathname + window.location.search);
       }
 
@@ -570,6 +581,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setTemplates(savedTemplates);
       setActiveId(active);
       setArenaToken(token);
+      setIcpcSession(icpcCreds);
       arenaTokenRef.current = token;
       setReturnOrigin(window.location.origin);
       if (joinCode) pendingJoinCodeRef.current = joinCode;
@@ -591,11 +603,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const poll = await pollContestMode(token, joinCode);
       if (authHash) {
         notifyArenaSignIn(poll);
-      } else if (initialHash) {
+      } else if (initialHash && !icpcHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
           history.replaceState(null, "", window.location.pathname + window.location.search);
-          if (poll?.activeSession || poll?.globalContestOpen) {
+          if (poll?.activeSession || poll?.globalContestOpen || icpcCreds) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
             setNote({ text: "Importing shared links is blocked during Contest Mode." });
@@ -626,15 +638,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const onPageHide = () => void flushContestEvents(true);
     const onAuthHashChange = () => {
       const authHash = parseArenaAuthHash(window.location.hash);
-      if (!authHash) return;
-      try {
-        localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
-      } catch {}
+      const icpcHash = parseIcpcHash(window.location.hash);
+      if (!authHash && !icpcHash) return;
+      if (icpcHash) {
+        saveIcpcSession(icpcHash);
+        setIcpcSession(icpcHash);
+      }
+      if (authHash) {
+        try {
+          localStorage.setItem(ARENA_TOKEN_KEY, authHash.token);
+        } catch {}
+        setArenaToken(authHash.token);
+        arenaTokenRef.current = authHash.token;
+        if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
+        void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
+      }
       history.replaceState(null, "", window.location.pathname + window.location.search);
-      setArenaToken(authHash.token);
-      arenaTokenRef.current = authHash.token;
-      if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
-      void pollContestMode(authHash.token, authHash.joinCode ?? null).then(notifyArenaSignIn);
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("hashchange", onAuthHashChange);
@@ -1212,16 +1231,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (override?: unknown) => {
     if (running || !file) return;
+    const sampleOverride =
+      override && typeof override === "object" && ("input" in override || "expected" in override)
+        ? (override as { input?: string; expected?: string })
+        : null;
+    const effectiveInput = sampleOverride?.input ?? file.input;
+    const effectiveExpectedRaw = sampleOverride?.expected !== undefined ? sampleOverride.expected : showExpected ? file.expected : "";
+    const expected = effectiveExpectedRaw.trim() ? effectiveExpectedRaw : undefined;
+
     setShowIo(true);
-    const expected = showExpected && file.expected.trim() ? file.expected : undefined;
     captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
     enqueueContestSnapshot("run", file);
     void flushContestEvents();
 
-    const cacheKey = `${file.language}\0${file.code}\0${file.input}`;
+    const cacheKey = `${file.language}\0${file.code}\0${effectiveInput}`;
     const cachedRun = lastRunRef.current;
     if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
       const r0 = cachedRun.data.runs[0];
@@ -1236,7 +1262,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     try {
       if (file.language === "python") {
         const { runPythonInBrowser } = await import("@/lib/pyodide-runner");
-        const local = await runPythonInBrowser(file.code, file.input, expected);
+        const local = await runPythonInBrowser(file.code, effectiveInput, expected);
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
           setResult({ language: file.language, data: local });
@@ -1246,7 +1272,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const res = await fetch(RUN_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }] }),
+        body: JSON.stringify({ language: file.language, code: file.code, inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }] }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
       if (data.ok) lastRunRef.current = { key: cacheKey, data };
@@ -1611,6 +1637,33 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           )}
         </span>
       </header>
+
+      {icpcSession && (
+        <IcpcCockpit
+          arenaOrigin={ARENA_ORIGIN}
+          creds={icpcSession}
+          currentCode={file?.code ?? null}
+          currentLanguage={file?.language ?? null}
+          currentFileName={file?.name ?? null}
+          onLoadSample={(input, expected, runNow) => {
+            if (!file) {
+              setNote({ text: "Open or create a file first to run sample tests." });
+              return;
+            }
+            setFiles((prev) => prev.map((f) => (f.id === file.id ? { ...f, input, expected } : f)));
+            setShowExpected(Boolean(expected.trim()));
+            setShowIo(true);
+            setNote({ text: runNow ? "Loaded sample into I/O — running…" : "Loaded sample into I/O." });
+            if (runNow) {
+              void run({ input, expected });
+            }
+          }}
+          onDisconnect={() => {
+            saveIcpcSession(null);
+            setIcpcSession(null);
+          }}
+        />
+      )}
 
       {timerPrompt && (
         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line bg-phosphor/40 px-3 py-1.5 text-sm text-ink">

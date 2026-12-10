@@ -572,7 +572,13 @@ export class DomjudgeClient {
 
   async createClarification(
     contestId: string,
-    payload: { text: string; problem_id?: string | null; to_team_id?: string | null; reply_to_id?: string | null },
+    payload: {
+      text: string;
+      problem_id?: string | null;
+      from_team_id?: string | null;
+      to_team_id?: string | null;
+      reply_to_id?: string | null;
+    },
   ): Promise<ClicsClarification> {
     const res = await this.request<ClicsClarification>(
       `/contests/${encodeSegment(contestId)}/clarifications`,

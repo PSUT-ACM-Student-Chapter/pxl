@@ -1,0 +1,147 @@
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { db, icpcProblems } from "@/db";
+import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
+import { getDomjudgeClient } from "@/lib/icpc-client";
+import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+
+const CLAR_COOLDOWN_MS = 15_000;
+const lastClarByTeam = new Map<string, number>();
+
+const ClarSchema = z.object({
+  text: z.string().trim().min(2).max(2000),
+  problemId: z.string().regex(UUID_RE).nullable().optional(),
+});
+
+export function OPTIONS(request: Request) {
+  return ideOptionsResponse(request, "GET, POST, OPTIONS");
+}
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ slug: string }> },
+) {
+  const { slug } = await context.params;
+  const cors = ideCorsHeaders(request.headers.get("origin"), "GET, POST, OPTIONS");
+  const reply = (data: unknown, status = 200) =>
+    Response.json(data, { status, headers: { ...cors, "Cache-Control": "no-store" } });
+
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
+
+  const actor = await resolveIcpcApiActor(request, contest.id);
+  if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
+
+  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  if (!actor.isStaff && !contestStarted) {
+    return reply({ ok: true, clarifications: [] });
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return reply({ ok: true, clarifications: [] });
+  }
+
+  try {
+    const [allClars, problems] = await Promise.all([
+      dj.listClarificationsCached(contest.domjudgeContestId, 4_000),
+      db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)),
+    ]);
+    const letterByDjProb = new Map(problems.filter((p) => p.domjudgeProblemId).map((p) => [p.domjudgeProblemId!, p.letter]));
+
+    const visible = actor.isStaff
+      ? allClars
+      : allClars.filter(
+          (c) =>
+            (c.from_team_id === null && c.to_team_id === null) || // global judge broadcast
+            (actor.domjudgeTeamId && (c.from_team_id === actor.domjudgeTeamId || c.to_team_id === actor.domjudgeTeamId)),
+        );
+
+    return reply({
+      ok: true,
+      clarifications: visible.map((c) => ({
+        id: c.id,
+        fromJudge: c.from_team_id === null,
+        isBroadcast: c.from_team_id === null && c.to_team_id === null,
+        problemLetter: c.problem_id ? (letterByDjProb.get(c.problem_id) ?? null) : null,
+        text: c.text,
+        time: c.time,
+        contestTime: c.contest_time,
+        replyToId: c.reply_to_id,
+      })),
+    });
+  } catch {
+    return reply({ ok: true, clarifications: [] });
+  }
+}
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ slug: string }> },
+) {
+  const { slug } = await context.params;
+  const cors = ideCorsHeaders(request.headers.get("origin"), "GET, POST, OPTIONS");
+  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: cors });
+
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
+
+  const actor = await resolveIcpcApiActor(request, contest.id);
+  if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
+  if (!actor.isStaff && contest.status !== "running") {
+    return reply({ ok: false, error: "Clarifications are only open while the contest is running." }, 403);
+  }
+  if (!actor.isStaff && !actor.domjudgeTeamId) {
+    return reply({ ok: false, error: "Your team is not synced with DOMjudge yet. Ask a judge/admin." }, 409);
+  }
+
+  const parsed = ClarSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return reply({ ok: false, error: "Clarification text must be 2–2000 characters." }, 400);
+
+  const cooldownKey = `${contest.id}:${actor.teamId ?? actor.userId}`;
+  const now = Date.now();
+  const prev = lastClarByTeam.get(cooldownKey) ?? 0;
+  if (!actor.isStaff && now - prev < CLAR_COOLDOWN_MS) {
+    const waitSec = Math.ceil((CLAR_COOLDOWN_MS - (now - prev)) / 1000);
+    return reply({ ok: false, error: `Please wait ${waitSec}s before asking another clarification.` }, 429);
+  }
+  // Set synchronously before any await to prevent concurrent burst races.
+  if (!actor.isStaff) {
+    lastClarByTeam.set(cooldownKey, now);
+    if (lastClarByTeam.size > 2000) {
+      for (const [k, t] of lastClarByTeam) {
+        if (now - t > CLAR_COOLDOWN_MS * 2) lastClarByTeam.delete(k);
+      }
+    }
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    lastClarByTeam.delete(cooldownKey);
+    return reply({ ok: false, error: "Judge backend is not connected." }, 503);
+  }
+
+  let djProbId: string | null = null;
+  if (parsed.data.problemId) {
+    const [prob] = await db
+      .select({ domjudgeProblemId: icpcProblems.domjudgeProblemId })
+      .from(icpcProblems)
+      .where(and(eq(icpcProblems.id, parsed.data.problemId), eq(icpcProblems.contestId, contest.id)))
+      .limit(1);
+    djProbId = prob?.domjudgeProblemId ?? null;
+  }
+
+  try {
+    // Always attribute non-staff clarifications to `from_team_id` so they never become judge broadcasts.
+    const created = await dj.createClarification(contest.domjudgeContestId, {
+      text: parsed.data.text,
+      problem_id: djProbId,
+      from_team_id: actor.isStaff ? null : actor.domjudgeTeamId,
+    });
+    return reply({ ok: true, id: created.id });
+  } catch (err) {
+    lastClarByTeam.delete(cooldownKey);
+    return reply({ ok: false, error: err instanceof Error ? err.message : "Could not send clarification." }, 502);
+  }
+}
