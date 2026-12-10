@@ -170,9 +170,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // UI state
   const [jump, setJump] = useState<Jump | null>(null);
-  const [note, setNote] = useState<{ text: string; undoId?: string } | null>(null);
+  const [note, setNote] = useState<{ text: string; undoId?: string; onUndo?: () => void } | null>(null);
   const [pendingReset, setPendingReset] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<IdeFile | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [autoTimer, setAutoTimer] = useState(false);
   const [timerStart, setTimerStart] = useState(0);
   const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
@@ -744,7 +750,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   useEffect(() => {
     if (!note) return;
-    const t = setTimeout(() => setNote(null), note.undoId ? 7000 : 4500);
+    const t = setTimeout(() => setNote(null), note.undoId || note.onUndo ? 10000 : 4500);
     return () => clearTimeout(t);
   }, [note]);
 
@@ -953,15 +959,46 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const deleteFolder = (path: string) => {
     const clean = normalizeFolder(path);
     if (!clean) return;
-    setFiles((fs) =>
-      fs.map((f) => {
-        const nf = normalizeFolder(f.folder);
-        if (nf === clean || nf?.startsWith(`${clean}/`)) return { ...f, folder: undefined };
-        return f;
-      }),
-    );
-    setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
-    setNote({ text: `Removed folder "${clean}" (its files were kept at root).` });
+    setPendingConfirm({
+      title: "REMOVE FOLDER?",
+      message: `Remove folder "${clean}" and any nested subfolders? Its files will be moved to root.`,
+      confirmLabel: "Remove folder",
+      onConfirm: () => {
+        const affectedFiles = new Map<string, string>();
+        let removedFolders: string[] = [];
+        setFiles((fs) =>
+          fs.map((f) => {
+            const nf = normalizeFolder(f.folder);
+            if (nf === clean || nf?.startsWith(`${clean}/`)) {
+              affectedFiles.set(f.id, f.folder!);
+              return { ...f, folder: undefined };
+            }
+            return f;
+          }),
+        );
+        setFolders((prev) => {
+          removedFolders = prev.filter((p) => p === clean || p.startsWith(`${clean}/`));
+          return prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`));
+        });
+        setPendingConfirm(null);
+        setNote({
+          text: `Removed folder "${clean}" (its files were moved to root).`,
+          onUndo: () => {
+            setFolders((prev) => {
+              const next = [...prev];
+              for (const p of removedFolders) {
+                if (!next.includes(p)) next.push(p);
+              }
+              return next;
+            });
+            setFiles((fs) =>
+              fs.map((f) => (affectedFiles.has(f.id) ? { ...f, folder: affectedFiles.get(f.id) } : f)),
+            );
+            setNote({ text: `Restored folder "${clean}".` });
+          },
+        });
+      },
+    });
   };
 
   const moveFile = (fileId: string, targetFolder: string | undefined, beforeFileId?: string | null) => {
@@ -986,8 +1023,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const resetDefaultTemplate = (lang?: Language) => {
     const targetLang = lang ?? file?.language ?? "cpp";
-    setTemplates((prev) => prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t)));
-    setNote({ text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.` });
+    let prevDefaultId: string | null = null;
+    setTemplates((prev) => {
+      prevDefaultId = prev.find((t) => t.language === targetLang && t.isDefault)?.id ?? null;
+      return prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t));
+    });
+    setNote({
+      text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.`,
+      onUndo: () => {
+        if (!prevDefaultId) return;
+        const restoreId = prevDefaultId;
+        setTemplates((prev) =>
+          prev.map((t) => (t.language === targetLang ? { ...t, isDefault: t.id === restoreId } : t)),
+        );
+        setNote({ text: `Restored previous ${LANGUAGES[targetLang].label} default template.` });
+      },
+    });
   };
 
   const insertTemplate = (tpl: IdeTemplate) => {
@@ -995,9 +1046,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       addFile(undefined, tpl.language, tpl.code, tpl.name);
       return;
     }
-    update({ language: tpl.language, code: tpl.code });
-    enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
-    setNote({ text: `Applied template "${tpl.name}" to "${file.name}".` });
+    const targetFile = file;
+    setPendingConfirm({
+      title: "APPLY TEMPLATE?",
+      message: `Replace the code in "${targetFile.name || "untitled"}" with template "${tpl.name}" (${LANGUAGES[tpl.language].label})?`,
+      confirmLabel: "Apply template",
+      onConfirm: () => {
+        const prevLang = targetFile.language;
+        const prevCode = targetFile.code;
+        update({ language: tpl.language, code: tpl.code });
+        enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
+        setPendingConfirm(null);
+        setNote({
+          text: `Applied template "${tpl.name}" to "${targetFile.name || "untitled"}".`,
+          onUndo: () => {
+            setFiles((fs) => fs.map((f) => (f.id === targetFile.id ? { ...f, language: prevLang, code: prevCode } : f)));
+            setNote({ text: `Reverted "${targetFile.name || "untitled"}" to previous code.` });
+          },
+        });
+      },
+    });
   };
 
   const setDefaultTemplate = (id: string) => {
@@ -1009,7 +1077,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     });
   };
 
-  const deleteTemplate = (id: string) => setTemplates((prev) => prev.filter((t) => t.id !== id));
+  const deleteTemplate = (id: string) => {
+    const target = templates.find((t) => t.id === id);
+    if (!target) return;
+    setPendingConfirm({
+      title: "DELETE TEMPLATE?",
+      message: `Delete template "${target.name}"? You can undo right after deleting.`,
+      confirmLabel: "Delete template",
+      onConfirm: () => {
+        setTemplates((prev) => prev.filter((t) => t.id !== id));
+        setPendingConfirm(null);
+        setNote({
+          text: `Deleted template "${target.name}".`,
+          onUndo: () => {
+            setTemplates((prev) => (prev.some((t) => t.id === target.id) ? prev : [target, ...prev]));
+            setNote({ text: `Restored template "${target.name}".` });
+          },
+        });
+      },
+    });
+  };
 
   const importLocalFile = async (picked: globalThis.File) => {
     if (activeContest) {
@@ -1066,8 +1153,35 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setNote({ text: `Restored "${restored.name || "untitled"}".` });
   };
 
-  const purgeFromTrash = (id: string) => setTrash((t) => t.filter((x) => x.id !== id));
-  const emptyTrash = () => setTrash([]);
+  const purgeFromTrash = (id: string) => {
+    const target = trash.find((x) => x.id === id);
+    if (!target) return;
+    setPendingConfirm({
+      title: "DELETE FOREVER?",
+      message: `Permanently delete "${target.name || "untitled"}" from Trash? This cannot be undone.`,
+      confirmLabel: "Delete forever",
+      onConfirm: () => {
+        setTrash((t) => t.filter((x) => x.id !== id));
+        setPendingConfirm(null);
+        setNote({ text: `Permanently deleted "${target.name || "untitled"}".` });
+      },
+    });
+  };
+
+  const emptyTrash = () => {
+    if (trash.length === 0) return;
+    const count = trash.length;
+    setPendingConfirm({
+      title: "EMPTY TRASH?",
+      message: `Permanently delete all ${count} file${count === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      confirmLabel: "Empty trash",
+      onConfirm: () => {
+        setTrash([]);
+        setPendingConfirm(null);
+        setNote({ text: `Emptied Trash (${count} file${count === 1 ? "" : "s"} permanently deleted).` });
+      },
+    });
+  };
 
   const changeLanguage = (language: Language) => {
     if (!file) return;
@@ -1219,10 +1333,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setShowTrash(false);
-        setShowShareModal(false);
-        setPendingReset(false);
-        setPendingDelete(null);
+        setPendingConfirm((prev) => {
+          if (prev) return null;
+          setShowTrash(false);
+          setShowShareModal(false);
+          setPendingReset(false);
+          setPendingDelete(null);
+          return null;
+        });
         return;
       }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
@@ -1425,21 +1543,29 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   void pollContestMode(arenaToken, code);
                 }}
                 onDisconnectArena={() => {
-                  pollSeqRef.current += 1;
-                  try {
-                    localStorage.removeItem(ARENA_TOKEN_KEY);
-                  } catch {}
-                  arenaTokenRef.current = null;
-                  activeContestRef.current = null;
-                  joinedSessionRef.current = null;
-                  pendingJoinCodeRef.current = null;
-                  cloudHydratedForRef.current = null;
-                  cloudVersionRef.current = undefined;
-                  lastSyncedFpRef.current = "";
-                  setSyncStatus("idle");
-                  setArenaToken(null);
-                  setArenaUser(null);
-                  setActiveContest(null);
+                  setPendingConfirm({
+                    title: "DISCONNECT ARENA ACCOUNT?",
+                    message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
+                    confirmLabel: "Disconnect",
+                    onConfirm: () => {
+                      pollSeqRef.current += 1;
+                      try {
+                        localStorage.removeItem(ARENA_TOKEN_KEY);
+                      } catch {}
+                      arenaTokenRef.current = null;
+                      activeContestRef.current = null;
+                      joinedSessionRef.current = null;
+                      pendingJoinCodeRef.current = null;
+                      cloudHydratedForRef.current = null;
+                      cloudVersionRef.current = undefined;
+                      lastSyncedFpRef.current = "";
+                      setSyncStatus("idle");
+                      setArenaToken(null);
+                      setArenaUser(null);
+                      setActiveContest(null);
+                      setPendingConfirm(null);
+                    },
+                  });
                 }}
               />
               {file && <IdeTimer fileId={file.id} startSignal={timerStart} className="max-sm:hidden" />}
@@ -1522,10 +1648,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           className="fixed right-4 bottom-9 z-40 flex max-w-md items-center gap-3 border-[3px] border-line bg-navy px-3.5 py-2.5 text-sm text-paper shadow-[4px_4px_0_0_var(--color-shadow)]"
         >
           <span className="min-w-0 flex-1 break-words">{note.text}</span>
-          {note.undoId && (
+          {(note.undoId || note.onUndo) && (
             <button
               type="button"
-              onClick={() => restoreFromTrash(note.undoId!)}
+              onClick={() => {
+                if (note.onUndo) note.onUndo();
+                else if (note.undoId) restoreFromTrash(note.undoId);
+              }}
               className="shrink-0 border-2 border-phosphor px-2 py-0.5 font-mono text-xs font-semibold text-phosphor hover:bg-phosphor hover:text-navy"
             >
               Undo
@@ -1553,8 +1682,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 type="button"
                 autoFocus
                 onClick={() => {
-                  update({ code: starterFor(file.language) });
+                  const targetFile = file;
+                  const prevCode = targetFile.code;
+                  update({ code: starterFor(targetFile.language) });
                   setPendingReset(false);
+                  setNote({
+                    text: `Reset "${targetFile.name || "untitled"}" to starter template.`,
+                    onUndo: () => {
+                      setFiles((fs) => fs.map((f) => (f.id === targetFile.id ? { ...f, code: prevCode } : f)));
+                      setNote({ text: `Reverted "${targetFile.name || "untitled"}" to previous code.` });
+                    },
+                  });
                 }}
                 className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
               >
@@ -1625,6 +1763,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
               >
                 Move to trash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingConfirm && (
+        <div role="dialog" aria-modal="true" aria-label={pendingConfirm.title} className="fixed inset-0 z-[60] grid place-items-center bg-navy/60 p-4" onClick={() => setPendingConfirm(null)}>
+          <div className="w-full max-w-sm border-[3px] border-line bg-panel p-4 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-pixel text-[10px] tracking-widest text-title">{pendingConfirm.title}</h2>
+            <p className="mt-3 text-sm leading-relaxed">{pendingConfirm.message}</p>
+            <div className="mt-4 flex items-center justify-end gap-2 font-mono text-xs">
+              <button type="button" onClick={() => setPendingConfirm(null)} className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-ink/5">
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={pendingConfirm.onConfirm}
+                className="border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110"
+              >
+                {pendingConfirm.confirmLabel}
               </button>
             </div>
           </div>

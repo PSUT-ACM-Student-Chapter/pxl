@@ -18,6 +18,7 @@ import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { TestModeBanner } from "@/components/TestModeBanner";
+import { UndoToastHost } from "@/components/UndoToast";
 import { getAnnouncement } from "@/lib/admin";
 import { currentUser, hasReturnSession } from "@/lib/auth";
 import { adminPanelLabel, allowedAdminSections, ARENA_FEATURE_KEYS, currentPolicy } from "@/lib/policy";
@@ -447,6 +448,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}
         {member && (gifts || user?.isAdmin) && <FallingGifts on={look.on} />}
         <PxlTour context={tourContext} />
+        <UndoToastHost />
       </body>
     </html>
   );

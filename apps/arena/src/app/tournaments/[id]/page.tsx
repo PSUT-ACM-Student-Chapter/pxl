@@ -2,10 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { PlayerPxl } from "@/components/PlayerPxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Tabs } from "@/components/Tabs";
+import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { weekdayTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
@@ -15,7 +17,8 @@ import {
   cancelTournamentAction,
   lockBracketAction,
   registerAction,
-  withdrawAction,
+  registerInlineAction,
+  withdrawInlineAction,
 } from "../actions";
 import { BracketProblemBank } from "./BracketProblemBank";
 import { LiveBracket } from "./LiveBracket";
@@ -126,12 +129,18 @@ export default async function TournamentDetailPage({
                 <span className="border-2 border-phosphor bg-crt px-3 py-2 font-pixel text-[10px] text-phosphor">
                   ✔ IN LOBBY
                 </span>
-                <form action={withdrawAction}>
+                <UndoForm
+                  action={withdrawInlineAction}
+                  undoAction={registerInlineAction}
+                  undoFields={{ tournamentId: t.id }}
+                  undoMessage={`Left "${t.title}" lobby.`}
+                  undoLabel="REJOIN"
+                >
                   <input type="hidden" name="tournamentId" value={t.id} />
                   <SubmitButton pendingText="…" className="btn-ghost text-xs">
                     LEAVE
                   </SubmitButton>
-                </form>
+                </UndoForm>
               </div>
             ) : view.viewer?.eligible ? (
               <form action={registerAction}>
@@ -223,9 +232,14 @@ export default async function TournamentDetailPage({
               {t.status !== "finished" && t.status !== "cancelled" && (
                 <form action={cancelTournamentAction}>
                   <input type="hidden" name="tournamentId" value={t.id} />
-                  <SubmitButton pendingText="CANCELLING…" className="btn-danger text-xs">
+                  <ConfirmButton
+                    title="CANCEL TOURNAMENT BRACKET"
+                    message={`Cancel "${t.title}" for all ${view.players.length} registered players? Active matches will stop and this cannot be undone.`}
+                    confirmLabel="CANCEL BRACKET"
+                    className="btn btn-danger text-xs"
+                  >
                     ✕ CANCEL BRACKET
-                  </SubmitButton>
+                  </ConfirmButton>
                 </form>
               )}
             </div>

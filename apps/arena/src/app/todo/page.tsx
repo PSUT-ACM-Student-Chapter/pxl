@@ -6,6 +6,7 @@ import { Markdown } from "@/components/Markdown";
 import { Meter } from "@/components/Meter";
 import { Pxl } from "@/components/Pxl";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
+import { UndoForm } from "@/components/UndoToast";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -292,13 +293,22 @@ function Archived({ blocks, tasks, loose }: { blocks: TodoBlock[]; tasks: TodoTa
 }
 
 function TidyButton({ task, block, archived, label }: { task?: string; block?: string; archived: "0" | "1"; label: string }) {
+  const undoFields: Record<string, string> = { archived: archived === "1" ? "0" : "1" };
+  if (task) undoFields.task = task;
+  if (block) undoFields.block = block;
+
   return (
-    <form action={tidyAction}>
+    <UndoForm
+      action={tidyAction}
+      undoAction={tidyAction}
+      undoFields={undoFields}
+      undoMessage={archived === "1" ? (block ? "Block archived." : "Task archived.") : (block ? "Block restored." : "Task restored.")}
+    >
       {task && <input type="hidden" name="task" value={task} />}
       {block && <input type="hidden" name="block" value={block} />}
       <input type="hidden" name="archived" value={archived} />
       <button className="chip">{label}</button>
-    </form>
+    </UndoForm>
   );
 }
 

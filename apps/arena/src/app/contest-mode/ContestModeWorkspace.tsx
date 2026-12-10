@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useActionState, useMemo, useState } from "react";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { dateTimeFmt } from "@/components/format";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -171,12 +172,14 @@ export function ContestModeWorkspace({
                     </form>
                     <form action={endContestSessionAction} className="ml-auto inline">
                       <input type="hidden" name="sessionId" value={s.id} />
-                      <button
-                        type="submit"
+                      <ConfirmButton
+                        title="END CONTEST MODE SESSION"
+                        message={`End live Contest Mode session "${s.title}" now? All enrolled students will leave proctoring mode immediately. This cannot be undone.`}
+                        confirmLabel="END SESSION"
                         className="inline-flex items-center border-2 border-signal bg-signal/15 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
                       >
                         ■ End session
-                      </button>
+                      </ConfirmButton>
                     </form>
                   </div>
                 </div>
@@ -405,13 +408,15 @@ export function ContestModeWorkspace({
                   {s.status === "ended" && (
                     <form action={archiveContestSessionAction} className="inline">
                       <input type="hidden" name="sessionId" value={s.id} />
-                      <button
-                        type="submit"
+                      <ConfirmButton
+                        title="ARCHIVE CONTEST SESSION"
+                        message={`Compress "${s.title}" into a compact archive now? Granular raw event and snapshot rows will be pruned permanently after compression.`}
+                        confirmLabel="ARCHIVE NOW"
+                        buttonTitle="Compress events into the compact DB archive now"
                         className="inline-flex items-center border-2 border-line bg-panel px-2.5 py-1 font-semibold text-ink hover:bg-sky/40"
-                        title="Compress events into the compact DB archive now"
                       >
                         Archive now
-                      </button>
+                      </ConfirmButton>
                     </form>
                   )}
                 </div>

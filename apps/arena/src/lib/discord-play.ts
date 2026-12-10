@@ -229,6 +229,23 @@ export async function pressButton(customId: string, discordId: string): Promise<
       return { edit: await questView(presser, r.ok ? "🔁 Rerolled." : `⚠ ${r.error}`) };
     }
     if (kind === "quest" && action === "abandon") {
+      if (rest[0] === "no") return { edit: await questView(presser) };
+      if (rest[0] !== "yes") {
+        const q = await activeQuest(presser.id);
+        if (!q) return { edit: await questView(presser) };
+        const view = await questView(presser, "⚠ Abandon this gitgud? Your combo resets to ×1. This cannot be undone.");
+        return {
+          edit: {
+            ...view,
+            components: [
+              row(
+                button("Yes, abandon", `quest:abandon:${presser.id}:yes`, 4),
+                button("Cancel", `quest:abandon:${presser.id}:no`, 2),
+              ),
+            ],
+          },
+        };
+      }
       const r = await abandonQuest(presser.id);
       return { edit: await questView(presser, r.ok ? "Gitgud abandoned. Your combo is back to ×1." : `⚠ ${r.error}`) };
     }

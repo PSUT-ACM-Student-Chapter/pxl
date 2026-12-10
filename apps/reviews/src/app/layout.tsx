@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { LookFx } from "@/components/LookFx";
+import { UndoToastHost } from "@/components/UndoToast";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -39,6 +40,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <Link href="/privacy" className="underline hover:text-paper">privacy</Link>
         </footer>
         <LookFx />
+        <UndoToastHost />
       </body>
     </html>
   );
