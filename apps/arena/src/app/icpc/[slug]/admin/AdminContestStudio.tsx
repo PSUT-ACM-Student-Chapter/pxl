@@ -128,6 +128,144 @@ export function AdminContestStudio({
     Array<{ id: string; label: string; status: "pending" | "uploading" | "ok" | "err"; detail?: string }>
   >([]);
 
+  // Direct Codeforces Polygon API Pull & Sync state (creds stay in memory only, never saved to DB)
+  type PolygonRow = {
+    letter: string;
+    polygonProblemId: number;
+    name: string;
+    revision: number;
+    latestLinuxPackageId: number | null;
+    latestLinuxRevision: number | null;
+    outdated: boolean;
+    fetchError?: string | null;
+  };
+  const [polyContestId, setPolyContestId] = useState("");
+  const [polyKey, setPolyKey] = useState("");
+  const [polySecret, setPolySecret] = useState("");
+  const [polyRows, setPolyRows] = useState<PolygonRow[]>([]);
+  const [polySelected, setPolySelected] = useState<Record<string, boolean>>({});
+  const [polyBusy, setPolyBusy] = useState(false);
+  const importBusy = uploading || polyBusy;
+
+  function makeUploadId(): string {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  async function handlePolygonFetch() {
+    if (!polyContestId.trim() || importBusy) return;
+    setPolyBusy(true);
+    setFlash(null);
+    try {
+      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/polygon`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "list",
+          polygonContestId: Number(polyContestId.trim()),
+          apiKey: polyKey.trim() || undefined,
+          apiSecret: polySecret.trim() || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { ok: true; problems: PolygonRow[] }
+        | { ok: false; error?: string }
+        | null;
+      if (res.ok && data?.ok) {
+        setPolyRows(data.problems);
+        const sel: Record<string, boolean> = {};
+        for (const p of data.problems) {
+          sel[p.letter] = p.latestLinuxPackageId !== null;
+        }
+        setPolySelected(sel);
+        notify({ ok: true, message: `Found ${data.problems.length} problem(s) in Polygon contest ${polyContestId}.` });
+      } else {
+        notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
+      }
+    } catch {
+      notify({ ok: false, error: "Network error reaching Arena Polygon sync endpoint." });
+    } finally {
+      setPolyBusy(false);
+    }
+  }
+
+  async function handlePolygonPullSelected() {
+    const targets = polyRows.filter((p) => polySelected[p.letter] && p.latestLinuxPackageId !== null);
+    if (targets.length === 0 || importBusy) return;
+    setPolyBusy(true);
+    setFlash(null);
+    setUploadLog(
+      targets.map((p) => ({
+        id: `poly:${p.letter}`,
+        label: `Problem ${p.letter} · ${p.name} (Polygon rev ${p.latestLinuxRevision ?? p.revision})`,
+        status: "pending",
+      })),
+    );
+
+    let okCount = 0;
+    let errCount = 0;
+    const endpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/polygon`;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const p = targets[i];
+        const logId = `poly:${p.letter}`;
+        setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, status: "uploading" } : x)));
+        try {
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "pull",
+              polygonProblemId: p.polygonProblemId,
+              packageId: p.latestLinuxPackageId,
+              letter: p.letter,
+              paletteIndex: i,
+              apiKey: polyKey.trim() || undefined,
+              apiSecret: polySecret.trim() || undefined,
+            }),
+          });
+          const data = (await res.json().catch(() => null)) as
+            | { ok: boolean; message?: string; error?: string }
+            | null;
+          if (res.ok && data?.ok) {
+            okCount++;
+            setUploadLog((prev) =>
+              prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail: data.message } : x)),
+            );
+          } else {
+            errCount++;
+            setUploadLog((prev) =>
+              prev.map((x) =>
+                x.id === logId ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
+              ),
+            );
+          }
+        } catch {
+          errCount++;
+          setUploadLog((prev) =>
+            prev.map((x) => (x.id === logId ? { ...x, status: "err", detail: "Network/timeout error." } : x)),
+          );
+        }
+      }
+      if (okCount > 0) router.refresh();
+      if (errCount === 0) {
+        notify({ ok: true, message: `Synced ${okCount} problem(s) directly from Polygon.` });
+      } else {
+        notify({ ok: false, error: `Synced ${okCount}/${targets.length} problem(s). Check the log below.` });
+      }
+    } finally {
+      setPolyBusy(false);
+    }
+  }
+
   // Teams & Forms state
   const [selectedFormId, setSelectedFormId] = useState(availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
@@ -152,7 +290,7 @@ export function AdminContestStudio({
   }
 
   async function handleUploadBatch() {
-    if (uploadFiles.length === 0 || uploading) return;
+    if (uploadFiles.length === 0 || importBusy) return;
     setUploading(true);
     setFlash(null);
 
@@ -171,7 +309,6 @@ export function AdminContestStudio({
       ["#E11D48", "Rose"],
     ];
 
-    const MAX_SINGLE_BYTES = 95 * 1024 * 1024;
     type Job = {
       id: string;
       sourceFile: File;
@@ -248,13 +385,16 @@ export function AdminContestStudio({
         })),
       ]);
 
+      const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks (well under Cloudflare's 100 MB cap)
+      const MAX_CHUNKED_BYTES = 250 * 1024 * 1024;
       let okCount = 0;
       let errCount = preErrors.length;
       const failedSourceFiles = new Set<File>();
-      const endpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload`;
+      const singleEndpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload`;
+      const chunkEndpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload/chunk`;
 
       for (const job of jobs) {
-        if (job.blob.size > MAX_SINGLE_BYTES) {
+        if (job.blob.size > MAX_CHUNKED_BYTES) {
           errCount++;
           failedSourceFiles.add(job.sourceFile);
           setUploadLog((prev) =>
@@ -263,7 +403,7 @@ export function AdminContestStudio({
                 ? {
                     ...x,
                     status: "err",
-                    detail: `Problem ZIP is ${(job.blob.size / (1024 * 1024)).toFixed(1)} MB (exceeds 95 MB limit).`,
+                    detail: `Archive is ${(job.blob.size / (1024 * 1024)).toFixed(1)} MB (exceeds 250 MB limit).`,
                   }
                 : x,
             ),
@@ -272,39 +412,116 @@ export function AdminContestStudio({
         }
 
         setUploadLog((prev) => prev.map((x) => (x.id === job.id ? { ...x, status: "uploading" } : x)));
-        const fd = new FormData();
-        fd.set("letter", job.letter);
-        fd.set("balloonColor", job.color);
-        fd.set("balloonLabel", job.label);
-        fd.set("zip", job.blob, job.filename);
 
-        try {
-          const res = await fetch(endpoint, { method: "POST", body: fd });
-          const data = (await res.json().catch(() => null)) as
-            | { ok: boolean; message?: string; error?: string }
-            | null;
-          if (res.ok && data?.ok) {
-            okCount++;
-            setUploadLog((prev) =>
-              prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
-            );
-          } else {
+        if (job.blob.size <= CHUNK_SIZE) {
+          const fd = new FormData();
+          fd.set("letter", job.letter);
+          fd.set("balloonColor", job.color);
+          fd.set("balloonLabel", job.label);
+          fd.set("zip", job.blob, job.filename);
+
+          try {
+            const res = await fetch(singleEndpoint, { method: "POST", body: fd });
+            const data = (await res.json().catch(() => null)) as
+              | { ok: boolean; message?: string; error?: string }
+              | null;
+            if (res.ok && data?.ok) {
+              okCount++;
+              setUploadLog((prev) =>
+                prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
+              );
+            } else {
+              errCount++;
+              failedSourceFiles.add(job.sourceFile);
+              setUploadLog((prev) =>
+                prev.map((x) =>
+                  x.id === job.id ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
+                ),
+              );
+            }
+          } catch {
             errCount++;
             failedSourceFiles.add(job.sourceFile);
-            const errMsg =
-              data?.error ??
-              (res.status === 413
-                ? "File exceeded 100 MB proxy limit."
-                : `Upload failed (HTTP ${res.status}).`);
             setUploadLog((prev) =>
-              prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: errMsg } : x)),
+              prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: "Network error." } : x)),
             );
           }
-        } catch {
+          continue;
+        }
+
+        // Large file (> 8 MB): send sequentially in 8 MB chunks with up to 2 retries per chunk.
+        const uploadId = makeUploadId();
+        const totalChunks = Math.ceil(job.blob.size / CHUNK_SIZE);
+        let jobSucceeded = false;
+        let lastErr = "Chunked upload failed.";
+
+        for (let ci = 0; ci < totalChunks; ci++) {
+          const startByte = ci * CHUNK_SIZE;
+          const slice = job.blob.slice(startByte, Math.min(job.blob.size, startByte + CHUNK_SIZE));
+          const pct = Math.round(((ci + 1) / totalChunks) * 100);
+          setUploadLog((prev) =>
+            prev.map((x) =>
+              x.id === job.id
+                ? {
+                    ...x,
+                    status: "uploading",
+                    detail:
+                      ci === totalChunks - 1
+                        ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
+                        : `Uploading chunk ${ci + 1}/${totalChunks} (${pct}%)…`,
+                  }
+                : x,
+            ),
+          );
+
+          let chunkOk = false;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const fd = new FormData();
+            fd.set("uploadId", uploadId);
+            fd.set("chunkIndex", String(ci));
+            fd.set("totalChunks", String(totalChunks));
+            fd.set("chunk", slice, `${job.filename}.part${ci}`);
+            if (ci === totalChunks - 1) {
+              fd.set("letter", job.letter);
+              fd.set("balloonColor", job.color);
+              fd.set("balloonLabel", job.label);
+            }
+
+            try {
+              const res = await fetch(chunkEndpoint, { method: "POST", body: fd });
+              const data = (await res.json().catch(() => null)) as
+                | { ok: boolean; message?: string; error?: string }
+                | null;
+              if (res.ok && data?.ok) {
+                chunkOk = true;
+                if (ci === totalChunks - 1) {
+                  jobSucceeded = true;
+                  okCount++;
+                  setUploadLog((prev) =>
+                    prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
+                  );
+                }
+                break;
+              }
+              lastErr = data?.error ?? `HTTP ${res.status}`;
+              // Do not retry 4xx validation errors
+              if (res.status >= 400 && res.status < 500) break;
+            } catch {
+              lastErr = "Network error while sending chunk.";
+            }
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            }
+          }
+
+          if (!chunkOk) break;
+        }
+
+        if (!jobSucceeded) {
           errCount++;
           failedSourceFiles.add(job.sourceFile);
           setUploadLog((prev) =>
-            prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: "Network error." } : x)),
+            prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: lastErr } : x)),
           );
         }
       }
@@ -321,6 +538,8 @@ export function AdminContestStudio({
           error: `Imported ${okCount}/${jobs.length + preErrors.length} problem(s). See details in the upload log below.`,
         });
       }
+    } catch (err) {
+      notify({ ok: false, error: err instanceof Error ? err.message : "Upload failed unexpectedly." });
     } finally {
       setUploading(false);
     }
@@ -656,12 +875,143 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-6">
+          {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
+          <div className="border-2 border-acm bg-panel p-6 space-y-4">
+            <div>
+              <h2 className="font-pixel text-sm text-title">⚡ PULL / SYNC DIRECTLY FROM CODEFORCES POLYGON</h2>
+              <p className="font-term text-base text-ink/70 mt-1">
+                Server downloads built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update DOMjudge, tests, and PDFs in place.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">Polygon Contest ID</label>
+                <input
+                  value={polyContestId}
+                  onChange={(e) => setPolyContestId(e.target.value.replace(/\D/g, ""))}
+                  placeholder="e.g. 42150"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">API Key (or server env)</label>
+                <input
+                  value={polyKey}
+                  onChange={(e) => setPolyKey(e.target.value)}
+                  placeholder="polygon.codeforces.com → Settings"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-term text-sm text-ink/75">API Secret (not stored)</label>
+                <input
+                  type="password"
+                  value={polySecret}
+                  onChange={(e) => setPolySecret(e.target.value)}
+                  placeholder="••••••••••••••••"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  disabled={importBusy || !polyContestId.trim()}
+                  onClick={() => void handlePolygonFetch()}
+                  className="btn btn-primary w-full"
+                >
+                  {polyBusy ? "WORKING…" : "FETCH CONTEST"}
+                </button>
+              </div>
+            </div>
+
+            {polyRows.length > 0 && (
+              <div className="space-y-3 border-t-2 border-line/30 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-bold uppercase text-ink/75">
+                    Polygon Problems ({polyRows.filter((r) => polySelected[r.letter]).length}/{polyRows.length} selected)
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={importBusy}
+                      onClick={() => {
+                        const next: Record<string, boolean> = {};
+                        for (const r of polyRows) next[r.letter] = r.latestLinuxPackageId !== null;
+                        setPolySelected(next);
+                      }}
+                      className="font-mono text-xs underline text-ink/70"
+                    >
+                      Select ready
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importBusy}
+                      onClick={() => setPolySelected({})}
+                      className="font-mono text-xs underline text-ink/70"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {polyRows.map((r) => {
+                    const ready = r.latestLinuxPackageId !== null;
+                    return (
+                      <label
+                        key={r.letter}
+                        className={`flex items-center justify-between gap-2 border px-3 py-2 font-mono text-xs ${
+                          ready ? "cursor-pointer border-line/50 bg-paper" : "opacity-65 border-signal/40 bg-signal/5"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            disabled={!ready || importBusy}
+                            checked={Boolean(polySelected[r.letter])}
+                            onChange={(e) => setPolySelected((prev) => ({ ...prev, [r.letter]: e.target.checked }))}
+                          />
+                          <strong className="shrink-0">{r.letter}</strong>
+                          <span className="truncate font-term text-sm">{r.name}</span>
+                        </span>
+                        <span className="shrink-0 text-[11px]">
+                          {ready ? (
+                            r.outdated ? (
+                              <span className="text-amber font-bold">
+                                pkg rev {r.latestLinuxRevision} (latest {r.revision})
+                              </span>
+                            ) : (
+                              <span className="text-acm-dark">✓ Linux rev {r.latestLinuxRevision}</span>
+                            )
+                          ) : (
+                            <span className="text-signal" title={r.fetchError ?? undefined}>
+                              {r.fetchError ? "API error" : "No Linux pkg"}
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={importBusy || polyRows.every((r) => !polySelected[r.letter])}
+                  onClick={() => void handlePolygonPullSelected()}
+                  className="btn btn-primary"
+                >
+                  {polyBusy ? "PULLING FROM POLYGON…" : "PULL & SYNC SELECTED PROBLEMS"}
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Upload Polygon (Full Contest .zip or Multi-Problem .zips) or ICPC CDP .zip */}
           <div className="border-2 border-line bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">IMPORT POLYGON CONTEST OR PROBLEM PACKAGES</h2>
               <p className="font-term text-base text-ink/70 mt-1">
-                Drop a <strong>Full Polygon Contest Linux .zip</strong> (split automatically in your browser so even 200+ MB archives upload cleanly), select <strong>multiple problem .zip files</strong> at once, or upload a single <strong>Polygon Linux / DOMjudge CDP .zip</strong>.
+                Drop a <strong>Full Polygon Contest Linux .zip</strong> (auto-split in browser + automatic 8 MB chunked uploads up to 250 MB), select <strong>multiple problem .zip files</strong> at once, or upload a single <strong>Polygon Linux / DOMjudge CDP .zip</strong>.
               </p>
             </div>
 
@@ -669,20 +1019,20 @@ export function AdminContestStudio({
             <label
               onDragOver={(e) => {
                 e.preventDefault();
-                if (!uploading) setDragOver(true);
+                if (!importBusy) setDragOver(true);
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                if (uploading) return;
+                if (importBusy) return;
                 const dropped = Array.from(e.dataTransfer.files).filter((f) =>
                   f.name.toLowerCase().endsWith(".zip"),
                 );
                 if (dropped.length > 0) setUploadFiles((prev) => [...prev, ...dropped]);
               }}
               className={`block border-2 border-dashed p-6 text-center transition ${
-                uploading
+                importBusy
                   ? "cursor-not-allowed opacity-60 border-line/40 bg-paper"
                   : dragOver
                     ? "cursor-pointer border-acm bg-acm/10"
@@ -693,7 +1043,7 @@ export function AdminContestStudio({
                 type="file"
                 accept=".zip"
                 multiple
-                disabled={uploading}
+                disabled={importBusy}
                 className="sr-only"
                 onChange={(e) => {
                   const picked = Array.from(e.target.files ?? []);
@@ -717,7 +1067,7 @@ export function AdminContestStudio({
                   </span>
                   <button
                     type="button"
-                    disabled={uploading}
+                    disabled={importBusy}
                     onClick={() => setUploadFiles([])}
                     className="font-mono text-xs underline text-ink/60 hover:text-ink"
                   >
@@ -732,7 +1082,7 @@ export function AdminContestStudio({
                       </span>
                       <button
                         type="button"
-                        disabled={uploading}
+                        disabled={importBusy}
                         onClick={() => setUploadFiles((prev) => prev.filter((_, i) => i !== idx))}
                         className="text-signal underline"
                       >
@@ -775,7 +1125,7 @@ export function AdminContestStudio({
 
             <button
               type="button"
-              disabled={uploading || uploadFiles.length === 0}
+              disabled={importBusy || uploadFiles.length === 0}
               onClick={() => void handleUploadBatch()}
               className="btn btn-primary"
             >
