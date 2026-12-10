@@ -1,6 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  detectHubVerdictTransitions,
+  formatHubCountdown,
+  launchHubConfetti,
+  playHubChime,
+  sendHubNotification,
+  type HubSubmission,
+  type HubToastEvent,
+} from "@/lib/icpc-hub-alerts";
 
 type HubProblem = {
   id: string;
@@ -41,6 +50,8 @@ type ClarRow = {
   contestTime: string;
 };
 
+const HUB_SOUND_KEY = "pxl-arena:icpc-sound";
+
 export function ContestHubClient({
   slug,
   idePolicy,
@@ -54,7 +65,7 @@ export function ContestHubClient({
   canSubmit: boolean;
   problems: HubProblem[];
 }) {
-  const [tab, setTab] = useState<"problems" | "scoreboard" | "clarifications" | "submit">("problems");
+  const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
   const [board, setBoard] = useState<{
     isFrozen: boolean;
     problems: Array<{ id: string; letter: string }>;
@@ -66,12 +77,98 @@ export function ContestHubClient({
   const [clarStatus, setClarStatus] = useState<string | null>(null);
   const [clarSending, setClarSending] = useState(false);
 
+  // Live submissions, synced contest clock & verdict alerts
+  const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
+  const [clockInfo, setClockInfo] = useState<{ startsAtMs: number; endsAtMs: number; offsetMs: number } | null>(null);
+  const [nowMs, setNowMs] = useState(0);
+  const [toasts, setToasts] = useState<HubToastEvent[]>([]);
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    if (typeof window === "undefined") return true;
+    return localStorage.getItem(HUB_SOUND_KEY) !== "0";
+  });
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() => {
+    if (typeof window === "undefined" || typeof Notification === "undefined") return "unsupported";
+    return Notification.permission;
+  });
+  const prevSubsRef = useRef<HubSubmission[] | null>(null);
+  const soundEnabledRef = useRef(soundEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  const balloonByLetter = useMemo(
+    () => new Map(problems.map((p) => [p.letter, p.balloonColor])),
+    [problems],
+  );
+
+  const pushVerdictEvents = useCallback((events: HubToastEvent[]) => {
+    if (events.length === 0) return;
+    setToasts((prev) => [...events, ...prev].slice(0, 4));
+    for (const ev of events) {
+      if (ev.isFirstAc) launchHubConfetti(ev.balloonColor);
+      if (soundEnabledRef.current) playHubChime(ev.kind);
+      sendHubNotification(ev.title, ev.body, ev.id);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+      }, 7_500);
+    }
+  }, []);
+
   // Open-IDE quick submit state
   const [subProbId, setSubProbId] = useState(problems[0]?.id ?? "");
   const [subLang, setSubLang] = useState<"cpp" | "java" | "python">("cpp");
   const [subCode, setSubCode] = useState("");
   const [subBanner, setSubBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const hasPending = submissions.some((s) => s.verdict === "PENDING");
+
+  // Background poll /state for live submissions, verdict alerts & synced clock
+  useEffect(() => {
+    let cancelled = false;
+    const loadState = () => {
+      void fetch(`/api/icpc/${encodeURIComponent(slug)}/state`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (cancelled || !d?.ok) return;
+          const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
+          if (prevSubsRef.current !== null) {
+            const events = detectHubVerdictTransitions(prevSubsRef.current, nextSubs, balloonByLetter);
+            pushVerdictEvents(events);
+          }
+          prevSubsRef.current = nextSubs;
+          setSubmissions(nextSubs);
+          if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
+            const offsetMs = d.serverNowMs - Date.now();
+            setClockInfo({
+              startsAtMs: Date.parse(d.contest.startsAt),
+              endsAtMs: Date.parse(d.contest.endsAt),
+              offsetMs,
+            });
+            setNowMs(d.serverNowMs);
+          }
+        })
+        .catch(() => {});
+    };
+    const t = setTimeout(loadState, 0);
+    const id = setInterval(() => {
+      if (!document.hidden) loadState();
+    }, hasPending ? 4_000 : 10_000);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+      clearInterval(id);
+    };
+  }, [slug, hasPending, balloonByLetter, pushVerdictEvents]);
+
+  // 1s synced clock ticker
+  useEffect(() => {
+    if (!clockInfo) return;
+    const id = setInterval(() => {
+      setNowMs(Date.now() + clockInfo.offsetMs);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [clockInfo]);
 
   useEffect(() => {
     if (tab !== "scoreboard" && tab !== "clarifications") return;
@@ -163,31 +260,165 @@ export function ContestHubClient({
     }
   }
 
+  const countdownText = useMemo(() => {
+    if (!clockInfo || nowMs === 0) return null;
+    if (nowMs < clockInfo.startsAtMs) return `Starts in ${formatHubCountdown(clockInfo.startsAtMs - nowMs)}`;
+    if (nowMs < clockInfo.endsAtMs) return `Remaining ${formatHubCountdown(clockInfo.endsAtMs - nowMs)}`;
+    return "Contest Ended";
+  }, [clockInfo, nowMs]);
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap gap-2 border-b-2 border-line/40 pb-2">
-        {(
-          [
-            ["problems", `Problems (${problems.length})`],
-            ["scoreboard", "Scoreboard"],
-            ["clarifications", "Clarifications"],
-            ...(idePolicy === "open_ide" && canSubmit && contestStatus === "running"
-              ? ([["submit", "Submit Code (Open IDE)"]] as const)
-              : []),
-          ] as const
-        ).map(([id, label]) => (
+      {/* Floating Live Verdict Toasts */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed right-4 top-20 z-50 flex w-80 max-w-[92vw] flex-col gap-2 pointer-events-none"
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto border-2 px-3.5 py-2.5 shadow-hard ${
+                t.kind === "ac" ? "border-phosphor bg-console text-paper" : "border-signal bg-console text-paper"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {t.balloonColor && (
+                    <span
+                      className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
+                      style={{ backgroundColor: t.balloonColor }}
+                    />
+                  )}
+                  <p className="font-mono text-xs font-bold">{t.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                  className="font-mono text-[11px] text-paper/60 hover:text-paper"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="mt-1 font-mono text-[11px] text-paper/80">{t.body}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Tabs + Synced Clock & Alert Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/40 pb-2">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["problems", `Problems (${problems.length})`],
+              ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
+              ["scoreboard", "Scoreboard"],
+              ["clarifications", "Clarifications"],
+              ...(idePolicy === "open_ide" && canSubmit && contestStatus === "running"
+                ? ([["submit", "Submit Code (Open IDE)"]] as const)
+                : []),
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`border-2 px-4 py-2 font-term text-base font-semibold ${
+                tab === id ? "border-line bg-acm text-white shadow-hard" : "border-line/40 bg-panel"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {countdownText && (
+            <span className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold text-phosphor">
+              ⏱ {countdownText}
+            </span>
+          )}
           <button
-            key={id}
             type="button"
-            onClick={() => setTab(id)}
-            className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-              tab === id ? "border-line bg-acm text-white shadow-hard" : "border-line/40 bg-panel"
-            }`}
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              try {
+                localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
+              } catch {
+                // ignore
+              }
+            }}
+            title={soundEnabled ? "Mute verdict chimes" : "Enable verdict chimes"}
+            className="btn btn-ghost text-xs px-2"
           >
-            {label}
+            {soundEnabled ? "🔊" : "🔇"}
           </button>
-        ))}
+          {notifPerm !== "unsupported" && notifPerm !== "denied" && (
+            <button
+              type="button"
+              onClick={() => {
+                if (notifPerm === "default" && typeof Notification !== "undefined") {
+                  void Notification.requestPermission().then((p) => setNotifPerm(p));
+                }
+              }}
+              className={`btn text-xs ${notifPerm === "granted" ? "btn-primary" : "btn-ghost"}`}
+            >
+              {notifPerm === "granted" ? "🔔 ALERTS ON" : "🔔 ENABLE ALERTS"}
+            </button>
+          )}
+        </div>
       </div>
+
+      {tab === "submissions" && (
+        <div className="border-2 border-line bg-panel p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-pixel text-sm text-title">MY SUBMISSIONS</h2>
+            <span className="font-mono text-xs text-ink/60">
+              {hasPending ? "Auto-updating every 4s…" : "Live status"}
+            </span>
+          </div>
+          {submissions.length === 0 ? (
+            <p className="font-term text-base text-ink/70">No submissions yet. Submit from PXL IDE or Open IDE tab.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-line/40 text-left text-ink/70">
+                    <th className="py-2 pr-3">Time</th>
+                    <th className="py-2 pr-3">Problem</th>
+                    <th className="py-2 pr-3">Lang</th>
+                    <th className="py-2 pr-3">Verdict</th>
+                    <th className="py-2">Runtime</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {submissions.map((s) => (
+                    <tr key={s.id} className="border-b border-line/20">
+                      <td className="py-2 pr-3">{s.contestTime}</td>
+                      <td className="py-2 pr-3 font-bold">Problem {s.problemLetter}</td>
+                      <td className="py-2 pr-3 uppercase">{s.language}</td>
+                      <td
+                        className={`py-2 pr-3 font-bold ${
+                          s.verdict === "AC"
+                            ? "text-acm-dark"
+                            : s.verdict === "PENDING"
+                              ? "text-amber"
+                              : "text-signal"
+                        }`}
+                      >
+                        {s.verdict === "PENDING" ? "⟳ JUDGING…" : s.verdict}
+                      </td>
+                      <td className="py-2">{s.maxRunTimeMs !== null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {tab === "problems" && (
         problems.length === 0 ? (

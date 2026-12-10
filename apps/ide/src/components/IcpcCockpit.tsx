@@ -15,9 +15,18 @@ import {
   type IcpcScoreboardData,
   type IcpcSessionCreds,
 } from "@/lib/icpc-cockpit";
+import {
+  detectNewJudgeClarifications,
+  detectVerdictTransitions,
+  launchBalloonConfetti,
+  playVerdictChime,
+  sendBrowserNotification,
+  type VerdictToastEvent,
+} from "@/lib/icpc-alerts";
 import type { Language } from "@/lib/ide";
 
 type DrawerTab = "statement" | "samples" | "submissions" | "clarifications" | "scoreboard";
+const SOUND_PREF_KEY = "pxl-ide:icpc-sound";
 
 export function IcpcCockpit({
   arenaOrigin,
@@ -45,6 +54,37 @@ export function IcpcCockpit({
 
   // Monotonic poll sequence to drop out-of-order responses
   const pollSeqRef = useRef(0);
+  const prevSubsRef = useRef<IcpcContestState["submissions"] | null>(null);
+  const seenClarIdsRef = useRef<Set<string> | null>(null);
+
+  // Live Verdict Toasts, Sound Chime & Desktop Notification state
+  const [toasts, setToasts] = useState<VerdictToastEvent[]>([]);
+  const [unreadClars, setUnreadClars] = useState(0);
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    if (typeof window === "undefined") return true;
+    return localStorage.getItem(SOUND_PREF_KEY) !== "0";
+  });
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() => {
+    if (typeof window === "undefined" || typeof Notification === "undefined") return "unsupported";
+    return Notification.permission;
+  });
+  const soundEnabledRef = useRef(soundEnabled);
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  const pushEvents = useCallback((events: VerdictToastEvent[]) => {
+    if (events.length === 0) return;
+    setToasts((prev) => [...events, ...prev].slice(0, 4));
+    for (const ev of events) {
+      if (ev.isFirstAc) launchBalloonConfetti(ev.balloonColor);
+      if (soundEnabledRef.current) playVerdictChime(ev.kind);
+      sendBrowserNotification(ev.title, ev.body, ev.id);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+      }, 7_500);
+    }
+  }, []);
 
   // Statement PDF blob cache (revoked cleanly on change/unmount)
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -74,6 +114,15 @@ export function IcpcCockpit({
     if (res.status !== "ok") return;
     setSessionExpired(false);
     const next = res.state;
+
+    // Detect verdict transitions only after the initial baseline snapshot
+    if (prevSubsRef.current !== null) {
+      const balloonByLetter = new Map(next.problems.map((p) => [p.letter, p.balloonColor]));
+      const events = detectVerdictTransitions(prevSubsRef.current, next.submissions, balloonByLetter);
+      pushEvents(events);
+    }
+    prevSubsRef.current = next.submissions;
+
     setState(next);
     const localNow = Date.now();
     setClockOffsetMs(next.serverNowMs - localNow);
@@ -82,20 +131,22 @@ export function IcpcCockpit({
       if (prev && next.problems.some((p) => p.id === prev)) return prev;
       return next.problems[0]?.id ?? null;
     });
-  }, [arenaOrigin, creds]);
+  }, [arenaOrigin, creds, pushEvents]);
 
-  // Initial load + 8s polling when visible (stops automatically if token expired)
+  const hasPendingSub = Boolean(state?.submissions.some((s) => s.verdict === "PENDING"));
+
+  // Adaptive polling: 3s while judging PENDING submissions, 8s otherwise
   useEffect(() => {
     if (sessionExpired) return;
     const t = setTimeout(() => void pollState(), 0);
     const id = setInterval(() => {
       if (!document.hidden) void pollState();
-    }, 8_000);
+    }, hasPendingSub ? 3_000 : 8_000);
     return () => {
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [pollState, sessionExpired]);
+  }, [pollState, sessionExpired, hasPendingSub]);
 
   // 1s countdown ticker
   useEffect(() => {
@@ -178,23 +229,48 @@ export function IcpcCockpit({
     };
   }, []);
 
-  // Load & refresh Clarifications / Scoreboard when their drawer tab is open (with cancellation guard)
+  // Poll clarifications in background (20s closed, 10s open) so teams never miss judge broadcasts
   useEffect(() => {
-    if (drawer !== "clarifications" && drawer !== "scoreboard") return;
+    if (sessionExpired) return;
     let cancelled = false;
 
-    const load = () => {
-      if (drawer === "clarifications") {
-        void fetchIcpcClarifications(arenaOrigin, creds).then((rows) => {
-          if (!cancelled) setClarifications(rows);
-        });
-      } else if (drawer === "scoreboard") {
-        void fetchIcpcScoreboard(arenaOrigin, creds).then((board) => {
-          if (!cancelled) setScoreboard(board);
-        });
-      }
+    const loadClars = () => {
+      void fetchIcpcClarifications(arenaOrigin, creds).then((rows) => {
+        if (cancelled) return;
+        setClarifications(rows);
+        if (seenClarIdsRef.current !== null) {
+          const newEvents = detectNewJudgeClarifications(seenClarIdsRef.current, rows);
+          if (newEvents.length > 0) {
+            pushEvents(newEvents);
+            if (drawer !== "clarifications") {
+              setUnreadClars((n) => n + newEvents.length);
+            }
+          }
+        }
+        seenClarIdsRef.current = new Set(rows.map((r) => r.id));
+      });
     };
 
+    const t = setTimeout(loadClars, 1_500);
+    const id = setInterval(() => {
+      if (!document.hidden) loadClars();
+    }, drawer === "clarifications" ? 10_000 : 20_000);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+      clearInterval(id);
+    };
+  }, [drawer, arenaOrigin, creds, sessionExpired, pushEvents]);
+
+  // Load & refresh Scoreboard when its drawer tab is open
+  useEffect(() => {
+    if (drawer !== "scoreboard" || sessionExpired) return;
+    let cancelled = false;
+    const load = () => {
+      void fetchIcpcScoreboard(arenaOrigin, creds).then((board) => {
+        if (!cancelled) setScoreboard(board);
+      });
+    };
     const t = setTimeout(load, 0);
     const id = setInterval(() => {
       if (!document.hidden) load();
@@ -204,7 +280,7 @@ export function IcpcCockpit({
       clearTimeout(t);
       clearInterval(id);
     };
-  }, [drawer, arenaOrigin, creds]);
+  }, [drawer, arenaOrigin, creds, sessionExpired]);
 
   if (sessionExpired) {
     return (
@@ -354,23 +430,68 @@ export function IcpcCockpit({
               ["statement", "PDF"],
               ["samples", `SAMPLES${activeProblem ? ` (${activeProblem.samples.length})` : ""}`],
               ["submissions", `SUBS (${state.submissions.length})`],
-              ["clarifications", "CLARS"],
+              ["clarifications", unreadClars > 0 ? `CLARS (${unreadClars}!)` : "CLARS"],
               ["scoreboard", "BOARD"],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              onClick={() => setDrawer((prev) => (prev === id ? null : id))}
+              onClick={() => {
+                if (id === "clarifications") setUnreadClars(0);
+                setDrawer((prev) => (prev === id ? null : id));
+              }}
               className={`h-7 border px-2 font-mono text-[11px] font-bold ${
                 drawer === id
                   ? "border-phosphor bg-phosphor text-navy"
-                  : "border-paper/35 text-paper hover:border-paper"
+                  : id === "clarifications" && unreadClars > 0
+                    ? "border-amber bg-amber/25 text-amber"
+                    : "border-paper/35 text-paper hover:border-paper"
               }`}
             >
               {label}
             </button>
           ))}
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              try {
+                localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
+              } catch {
+                // ignore
+              }
+            }}
+            title={soundEnabled ? "Mute verdict chimes" : "Enable verdict chimes"}
+            className="h-7 border border-paper/30 px-1.5 font-mono text-[11px] text-paper/80 hover:text-paper"
+          >
+            {soundEnabled ? "🔊" : "🔇"}
+          </button>
+
+          {notifPerm !== "unsupported" && notifPerm !== "denied" && (
+            <button
+              type="button"
+              onClick={() => {
+                if (notifPerm === "default" && typeof Notification !== "undefined") {
+                  void Notification.requestPermission().then((p) => setNotifPerm(p));
+                }
+              }}
+              title={
+                notifPerm === "granted"
+                  ? "Desktop verdict & clarification notifications active"
+                  : "Enable desktop notifications for verdicts & judge broadcasts"
+              }
+              className={`h-7 border px-1.5 font-mono text-[11px] ${
+                notifPerm === "granted"
+                  ? "border-phosphor/60 bg-phosphor/15 text-phosphor"
+                  : "border-paper/30 text-paper/80 hover:text-paper"
+              }`}
+            >
+              {notifPerm === "granted" ? "🔔 ON" : "🔔"}
+            </button>
+          )}
 
           <button
             type="button"
@@ -393,6 +514,47 @@ export function IcpcCockpit({
           )}
         </div>
       </div>
+
+      {/* Floating Live Verdict & Clarification Toasts */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed right-4 top-14 z-50 flex w-80 max-w-[92vw] flex-col gap-2 pointer-events-none"
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto border-2 px-3.5 py-2.5 shadow-hard transition ${
+                t.kind === "ac"
+                  ? "border-phosphor bg-console text-paper"
+                  : t.kind === "clar"
+                    ? "border-amber bg-console text-paper"
+                    : "border-signal bg-console text-paper"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {t.balloonColor && (
+                    <span
+                      className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
+                      style={{ backgroundColor: t.balloonColor }}
+                    />
+                  )}
+                  <p className="font-mono text-xs font-bold">{t.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                  className="font-mono text-[11px] text-paper/60 hover:text-paper"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="mt-1 font-mono text-[11px] text-paper/80">{t.body}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Submit Verdict Banner */}
       {submitBanner && (
