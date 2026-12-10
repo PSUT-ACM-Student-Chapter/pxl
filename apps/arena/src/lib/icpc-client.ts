@@ -1,0 +1,619 @@
+// Typed CLICS v4 / DOMjudge 8.3 API client with singleflight fanout caching,
+// time-limit impact analysis, and model-solution verification.
+// Kept pure of Next.js / DB imports so it can be unit-tested cleanly with node:test.
+
+export type DomjudgeConfig = {
+  baseUrl: string;
+  username: string;
+  password: string;
+  timeoutMs?: number;
+};
+
+const MAX_ERROR_BODY_CHARS = 2048;
+
+export class DomjudgeApiError extends Error {
+  readonly status: number;
+  readonly path: string;
+  readonly body: string;
+
+  constructor(status: number, path: string, body: string) {
+    const capped = body.length > MAX_ERROR_BODY_CHARS ? `${body.slice(0, MAX_ERROR_BODY_CHARS)}…` : body;
+    super(`DOMjudge API ${status} on ${path}: ${capped.slice(0, 200)}`);
+    this.name = "DomjudgeApiError";
+    this.status = status;
+    this.path = path;
+    this.body = capped;
+  }
+}
+
+/** Validate and encode a single URL path segment, blocking traversal ("." / ".." / slashes). */
+export function encodeSegment(segment: string): string {
+  const trimmed = segment.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || /[/\\]/.test(trimmed)) {
+    throw new RangeError(`Invalid DOMjudge path segment: ${JSON.stringify(segment)}`);
+  }
+  return encodeURIComponent(trimmed);
+}
+
+export type ClicsContest = {
+  id: string;
+  name: string;
+  formal_name?: string | null;
+  start_time?: string | null;
+  duration: string;
+  scoreboard_freeze_duration?: string | null;
+  penalty_time?: number;
+};
+
+export type ClicsProblem = {
+  id: string;
+  label: string;
+  name: string;
+  ordinal: number;
+  rgb?: string | null;
+  color?: string | null;
+  time_limit: number; // seconds
+  test_data_count?: number;
+};
+
+export type ClicsTeam = {
+  id: string;
+  icpc_id?: string | null;
+  name: string;
+  display_name?: string | null;
+  group_ids?: string[];
+  organization_id?: string | null;
+  location?: { description?: string | null } | null;
+};
+
+export type ClicsSubmission = {
+  id: string;
+  language_id: string;
+  problem_id: string;
+  team_id: string;
+  time: string;
+  contest_time: string;
+};
+
+export type ClicsJudgement = {
+  id: string;
+  submission_id: string;
+  judgement_type_id: string | null; // "AC" | "WA" | "TLE" | "MLE" | "RTE" | "CE" | null (pending)
+  start_time: string;
+  end_time: string | null;
+  max_run_time: number | null; // seconds
+  valid?: boolean;
+};
+
+export type ClicsClarification = {
+  id: string;
+  from_team_id: string | null;
+  to_team_id: string | null;
+  reply_to_id: string | null;
+  problem_id: string | null;
+  text: string;
+  time: string;
+  contest_time: string;
+  answered?: boolean;
+};
+
+export type ClicsScoreboardRow = {
+  rank: number;
+  team_id: string;
+  score: { num_solved: number; total_time: number };
+  problems: Array<{
+    problem_id: string;
+    num_judged: number;
+    num_pending: number;
+    solved: boolean;
+    time?: number;
+    first_to_solve?: boolean;
+  }>;
+};
+
+export type ClicsScoreboard = {
+  event_id?: string;
+  time: string;
+  contest_time: string;
+  rows: ClicsScoreboardRow[];
+};
+
+export type DomjudgeJudgehost = {
+  hostname: string;
+  active: boolean;
+  polltime: number | null;
+};
+
+export type TimeLimitImpactEntry = {
+  submissionId: string;
+  teamId?: string;
+  judgementTypeId: string | null;
+  maxRunTimeSec: number | null;
+  valid?: boolean;
+};
+
+export type TimeLimitImpactReport = {
+  newTimeLimitSec: number;
+  oldTimeLimitSec?: number;
+  marginRatio: number;
+  totalJudged: number;
+  acToTle: TimeLimitImpactEntry[];
+  acNearLimit: TimeLimitImpactEntry[];
+  unknownRuntimeAc: TimeLimitImpactEntry[];
+  tleMayPass: TimeLimitImpactEntry[];
+  safeAcCount: number;
+};
+
+export type ModelSolutionCheckInput = {
+  id: string;
+  name: string;
+  expectedVerdict: "AC" | "TLE" | "WA" | "MLE" | "RTE";
+  actualVerdict: string | null;
+  maxRunTimeMs: number | null;
+};
+
+export type ModelSolutionCheckResult = {
+  id: string;
+  name: string;
+  expectedVerdict: string;
+  actualVerdict: string | null;
+  maxRunTimeMs: number | null;
+  verdictMatches: boolean;
+  tightHeadroom: boolean;
+  ok: boolean;
+  message: string;
+};
+
+/**
+ * Pure safety analysis before applying a new time limit to a problem.
+ * Skips superseded (`valid === false`) judgements, tracks unknown-runtime ACs
+ * separately, flags AC->TLE flips & near-limit ACs, and only flags TLEs as
+ * potentially passing when the time limit is being raised.
+ */
+export function analyzeTimeLimitImpact(
+  judgements: readonly TimeLimitImpactEntry[],
+  newTimeLimitSec: number,
+  opts?: { oldTimeLimitSec?: number; marginRatio?: number },
+): TimeLimitImpactReport {
+  if (!Number.isFinite(newTimeLimitSec) || newTimeLimitSec <= 0) {
+    throw new RangeError(`newTimeLimitSec must be a positive finite number (got ${newTimeLimitSec})`);
+  }
+
+  const marginRatio = Math.max(0, Math.min(0.5, opts?.marginRatio ?? 0.1));
+  const oldTimeLimitSec = opts?.oldTimeLimitSec;
+  const raisingLimit = oldTimeLimitSec !== undefined && Number.isFinite(oldTimeLimitSec) && newTimeLimitSec > oldTimeLimitSec;
+  const warningThreshold = newTimeLimitSec * (1 - marginRatio);
+
+  const acToTle: TimeLimitImpactEntry[] = [];
+  const acNearLimit: TimeLimitImpactEntry[] = [];
+  const unknownRuntimeAc: TimeLimitImpactEntry[] = [];
+  const tleMayPass: TimeLimitImpactEntry[] = [];
+  let safeAcCount = 0;
+  let totalJudged = 0;
+
+  for (const j of judgements) {
+    if (j.valid === false) continue;
+    totalJudged++;
+
+    const verdict = j.judgementTypeId;
+    const rt = j.maxRunTimeSec;
+
+    if (verdict === "AC") {
+      if (rt === null || !Number.isFinite(rt)) {
+        unknownRuntimeAc.push(j);
+      } else if (rt > newTimeLimitSec) {
+        acToTle.push(j);
+      } else if (rt >= warningThreshold) {
+        acNearLimit.push(j);
+      } else {
+        safeAcCount++;
+      }
+    } else if ((verdict === "TLE" || verdict === "TIMELIMIT") && (raisingLimit || (rt !== null && rt < newTimeLimitSec))) {
+      tleMayPass.push(j);
+    }
+  }
+
+  return {
+    newTimeLimitSec,
+    oldTimeLimitSec,
+    marginRatio,
+    totalJudged,
+    acToTle,
+    acNearLimit,
+    unknownRuntimeAc,
+    tleMayPass,
+    safeAcCount,
+  };
+}
+
+/**
+ * Pure verification of model/jury solutions against a problem's time limit.
+ * Requires at least one solution to pass, flags verdict mismatches, and warns on
+ * AC solutions using > `headroomRatio` (default 50%) of TL.
+ */
+export function evaluateModelSolutions(
+  solutions: readonly ModelSolutionCheckInput[],
+  timeLimitMs: number,
+  headroomRatio = 0.5,
+): { allPassed: boolean; hasWarnings: boolean; results: ModelSolutionCheckResult[] } {
+  if (!Number.isFinite(timeLimitMs) || timeLimitMs <= 0) {
+    throw new RangeError(`timeLimitMs must be a positive finite number (got ${timeLimitMs})`);
+  }
+
+  const results: ModelSolutionCheckResult[] = solutions.map((s) => {
+    const verdictMatches = s.actualVerdict === s.expectedVerdict;
+    const tightHeadroom =
+      s.expectedVerdict === "AC" &&
+      verdictMatches &&
+      s.maxRunTimeMs !== null &&
+      s.maxRunTimeMs > timeLimitMs * headroomRatio;
+
+    let message = "OK";
+    if (!s.actualVerdict) {
+      message = "Pending judgement";
+    } else if (!verdictMatches) {
+      message = `Expected ${s.expectedVerdict}, got ${s.actualVerdict}`;
+    } else if (tightHeadroom) {
+      const pct = Math.round(((s.maxRunTimeMs ?? 0) / timeLimitMs) * 100);
+      message = `Tight headroom: ${s.maxRunTimeMs}ms (${pct}% of ${timeLimitMs}ms TL)`;
+    }
+
+    return {
+      id: s.id,
+      name: s.name,
+      expectedVerdict: s.expectedVerdict,
+      actualVerdict: s.actualVerdict,
+      maxRunTimeMs: s.maxRunTimeMs,
+      verdictMatches,
+      tightHeadroom,
+      ok: verdictMatches,
+      message,
+    };
+  });
+
+  return {
+    allPassed: results.length > 0 && results.every((r) => r.ok),
+    hasWarnings: results.some((r) => r.tightHeadroom),
+    results,
+  };
+}
+
+/**
+ * Bounded singleflight + TTL in-memory fanout cache with generation-guarded invalidation.
+ * Ensures N concurrent contestant polls trigger only 1 upstream DOMjudge call while
+ * preventing stale in-flight responses from poisoning the cache after a mutation.
+ */
+export class IcpcFanoutCache {
+  private readonly entries = new Map<string, { value: unknown; expiresAt: number }>();
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly now: () => number;
+  private readonly maxEntries: number;
+  private generation = 0;
+
+  constructor(opts?: { now?: () => number; maxEntries?: number }) {
+    this.now = opts?.now ?? (() => Date.now());
+    this.maxEntries = Math.max(1, opts?.maxEntries ?? 500);
+  }
+
+  private evictIfNeeded(nowMs: number): void {
+    if (this.entries.size < this.maxEntries) return;
+    for (const [k, v] of this.entries) {
+      if (v.expiresAt <= nowMs) this.entries.delete(k);
+    }
+    while (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  async getOrLoad<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+    if (ttlMs <= 0) return loader();
+
+    const t = this.now();
+    const cached = this.entries.get(key);
+    if (cached && cached.expiresAt > t) {
+      return cached.value as T;
+    }
+
+    const existing = this.inflight.get(key);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+
+    const startGen = this.generation;
+    const promise = loader()
+      .then((value) => {
+        if (startGen === this.generation) {
+          const nowMs = this.now();
+          this.evictIfNeeded(nowMs);
+          this.entries.set(key, { value, expiresAt: nowMs + ttlMs });
+        }
+        return value;
+      })
+      .finally(() => {
+        if (this.inflight.get(key) === promise) {
+          this.inflight.delete(key);
+        }
+      });
+
+    this.inflight.set(key, promise);
+    return promise;
+  }
+
+  invalidatePrefix(prefix: string): void {
+    this.generation++;
+    for (const key of this.entries.keys()) {
+      if (key.startsWith(prefix)) this.entries.delete(key);
+    }
+    for (const key of this.inflight.keys()) {
+      if (key.startsWith(prefix)) this.inflight.delete(key);
+    }
+  }
+
+  clear(): void {
+    this.generation++;
+    this.entries.clear();
+    this.inflight.clear();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+export function getDomjudgeConfig(): DomjudgeConfig | null {
+  const baseUrl = process.env.DOMJUDGE_API_URL?.trim();
+  const username = process.env.DOMJUDGE_API_USER?.trim();
+  const password = process.env.DOMJUDGE_API_PASS?.trim();
+  if (!baseUrl || !username || !password) return null;
+  return { baseUrl: baseUrl.replace(/\/+$/, ""), username, password };
+}
+
+type FetchFn = typeof fetch;
+
+/**
+ * Typed CLICS v4 / DOMjudge 8.3 REST client with built-in singleflight fanout cache.
+ * Callers must treat cached array/object returns as immutable.
+ */
+export class DomjudgeClient {
+  private readonly baseUrl: string;
+  private readonly authHeader: string;
+  private readonly timeoutMs: number;
+  private readonly fetchFn: FetchFn;
+  readonly cache: IcpcFanoutCache;
+
+  constructor(
+    config: DomjudgeConfig,
+    opts?: { fetchFn?: FetchFn; cache?: IcpcFanoutCache },
+  ) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, "");
+    this.authHeader = `Basic ${Buffer.from(`${config.username}:${config.password}`).toString("base64")}`;
+    this.timeoutMs = config.timeoutMs ?? 15_000;
+    this.fetchFn = opts?.fetchFn ?? fetch;
+    this.cache = opts?.cache ?? new IcpcFanoutCache();
+  }
+
+  private async request<T>(
+    path: string,
+    init?: RequestInit & { responseType?: "json" | "text" | "bytes"; timeoutMs?: number },
+  ): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? this.timeoutMs);
+
+    try {
+      const headers = new Headers(init?.headers);
+      headers.set("Authorization", this.authHeader);
+      if (!headers.has("Accept") && init?.responseType !== "bytes") {
+        headers.set("Accept", "application/json");
+      }
+
+      const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new DomjudgeApiError(res.status, path, body);
+      }
+
+      if (init?.responseType === "bytes") {
+        return new Uint8Array(await res.arrayBuffer()) as unknown as T;
+      }
+      if (init?.responseType === "text") {
+        return (await res.text()) as unknown as T;
+      }
+      if (res.status === 204) {
+        return undefined as unknown as T;
+      }
+      return (await res.json()) as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // --- Health & Judgehosts ---
+
+  async ping(): Promise<{ ok: boolean; apiVersion?: string; domjudgeVersion?: string }> {
+    const data = await this.request<{ api_version?: string; domjudge_version?: string }>("/version");
+    return {
+      ok: true,
+      apiVersion: data.api_version,
+      domjudgeVersion: data.domjudge_version,
+    };
+  }
+
+  async getJudgehosts(): Promise<DomjudgeJudgehost[]> {
+    return this.request<DomjudgeJudgehost[]>("/judgehosts");
+  }
+
+  // --- Contests ---
+
+  async listContests(): Promise<ClicsContest[]> {
+    return this.request<ClicsContest[]>("/contests");
+  }
+
+  async getContest(contestId: string): Promise<ClicsContest> {
+    return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`);
+  }
+
+  // --- Problems ---
+
+  async listProblems(contestId: string): Promise<ClicsProblem[]> {
+    return this.request<ClicsProblem[]>(`/contests/${encodeSegment(contestId)}/problems`);
+  }
+
+  async listProblemsCached(contestId: string, ttlMs = 15_000): Promise<readonly ClicsProblem[]> {
+    return this.cache.getOrLoad(`c:${contestId}:problems`, ttlMs, () => this.listProblems(contestId));
+  }
+
+  async uploadProblemZip(
+    contestId: string,
+    zipBytes: Uint8Array,
+    opts?: { problemId?: string; filename?: string; timeoutMs?: number },
+  ): Promise<{ problem_id: string; messages?: unknown }> {
+    const form = new FormData();
+    const part: BlobPart =
+      zipBytes.buffer instanceof ArrayBuffer && zipBytes.byteOffset === 0 && zipBytes.byteLength === zipBytes.buffer.byteLength
+        ? zipBytes.buffer
+        : zipBytes.slice();
+    const blob = new Blob([part], { type: "application/zip" });
+    form.append("zip", blob, opts?.filename ?? "problem.zip");
+    if (opts?.problemId) {
+      form.append("problem", opts.problemId);
+    }
+
+    const res = await this.request<{ problem_id: string; messages?: unknown }>(
+      `/contests/${encodeSegment(contestId)}/problems`,
+      { method: "POST", body: form, timeoutMs: opts?.timeoutMs ?? 120_000 },
+    );
+    this.cache.invalidatePrefix(`c:${contestId}:`);
+    return res;
+  }
+
+  async getProblemStatementPdf(contestId: string, problemId: string): Promise<Uint8Array> {
+    return this.request<Uint8Array>(
+      `/contests/${encodeSegment(contestId)}/problems/${encodeSegment(problemId)}/statement`,
+      { headers: { Accept: "application/pdf" }, responseType: "bytes" },
+    );
+  }
+
+  // --- Teams ---
+
+  async listTeams(contestId: string): Promise<ClicsTeam[]> {
+    return this.request<ClicsTeam[]>(`/contests/${encodeSegment(contestId)}/teams`);
+  }
+
+  async upsertTeam(
+    contestId: string,
+    team: { id?: string; name: string; display_name?: string; group_ids?: string[]; organization_id?: string | null },
+  ): Promise<ClicsTeam> {
+    const cid = encodeSegment(contestId);
+    const path = team.id ? `/contests/${cid}/teams/${encodeSegment(team.id)}` : `/contests/${cid}/teams`;
+    const res = await this.request<ClicsTeam>(path, {
+      method: team.id ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(team),
+    });
+    this.cache.invalidatePrefix(`c:${contestId}:scoreboard`);
+    return res;
+  }
+
+  // --- Submissions & Judgements ---
+
+  async submitSolution(
+    contestId: string,
+    params: { problemId: string; languageId: string; code: string; filename: string; teamId?: string },
+  ): Promise<ClicsSubmission> {
+    const form = new FormData();
+    form.append("problem_id", params.problemId);
+    form.append("language_id", params.languageId);
+    if (params.teamId) {
+      form.append("team_id", params.teamId);
+    }
+    const blob = new Blob([params.code], { type: "text/plain" });
+    form.append("code[]", blob, params.filename);
+
+    const res = await this.request<ClicsSubmission>(
+      `/contests/${encodeSegment(contestId)}/submissions`,
+      { method: "POST", body: form },
+    );
+    this.cache.invalidatePrefix(`c:${contestId}:submissions`);
+    return res;
+  }
+
+  async listSubmissions(contestId: string): Promise<ClicsSubmission[]> {
+    return this.request<ClicsSubmission[]>(`/contests/${encodeSegment(contestId)}/submissions`);
+  }
+
+  async listSubmissionsCached(contestId: string, ttlMs = 3_000): Promise<readonly ClicsSubmission[]> {
+    return this.cache.getOrLoad(`c:${contestId}:submissions`, ttlMs, () => this.listSubmissions(contestId));
+  }
+
+  async listJudgements(contestId: string): Promise<ClicsJudgement[]> {
+    return this.request<ClicsJudgement[]>(`/contests/${encodeSegment(contestId)}/judgements`);
+  }
+
+  async listJudgementsCached(contestId: string, ttlMs = 3_000): Promise<readonly ClicsJudgement[]> {
+    return this.cache.getOrLoad(`c:${contestId}:judgements`, ttlMs, () => this.listJudgements(contestId));
+  }
+
+  // --- Clarifications ---
+
+  async listClarifications(contestId: string): Promise<ClicsClarification[]> {
+    return this.request<ClicsClarification[]>(`/contests/${encodeSegment(contestId)}/clarifications`);
+  }
+
+  async listClarificationsCached(contestId: string, ttlMs = 4_000): Promise<readonly ClicsClarification[]> {
+    return this.cache.getOrLoad(`c:${contestId}:clarifications`, ttlMs, () => this.listClarifications(contestId));
+  }
+
+  async createClarification(
+    contestId: string,
+    payload: { text: string; problem_id?: string | null; to_team_id?: string | null; reply_to_id?: string | null },
+  ): Promise<ClicsClarification> {
+    const res = await this.request<ClicsClarification>(
+      `/contests/${encodeSegment(contestId)}/clarifications`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    this.cache.invalidatePrefix(`c:${contestId}:clarifications`);
+    return res;
+  }
+
+  // --- Scoreboard ---
+
+  async getScoreboard(contestId: string, opts?: { publicOnly?: boolean }): Promise<ClicsScoreboard> {
+    const qs = opts?.publicOnly ? "?public=true" : "";
+    return this.request<ClicsScoreboard>(`/contests/${encodeSegment(contestId)}/scoreboard${qs}`);
+  }
+
+  async getScoreboardCached(
+    contestId: string,
+    opts?: { publicOnly?: boolean; ttlMs?: number },
+  ): Promise<Readonly<ClicsScoreboard>> {
+    const key = `c:${contestId}:scoreboard:${opts?.publicOnly ? "pub" : "all"}`;
+    return this.cache.getOrLoad(key, opts?.ttlMs ?? 3_000, () => this.getScoreboard(contestId, opts));
+  }
+}
+
+let sharedClient: { sig: string; client: DomjudgeClient } | null = null;
+
+/** Singleton DOMjudge client for Arena server routes (refreshes automatically if env changes). */
+export function getDomjudgeClient(): DomjudgeClient | null {
+  const cfg = getDomjudgeConfig();
+  if (!cfg) {
+    sharedClient = null;
+    return null;
+  }
+  const sig = `${cfg.baseUrl}|${cfg.username}|${cfg.password}`;
+  if (!sharedClient || sharedClient.sig !== sig) {
+    sharedClient = { sig, client: new DomjudgeClient(cfg) };
+  }
+  return sharedClient.client;
+}

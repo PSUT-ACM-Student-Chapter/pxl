@@ -1,0 +1,100 @@
+# Self-hosted DOMjudge (ICPC Contest Judge) for PXL Arena.
+# Deploy as a Docker Compose resource inside Coolify on the internal `coolify` network.
+# Arena connects to `domserver` internally via DOMJUDGE_API_URL=http://pxl-domserver/api/v4.
+#
+# Pulls official prebuilt pinned DOMjudge images directly (zero VPS builds).
+#
+# Required environment variables in Coolify:
+#   DOMJUDGE_DB_PASSWORD        — strong random password for MariaDB user `domjudge`
+#   DOMJUDGE_DB_ROOT_PASSWORD   — strong random password for MariaDB root
+#   DOMJUDGE_JUDGEDAEMON_PASS   — password from `domserver`'s /opt/domjudge/domserver/etc/restapi.secret
+#                                 (read once after first boot, then redeploy so judgehost-1 connects)
+
+services:
+  domjudge-db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1g
+    command:
+      - --max-connections=300
+      - --max-allowed-packet=512M
+      - --innodb-log-file-size=256M
+      - --innodb-buffer-pool-size=512M
+    environment:
+      - MARIADB_ROOT_PASSWORD=${DOMJUDGE_DB_ROOT_PASSWORD}
+      - MARIADB_USER=domjudge
+      - MARIADB_PASSWORD=${DOMJUDGE_DB_PASSWORD}
+      - MARIADB_DATABASE=domjudge
+    volumes:
+      - domjudge-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - domjudge-internal
+
+  domserver:
+    image: domjudge/domserver:8.3.1
+    restart: unless-stopped
+    depends_on:
+      domjudge-db:
+        condition: service_healthy
+    cpus: "1.5"
+    mem_limit: 1536m
+    environment:
+      - CONTAINER_TIMEZONE=Asia/Amman
+      - MYSQL_HOST=domjudge-db
+      - MYSQL_USER=domjudge
+      - MYSQL_DATABASE=domjudge
+      - MYSQL_PASSWORD=${DOMJUDGE_DB_PASSWORD}
+      - MYSQL_ROOT_PASSWORD=${DOMJUDGE_DB_ROOT_PASSWORD}
+      - FPM_MAX_CHILDREN=40
+    volumes:
+      - domjudge-data:/opt/domjudge/domserver/webapp/var
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/api/v4/version >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      domjudge-internal:
+      coolify:
+        aliases:
+          - pxl-domserver
+
+  judgehost-1:
+    image: domjudge/judgehost:8.3.1
+    restart: unless-stopped
+    privileged: true
+    depends_on:
+      domserver:
+        condition: service_healthy
+    hostname: pxl-judgehost-1
+    # Pin CPU & memory so judging bursts never starve Arena, Postgres, or Piston.
+    cpus: "2.0"
+    mem_limit: 2g
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    environment:
+      - CONTAINER_TIMEZONE=Asia/Amman
+      - DOMSERVER_BASEURL=http://domserver/
+      - JUDGEDAEMON_USERNAME=judgehost
+      - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
+      - DAEMON_ID=0
+    networks:
+      - domjudge-internal
+
+volumes:
+  domjudge-db-data:
+  domjudge-data:
+
+networks:
+  domjudge-internal:
+    driver: bridge
+  coolify:
+    external: true
