@@ -2,18 +2,15 @@
 # Deploy this as a Docker Compose resource inside Coolify on the internal network only
 # (do NOT attach a public domain). Arena connects to it via IDE_RUNNER_URL=http://pxl-piston:2000.
 #
-# Note: Piston needs `privileged: true` and `cgroup: host` on a cgroup v2 Linux host
-# (`stat -fc %T /sys/fs/cgroup/` == `cgroup2fs`, no `systemd.unified_cgroup_hierarchy=0`)
-# so its internal `isolate` sandbox can create per-job Linux namespaces/cgroups with no
-# network access. Keep this container strictly internal with zero app secrets or database
-# credentials mounted.
+# Note: Piston needs `privileged: true` so its internal `isolate` sandbox can create
+# per-job Linux namespaces/cgroups with no network access. Keep this container strictly
+# internal with zero app secrets or database credentials mounted.
 
 services:
   piston:
     image: ghcr.io/engineer-man/piston:latest
     restart: unless-stopped
     privileged: true
-    cgroup: host
     cpus: "2.0"
     mem_limit: 2g
     pids_limit: 256

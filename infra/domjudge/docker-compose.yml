@@ -37,7 +37,7 @@ services:
       - domjudge-internal
 
   domserver:
-    image: domjudge/domserver:9.0.1
+    image: domjudge/domserver:8.3.1
     restart: unless-stopped
     depends_on:
       domjudge-db:
@@ -68,7 +68,7 @@ services:
           - pxl-domserver
 
   judgehost-1:
-    image: domjudge/judgehost:9.0.1
+    image: domjudge/judgehost:8.3.1
     restart: unless-stopped
     privileged: true
     cgroup: host
