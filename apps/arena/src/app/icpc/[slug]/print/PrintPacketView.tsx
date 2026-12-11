@@ -150,7 +150,7 @@ export function PrintPacketView({
             <span className="text-ink/70 uppercase">Filter by Lab:</span>
             <a
               href={`/icpc/${encodedSlug}/print`}
-              className={`border px-2.5 py-0.5 ${!selectedLab ? "border-acm bg-acm text-white" : "border-line/40 bg-paper"}`}
+              className={`border px-2.5 py-0.5 ${!selectedLab ? "border-acm bg-acm text-white" : "border-line/40 bg-surface"}`}
             >
               All ({totalTeamCount})
             </a>
@@ -158,7 +158,7 @@ export function PrintPacketView({
               <a
                 key={lab}
                 href={`/icpc/${encodedSlug}/print?lab=${encodeURIComponent(lab)}`}
-                className={`border px-2.5 py-0.5 ${selectedLab === lab ? "border-acm bg-acm text-white" : "border-line/40 bg-paper"}`}
+                className={`border px-2.5 py-0.5 ${selectedLab === lab ? "border-acm bg-acm text-white" : "border-line/40 bg-surface"}`}
               >
                 {lab}
               </a>

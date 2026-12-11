@@ -772,7 +772,7 @@ export function AdminContestStudio({
               ← ICPC CONTESTS
             </Link>
             <span className="text-ink/30">/</span>
-            <span className="font-mono text-xs uppercase border border-line/50 bg-paper px-2 py-0.5">
+            <span className="font-mono text-xs uppercase border border-line/50 bg-surface px-2 py-0.5">
               /c/{contest.shortCode}
             </span>
             <span
@@ -785,7 +785,7 @@ export function AdminContestStudio({
               {contest.status}
             </span>
             {contest.isFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-console">
+              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-ink">
                 FROZEN
               </span>
             )}
@@ -977,7 +977,7 @@ export function AdminContestStudio({
                         setTab("overview");
                         setFlash(null);
                       }}
-                      className="border-2 border-line bg-paper px-2.5 py-1 font-mono text-xs font-bold uppercase text-console hover:bg-amber"
+                      className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold uppercase text-paper hover:bg-amber hover:text-console"
                     >
                       GO TO OVERVIEW →
                     </button>
@@ -987,7 +987,7 @@ export function AdminContestStudio({
                       href={flash.href}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="border-2 border-line bg-paper px-2.5 py-1 font-mono text-xs font-bold uppercase text-console hover:bg-amber"
+                      className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold uppercase text-paper hover:bg-amber hover:text-console"
                     >
                       {flash.hrefLabel ?? "OPEN ↗"}
                     </a>
@@ -1028,7 +1028,7 @@ export function AdminContestStudio({
             className={`border-2 px-4 py-2 font-term text-base font-semibold transition-colors ${
               tab === id
                 ? "border-line bg-acm text-white shadow-hard"
-                : "border-line/40 bg-panel text-ink hover:bg-paper"
+                : "border-line/40 bg-panel text-ink hover:bg-surface"
             }`}
           >
             {label}
@@ -1059,7 +1059,7 @@ export function AdminContestStudio({
                     className={`border-2 px-3 py-1.5 font-mono text-xs uppercase ${
                       contest.status === s
                         ? "border-line bg-acm text-white font-bold"
-                        : "border-line/40 bg-paper text-ink hover:border-line"
+                        : "border-line/40 bg-surface text-ink hover:border-line"
                     }`}
                   >
                     {s}
@@ -1121,7 +1121,7 @@ export function AdminContestStudio({
                       onChange={(e) => {
                         if (e.target.value) setDjContestId(e.target.value);
                       }}
-                      className="w-full border-2 border-line bg-paper px-3 py-1.5 font-mono text-xs"
+                      className="w-full border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
                     >
                       <option value="">— Pick existing DOMjudge contest —</option>
                       {domjudge.contests.map((c) => (
@@ -1136,7 +1136,7 @@ export function AdminContestStudio({
                       value={djContestId}
                       onChange={(e) => setDjContestId(e.target.value)}
                       placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
-                      className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                      className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
                     />
                     <button
                       type="button"
@@ -1238,7 +1238,7 @@ export function AdminContestStudio({
                   max={300}
                   value={cooldownSec}
                   onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))))}
-                  className="w-28 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                  className="w-28 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
                 />
                 {[0, 10, 30, 60].map((preset) => (
                   <button
@@ -1246,7 +1246,7 @@ export function AdminContestStudio({
                     type="button"
                     onClick={() => setCooldownSec(preset)}
                     className={`border px-2.5 py-1 font-mono text-xs ${
-                      cooldownSec === preset ? "border-line bg-acm text-white" : "border-line/40 bg-paper"
+                      cooldownSec === preset ? "border-line bg-acm text-white" : "border-line/40 bg-surface"
                     }`}
                   >
                     {preset}s
@@ -1282,7 +1282,7 @@ export function AdminContestStudio({
                 <select
                   value={annSeverity}
                   onChange={(e) => setAnnSeverity(e.target.value as "info" | "warning" | "urgent")}
-                  className="border-2 border-line bg-paper px-2.5 py-1.5 font-mono text-xs"
+                  className="border-2 border-line bg-surface px-2.5 py-1.5 font-mono text-xs"
                 >
                   <option value="info">INFO</option>
                   <option value="warning">WARNING</option>
@@ -1293,7 +1293,7 @@ export function AdminContestStudio({
                   onChange={(e) => setAnnText(e.target.value)}
                   maxLength={500}
                   placeholder="e.g. Contest extended by 15 minutes · Lunch in Hall B"
-                  className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                  className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                 />
                 <button
                   type="button"
@@ -1315,7 +1315,7 @@ export function AdminContestStudio({
                   {contest.announcements.map((a) => (
                     <div
                       key={a.id}
-                      className="flex items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2 text-sm"
+                      className="flex items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2 text-sm"
                     >
                       <span className="font-term">
                         <strong className="mr-1.5 font-mono text-xs uppercase">[{a.severity}]</strong>
@@ -1347,7 +1347,7 @@ export function AdminContestStudio({
                     TV / hall display URL protected by a secret key (never public without the link).
                   </p>
                 </div>
-                <span className="border border-line/40 bg-paper px-2 py-0.5 font-mono text-xs">
+                <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
                   {contest.projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
                 </span>
               </div>
@@ -1444,7 +1444,7 @@ export function AdminContestStudio({
                       onChange={(e) => setDeleteSlugInput(e.target.value)}
                       placeholder={contest.slug}
                       autoComplete="off"
-                      className="min-w-48 flex-1 border-2 border-signal bg-paper px-3 py-1.5 font-mono text-sm"
+                      className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
                     />
                     <button
                       type="button"
@@ -1505,7 +1505,7 @@ export function AdminContestStudio({
                   max={10}
                   value={rules.regularCount}
                   onChange={(e) => setRules({ ...rules, regularCount: Math.max(1, Number(e.target.value) || 1) })}
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
               </div>
 
@@ -1519,7 +1519,7 @@ export function AdminContestStudio({
                   onChange={(e) =>
                     setRules({ ...rules, firstProblemSolveCount: Math.max(1, Number(e.target.value) || 2) })
                   }
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
               </div>
 
@@ -1529,7 +1529,7 @@ export function AdminContestStudio({
                   value={rules.firstProblemBadge ?? ""}
                   onChange={(e) => setRules({ ...rules, firstProblemBadge: e.target.value })}
                   placeholder="First to Solve"
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                 />
               </div>
 
@@ -1543,7 +1543,7 @@ export function AdminContestStudio({
                   onChange={(e) =>
                     setRules({ ...rules, firstEverSolveCount: Math.max(1, Number(e.target.value) || 3) })
                   }
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
               </div>
 
@@ -1553,7 +1553,7 @@ export function AdminContestStudio({
                   value={rules.firstEverBadge ?? ""}
                   onChange={(e) => setRules({ ...rules, firstEverBadge: e.target.value })}
                   placeholder="First Blood"
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                 />
               </div>
             </div>
@@ -1579,7 +1579,7 @@ export function AdminContestStudio({
                   </p>
                 </div>
                 {domjudge.version && (
-                  <span className="border border-line/40 bg-paper px-2.5 py-1 font-mono text-xs text-ink/75">
+                  <span className="border border-line/40 bg-surface px-2.5 py-1 font-mono text-xs text-ink/75">
                     DOMjudge {domjudge.version}
                   </span>
                 )}
@@ -1597,7 +1597,7 @@ export function AdminContestStudio({
                       Judgehosts ({domjudge.activeJudgehosts}/{domjudge.totalJudgehosts} active)
                     </p>
                     {domjudge.judgehosts.length === 0 ? (
-                      <p className="border border-line/30 bg-paper px-3 py-2 font-term text-sm text-ink/60">
+                      <p className="border border-line/30 bg-surface px-3 py-2 font-term text-sm text-ink/60">
                         No judgehosts registered yet.
                       </p>
                     ) : (
@@ -1608,7 +1608,7 @@ export function AdminContestStudio({
                           return (
                             <div
                               key={h.hostname}
-                              className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2"
+                              className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
                             >
                               <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
                                 <span className="font-bold">{h.hostname}</span>
@@ -1618,7 +1618,7 @@ export function AdminContestStudio({
                                       ? "border-signal/60 bg-signal/10 text-signal"
                                       : h.online
                                         ? "border-acm/60 bg-acm/10 text-acm-dark"
-                                        : "border-amber bg-amber/15 text-amber"
+                                        : "border-amber bg-amber/15 text-ink"
                                   }`}
                                 >
                                   {!h.enabled ? "DISABLED" : h.online ? "ONLINE" : "OFFLINE"}
@@ -1663,16 +1663,16 @@ export function AdminContestStudio({
                       ) : (
                         <div className="space-y-2">
                           <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
-                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                            <span className="border border-line/40 bg-surface px-2 py-0.5">
                               Started: {domjudge.state.started ? "YES" : "NO"}
                             </span>
-                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                            <span className="border border-line/40 bg-surface px-2 py-0.5">
                               Frozen: {domjudge.state.frozen ? "YES" : "NO"}
                             </span>
-                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                            <span className="border border-line/40 bg-surface px-2 py-0.5">
                               Thawed: {domjudge.state.thawed ? "YES" : "NO"}
                             </span>
-                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                            <span className="border border-line/40 bg-surface px-2 py-0.5">
                               Ended: {domjudge.state.ended ? "YES" : "NO"}
                             </span>
                           </div>
@@ -1708,7 +1708,7 @@ export function AdminContestStudio({
                             {domjudge.languages.map((l) => (
                               <span
                                 key={l.id}
-                                className="border border-line/40 bg-paper px-2 py-0.5 font-mono text-[11px]"
+                                className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-[11px]"
                               >
                                 {l.id}
                               </span>
@@ -1753,7 +1753,7 @@ export function AdminContestStudio({
                   value={polyContestId}
                   onChange={(e) => setPolyContestId(e.target.value.replace(/\D/g, ""))}
                   placeholder="e.g. 42150"
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                 />
               </div>
               <div className="space-y-1">
@@ -1763,7 +1763,7 @@ export function AdminContestStudio({
                   autoComplete="off"
                   onChange={(e) => setPolyKey(e.target.value)}
                   placeholder="polygon.codeforces.com → Settings"
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
                 />
               </div>
               <div className="space-y-1">
@@ -1774,7 +1774,7 @@ export function AdminContestStudio({
                   value={polySecret}
                   onChange={(e) => setPolySecret(e.target.value)}
                   placeholder="••••••••••••••••"
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-xs"
                 />
               </div>
               <div className="flex items-end">
@@ -1826,7 +1826,7 @@ export function AdminContestStudio({
                       <label
                         key={r.letter}
                         className={`flex items-center justify-between gap-2 border px-3 py-2 font-mono text-xs ${
-                          ready ? "cursor-pointer border-line/50 bg-paper" : "opacity-65 border-signal/40 bg-signal/5"
+                          ready ? "cursor-pointer border-line/50 bg-surface" : "opacity-65 border-signal/40 bg-signal/5"
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
@@ -1898,10 +1898,10 @@ export function AdminContestStudio({
               }}
               className={`block border-2 border-dashed p-6 text-center transition ${
                 importBusy
-                  ? "cursor-not-allowed opacity-60 border-line/40 bg-paper"
+                  ? "cursor-not-allowed opacity-60 border-line/40 bg-surface"
                   : dragOver
                     ? "cursor-pointer border-acm bg-acm/10"
-                    : "cursor-pointer border-line/60 bg-paper hover:border-line"
+                    : "cursor-pointer border-line/60 bg-surface hover:border-line"
               }`}
             >
               <input
@@ -1925,7 +1925,7 @@ export function AdminContestStudio({
             </label>
 
             {uploadFiles.length > 0 && (
-              <div className="space-y-2 border-2 border-line/40 bg-paper p-3">
+              <div className="space-y-2 border-2 border-line/40 bg-surface p-3">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold uppercase text-ink/70">
                     Selected ({uploadFiles.length} file{uploadFiles.length === 1 ? "" : "s"})
@@ -1966,7 +1966,7 @@ export function AdminContestStudio({
                   value={uploadStartLetter}
                   onChange={(e) => setUploadStartLetter(e.target.value.toUpperCase().slice(0, 2))}
                   maxLength={2}
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-base uppercase"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-base uppercase"
                 />
               </div>
               <div className="space-y-1">
@@ -1975,7 +1975,7 @@ export function AdminContestStudio({
                   type="color"
                   value={uploadColor}
                   onChange={(e) => setUploadColor(e.target.value)}
-                  className="h-10 w-full border-2 border-line bg-paper p-1"
+                  className="h-10 w-full border-2 border-line bg-surface p-1"
                 />
               </div>
               <div className="space-y-1">
@@ -1983,7 +1983,7 @@ export function AdminContestStudio({
                 <input
                   value={uploadLabel}
                   onChange={(e) => setUploadLabel(e.target.value)}
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                 />
               </div>
             </div>
@@ -2013,7 +2013,7 @@ export function AdminContestStudio({
                           ? "border-signal bg-signal/10 text-signal"
                           : item.status === "uploading"
                             ? "border-amber bg-amber/15"
-                            : "border-line/30 bg-paper text-ink/70"
+                            : "border-line/30 bg-surface text-ink/70"
                     }`}
                   >
                     <span>
@@ -2054,7 +2054,7 @@ export function AdminContestStudio({
                             className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                               p.domjudgeProblemId
                                 ? "border-acm/60 bg-acm/10 text-acm-dark"
-                                : "border-amber bg-amber/15 text-amber"
+                                : "border-amber bg-amber/15 text-ink"
                             }`}
                           >
                             {p.domjudgeProblemId ? "DJ SYNCED" : "NOT SYNCED"}
@@ -2148,7 +2148,7 @@ export function AdminContestStudio({
                             <input
                               name="title"
                               defaultValue={p.title}
-                              className="w-full border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                              className="w-full border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                             />
                           </div>
                           <div className="space-y-1">
@@ -2160,7 +2160,7 @@ export function AdminContestStudio({
                                 type="number"
                                 min={100}
                                 defaultValue={p.timeLimitMs}
-                                className="w-full border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                                className="w-full border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
                               />
                               <button
                                 type="button"
@@ -2201,7 +2201,7 @@ export function AdminContestStudio({
                               type="number"
                               min={16}
                               defaultValue={p.memoryLimitMb}
-                              className="w-full border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                              className="w-full border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
                             />
                           </div>
                           <div className="space-y-1">
@@ -2210,7 +2210,7 @@ export function AdminContestStudio({
                               name="balloonColor"
                               type="color"
                               defaultValue={p.balloonColor}
-                              className="h-9 w-full border-2 border-line bg-paper p-1"
+                              className="h-9 w-full border-2 border-line bg-surface p-1"
                             />
                           </div>
                           <div className="space-y-1">
@@ -2218,7 +2218,7 @@ export function AdminContestStudio({
                             <input
                               name="balloonLabel"
                               defaultValue={p.balloonLabel}
-                              className="w-full border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                              className="w-full border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                             />
                           </div>
                           <div className="space-y-1 sm:col-span-2">
@@ -2227,13 +2227,13 @@ export function AdminContestStudio({
                               name="statementPdf"
                               type="file"
                               accept="application/pdf"
-                              className="w-full border-2 border-line bg-paper px-2 py-1 text-sm"
+                              className="w-full border-2 border-line bg-surface px-2 py-1 text-sm"
                             />
                           </div>
                         </div>
 
                         {/* Optional single test add/update */}
-                        <details className="border border-line/40 bg-paper p-3">
+                        <details className="border border-line/40 bg-surface p-3">
                           <summary className="cursor-pointer font-term text-sm font-semibold uppercase text-ink/80">
                             + Add / Replace Individual Test Case (Sample or Secret)
                           </summary>
@@ -2340,7 +2340,7 @@ export function AdminContestStudio({
                                       ? "border-acm/60 bg-acm/10 text-acm-dark"
                                       : mismatched
                                         ? "border-signal/60 bg-signal/10 text-signal"
-                                        : "border-line/50 bg-paper"
+                                        : "border-line/50 bg-surface"
                                   }`}
                                 >
                                   {s.name} · exp {s.expectedVerdict}
@@ -2351,7 +2351,7 @@ export function AdminContestStudio({
                             })}
                           </div>
                         )}
-                        <details className="border border-line/40 bg-paper p-3">
+                        <details className="border border-line/40 bg-surface p-3">
                           <summary className="cursor-pointer font-term text-sm font-semibold">
                             + Add Model Solution
                           </summary>
@@ -2453,17 +2453,17 @@ export function AdminContestStudio({
                 name="name"
                 required
                 placeholder="Team Name"
-                className="border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                className="border-2 border-line bg-surface px-3 py-2 font-term text-base"
               />
               <input
                 name="lab"
                 placeholder="Lab (e.g. Lab 302)"
-                className="border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                className="border-2 border-line bg-surface px-3 py-2 font-term text-base"
               />
               <input
                 name="seat"
                 placeholder="Seat (e.g. PC-19)"
-                className="border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                className="border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
               />
               <button type="submit" disabled={pending} className="btn btn-primary">
                 {pending ? "CREATING…" : "CREATE & PRINT ↗"}
@@ -2490,7 +2490,7 @@ export function AdminContestStudio({
                     name="formId"
                     value={selectedFormId}
                     onChange={(e) => setSelectedFormId(e.target.value)}
-                    className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                    className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                   >
                     {availableForms.map((f) => (
                       <option key={f.id} value={f.id}>
@@ -2501,7 +2501,7 @@ export function AdminContestStudio({
 
                   {selectedForm && (
                     <div key={selectedForm.id} className="grid gap-2 sm:grid-cols-2">
-                      <select name="teamNameFieldId" required className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                      <select name="teamNameFieldId" required className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                         <option value="">Team Name field…</option>
                         {selectedForm.fields.map((fl) => (
                           <option key={fl.id} value={fl.id}>
@@ -2509,7 +2509,7 @@ export function AdminContestStudio({
                           </option>
                         ))}
                       </select>
-                      <select name="affiliationFieldId" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                      <select name="affiliationFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                         <option value="">Affiliation field (optional)</option>
                         {selectedForm.fields.map((fl) => (
                           <option key={fl.id} value={fl.id}>
@@ -2517,7 +2517,7 @@ export function AdminContestStudio({
                           </option>
                         ))}
                       </select>
-                      <select name="categoryFieldId" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                      <select name="categoryFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                         <option value="">Category field (optional)</option>
                         {selectedForm.fields.map((fl) => (
                           <option key={fl.id} value={fl.id}>
@@ -2525,7 +2525,7 @@ export function AdminContestStudio({
                           </option>
                         ))}
                       </select>
-                      <select name="member1EmailFieldId" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                      <select name="member1EmailFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                         <option value="">Member 1 Email (optional)</option>
                         {selectedForm.fields.map((fl) => (
                           <option key={fl.id} value={fl.id}>
@@ -2533,7 +2533,7 @@ export function AdminContestStudio({
                           </option>
                         ))}
                       </select>
-                      <select name="member2EmailFieldId" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                      <select name="member2EmailFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                         <option value="">Member 2 Email (optional)</option>
                         {selectedForm.fields.map((fl) => (
                           <option key={fl.id} value={fl.id}>
@@ -2541,7 +2541,7 @@ export function AdminContestStudio({
                           </option>
                         ))}
                       </select>
-                      <select name="member3EmailFieldId" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                      <select name="member3EmailFieldId" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                         <option value="">Member 3 Email (optional)</option>
                         {selectedForm.fields.map((fl) => (
                           <option key={fl.id} value={fl.id}>
@@ -2556,7 +2556,7 @@ export function AdminContestStudio({
                   </p>
 
                   <div className="grid gap-2 sm:grid-cols-2">
-                    <select name="usernameMode" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                    <select name="usernameMode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                       <option value="slug">Usernames from Team Name (slug)</option>
                       <option value="prefix">Sequential Prefix (team01…)</option>
                     </select>
@@ -2564,7 +2564,7 @@ export function AdminContestStudio({
                       name="prefix"
                       defaultValue="team"
                       placeholder="Prefix (if sequential)"
-                      className="border border-line bg-paper px-2.5 py-1.5 font-mono text-sm"
+                      className="border border-line bg-surface px-2.5 py-1.5 font-mono text-sm"
                     />
                   </div>
 
@@ -2572,7 +2572,7 @@ export function AdminContestStudio({
                     name="labSpecText"
                     rows={2}
                     placeholder={"Auto-assign labs (optional):\nLab 301: 20\nLab 302: 25"}
-                    className="w-full border border-line bg-paper p-2 font-mono text-xs"
+                    className="w-full border border-line bg-surface p-2 font-mono text-xs"
                   />
 
                   <button type="submit" disabled={pending} className="btn btn-primary text-xs">
@@ -2597,10 +2597,10 @@ export function AdminContestStudio({
                 rows={4}
                 required
                 placeholder={"Paste 1 team per line, CSV, or copy-paste from Excel / Google Sheets:\nTeam Name,Affiliation,Category,Lab,Seat,Member 1,Email 1\nBit Wizards,PSUT,Official,Lab 301,PC-01,Ahmad,ahmad@psut.edu.jo"}
-                className="w-full border-2 border-line bg-paper p-2 font-mono text-xs"
+                className="w-full border-2 border-line bg-surface p-2 font-mono text-xs"
               />
               <div className="grid gap-2 sm:grid-cols-2">
-                <select name="usernameMode" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
+                <select name="usernameMode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                   <option value="slug">Usernames from Team Name (slug)</option>
                   <option value="prefix">Sequential Prefix (team01…)</option>
                 </select>
@@ -2608,14 +2608,14 @@ export function AdminContestStudio({
                   name="prefix"
                   defaultValue="team"
                   placeholder="Prefix"
-                  className="border border-line bg-paper px-2.5 py-1.5 font-mono text-sm"
+                  className="border border-line bg-surface px-2.5 py-1.5 font-mono text-sm"
                 />
               </div>
               <textarea
                 name="labSpecText"
                 rows={2}
                 placeholder={"Auto-assign labs if omitted in CSV (optional):\nLab 301: 20\nLab 302: 25"}
-                className="w-full border border-line bg-paper p-2 font-mono text-xs"
+                className="w-full border border-line bg-surface p-2 font-mono text-xs"
               />
               <button type="submit" disabled={pending} className="btn btn-primary text-xs">
                 {pending ? "GENERATING…" : "GENERATE TEAMS & PASSCODES"}
@@ -2653,7 +2653,7 @@ export function AdminContestStudio({
                     <button
                       type="button"
                       onClick={() => setTab("overview")}
-                      className="shrink-0 border-2 border-line bg-paper px-2.5 py-1 font-mono text-xs font-bold uppercase text-console hover:bg-amber"
+                      className="shrink-0 border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
                     >
                       {!contest.domjudgeContestId ? "LINK IN OVERVIEW →" : "FIX IN OVERVIEW →"}
                     </button>
@@ -2666,7 +2666,7 @@ export function AdminContestStudio({
                   value={teamQuery}
                   onChange={(e) => setTeamQuery(e.target.value)}
                   placeholder="Search team, username, lab, seat…"
-                  className="min-w-48 border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                  className="min-w-48 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                 />
                 <button
                   type="button"
@@ -2751,15 +2751,15 @@ export function AdminContestStudio({
                             name="lab"
                             defaultValue={t.lab ?? ""}
                             placeholder="Lab"
-                            className="w-24 border border-line/50 bg-paper px-2 py-0.5 text-sm"
+                            className="w-24 border border-line/50 bg-surface px-2 py-0.5 text-sm"
                           />
                           <input
                             name="seat"
                             defaultValue={t.seat ?? ""}
                             placeholder="Seat"
-                            className="w-20 border border-line/50 bg-paper px-2 py-0.5 font-mono text-xs"
+                            className="w-20 border border-line/50 bg-surface px-2 py-0.5 font-mono text-xs"
                           />
-                          <button type="submit" disabled={pending} className="border border-line/50 px-2 py-0.5 text-xs hover:bg-paper">
+                          <button type="submit" disabled={pending} className="border border-line/50 px-2 py-0.5 text-xs hover:bg-surface">
                             Save
                           </button>
                         </form>
@@ -2875,7 +2875,7 @@ export function AdminContestStudio({
                   onChange={(e) => setEditTitle(e.target.value)}
                   required
                   maxLength={120}
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                 />
               </div>
 
@@ -2887,7 +2887,7 @@ export function AdminContestStudio({
                   rows={2}
                   maxLength={1000}
                   placeholder="Shown on Contest Hub & listing"
-                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                 />
               </div>
 
@@ -2899,7 +2899,7 @@ export function AdminContestStudio({
                     onChange={(e) => setEditShortCode(e.target.value.toUpperCase())}
                     required
                     maxLength={20}
-                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm uppercase"
+                    className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm uppercase"
                   />
                 </div>
 
@@ -2909,7 +2909,7 @@ export function AdminContestStudio({
                     type="datetime-local"
                     value={editStartsAtLocal}
                     onChange={(e) => setEditStartsAtLocal(e.target.value)}
-                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                    className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                   />
                 </div>
 
@@ -2922,7 +2922,7 @@ export function AdminContestStudio({
                     step={5}
                     value={editDurationMin}
                     onChange={(e) => setEditDurationMin(Math.max(15, Math.min(1440, Number(e.target.value) || 300)))}
-                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                    className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                   />
                 </div>
 
@@ -2935,7 +2935,7 @@ export function AdminContestStudio({
                     step={5}
                     value={editFreezeMin}
                     onChange={(e) => setEditFreezeMin(Math.max(0, Math.min(300, Number(e.target.value) || 0)))}
-                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                    className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
                   />
                 </div>
               </div>
@@ -2999,7 +2999,7 @@ export function AdminContestStudio({
                         setAdjDisqualified(found.isDisqualified);
                       }
                     }}
-                    className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                    className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                   >
                     {teams.map((t) => (
                       <option key={t.id} value={t.id}>
@@ -3026,7 +3026,7 @@ export function AdminContestStudio({
                       onChange={(e) =>
                         setAdjPenaltyMin(Math.max(-600, Math.min(600, Math.round(Number(e.target.value) || 0))))
                       }
-                      className="w-28 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                      className="w-28 border-2 border-line bg-surface px-3 py-1.5 font-mono text-sm"
                     />
                     {([-20, -10, 0, 10, 20, 40] as const).map((preset) => (
                       <button
@@ -3034,7 +3034,7 @@ export function AdminContestStudio({
                         type="button"
                         onClick={() => setAdjPenaltyMin(preset)}
                         className={`border px-2 py-1 font-mono text-xs ${
-                          adjPenaltyMin === preset ? "border-line bg-acm text-white" : "border-line/40 bg-paper"
+                          adjPenaltyMin === preset ? "border-line bg-acm text-white" : "border-line/40 bg-surface"
                         }`}
                       >
                         {preset > 0 ? `+${preset}m` : `${preset}m`}
@@ -3049,7 +3049,7 @@ export function AdminContestStudio({
                     <select
                       value={adjCategory}
                       onChange={(e) => setAdjCategory(e.target.value as "official" | "unofficial" | "guest")}
-                      className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                      className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                     >
                       <option value="official">Official</option>
                       <option value="unofficial">Unofficial</option>
@@ -3100,12 +3100,12 @@ export function AdminContestStudio({
                     .map((t) => (
                       <div
                         key={t.id}
-                        className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
                       >
                         <div className="flex items-center gap-2 font-term text-sm">
                           <span className="font-semibold">{t.name}</span>
                           {t.penaltyAdjustmentMin !== 0 && (
-                            <span className="border border-amber bg-amber/15 px-1.5 py-0.5 font-mono text-xs font-bold text-amber">
+                            <span className="border border-amber bg-amber/15 px-1.5 py-0.5 font-mono text-xs font-bold text-ink">
                               {t.penaltyAdjustmentMin > 0 ? `+${t.penaltyAdjustmentMin}` : t.penaltyAdjustmentMin} min
                             </span>
                           )}
@@ -3199,13 +3199,13 @@ function LabCheckInGrid({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          <span className="border border-emerald-500/50 bg-emerald-500/10 px-2 py-1 text-emerald-700">
-            ● {onlineCount} ONLINE (≤5m)
+          <span className="border border-phosphor/60 bg-phosphor/15 px-2 py-1 text-ink">
+            <span className="text-phosphor">●</span> {onlineCount} ONLINE (≤5m)
           </span>
-          <span className="border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-amber-800">
-            ● {seenEarlierCount} SEEN EARLIER
+          <span className="border border-amber/60 bg-amber/15 px-2 py-1 text-ink">
+            <span className="text-amber">●</span> {seenEarlierCount} SEEN EARLIER
           </span>
-          <span className="border border-line/40 bg-paper px-2 py-1 text-ink/70">
+          <span className="border border-line/40 bg-surface px-2 py-1 text-ink/70">
             ○ {notCheckedInCount} NOT CHECKED IN
           </span>
           <button type="button" onClick={onRefresh} className="btn btn-ghost text-xs">
@@ -3230,15 +3230,15 @@ function LabCheckInGrid({
                     : "seen";
                 const cardCls =
                   state === "online"
-                    ? "border-emerald-500/60 bg-emerald-500/10"
+                    ? "border-phosphor/60 bg-phosphor/15"
                     : state === "seen"
-                      ? "border-amber-500/60 bg-amber-500/10"
-                      : "border-line/30 bg-paper/60 opacity-80";
+                      ? "border-amber/60 bg-amber/15"
+                      : "border-line/30 bg-surface/60 opacity-80";
                 const dotCls =
                   state === "online"
-                    ? "bg-emerald-500"
+                    ? "bg-phosphor"
                     : state === "seen"
-                      ? "bg-amber-500"
+                      ? "bg-amber"
                       : "bg-ink/30";
                 return (
                   <div
