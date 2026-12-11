@@ -80,7 +80,7 @@ export function CreateContestForm() {
             name="title"
             required
             placeholder="e.g. PSUT Winter ICPC 2026"
-            className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
           />
         </div>
 
@@ -89,7 +89,7 @@ export function CreateContestForm() {
           <input
             name="slug"
             placeholder="psut-winter-2026"
-            className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
           />
         </div>
 
@@ -98,7 +98,7 @@ export function CreateContestForm() {
           <input
             name="shortCode"
             placeholder="PSUT26"
-            className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm uppercase"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm uppercase"
           />
         </div>
 
@@ -107,7 +107,7 @@ export function CreateContestForm() {
           <input
             name="startsAt"
             type="datetime-local"
-            className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
           />
         </div>
 
@@ -120,13 +120,13 @@ export function CreateContestForm() {
             min="0.5"
             max="24"
             defaultValue="5"
-            className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+            className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
           />
         </div>
 
         <div className="space-y-1">
           <label className="block font-term text-sm uppercase text-ink/75">IDE &amp; Proctoring Policy</label>
-          <select name="idePolicy" defaultValue="strict_ide" className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base">
+          <select name="idePolicy" defaultValue="strict_ide" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
             <option value="strict_ide">Strict PXL IDE Only (Contest Lockdown)</option>
             <option value="open_ide">Open IDE (PXL IDE + Local Upload)</option>
           </select>
@@ -137,7 +137,7 @@ export function CreateContestForm() {
           {!linkExistingDj ? (
             <>
               <input type="hidden" name="autoCreateDomjudge" value="on" />
-              <p className="border-2 border-line/30 bg-paper/60 px-3 py-2 font-term text-sm text-ink/80">
+              <p className="border-2 border-line/30 bg-surface/60 px-3 py-2 font-term text-sm text-ink/80">
                 A matching contest will be created &amp; linked in DOMjudge automatically.
               </p>
             </>
@@ -147,7 +147,7 @@ export function CreateContestForm() {
                 name="domjudgeContestId"
                 required
                 placeholder="Existing DOMjudge External ID or CID (e.g. pcpc25)"
-                className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
               />
               <p className="font-term text-xs text-ink/70">
                 Must already exist in DOMjudge — Arena will link to it instead of creating a new one.

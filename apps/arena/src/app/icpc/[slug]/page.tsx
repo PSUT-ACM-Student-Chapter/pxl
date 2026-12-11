@@ -83,11 +83,11 @@ export default async function IcpcContestHubPage({
       <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-line/30 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs uppercase border border-line/50 bg-paper px-2 py-0.5">
+            <span className="font-mono text-xs uppercase border border-line/50 bg-surface px-2 py-0.5">
               {contest.status}
             </span>
             {contest.isFrozen && (
-              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-console">
+              <span className="border border-line bg-sky px-2 py-0.5 font-mono text-xs font-bold text-ink">
                 SCOREBOARD FROZEN
               </span>
             )}

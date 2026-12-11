@@ -983,7 +983,7 @@ export function ContestHubClient({
                 <select
                   value={clarProbId}
                   onChange={(e) => setClarProbId(e.target.value)}
-                  className="border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                  className="border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                 >
                   <option value="">General Question</option>
                   {problems.map((p) => (
@@ -996,7 +996,7 @@ export function ContestHubClient({
                   value={clarText}
                   onChange={(e) => setClarText(e.target.value)}
                   placeholder="Ask judges a question…"
-                  className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                  className="min-w-48 flex-1 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                 />
                 <button
                   type="submit"
@@ -1022,8 +1022,8 @@ export function ContestHubClient({
                         ? "border-amber bg-amber/10"
                         : "border-acm bg-acm/10"
                       : t.replies.length > 0
-                        ? "border-acm bg-paper"
-                        : "border-line/40 bg-paper"
+                        ? "border-acm bg-surface"
+                        : "border-line/40 bg-surface"
                   }`}
                 >
                   <div>
@@ -1073,7 +1073,7 @@ export function ContestHubClient({
             <select
               value={effectiveSubProbId}
               onChange={(e) => setSubProbId(e.target.value)}
-              className="border-2 border-line bg-paper px-3 py-2 font-term text-base"
+              className="border-2 border-line bg-surface px-3 py-2 font-term text-base"
             >
               {problems.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1084,7 +1084,7 @@ export function ContestHubClient({
             <select
               value={subLang}
               onChange={(e) => setSubLang(e.target.value as "cpp" | "java" | "python")}
-              className="border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+              className="border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
             >
               <option value="cpp">C++</option>
               <option value="python">Python 3</option>
@@ -1096,7 +1096,7 @@ export function ContestHubClient({
             onChange={(e) => setSubCode(e.target.value)}
             rows={12}
             placeholder="Paste your solution source code here…"
-            className="w-full border-2 border-line bg-paper p-3 font-mono text-xs"
+            className="w-full border-2 border-line bg-surface p-3 font-mono text-xs"
           />
           {subBanner && (
             <p

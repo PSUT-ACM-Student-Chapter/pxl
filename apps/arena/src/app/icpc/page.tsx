@@ -9,8 +9,8 @@ export const metadata: Metadata = { title: "ICPC Contests · PXL Arena" };
 
 const STATUS_STYLE: Record<string, string> = {
   running: "bg-phosphor text-console border-line",
-  scheduled: "bg-sky text-console border-line",
-  draft: "bg-paper text-ink/70 border-line/50",
+  scheduled: "bg-sky text-ink border-line",
+  draft: "bg-surface text-ink/70 border-line/50",
   ended: "bg-panel text-ink/80 border-line/50",
   archived: "bg-panel text-ink/50 border-line/30",
 };

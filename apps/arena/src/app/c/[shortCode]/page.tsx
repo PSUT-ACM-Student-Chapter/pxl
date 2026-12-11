@@ -24,7 +24,7 @@ export default async function ContestShortCodeLoginPage({
             <span className="font-term text-sm uppercase tracking-wider text-acm-dark">
               ICPC CONTEST ENTRY · {contest.shortCode}
             </span>
-            <span className="border border-line/50 bg-paper px-2 py-0.5 font-mono text-xs uppercase text-ink/80">
+            <span className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-xs uppercase text-ink/80">
               {contest.status}
             </span>
           </div>
