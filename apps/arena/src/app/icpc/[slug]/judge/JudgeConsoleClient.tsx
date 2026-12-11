@@ -34,7 +34,7 @@ export function JudgeConsoleClient({
   contest,
   canManage,
   canBalloons,
-  domjudgeOffline,
+  domjudgeError,
   problems,
   clarifications,
   submissions,
@@ -42,7 +42,7 @@ export function JudgeConsoleClient({
   contest: { slug: string; title: string };
   canManage: boolean;
   canBalloons: boolean;
-  domjudgeOffline: boolean;
+  domjudgeError: string | null;
   problems: Array<{ id: string; letter: string; title: string }>;
   clarifications: JudgeClarRow[];
   submissions: JudgeSubRow[];
@@ -57,12 +57,12 @@ export function JudgeConsoleClient({
   const [pending, start] = useTransition();
 
   useEffect(() => {
-    if (replyingId !== null) return;
+    if (replyingId !== null || domjudgeError) return;
     const id = setInterval(() => {
       if (!document.hidden) router.refresh();
     }, 10_000);
     return () => clearInterval(id);
-  }, [router, replyingId]);
+  }, [router, replyingId, domjudgeError]);
 
   const unansweredCount = useMemo(
     () => clarifications.filter((c) => c.fromTeamDjId && !c.answered).length,
@@ -113,9 +113,9 @@ export function JudgeConsoleClient({
         </div>
       </div>
 
-      {domjudgeOffline && (
+      {domjudgeError && (
         <div className="border-2 border-signal bg-signal/10 px-4 py-3 font-term text-base text-signal">
-          <strong>DOMjudge unreachable or not linked.</strong> Live clarifications and submissions cannot be loaded until DOMjudge is online and linked to this contest.
+          <strong>DOMjudge unavailable:</strong> {domjudgeError}
         </div>
       )}
 

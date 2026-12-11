@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { evaluateIcpcHealth } from "./icpc-health";
+import { countJudgehosts, evaluateIcpcHealth } from "./icpc-health";
 
 const BASE = {
   dbOk: true,
@@ -17,6 +17,56 @@ const BASE = {
   runningDomjudgeContests: 0,
   checkedAtIso: "2026-12-10T18:00:00.000Z",
 };
+
+describe("countJudgehosts", () => {
+  const NOW = 1_700_000_000;
+
+  it("ignores DOMjudge's unpolled example-judgehost1 fixture and hidden hosts", () => {
+    const res = countJudgehosts(
+      [
+        { hostname: "example-judgehost1", enabled: false, hidden: false, polltime: null },
+        { hostname: "pxl-judgehost-1", enabled: true, hidden: false, polltime: NOW - 10 },
+        { hostname: "pxl-judgehost-2", enabled: true, hidden: false, polltime: NOW - 30 },
+        { hostname: "retired-host", enabled: false, hidden: true, polltime: null },
+      ],
+      NOW,
+    );
+    assert.deepEqual(res, { active: 2, total: 2 });
+  });
+
+  it("still counts real disabled or stale judgehosts in total so outages stay visible", () => {
+    const res = countJudgehosts(
+      [
+        { hostname: "pxl-judgehost-1", enabled: true, hidden: false, polltime: NOW - 15 },
+        { hostname: "pxl-judgehost-2", enabled: true, hidden: false, polltime: NOW - 300 },
+        { hostname: "pxl-judgehost-3", enabled: false, hidden: false, polltime: NOW - 5 },
+      ],
+      NOW,
+    );
+    assert.deepEqual(res, { active: 1, total: 3 });
+  });
+
+  it("counts example-judgehost1 if it has actually polled and handles string/zero polltime", () => {
+    assert.deepEqual(
+      countJudgehosts(
+        [
+          { hostname: "example-judgehost1", enabled: false, hidden: false, polltime: 0 },
+          { hostname: "example-judgehost1", enabled: false, hidden: false, polltime: "" },
+          { hostname: "pxl-judgehost-1", enabled: true, hidden: false, polltime: String(NOW - 5) },
+        ],
+        NOW,
+      ),
+      { active: 1, total: 1 },
+    );
+    assert.deepEqual(
+      countJudgehosts(
+        [{ hostname: "example-judgehost1", enabled: true, hidden: false, polltime: NOW - 5 }],
+        NOW,
+      ),
+      { active: 1, total: 1 },
+    );
+  });
+});
 
 describe("evaluateIcpcHealth", () => {
   it("returns ok when DB, DOMjudge with active judgehosts, storage, and staging are healthy", () => {
