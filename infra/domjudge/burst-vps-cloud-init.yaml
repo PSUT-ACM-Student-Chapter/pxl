@@ -16,7 +16,7 @@ runcmd:
     DOMSERVER_URL="https://YOUR-WIREGUARD-OR-IP-ALLOWLISTED-DOMSERVER-URL/"
     JUDGEDAEMON_PASS="YOUR-DOMJUDGE-JUDGEDAEMON-PASS"
     WORKERS="$(nproc)"
-    docker pull domjudge/judgehost:8.3.1
+    docker pull domjudge/judgehost:9.0.1
     for i in $(seq 0 $((WORKERS - 1))); do
       docker run -d \
         --name "pxl-burst-judgehost-$i" \
@@ -30,5 +30,5 @@ runcmd:
         -e JUDGEDAEMON_USERNAME=judgehost \
         -e JUDGEDAEMON_PASSWORD="$JUDGEDAEMON_PASS" \
         -e DAEMON_ID="$i" \
-        domjudge/judgehost:8.3.1
+        domjudge/judgehost:9.0.1
     done
