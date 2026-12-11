@@ -10,6 +10,7 @@ export type WebPushPayload = {
   body: string;
   url?: string | null;
   tag?: string;
+  requireInteraction?: boolean;
 };
 
 export type PushSubKeys = {
@@ -249,6 +250,7 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
         body: payload.body.slice(0, 300),
         url: safePushUrl(payload.url),
         tag: (payload.tag ?? "pxl-arena").slice(0, 64),
+        ...(payload.requireInteraction ? { requireInteraction: true } : {}),
       }),
     );
 

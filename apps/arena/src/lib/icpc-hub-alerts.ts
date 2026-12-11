@@ -18,7 +18,9 @@ export type HubClarification = {
   isBroadcast: boolean;
   problemLetter: string | null;
   text: string;
+  time?: string;
   contestTime: string;
+  replyToId?: string | null;
 };
 
 export type HubToastEvent = {

@@ -20,6 +20,7 @@ self.addEventListener("push", (event) => {
     body: "You have a new notification.",
     url: "/notifications",
     tag: "pxl-arena",
+    requireInteraction: false,
   };
 
   if (event.data) {
@@ -30,6 +31,7 @@ self.addEventListener("push", (event) => {
         body: typeof parsed.body === "string" ? parsed.body : payload.body,
         url: safeTargetUrl(parsed.url),
         tag: typeof parsed.tag === "string" && parsed.tag ? parsed.tag : payload.tag,
+        requireInteraction: Boolean(parsed.requireInteraction),
       };
     } catch {
       const text = event.data.text();
@@ -44,6 +46,7 @@ self.addEventListener("push", (event) => {
       badge: "/icon.svg",
       tag: payload.tag,
       renotify: true,
+      requireInteraction: payload.requireInteraction,
       data: { url: payload.url },
     }),
   );

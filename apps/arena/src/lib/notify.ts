@@ -131,6 +131,10 @@ export type NotifyInput = {
   skipRateLimit?: boolean;
   /** Optional channel restriction from the sender. */
   onlyChannels?: NotifyChannel[];
+  /** Optional Web Push tag override (defaults to category). */
+  pushTag?: string;
+  /** Keep OS Web Push notification on screen until interacted with (for urgent judge/runner alerts). */
+  pushRequireInteraction?: boolean;
 };
 
 export type NotifyResult = {
@@ -301,7 +305,8 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
         title: input.title,
         body: input.body,
         url: safeUrl ?? "/notifications",
-        tag: input.category,
+        tag: input.pushTag ?? input.category,
+        requireInteraction: input.pushRequireInteraction,
       });
     }
 

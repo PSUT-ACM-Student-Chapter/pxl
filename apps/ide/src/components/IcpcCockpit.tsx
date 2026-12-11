@@ -7,6 +7,7 @@ import {
   fetchIcpcState,
   fetchIcpcStatementBlobUrl,
   formatCountdownMs,
+  groupIcpcClarifications,
   postIcpcClarification,
   problemVerdictMap,
   saveIcpcSession,
@@ -1015,25 +1016,53 @@ export function IcpcCockpit({
                 <p className="font-mono text-xs text-ink/70">No clarifications or judge broadcasts yet.</p>
               ) : (
                 <div className="space-y-2">
-                  {clarifications.map((c) => (
+                  {groupIcpcClarifications(clarifications).map((t) => (
                     <div
-                      key={c.id}
-                      className={`border-2 p-2 font-mono text-xs ${
-                        c.isBroadcast
-                          ? "border-amber bg-amber/10"
-                          : c.fromJudge
-                            ? "border-acm bg-acm/10"
+                      key={t.id}
+                      className={`border-2 p-2.5 font-mono text-xs space-y-2 ${
+                        t.kind === "broadcast"
+                          ? t.isBroadcast
+                            ? "border-amber bg-amber/10"
+                            : "border-acm bg-acm/10"
+                          : t.replies.length > 0
+                            ? "border-acm bg-panel"
                             : "border-line/40 bg-panel"
                       }`}
                     >
-                      <div className="flex justify-between text-[11px] text-ink/60">
-                        <span>
-                          {c.isBroadcast ? "📢 JUDGE BROADCAST" : c.fromJudge ? "JUDGE REPLY" : "YOUR QUESTION"}
-                          {c.problemLetter ? ` · Problem ${c.problemLetter}` : ""}
-                        </span>
-                        <span>{c.contestTime}</span>
+                      <div>
+                        <div className="flex justify-between text-[11px] text-ink/65">
+                          <span>
+                            {t.kind === "broadcast"
+                              ? t.isBroadcast
+                                ? "📢 JUDGE BROADCAST"
+                                : "💬 JUDGE REPLY"
+                              : "YOUR QUESTION"}
+                            {t.problemLetter ? ` · Problem ${t.problemLetter}` : ""}
+                          </span>
+                          <span>{t.contestTime}</span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap">{t.text}</p>
                       </div>
-                      <p className="mt-1 whitespace-pre-wrap">{c.text}</p>
+
+                      {t.kind === "question" && t.replies.length === 0 && (
+                        <p className="text-[10px] text-ink/55">⏳ Waiting for judge answer…</p>
+                      )}
+
+                      {t.replies.length > 0 && (
+                        <div className="space-y-1.5 border-l-4 border-acm bg-acm/10 pl-2.5 py-1.5 pr-2">
+                          {t.replies.map((r) => (
+                            <div key={r.id}>
+                              <div className="flex justify-between text-[10px] text-acm-dark">
+                                <span className="font-bold">
+                                  {r.isBroadcast ? "📢 JUDGE ANSWER (BROADCAST)" : "💬 JUDGE ANSWER"}
+                                </span>
+                                <span>{r.contestTime}</span>
+                              </div>
+                              <p className="mt-0.5 whitespace-pre-wrap">{r.text}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
