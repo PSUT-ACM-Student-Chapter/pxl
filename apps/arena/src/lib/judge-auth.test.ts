@@ -115,19 +115,23 @@ describe("judge-auth", () => {
     assert.equal(isHtmlNavigationRequest(new Headers({ accept: "text/html" }), "POST"), false);
   });
 
-  it("preserves existing Cloudflare Access Group rules while replacing email includes", () => {
-    const payload = buildCloudflareAccessGroupPayload(
+  it("preserves existing Cloudflare Reusable Policy and Access Group rules while replacing email includes", () => {
+    const policyPayload = buildCloudflareAccessGroupPayload(
       {
-        name: "PXL DOMjudge Jury",
+        name: "DOMjudgeJury",
+        decision: "allow",
+        session_duration: "24h",
         include: [{ email: { email: "old@psutacm.com" } }, { ip: { ip: "198.51.100.1/32" } }],
         exclude: [{ geo: { country_code: "XX" } }],
         require: [{ auth_method: { auth_method: "mfa" } }],
-        is_default: false,
       },
       ["  Alice@std.psut.edu.jo ", "bob@psutacm.com", "alice@std.psut.edu.jo", "bad@", "not-an-email"],
+      "policy",
     );
-    assert.deepEqual(payload, {
-      name: "PXL DOMjudge Jury",
+    assert.deepEqual(policyPayload, {
+      name: "DOMjudgeJury",
+      decision: "allow",
+      session_duration: "24h",
       include: [
         { ip: { ip: "198.51.100.1/32" } },
         { email: { email: "alice@std.psut.edu.jo" } },
@@ -135,6 +139,20 @@ describe("judge-auth", () => {
       ],
       exclude: [{ geo: { country_code: "XX" } }],
       require: [{ auth_method: { auth_method: "mfa" } }],
+    });
+
+    const groupPayload = buildCloudflareAccessGroupPayload(
+      {
+        name: "PXL DOMjudge Jury",
+        include: [{ email: { email: "old@psutacm.com" } }],
+        is_default: false,
+      },
+      ["alice@std.psut.edu.jo"],
+      "group",
+    );
+    assert.deepEqual(groupPayload, {
+      name: "PXL DOMjudge Jury",
+      include: [{ email: { email: "alice@std.psut.edu.jo" } }],
       is_default: false,
     });
   });

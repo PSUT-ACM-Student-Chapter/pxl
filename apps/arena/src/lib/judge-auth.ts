@@ -32,6 +32,8 @@ export type JudgeHandoffPayload = {
 
 export type CloudflareAccessGroupShape = {
   name?: string;
+  decision?: string;
+  session_duration?: string;
   include?: Array<Record<string, unknown>>;
   exclude?: Array<Record<string, unknown>>;
   require?: Array<Record<string, unknown>>;
@@ -235,22 +237,26 @@ export function isHtmlNavigationRequest(headers: Headers, method: string): boole
 }
 
 /**
- * Build the Cloudflare Access Group PUT payload from authorized emails while
- * preserving existing `exclude`, `require`, `is_default`, and any non-email `include` rules.
+ * Build the Cloudflare Access Reusable Policy (or Access Group) PUT payload from
+ * authorized emails while preserving existing `decision`, `session_duration`,
+ * `exclude`, `require`, `is_default`, and any non-email `include` rules.
  */
 export function buildCloudflareAccessGroupPayload(
   existing: CloudflareAccessGroupShape,
   emails: readonly string[],
+  kind: "policy" | "group" = "policy",
 ) {
   const normalized = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter((e) => STRICT_EMAIL_RE.test(e)))].sort();
   const nonEmailIncludes = (existing.include ?? []).filter(
     (rule) => !(rule && typeof rule === "object" && "email" in rule),
   );
   return {
-    name: existing.name?.trim() || "PXL DOMjudge Jury",
+    name: existing.name?.trim() || "DOMjudgeJury",
+    ...(kind === "policy" ? { decision: existing.decision?.trim() || "allow" } : {}),
+    ...(kind === "policy" && existing.session_duration ? { session_duration: existing.session_duration } : {}),
     include: [...nonEmailIncludes, ...normalized.map((email) => ({ email: { email } }))],
     ...(existing.exclude ? { exclude: existing.exclude } : {}),
     ...(existing.require ? { require: existing.require } : {}),
-    ...(typeof existing.is_default === "boolean" ? { is_default: existing.is_default } : {}),
+    ...(kind === "group" && typeof existing.is_default === "boolean" ? { is_default: existing.is_default } : {}),
   };
 }
