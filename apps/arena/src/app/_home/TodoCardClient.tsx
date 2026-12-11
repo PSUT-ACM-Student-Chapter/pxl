@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState, useOptimistic, useState, useTransition } from "react";
 import { quickAddAction, taskStatusAction, type TodoState } from "@/app/todo/actions";
 import { useKeptForm } from "@/app/training/forms";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
 import { LIMITS, minutesText, type TaskStatus } from "@/lib/todo-rules";
 
 export type TodoCardItem = {
@@ -39,7 +40,12 @@ export function TodoCardChecklist({
         fd.set("task", taskId);
         fd.set("status", "done");
         await taskStatusAction(fd);
-      } catch {
+      } catch (err) {
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setError("A new version is live — reload the page to continue.");
+          return;
+        }
         setError("Couldn't update task — please try again.");
       }
     });

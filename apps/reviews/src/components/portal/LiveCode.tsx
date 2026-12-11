@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import { useEffect, useRef, useState } from "react";
 import { getLiveCodeBatch, type LiveCodeBatch } from "@/app/lecture-actions";
 import type { Portal } from "@/lib/access";
+import { isStaleDeploymentError, STALE_RELOAD_COOLDOWN_MS, tryReloadForStaleDeployment } from "@/lib/stale-action";
 
 export function LiveCode({
   portal,
@@ -69,8 +70,14 @@ export function LiveCode({
         setSkew(next.serverNow - Date.now());
         setBatch(next);
         setNow(Date.now());
-      } catch {
+      } catch (err) {
         if (cancelled) return;
+        if (isStaleDeploymentError(err)) {
+          if (!tryReloadForStaleDeployment()) {
+            retryTimer = setTimeout(refetch, STALE_RELOAD_COOLDOWN_MS);
+          }
+          return;
+        }
         if (++failuresRef.current >= 3) setLost(true);
         else retryTimer = setTimeout(refetch, 5000);
       } finally {
