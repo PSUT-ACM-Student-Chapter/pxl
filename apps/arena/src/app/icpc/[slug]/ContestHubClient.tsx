@@ -1,6 +1,51 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  detectHubVerdictTransitions,
+  formatHubCountdown,
+  isHubPendingVerdict,
+  launchHubConfetti,
+  playHubChime,
+  sendHubNotification,
+  type HubSubmission,
+  type HubToastEvent,
+} from "@/lib/icpc-hub-alerts";
+
+function ContestCountdown({
+  startsAtMs,
+  endsAtMs,
+  offsetMsRef,
+}: {
+  startsAtMs: number;
+  endsAtMs: number;
+  offsetMsRef: React.RefObject<number>;
+}) {
+  const [label, setLabel] = useState<string>("");
+
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      const now = Date.now() + offsetMsRef.current;
+      if (now < startsAtMs) setLabel(`Starts in ${formatHubCountdown(startsAtMs - now)}`);
+      else if (now < endsAtMs) setLabel(`Remaining ${formatHubCountdown(endsAtMs - now)}`);
+      else setLabel("Contest Ended");
+    };
+    const t = setTimeout(tick, 0);
+    const id = setInterval(tick, 1_000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(id);
+    };
+  }, [startsAtMs, endsAtMs, offsetMsRef]);
+
+  if (!label) return null;
+  return (
+    <span className="border-2 border-line bg-console px-2.5 py-1 font-mono text-xs font-bold text-phosphor">
+      ⏱ {label}
+    </span>
+  );
+}
 
 type HubProblem = {
   id: string;
@@ -41,6 +86,8 @@ type ClarRow = {
   contestTime: string;
 };
 
+const HUB_SOUND_KEY = "pxl-arena:icpc-sound";
+
 export function ContestHubClient({
   slug,
   idePolicy,
@@ -54,7 +101,7 @@ export function ContestHubClient({
   canSubmit: boolean;
   problems: HubProblem[];
 }) {
-  const [tab, setTab] = useState<"problems" | "scoreboard" | "clarifications" | "submit">("problems");
+  const [tab, setTab] = useState<"problems" | "submissions" | "scoreboard" | "clarifications" | "submit">("problems");
   const [board, setBoard] = useState<{
     isFrozen: boolean;
     problems: Array<{ id: string; letter: string }>;
@@ -66,6 +113,67 @@ export function ContestHubClient({
   const [clarStatus, setClarStatus] = useState<string | null>(null);
   const [clarSending, setClarSending] = useState(false);
 
+  // Live submissions, synced contest clock & verdict alerts (SSR-safe defaults)
+  const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
+  const [clockBounds, setClockBounds] = useState<{ startsAtMs: number; endsAtMs: number } | null>(null);
+  const clockOffsetRef = useRef(0);
+  const [toasts, setToasts] = useState<HubToastEvent[]>([]);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("unsupported");
+  const soundEnabledRef = useRef(true);
+  const knownVerdictsRef = useRef<Map<string, string> | null>(null);
+  const knownSolvedRef = useRef<Set<string>>(new Set());
+  const pollSeqRef = useRef(0);
+  const hasPendingRef = useRef(false);
+  const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
+  const confettiCleanupRef = useRef<(() => void) | null>(null);
+  const balloonByLetterRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    balloonByLetterRef.current = new Map(problems.map((p) => [p.letter, p.balloonColor]));
+  }, [problems]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const pref = localStorage.getItem(HUB_SOUND_KEY) !== "0";
+        soundEnabledRef.current = pref;
+        setSoundEnabled(pref);
+      } catch {
+        // ignore storage errors
+      }
+      if (typeof Notification !== "undefined") {
+        setNotifPerm(Notification.permission);
+      }
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = null;
+    };
+  }, []);
+
+  const pushVerdictEvents = useCallback((events: HubToastEvent[]) => {
+    if (events.length === 0) return;
+    setToasts((prev) => {
+      const ids = new Set(events.map((e) => e.id));
+      return [...events, ...prev.filter((t) => !ids.has(t.id))].slice(0, 4);
+    });
+    const firstAc = events.find((e) => e.isFirstAc);
+    if (firstAc) {
+      confettiCleanupRef.current?.();
+      confettiCleanupRef.current = launchHubConfetti(firstAc.balloonColor);
+    }
+    if (soundEnabledRef.current) {
+      playHubChime(events.some((e) => e.kind === "ac") ? "ac" : "wrong");
+    }
+    for (const ev of events) {
+      sendHubNotification(ev.title, ev.body, ev.id);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+      }, 7_500);
+    }
+  }, []);
+
   // Open-IDE quick submit state
   const [subProbId, setSubProbId] = useState(problems[0]?.id ?? "");
   const effectiveSubProbId = subProbId || problems[0]?.id || "";
@@ -74,24 +182,133 @@ export function ContestHubClient({
   const [subBanner, setSubBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
-  const pollSeqRef = useRef(0);
+  const tabPollSeqRef = useRef(0);
+
+  const hasPending = submissions.some((s) => isHubPendingVerdict(s.verdict));
+
+  // Background poll /state with monotonic sequence guard, auth stop, and hidden-tab background cadence
+  useEffect(() => {
+    let cancelled = false;
+    let authStopped = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const loadState = async () => {
+      const seq = ++pollSeqRef.current;
+      try {
+        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/state`);
+        if (cancelled || seq !== pollSeqRef.current) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          authStopped = true;
+          return;
+        }
+        if (!res.ok) return;
+        const d = (await res.json()) as {
+          ok?: boolean;
+          serverNowMs?: number;
+          contest?: { status?: string; startsAt?: string; endsAt?: string };
+          problems?: Array<{ id: string; letter: string }>;
+          problemVerdicts?: Record<string, string>;
+          submissions?: HubSubmission[];
+        };
+        if (cancelled || seq !== pollSeqRef.current || !d?.ok) return;
+
+        if (d.problemVerdicts && Array.isArray(d.problems)) {
+          const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+          for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+            if (v === "AC") {
+              const letter = letterById.get(pid);
+              if (letter) knownSolvedRef.current.add(letter);
+            }
+          }
+        }
+
+        const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
+        if (knownVerdictsRef.current === null) {
+          const seed = new Map<string, string>();
+          for (const s of nextSubs) {
+            seed.set(s.id, s.verdict);
+            if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+          }
+          knownVerdictsRef.current = seed;
+        } else if (nextSubs.length > 0) {
+          const events = detectHubVerdictTransitions(
+            knownVerdictsRef.current,
+            knownSolvedRef.current,
+            nextSubs,
+            balloonByLetterRef.current,
+          );
+          for (const s of nextSubs) {
+            knownVerdictsRef.current.set(s.id, s.verdict);
+            if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+          }
+          pushVerdictEvents(events);
+        }
+
+        hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
+        contestEndedRef.current = d.contest?.status === "ended" || d.contest?.status === "archived";
+        setSubmissions(nextSubs);
+
+        if (typeof d.serverNowMs === "number" && d.contest?.startsAt && d.contest?.endsAt) {
+          clockOffsetRef.current = d.serverNowMs - Date.now();
+          const sMs = Date.parse(d.contest.startsAt);
+          const eMs = Date.parse(d.contest.endsAt);
+          setClockBounds((prev) =>
+            prev && prev.startsAtMs === sMs && prev.endsAtMs === eMs
+              ? prev
+              : { startsAtMs: sMs, endsAtMs: eMs },
+          );
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    const schedule = (delayMs: number) => {
+      if (cancelled || authStopped) return;
+      timerId = setTimeout(async () => {
+        await loadState();
+        if (cancelled || authStopped) return;
+        if (contestEndedRef.current && !hasPendingRef.current) return;
+        const nextDelay = document.hidden
+          ? (hasPendingRef.current ? 10_000 : 25_000)
+          : (hasPendingRef.current ? 4_000 : 10_000);
+        schedule(nextDelay);
+      }, delayMs);
+    };
+
+    const onVisChange = () => {
+      if (!document.hidden && !cancelled && !authStopped) {
+        if (timerId !== undefined) clearTimeout(timerId);
+        schedule(0);
+      }
+    };
+
+    schedule(0);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      cancelled = true;
+      pollSeqRef.current++;
+      if (timerId !== undefined) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, [slug, pushVerdictEvents]);
 
   useEffect(() => {
     if (tab !== "scoreboard" && tab !== "clarifications") return;
     let cancelled = false;
     const load = () => {
-      const seq = ++pollSeqRef.current;
+      const seq = ++tabPollSeqRef.current;
       if (tab === "scoreboard") {
         void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`)
           .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
           .then((d) => {
-            if (!cancelled && seq === pollSeqRef.current && d?.ok) {
+            if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
               setBoard(d);
               setPollError(null);
             }
           })
           .catch(() => {
-            if (!cancelled && seq === pollSeqRef.current) {
+            if (!cancelled && seq === tabPollSeqRef.current) {
               setPollError("Could not refresh live scoreboard. Retrying…");
             }
           });
@@ -99,13 +316,13 @@ export function ContestHubClient({
         void fetch(`/api/icpc/${encodeURIComponent(slug)}/clarifications`)
           .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
           .then((d) => {
-            if (!cancelled && seq === pollSeqRef.current && d?.ok) {
+            if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
               setClars(d.clarifications ?? []);
               setPollError(null);
             }
           })
           .catch(() => {
-            if (!cancelled && seq === pollSeqRef.current) {
+            if (!cancelled && seq === tabPollSeqRef.current) {
               setPollError("Could not refresh clarifications. Retrying…");
             }
           });
@@ -183,29 +400,165 @@ export function ContestHubClient({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap gap-2 border-b-2 border-line/40 pb-2">
-        {(
-          [
-            ["problems", `Problems (${problems.length})`],
-            ["scoreboard", "Scoreboard"],
-            ["clarifications", "Clarifications"],
-            ...(idePolicy === "open_ide" && canSubmit && contestStatus === "running"
-              ? ([["submit", "Submit Code (Open IDE)"]] as const)
-              : []),
-          ] as const
-        ).map(([id, label]) => (
+      {/* Floating Live Verdict Toasts */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed right-4 top-20 z-50 flex w-80 max-w-[92vw] flex-col gap-2 pointer-events-none"
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto border-2 px-3.5 py-2.5 shadow-hard ${
+                t.kind === "ac" ? "border-phosphor bg-console text-paper" : "border-signal bg-console text-paper"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {t.balloonColor && (
+                    <span
+                      className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
+                      style={{ backgroundColor: t.balloonColor }}
+                    />
+                  )}
+                  <p className="font-mono text-xs font-bold">{t.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                  className="font-mono text-[11px] text-paper/60 hover:text-paper"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="mt-1 font-mono text-[11px] text-paper/80">{t.body}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Tabs + Synced Clock & Alert Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/40 pb-2">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["problems", `Problems (${problems.length})`],
+              ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
+              ["scoreboard", "Scoreboard"],
+              ["clarifications", "Clarifications"],
+              ...(idePolicy === "open_ide" && canSubmit && contestStatus === "running"
+                ? ([["submit", "Submit Code (Open IDE)"]] as const)
+                : []),
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`border-2 px-4 py-2 font-term text-base font-semibold ${
+                tab === id ? "border-line bg-acm text-white shadow-hard" : "border-line/40 bg-panel"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {clockBounds && (
+            <ContestCountdown
+              startsAtMs={clockBounds.startsAtMs}
+              endsAtMs={clockBounds.endsAtMs}
+              offsetMsRef={clockOffsetRef}
+            />
+          )}
           <button
-            key={id}
             type="button"
-            onClick={() => setTab(id)}
-            className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-              tab === id ? "border-line bg-acm text-white shadow-hard" : "border-line/40 bg-panel"
-            }`}
+            onClick={() => {
+              const next = !soundEnabled;
+              soundEnabledRef.current = next;
+              setSoundEnabled(next);
+              try {
+                localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
+              } catch {
+                // ignore
+              }
+            }}
+            title={soundEnabled ? "Mute verdict chimes" : "Enable verdict chimes"}
+            className="btn btn-ghost text-xs px-2"
           >
-            {label}
+            {soundEnabled ? "🔊" : "🔇"}
           </button>
-        ))}
+          {notifPerm !== "unsupported" && notifPerm !== "denied" && (
+            <button
+              type="button"
+              onClick={() => {
+                if (notifPerm === "default" && typeof Notification !== "undefined") {
+                  try {
+                    void Promise.resolve(Notification.requestPermission())
+                      .then((p) => setNotifPerm(p))
+                      .catch(() => {});
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              className={`btn text-xs ${notifPerm === "granted" ? "btn-primary" : "btn-ghost"}`}
+            >
+              {notifPerm === "granted" ? "🔔 ALERTS ON" : "🔔 ENABLE ALERTS"}
+            </button>
+          )}
+        </div>
       </div>
+
+      {tab === "submissions" && (
+        <div className="border-2 border-line bg-panel p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-pixel text-sm text-title">MY SUBMISSIONS</h2>
+            <span className="font-mono text-xs text-ink/60">
+              {hasPending ? "Auto-updating every 4s…" : "Live status"}
+            </span>
+          </div>
+          {submissions.length === 0 ? (
+            <p className="font-term text-base text-ink/70">No submissions yet. Submit from PXL IDE or Open IDE tab.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="border-b-2 border-line/40 text-left text-ink/70">
+                    <th className="py-2 pr-3">Time</th>
+                    <th className="py-2 pr-3">Problem</th>
+                    <th className="py-2 pr-3">Lang</th>
+                    <th className="py-2 pr-3">Verdict</th>
+                    <th className="py-2">Runtime</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {submissions.map((s) => (
+                    <tr key={s.id} className="border-b border-line/20">
+                      <td className="py-2 pr-3">{s.contestTime}</td>
+                      <td className="py-2 pr-3 font-bold">Problem {s.problemLetter}</td>
+                      <td className="py-2 pr-3 uppercase">{s.language}</td>
+                      <td
+                        className={`py-2 pr-3 font-bold ${
+                          s.verdict === "AC"
+                            ? "text-acm-dark"
+                            : s.verdict === "PENDING"
+                              ? "text-amber"
+                              : "text-signal"
+                        }`}
+                      >
+                        {s.verdict === "PENDING" ? "⟳ JUDGING…" : s.verdict}
+                      </td>
+                      <td className="py-2">{s.maxRunTimeMs !== null ? `${s.maxRunTimeMs}ms` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {tab === "problems" && (
         problems.length === 0 ? (
