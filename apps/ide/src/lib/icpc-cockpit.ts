@@ -242,16 +242,16 @@ export async function submitIcpcSolution(
 export async function fetchIcpcClarifications(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-): Promise<IcpcClarificationItem[]> {
+): Promise<IcpcClarificationItem[] | null> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/clarifications`, {
       headers: authHeaders(creds.token),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const data = (await res.json()) as { ok: boolean; clarifications?: IcpcClarificationItem[] };
-    return data.clarifications ?? [];
+    return data.ok ? (data.clarifications ?? []) : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
