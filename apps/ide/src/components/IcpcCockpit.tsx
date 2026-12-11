@@ -9,6 +9,7 @@ import {
   formatCountdownMs,
   postIcpcClarification,
   problemVerdictMap,
+  saveIcpcSession,
   submitIcpcSolution,
   type IcpcClarificationItem,
   type IcpcContestState,
@@ -40,11 +41,12 @@ export function IcpcCockpit({
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerTab | null>(null);
-  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const clockOffsetRef = useRef(0);
   const [nowMs, setNowMs] = useState(0);
 
-  // Monotonic poll sequence to drop out-of-order responses
+  // Monotonic poll sequences to drop out-of-order responses
   const pollSeqRef = useRef(0);
+  const drawerSeqRef = useRef(0);
 
   // Statement PDF blob cache (revoked cleanly on change/unmount)
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -59,15 +61,18 @@ export function IcpcCockpit({
   // Clarifications & Scoreboard drawer data
   const [clarifications, setClarifications] = useState<IcpcClarificationItem[]>([]);
   const [clarText, setClarText] = useState("");
+  const [clarGeneral, setClarGeneral] = useState(false);
   const [clarSending, setClarSending] = useState(false);
   const [clarError, setClarError] = useState<string | null>(null);
   const [scoreboard, setScoreboard] = useState<IcpcScoreboardData | null>(null);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
 
   const pollState = useCallback(async () => {
     const seq = ++pollSeqRef.current;
     const res = await fetchIcpcState(arenaOrigin, creds);
     if (seq !== pollSeqRef.current) return;
     if (res.status === "unauthorized") {
+      saveIcpcSession(null);
       setSessionExpired(true);
       return;
     }
@@ -76,7 +81,7 @@ export function IcpcCockpit({
     const next = res.state;
     setState(next);
     const localNow = Date.now();
-    setClockOffsetMs(next.serverNowMs - localNow);
+    clockOffsetRef.current = next.serverNowMs - localNow;
     setNowMs(next.serverNowMs);
     setSelectedProblemId((prev) => {
       if (prev && next.problems.some((p) => p.id === prev)) return prev;
@@ -97,13 +102,15 @@ export function IcpcCockpit({
     };
   }, [pollState, sessionExpired]);
 
-  // 1s countdown ticker
+  // 1s countdown ticker (pauses when tab is hidden; reads clockOffsetRef without recreating interval)
   useEffect(() => {
     const id = setInterval(() => {
-      setNowMs(Date.now() + clockOffsetMs);
+      if (!document.hidden) {
+        setNowMs(Date.now() + clockOffsetRef.current);
+      }
     }, 1000);
     return () => clearInterval(id);
-  }, [clockOffsetMs]);
+  }, []);
 
   const activeProblem = useMemo(
     () => state?.problems.find((p) => p.id === selectedProblemId) ?? state?.problems[0] ?? null,
@@ -178,19 +185,32 @@ export function IcpcCockpit({
     };
   }, []);
 
-  // Load & refresh Clarifications / Scoreboard when their drawer tab is open (with cancellation guard)
+  // Load & refresh Clarifications / Scoreboard when their drawer tab is open (with seq guard so transient errors never wipe data)
   useEffect(() => {
     if (drawer !== "clarifications" && drawer !== "scoreboard") return;
     let cancelled = false;
 
     const load = () => {
+      const seq = ++drawerSeqRef.current;
       if (drawer === "clarifications") {
-        void fetchIcpcClarifications(arenaOrigin, creds).then((rows) => {
-          if (!cancelled) setClarifications(rows);
+        void fetchIcpcClarifications(arenaOrigin, creds).then((res) => {
+          if (cancelled || seq !== drawerSeqRef.current) return;
+          if (res.ok) {
+            setClarifications(res.data);
+            setDrawerError(null);
+          } else {
+            setDrawerError("Could not refresh clarifications. Retrying…");
+          }
         });
       } else if (drawer === "scoreboard") {
-        void fetchIcpcScoreboard(arenaOrigin, creds).then((board) => {
-          if (!cancelled) setScoreboard(board);
+        void fetchIcpcScoreboard(arenaOrigin, creds).then((res) => {
+          if (cancelled || seq !== drawerSeqRef.current) return;
+          if (res.ok) {
+            setScoreboard(res.data);
+            setDrawerError(null);
+          } else {
+            setDrawerError("Could not refresh scoreboard. Retrying…");
+          }
         });
       }
     };
@@ -230,6 +250,14 @@ export function IcpcCockpit({
 
   const strictLocked =
     state.contest.idePolicy === "strict_ide" && state.contest.status === "running" && !state.actor.isStaff;
+
+  const canSubmitNow = Boolean(
+    activeProblem &&
+      currentLanguage &&
+      currentCode !== null &&
+      state.actor.teamId &&
+      (state.contest.status === "running" || state.actor.isStaff),
+  );
 
   const endMs = new Date(state.contest.endsAt).getTime();
   const startMs = new Date(state.contest.startsAt).getTime();
@@ -276,12 +304,12 @@ export function IcpcCockpit({
     try {
       const res = await postIcpcClarification(arenaOrigin, creds, {
         text: clarText.trim(),
-        problemId: activeProblem?.id ?? null,
+        problemId: clarGeneral ? null : (activeProblem?.id ?? null),
       });
       if (res.ok) {
         setClarText("");
         const updated = await fetchIcpcClarifications(arenaOrigin, creds);
-        setClarifications(updated);
+        if (updated.ok) setClarifications(updated.data);
       } else {
         setClarError(res.error ?? "Could not send clarification.");
       }
@@ -374,8 +402,9 @@ export function IcpcCockpit({
 
           <button
             type="button"
-            disabled={!activeProblem || !currentLanguage || currentCode === null || submitting}
+            disabled={!canSubmitNow || submitting}
             onClick={() => void handleSubmit()}
+            title={!canSubmitNow ? "Submissions open while the contest is running with a linked team" : undefined}
             className="h-7 border-2 border-line bg-acm px-2.5 font-mono text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
           >
             {submitting ? "SUBMITTING…" : `SUBMIT ${activeProblem?.letter ?? ""}`}
@@ -412,7 +441,10 @@ export function IcpcCockpit({
       {drawer && (
         <div className="max-h-[46vh] overflow-y-auto border-t-2 border-line bg-paper p-3 text-sm">
           {/* STATEMENT PDF VIEWER */}
-          {drawer === "statement" && activeProblem && (
+          {drawer === "statement" && (
+            !activeProblem ? (
+              <p className="font-mono text-xs text-ink/70">No problems published yet.</p>
+            ) : (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-mono text-xs font-bold">
@@ -439,10 +471,14 @@ export function IcpcCockpit({
                 <p className="font-mono text-xs text-signal">Could not load PDF statement.</p>
               )}
             </div>
+            )
           )}
 
           {/* AUTO-LOADED SAMPLE TESTS */}
-          {drawer === "samples" && activeProblem && (
+          {drawer === "samples" && (
+            !activeProblem ? (
+              <p className="font-mono text-xs text-ink/70">No problems published yet.</p>
+            ) : (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <p className="font-mono text-xs font-bold">
@@ -486,6 +522,7 @@ export function IcpcCockpit({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* SUBMISSIONS HISTORY */}
@@ -534,22 +571,37 @@ export function IcpcCockpit({
           {/* CLARIFICATIONS DRAWER */}
           {drawer === "clarifications" && (
             <div className="space-y-3">
-              <div className="flex gap-2">
+              {drawerError && <p className="font-mono text-[11px] text-signal">{drawerError}</p>}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSendClarification();
+                }}
+                className="flex flex-wrap gap-2"
+              >
+                <select
+                  aria-label="Clarification topic"
+                  value={clarGeneral || !activeProblem ? "general" : "problem"}
+                  onChange={(e) => setClarGeneral(e.target.value === "general")}
+                  className="border-2 border-line bg-panel px-2 py-1.5 font-mono text-xs"
+                >
+                  {activeProblem && <option value="problem">Problem {activeProblem.letter}</option>}
+                  <option value="general">General</option>
+                </select>
                 <input
                   value={clarText}
                   onChange={(e) => setClarText(e.target.value)}
-                  placeholder={`Ask judges about Problem ${activeProblem?.letter ?? "General"}…`}
+                  placeholder={`Ask judges about ${clarGeneral || !activeProblem ? "General Contest" : `Problem ${activeProblem.letter}`}…`}
                   className="min-w-48 flex-1 border-2 border-line bg-panel px-2.5 py-1.5 font-mono text-xs"
                 />
                 <button
-                  type="button"
+                  type="submit"
                   disabled={clarSending || !clarText.trim()}
-                  onClick={() => void handleSendClarification()}
                   className="border-2 border-line bg-acm px-3 py-1 font-mono text-xs font-bold text-white disabled:opacity-50"
                 >
                   {clarSending ? "SENDING…" : "ASK"}
                 </button>
-              </div>
+              </form>
               {clarError && (
                 <p className="border border-signal bg-signal/10 px-2 py-1 font-mono text-xs text-signal">{clarError}</p>
               )}
@@ -586,9 +638,12 @@ export function IcpcCockpit({
           {/* SCOREBOARD DRAWER */}
           {drawer === "scoreboard" && (
             <div className="space-y-2">
-              <p className="font-mono text-xs font-bold">
-                Live Scoreboard {scoreboard?.isFrozen ? "(FROZEN)" : ""}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-mono text-xs font-bold">
+                  Live Scoreboard {scoreboard?.isFrozen ? "(FROZEN)" : ""}
+                </p>
+                {drawerError && <span className="font-mono text-[11px] text-signal">{drawerError}</span>}
+              </div>
               {!scoreboard || scoreboard.rows.length === 0 ? (
                 <p className="font-mono text-xs text-ink/70">Scoreboard has no entries yet.</p>
               ) : (

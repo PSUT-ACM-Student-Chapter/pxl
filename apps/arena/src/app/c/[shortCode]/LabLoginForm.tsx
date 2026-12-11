@@ -14,6 +14,7 @@ export function LabLoginForm({
   const [state, formAction, pending] = useActionState<LabLoginState, FormData>(boundPasscode, {});
   const [arenaError, setArenaError] = useState<string | null>(null);
   const [arenaPending, startArena] = useTransition();
+  const [showPasscode, setShowPasscode] = useState(false);
 
   return (
     <div className="space-y-6">
@@ -35,13 +36,22 @@ export function LabLoginForm({
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="icpc-passcode" className="block font-term text-lg uppercase tracking-wide text-ink/80">
-            Desk Passcode
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="icpc-passcode" className="block font-term text-lg uppercase tracking-wide text-ink/80">
+              Desk Passcode
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowPasscode((v) => !v)}
+              className="font-mono text-xs uppercase text-ink/65 underline hover:text-ink"
+            >
+              {showPasscode ? "Hide" : "Show"}
+            </button>
+          </div>
           <input
             id="icpc-passcode"
             name="passcode"
-            type="password"
+            type={showPasscode ? "text" : "password"}
             autoComplete="current-password"
             required
             placeholder="XXXX-XXXX"
@@ -82,8 +92,15 @@ export function LabLoginForm({
           onClick={() => {
             setArenaError(null);
             startArena(async () => {
-              const res = await teammateArenaLoginAction(shortCode);
-              if (res?.error) setArenaError(res.error);
+              try {
+                const res = await teammateArenaLoginAction(shortCode);
+                if (res?.error) setArenaError(res.error);
+              } catch (err) {
+                if (err && typeof err === "object" && "digest" in err && String((err as { digest?: unknown }).digest).startsWith("NEXT_REDIRECT")) {
+                  throw err;
+                }
+                setArenaError("Could not reach Arena right now. Please try again.");
+              }
             });
           }}
           className="btn btn-ghost w-full py-2.5"

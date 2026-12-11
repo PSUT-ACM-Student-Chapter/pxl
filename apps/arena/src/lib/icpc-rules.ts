@@ -15,6 +15,13 @@ export function generateHumanPasscode(rng: (max: number) => number = (max) => ra
   return `${chars.slice(0, 4).join("")}-${chars.slice(4).join("")}`;
 }
 
+/** Normalize typed desk passcode input (uppercases and accepts XXXX-XXXX, XXXX XXXX, or XXXXXXXX). */
+export function normalizePasscodeInput(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  const m = upper.match(/^([A-Z0-9]{4})[\s-]?([A-Z0-9]{4})$/);
+  return m ? `${m[1]}-${m[2]}` : upper;
+}
+
 /** Generate a short uppercase contest login code for /c/<shortCode> from a slug or title. */
 export function generateContestShortCode(input: string): string {
   const base = input
@@ -215,8 +222,8 @@ export function extractTeamsFromFormResponses(
   return drafts;
 }
 
-/** Parse a simple CSV line respecting double quotes. */
-function parseCsvLine(line: string): string[] {
+/** Parse a single delimited line respecting double quotes. */
+function parseDelimitedLine(line: string, delimiter: string): string[] {
   const out: string[] = [];
   let cur = "";
   let inQuotes = false;
@@ -233,7 +240,7 @@ function parseCsvLine(line: string): string[] {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       out.push(cur.trim());
       cur = "";
     } else {
@@ -244,8 +251,15 @@ function parseCsvLine(line: string): string[] {
   return out;
 }
 
+function detectDelimiter(sampleLine: string): string {
+  if (sampleLine.includes("\t")) return "\t";
+  if (sampleLine.includes(",")) return ",";
+  if (sampleLine.includes(";")) return ";";
+  return ",";
+}
+
 /**
- * Parse bulk CSV teams:
+ * Parse bulk CSV / TSV teams (also works with 1 team name per line):
  * Columns: Team Name, Affiliation, Category, Lab, Seat, Member 1, Email 1, Member 2, Email 2, Member 3, Email 3
  * Automatically skips a header row if column 0 looks like "team" / "name".
  */
@@ -255,11 +269,16 @@ export function parseTeamsCsv(csvText: string): ImportedTeamDraft[] {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const delimiter = detectDelimiter(lines[0]);
   const drafts: ImportedTeamDraft[] = [];
 
   for (let idx = 0; idx < lines.length; idx++) {
-    const cols = parseCsvLine(lines[idx]);
-    if (idx === 0 && /^team(\s*name)?$|^name$/i.test(cols[0] ?? "")) continue;
+    const cols = parseDelimitedLine(lines[idx], delimiter);
+    if (idx === 0 && (lines.length > 1 || cols.length > 1) && /^team(\s*name)?$|^name$/i.test(cols[0] ?? "")) {
+      continue;
+    }
     const name = cols[0];
     if (!name) continue;
 

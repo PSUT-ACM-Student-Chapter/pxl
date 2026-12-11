@@ -119,14 +119,16 @@ export default async function IcpcContestHubPage({
               TEAM LOGIN
             </Link>
           )}
-          <a
-            href={`/api/ide/launch?icpc=${encodeURIComponent(contest.slug)}`}
-            target="_blank"
-            rel="noreferrer"
-            className="btn btn-primary text-xs"
-          >
-            OPEN PXL IDE ↗
-          </a>
+          {(activeTeam || isStaff) && (
+            <a
+              href={`/api/ide/launch?icpc=${encodeURIComponent(contest.slug)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-primary text-xs"
+            >
+              OPEN PXL IDE ↗
+            </a>
+          )}
           {canBalloons && (
             <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
               BALLOONS

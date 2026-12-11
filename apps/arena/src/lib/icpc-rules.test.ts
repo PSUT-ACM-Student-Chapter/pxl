@@ -6,6 +6,7 @@ import {
   extractTeamsFromFormResponses,
   generateHumanPasscode,
   generateSequentialUsername,
+  normalizePasscodeInput,
   parseLabCapacities,
   parseTeamsCsv,
   slugifyTeamUsername,
@@ -29,6 +30,13 @@ describe("username and passcode generation", () => {
   it("generates unambiguous XXXX-XXXX passcodes without 0/O/1/I/l", () => {
     const code = generateHumanPasscode();
     assert.match(code, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+  });
+
+  it("normalizes typed passcodes with or without hyphen/spaces", () => {
+    assert.equal(normalizePasscodeInput("abcd-2345"), "ABCD-2345");
+    assert.equal(normalizePasscodeInput("abcd2345"), "ABCD-2345");
+    assert.equal(normalizePasscodeInput("  abcd 2345 "), "ABCD-2345");
+    assert.equal(normalizePasscodeInput("custom-pass"), "CUSTOM-PASS");
   });
 });
 
@@ -97,6 +105,23 @@ describe("form and CSV team importers", () => {
     assert.equal(drafts[0].lab, "Lab 301");
     assert.equal(drafts[0].seat, "PC-05");
     assert.equal(drafts[0].members[0].displayName, "Omar");
+  });
+
+  it("parses tab-separated (Sheets/Excel), semicolon-separated, and single-line team names", () => {
+    const tsv = parseTeamsCsv("Team Name\tAffiliation\tCategory\tLab\tSeat\nBit Wizards\tPSUT\tOfficial\tLab 302\tPC-09");
+    assert.equal(tsv.length, 1);
+    assert.equal(tsv[0].name, "Bit Wizards");
+    assert.equal(tsv[0].lab, "Lab 302");
+    assert.equal(tsv[0].seat, "PC-09");
+
+    const semi = parseTeamsCsv("DP Kings;PSUT;Guest;Lab 301;PC-02");
+    assert.equal(semi.length, 1);
+    assert.equal(semi[0].name, "DP Kings");
+    assert.equal(semi[0].category, "guest");
+
+    const single = parseTeamsCsv("Team");
+    assert.equal(single.length, 1);
+    assert.equal(single[0].name, "Team");
   });
 });
 

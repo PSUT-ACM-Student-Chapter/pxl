@@ -69,16 +69,18 @@ export async function GET(request: Request) {
     // 2. Linked Arena teammate or contest staff
     if (user) {
       let icpcToken: string | null = null;
-      const [m] = await db
-        .select({ teamId: icpcTeams.id })
-        .from(icpcTeamMembers)
-        .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-        .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
-        .limit(1);
-      if (m) {
-        icpcToken = mintTeamSessionToken(contest.id, m.teamId);
-      } else if (await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id)) {
+      const isStaff = await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contest.id);
+      if (isStaff) {
+        // IDE user token preserves BOTH staff privileges and any linked test-team membership.
         icpcToken = mintIdeToken(user);
+      } else {
+        const [m] = await db
+          .select({ teamId: icpcTeams.id })
+          .from(icpcTeamMembers)
+          .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
+          .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeamMembers.userId, user.id)))
+          .limit(1);
+        if (m) icpcToken = mintTeamSessionToken(contest.id, m.teamId);
       }
 
       if (icpcToken) {

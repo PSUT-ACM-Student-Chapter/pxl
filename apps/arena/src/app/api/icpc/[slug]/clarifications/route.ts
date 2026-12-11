@@ -4,6 +4,8 @@ import { db, icpcProblems } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { isSameOriginPost } from "@/lib/icpc-persist";
+import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 const CLAR_COOLDOWN_MS = 15_000;
@@ -84,6 +86,10 @@ export async function POST(
   const cors = ideCorsHeaders(request.headers.get("origin"), "GET, POST, OPTIONS");
   const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: cors });
 
+  if (!extractBearerToken(request) && !isSameOriginPost(request)) {
+    return reply({ ok: false, error: "Cross-origin clarification rejected." }, 403);
+  }
+
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
 
@@ -108,10 +114,16 @@ export async function POST(
   }
   // Set synchronously before any await to prevent concurrent burst races.
   if (!actor.isStaff) {
+    lastClarByTeam.delete(cooldownKey);
     lastClarByTeam.set(cooldownKey, now);
     if (lastClarByTeam.size > 2000) {
       for (const [k, t] of lastClarByTeam) {
         if (now - t > CLAR_COOLDOWN_MS * 2) lastClarByTeam.delete(k);
+      }
+      while (lastClarByTeam.size > 2000) {
+        const oldest = lastClarByTeam.keys().next().value;
+        if (oldest === undefined) break;
+        lastClarByTeam.delete(oldest);
       }
     }
   }
@@ -142,6 +154,7 @@ export async function POST(
     return reply({ ok: true, id: created.id });
   } catch (err) {
     lastClarByTeam.delete(cooldownKey);
-    return reply({ ok: false, error: err instanceof Error ? err.message : "Could not send clarification." }, 502);
+    console.error("[icpc] createClarification failed:", err);
+    return reply({ ok: false, error: "Could not send clarification. Please try again." }, 502);
   }
 }

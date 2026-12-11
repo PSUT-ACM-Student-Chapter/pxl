@@ -20,14 +20,10 @@ const MAX_ACTIVE_UPLOADS_PER_USER = 2;
 const STALE_MS = 60 * 60 * 1000; // 1 hour
 
 const CHUNK_DIR = path.join(os.tmpdir(), "pxl-icpc-chunks");
-let lastCleanupAt = 0;
 
 async function cleanupStaleAndInspectQuota(userId: string, currentUploadId: string) {
   await fs.mkdir(CHUNK_DIR, { recursive: true });
   const now = Date.now();
-  const shouldClean = now - lastCleanupAt > 5 * 60 * 1000;
-  if (shouldClean) lastCleanupAt = now;
-
   const entries = await fs.readdir(CHUNK_DIR);
   const cutoff = now - STALE_MS;
   let totalBytes = 0;
@@ -138,8 +134,10 @@ export async function POST(
     }
 
     const chunkBuf = Buffer.from(await chunk.arrayBuffer());
-    // Atomic overwrite per chunk index: retrying the same chunk is 100% idempotent.
-    await fs.writeFile(chunkPath, chunkBuf);
+    // Atomic write-then-rename per chunk index: overlapping retries never yield partial reads.
+    const tmpPath = `${chunkPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    await fs.writeFile(tmpPath, chunkBuf);
+    await fs.rename(tmpPath, chunkPath);
   } catch (err) {
     console.error("[icpc] chunk write failed:", err);
     return NextResponse.json(
@@ -167,6 +165,7 @@ export async function POST(
   }
 
   let assembled: Buffer;
+  let shouldCleanup = false;
   try {
     const buffers: Buffer[] = [];
     let totalSize = 0;
@@ -176,6 +175,7 @@ export async function POST(
       try {
         b = await fs.readFile(p);
       } catch {
+        // Keep already-uploaded chunks intact so an out-of-order retry can still succeed.
         return NextResponse.json(
           { ok: false, error: `Missing chunk ${i + 1}/${totalChunks}. Please retry the upload.` },
           { status: 400, headers: NO_STORE },
@@ -183,6 +183,7 @@ export async function POST(
       }
       totalSize += b.byteLength;
       if (totalSize > MAX_TOTAL_BYTES) {
+        shouldCleanup = true;
         return NextResponse.json(
           { ok: false, error: "Combined upload exceeds the 250 MB server limit." },
           { status: 413, headers: NO_STORE },
@@ -191,8 +192,11 @@ export async function POST(
       buffers.push(b);
     }
     assembled = Buffer.concat(buffers, totalSize);
+    shouldCleanup = true;
   } finally {
-    await cleanupUpload(baseKey, totalChunks);
+    if (shouldCleanup) {
+      await cleanupUpload(baseKey, totalChunks);
+    }
   }
 
   const result = await importProblemArchive({

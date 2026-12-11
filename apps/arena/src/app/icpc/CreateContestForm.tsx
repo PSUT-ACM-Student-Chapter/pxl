@@ -22,14 +22,23 @@ export function CreateContestForm() {
     <div className="border-2 border-line bg-panel p-6 shadow-hard space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-line/30 pb-3">
         <h2 className="font-pixel text-sm text-title">CREATE ICPC CONTEST</h2>
-        <button type="button" onClick={() => setOpen(false)} className="btn btn-ghost text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setError(null);
+            setOpen(false);
+          }}
+          className="btn btn-ghost text-xs"
+        >
           CANCEL
         </button>
       </div>
 
       <form
-        action={(fd) => {
+        onSubmit={(e) => {
+          e.preventDefault();
           setError(null);
+          const fd = new FormData(e.currentTarget);
           const rawStart = String(fd.get("startsAt") ?? "").trim();
           if (rawStart) {
             const parsed = new Date(rawStart);
@@ -38,13 +47,18 @@ export function CreateContestForm() {
             }
           }
           start(async () => {
-            const res = await createIcpcContestAction(fd);
-            if (!res.ok) {
-              setError(res.error);
-              return;
+            try {
+              const res = await createIcpcContestAction(fd);
+              if (!res.ok) {
+                setError(res.error);
+                return;
+              }
+              setOpen(false);
+              if (res.data?.slug) router.push(`/icpc/${res.data.slug}/admin`);
+              else router.refresh();
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Could not create contest.");
             }
-            setOpen(false);
-            if (res.data?.slug) router.push(`/icpc/${res.data.slug}/admin`);
           });
         }}
         className="grid gap-4 sm:grid-cols-2"

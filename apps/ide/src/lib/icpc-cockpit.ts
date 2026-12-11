@@ -230,16 +230,16 @@ export async function submitIcpcSolution(
 export async function fetchIcpcClarifications(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-): Promise<IcpcClarificationItem[]> {
+): Promise<{ ok: true; data: IcpcClarificationItem[] } | { ok: false }> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/clarifications`, {
       headers: authHeaders(creds.token),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { ok: false };
     const data = (await res.json()) as { ok: boolean; clarifications?: IcpcClarificationItem[] };
-    return data.clarifications ?? [];
+    return data.ok ? { ok: true, data: data.clarifications ?? [] } : { ok: false };
   } catch {
-    return [];
+    return { ok: false };
   }
 }
 
@@ -266,15 +266,15 @@ export async function postIcpcClarification(
 export async function fetchIcpcScoreboard(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
-): Promise<IcpcScoreboardData | null> {
+): Promise<{ ok: true; data: IcpcScoreboardData } | { ok: false }> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/scoreboard`, {
       headers: authHeaders(creds.token),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { ok: false };
     const data = (await res.json()) as IcpcScoreboardData;
-    return data.ok ? data : null;
+    return data.ok ? { ok: true, data } : { ok: false };
   } catch {
-    return null;
+    return { ok: false };
   }
 }

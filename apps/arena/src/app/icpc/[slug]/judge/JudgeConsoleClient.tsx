@@ -34,6 +34,7 @@ export function JudgeConsoleClient({
   contest,
   canManage,
   canBalloons,
+  domjudgeOffline,
   problems,
   clarifications,
   submissions,
@@ -41,6 +42,7 @@ export function JudgeConsoleClient({
   contest: { slug: string; title: string };
   canManage: boolean;
   canBalloons: boolean;
+  domjudgeOffline: boolean;
   problems: Array<{ id: string; letter: string; title: string }>;
   clarifications: JudgeClarRow[];
   submissions: JudgeSubRow[];
@@ -111,6 +113,12 @@ export function JudgeConsoleClient({
         </div>
       </div>
 
+      {domjudgeOffline && (
+        <div className="border-2 border-signal bg-signal/10 px-4 py-3 font-term text-base text-signal">
+          <strong>DOMjudge unreachable or not linked.</strong> Live clarifications and submissions cannot be loaded until DOMjudge is online and linked to this contest.
+        </div>
+      )}
+
       {flash && (
         <div
           className={`flex items-center justify-between border-2 px-4 py-2.5 font-term text-base ${
@@ -156,9 +164,13 @@ export function JudgeConsoleClient({
               const fd = new FormData(form);
               fd.set("broadcast", "1");
               start(async () => {
-                const res = await sendJudgeClarificationAction(contest.slug, fd);
-                notify(res);
-                if (res.ok) form.reset();
+                try {
+                  const res = await sendJudgeClarificationAction(contest.slug, fd);
+                  notify(res);
+                  if (res.ok) form.reset();
+                } catch (err) {
+                  notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send broadcast." });
+                }
               });
             }}
             className="border-2 border-amber bg-amber/10 p-5 space-y-3 h-fit"
@@ -250,11 +262,15 @@ export function JudgeConsoleClient({
                           const form = e.currentTarget;
                           const fd = new FormData(form);
                           start(async () => {
-                            const res = await sendJudgeClarificationAction(contest.slug, fd);
-                            notify(res);
-                            if (res.ok) {
-                              form.reset();
-                              setReplyingId(null);
+                            try {
+                              const res = await sendJudgeClarificationAction(contest.slug, fd);
+                              notify(res);
+                              if (res.ok) {
+                                form.reset();
+                                setReplyingId(null);
+                              }
+                            } catch (err) {
+                              notify({ ok: false, error: err instanceof Error ? err.message : "Failed to send reply." });
                             }
                           });
                         }}

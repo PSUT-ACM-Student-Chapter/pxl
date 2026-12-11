@@ -102,7 +102,7 @@ async function runBalloonSync(contestId: string): Promise<{ added: number }> {
 
   // Serialize balloon creation per contest inside Postgres with a transaction-scoped advisory lock.
   return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`icpc-balloons:${contestId}`}))`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${contestId}))`);
 
     const [problems, teams, existingBalloons] = await Promise.all([
       tx

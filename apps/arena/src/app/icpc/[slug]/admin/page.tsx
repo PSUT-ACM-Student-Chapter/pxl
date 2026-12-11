@@ -4,17 +4,29 @@ import { requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { dateTimeFmt } from "@/components/format";
+import { allQuestions, type FormSchema } from "@/lib/form-schema";
+import { policyForUser } from "@/lib/policy";
 import { AdminContestStudio } from "./AdminContestStudio";
 
 export const metadata: Metadata = { title: "ICPC Contest Studio · PXL Arena" };
 
 function extractFormFields(schema: unknown): Array<{ id: string; label: string }> {
   if (!schema || typeof schema !== "object") return [];
-  const rawFields = (schema as { fields?: unknown }).fields;
-  if (!Array.isArray(rawFields)) return [];
-  return rawFields
-    .filter((f): f is { id: string; label?: string; title?: string } => Boolean(f && typeof f === "object" && typeof (f as { id?: unknown }).id === "string"))
-    .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
+  const obj = schema as { sections?: unknown; fields?: unknown };
+  if (Array.isArray(obj.sections)) {
+    return allQuestions(schema as FormSchema).map((q) => ({
+      id: q.id,
+      label: q.label || q.id,
+    }));
+  }
+  if (Array.isArray(obj.fields)) {
+    return obj.fields
+      .filter((f): f is { id: string; label?: string; title?: string } =>
+        Boolean(f && typeof f === "object" && typeof (f as { id?: unknown }).id === "string"),
+      )
+      .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
+  }
+  return [];
 }
 
 async function loadDomjudgeHealth() {
@@ -27,11 +39,7 @@ async function loadDomjudgeHealth() {
     totalJudgehosts: 0,
   };
   if (!dj) return base;
-  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 3_000));
-  const [pingRes, hostsRes] = await Promise.allSettled([
-    Promise.race([dj.ping(), timeout]),
-    Promise.race([dj.getJudgehosts(), timeout]),
-  ]);
+  const [pingRes, hostsRes] = await Promise.allSettled([dj.ping(3_000), dj.getJudgehosts(3_000)]);
   if (pingRes.status !== "fulfilled" || !pingRes.value.ok) return base;
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
   const visible = hosts.filter((h) => !h.hidden);
@@ -58,7 +66,11 @@ export default async function IcpcAdminStudioPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
-  const [data, domjudge] = await Promise.all([getContestStudioData(contest.id), loadDomjudgeHealth()]);
+  const policy = await policyForUser(user);
+  const [data, domjudge] = await Promise.all([
+    getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
+    loadDomjudgeHealth(),
+  ]);
 
   return (
     <AdminContestStudio

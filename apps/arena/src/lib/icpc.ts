@@ -23,6 +23,7 @@ import { bustTag, cached } from "./cache";
 import { decrypt, encrypt, hmac, safeEqual } from "./crypto";
 import { policyForUser } from "./policy";
 import type { ArenaCapability } from "./policy-catalog";
+import { normalizePasscodeInput } from "./icpc-rules";
 
 const scryptAsync = promisify(scryptCb);
 
@@ -40,7 +41,7 @@ const RUNNING_GRACE_MS = 15 * 60_000;
 
 export async function hashPasscode(passcode: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  const normalized = passcode.trim().toUpperCase();
+  const normalized = normalizePasscodeInput(passcode);
   const key = (await scryptAsync(normalized, salt, 32)) as Buffer;
   return `${salt}:${key.toString("hex")}`;
 }
@@ -48,14 +49,14 @@ export async function hashPasscode(passcode: string): Promise<string> {
 export async function verifyPasscode(passcode: string, storedHash: string): Promise<boolean> {
   const [salt, expectedHex] = storedHash.split(":");
   if (!salt || !expectedHex) return false;
-  const normalized = passcode.trim().toUpperCase();
+  const normalized = normalizePasscodeInput(passcode);
   const actual = (await scryptAsync(normalized, salt, 32)) as Buffer;
   const expected = Buffer.from(expectedHex, "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 export function encryptPasscode(passcode: string): string {
-  return encrypt(passcode.trim().toUpperCase());
+  return encrypt(normalizePasscodeInput(passcode));
 }
 
 export function decryptPasscode(box: string): string | null {
@@ -200,7 +201,7 @@ export async function getActiveLockedIcpcContest(
   const cutoff = new Date(Date.now() - RUNNING_GRACE_MS);
   const teamSession = await getCurrentIcpcTeamSession();
   if (teamSession) {
-    const [contest] = await db
+    const [row] = await db
       .select({
         id: icpcContests.id,
         slug: icpcContests.slug,
@@ -210,15 +211,16 @@ export async function getActiveLockedIcpcContest(
         idePolicy: icpcContests.idePolicy,
         endsAt: icpcContests.endsAt,
       })
-      .from(icpcContests)
-      .where(eq(icpcContests.id, teamSession.contestId))
+      .from(icpcTeams)
+      .innerJoin(icpcContests, eq(icpcTeams.contestId, icpcContests.id))
+      .where(and(eq(icpcTeams.id, teamSession.teamId), eq(icpcTeams.contestId, teamSession.contestId)))
       .limit(1);
 
-    if (contest && contest.status === "running" && contest.idePolicy === "strict_ide" && contest.endsAt > cutoff) {
-      if (user && (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], contest.id))) {
+    if (row && row.status === "running" && row.idePolicy === "strict_ide" && row.endsAt > cutoff) {
+      if (user && (await hasAnyIcpcPermission(user, ["icpc.judge", "icpc.balloons.run"], row.id))) {
         return null;
       }
-      return { id: contest.id, slug: contest.slug, shortCode: contest.shortCode, title: contest.title };
+      return { id: row.id, slug: row.slug, shortCode: row.shortCode, title: row.title };
     }
   }
 
@@ -255,7 +257,7 @@ export async function getActiveLockedIcpcContest(
 // Package Disk Cache (Canonical CDP Zips + Statement PDFs)
 // ---------------------------------------------------------------------------
 
-function storageRoot(): string {
+export function icpcStorageRoot(): string {
   return process.env.ICPC_STORAGE_DIR?.trim() || path.join(process.cwd(), ".icpc-data");
 }
 
@@ -263,7 +265,7 @@ function problemDir(contestId: string, problemId: string): string {
   if (!UUID_RE.test(contestId) || !UUID_RE.test(problemId)) {
     throw new RangeError("Invalid contest or problem UUID for storage path");
   }
-  return path.join(storageRoot(), contestId, problemId);
+  return path.join(icpcStorageRoot(), contestId, problemId);
 }
 
 export async function saveProblemPackageFiles(
@@ -328,7 +330,7 @@ export async function getIcpcContestByShortCode(shortCode: string) {
   return row ?? null;
 }
 
-export async function getContestStudioData(contestId: string) {
+export async function getContestStudioData(contestId: string, opts?: { includeForms?: boolean }) {
   const [problems, teams, staff, balloonGroups, availableForms] = await Promise.all([
     db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contestId)).orderBy(asc(icpcProblems.letter)),
     db
@@ -351,12 +353,14 @@ export async function getContestStudioData(contestId: string) {
       .from(icpcBalloons)
       .where(eq(icpcBalloons.contestId, contestId))
       .groupBy(icpcBalloons.status),
-    db
-      .select({ id: forms.id, title: forms.title, slug: forms.slug, category: forms.category, schema: forms.schema })
-      .from(forms)
-      .where(isNull(forms.deletedAt))
-      .orderBy(desc(forms.updatedAt))
-      .limit(40),
+    opts?.includeForms
+      ? db
+          .select({ id: forms.id, title: forms.title, slug: forms.slug, category: forms.category, schema: forms.schema })
+          .from(forms)
+          .where(isNull(forms.deletedAt))
+          .orderBy(desc(forms.updatedAt))
+          .limit(40)
+      : Promise.resolve([]),
   ]);
 
   const problemIds = problems.map((p) => p.id);
@@ -469,6 +473,7 @@ export async function loadFormResponsesForImport(formId: string) {
       answers: formResponses.answers,
     })
     .from(formResponses)
-    .where(eq(formResponses.formId, formId))
+    .innerJoin(forms, eq(formResponses.formId, forms.id))
+    .where(and(eq(formResponses.formId, formId), isNull(forms.deletedAt)))
     .orderBy(asc(formResponses.submittedAt));
 }

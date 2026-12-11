@@ -127,23 +127,24 @@ export function readZipEntries(bytes: Uint8Array): Map<string, Uint8Array> {
       throw new Error(`Corrupted compressed data bounds for ${path}`);
     }
 
+    const maxMb = Math.round(MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
     const remaining = MAX_UNCOMPRESSED_BYTES - totalUncompressed;
     if (remaining <= 0) {
-      throw new Error("ZIP archive exceeds maximum uncompressed size limit (128MB)");
+      throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
     }
 
     const compSlice = buf.subarray(dataStart, dataStart + compSize);
     let data: Uint8Array;
     if (method === 0) {
       if (compSlice.byteLength > remaining) {
-        throw new Error("ZIP archive exceeds maximum uncompressed size limit (128MB)");
+        throw new Error(`ZIP archive exceeds maximum uncompressed size limit (${maxMb}MB)`);
       }
       data = new Uint8Array(compSlice);
     } else if (method === 8) {
       try {
         data = new Uint8Array(inflateRawSync(compSlice, { maxOutputLength: remaining }));
       } catch {
-        throw new Error(`Failed to inflate ${path} (corrupted or exceeds 128MB limit)`);
+        throw new Error(`Failed to inflate ${path} (corrupted or exceeds ${maxMb}MB limit)`);
       }
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} on ${path}`);
@@ -263,12 +264,14 @@ function stripSingleRootFolder(entries: Map<string, Uint8Array>): Map<string, Ui
 }
 
 function buildDomjudgeIni(opts: { title: string; timeLimitMs: number; balloonColor?: string }): string {
+  const safeTitle = opts.title.replace(/['\r\n]+/g, " ").trim() || "Problem";
   const lines = [
-    `name='${opts.title.replace(/'/g, "")}'`,
+    `name='${safeTitle}'`,
     `timelimit='${(opts.timeLimitMs / 1000).toFixed(3).replace(/\.?0+$/, "")}'`,
   ];
   if (opts.balloonColor) {
-    lines.push(`color='${opts.balloonColor}'`);
+    const safeColor = opts.balloonColor.replace(/['\r\n]+/g, "").trim();
+    if (safeColor) lines.push(`color='${safeColor}'`);
   }
   return `${lines.join("\n")}\n`;
 }
