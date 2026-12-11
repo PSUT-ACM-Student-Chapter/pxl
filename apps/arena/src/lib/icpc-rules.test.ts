@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  areIcpcStatementsOpen,
   assignLabSeats,
   computeBalloonAward,
   extractTeamsFromFormResponses,
@@ -9,6 +10,7 @@ import {
   normalizePasscodeInput,
   parseLabCapacities,
   parseTeamsCsv,
+  resolveIcpcContestStatus,
   slugifyTeamUsername,
 } from "./icpc-rules";
 
@@ -148,3 +150,37 @@ describe("computeBalloonAward", () => {
     });
   });
 });
+
+describe("contest status time sync & statement visibility", () => {
+  const start = Date.parse("2026-12-11T10:00:00Z");
+  const end = Date.parse("2026-12-11T15:00:00Z");
+  const before = start - 60_000;
+  const during = start + 60_000;
+  const after = end + 60_000;
+
+  it("auto-transitions scheduled -> running -> ended based on clock", () => {
+    assert.equal(resolveIcpcContestStatus("scheduled", start, end, before), "scheduled");
+    assert.equal(resolveIcpcContestStatus("scheduled", start, end, start), "running");
+    assert.equal(resolveIcpcContestStatus("scheduled", start, end, during), "running");
+    assert.equal(resolveIcpcContestStatus("scheduled", start, end, after), "ended");
+    assert.equal(resolveIcpcContestStatus("running", start, end, during), "running");
+    assert.equal(resolveIcpcContestStatus("running", start, end, after), "ended");
+  });
+
+  it("never auto-transitions draft or archived contests", () => {
+    assert.equal(resolveIcpcContestStatus("draft", start, end, during), "draft");
+    assert.equal(resolveIcpcContestStatus("draft", start, end, after), "draft");
+    assert.equal(resolveIcpcContestStatus("archived", start, end, before), "archived");
+  });
+
+  it("keeps statements locked before start time and unlocks once running/ended", () => {
+    assert.equal(areIcpcStatementsOpen("draft", start, end, during), false);
+    assert.equal(areIcpcStatementsOpen("scheduled", start, end, before), false);
+    assert.equal(areIcpcStatementsOpen("running", start, end, before), false);
+    assert.equal(areIcpcStatementsOpen("scheduled", start, end, start), true);
+    assert.equal(areIcpcStatementsOpen("running", start, end, during), true);
+    assert.equal(areIcpcStatementsOpen("ended", start, end, before), true);
+    assert.equal(areIcpcStatementsOpen("archived", start, end, before), true);
+  });
+});
+

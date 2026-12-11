@@ -324,3 +324,53 @@ export function computeBalloonAward(
     prizeLabel: null,
   };
 }
+
+export type IcpcContestStatus = "draft" | "scheduled" | "running" | "ended" | "archived";
+
+/**
+ * Resolve the effective ICPC contest status synced with the contest schedule:
+ * - `draft` and `archived` are manual states and never auto-transition by time.
+ * - `scheduled` auto-transitions to `running` at `startsAt`, and to `ended` at `endsAt`.
+ * - `running` auto-transitions to `ended` at `endsAt`.
+ * - `ended` stays `ended`.
+ */
+export function resolveIcpcContestStatus(
+  status: IcpcContestStatus,
+  startsAt: Date | number,
+  endsAt: Date | number,
+  nowMs: number = Date.now(),
+): IcpcContestStatus {
+  const startMs = typeof startsAt === "number" ? startsAt : startsAt.getTime();
+  const endMs = typeof endsAt === "number" ? endsAt : endsAt.getTime();
+
+  if (status === "scheduled") {
+    if (Number.isFinite(endMs) && nowMs >= endMs) return "ended";
+    if (Number.isFinite(startMs) && nowMs >= startMs) return "running";
+    return "scheduled";
+  }
+  if (status === "running") {
+    if (Number.isFinite(endMs) && nowMs >= endMs) return "ended";
+    return "running";
+  }
+  return status;
+}
+
+/**
+ * True when problem statements, samples, and contest participation are unlocked for non-staff teams.
+ * Requires the contest to be in an active/finished state AND `now >= startsAt` when running.
+ */
+export function areIcpcStatementsOpen(
+  status: IcpcContestStatus,
+  startsAt: Date | number,
+  endsAt: Date | number,
+  nowMs: number = Date.now(),
+): boolean {
+  const effective = resolveIcpcContestStatus(status, startsAt, endsAt, nowMs);
+  if (effective === "ended" || effective === "archived") return true;
+  if (effective === "running") {
+    const startMs = typeof startsAt === "number" ? startsAt : startsAt.getTime();
+    return Number.isFinite(startMs) ? nowMs >= startMs : true;
+  }
+  return false;
+}
+

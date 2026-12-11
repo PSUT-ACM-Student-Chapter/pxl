@@ -2,6 +2,8 @@
 // URL hash handoff (#icpc=<slug>&icpc-token=<token>), countdown formatting,
 // problem verdict mapping, and resilient typed Arena ICPC API calls.
 
+import type { IcpcProblemStatement } from "./icpc-statement";
+
 export const ICPC_SESSION_KEY = "pxl-ide:icpc-session";
 
 export type IcpcSessionCreds = {
@@ -25,6 +27,7 @@ export type IcpcProblemInfo = {
   memoryLimitMb: number;
   statementVersion: number;
   hasStatementPdf: boolean;
+  hasStatementText?: boolean;
   samples: IcpcSample[];
 };
 
@@ -211,6 +214,25 @@ export async function fetchIcpcStatementBlobUrl(
     if (!res.ok) return null;
     const blob = await res.blob();
     return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchIcpcStatementJson(
+  arenaOrigin: string,
+  creds: IcpcSessionCreds,
+  problemId: string,
+  version: number,
+): Promise<IcpcProblemStatement | null> {
+  try {
+    const res = await fetch(
+      `${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/problems/${encodeURIComponent(problemId)}/statement?format=json&v=${version}`,
+      { headers: authHeaders(creds.token) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; statement?: IcpcProblemStatement };
+    return data.ok && data.statement ? data.statement : null;
   } catch {
     return null;
   }
