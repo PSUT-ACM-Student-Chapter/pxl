@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
 import type { EnrichedBalloon } from "@/lib/icpc-balloons";
-import { playHubChime, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
+import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import {
   adminCreateManualBalloonAction,
   adminUpdateBalloonAction,
@@ -15,24 +15,6 @@ import {
 } from "./actions";
 
 const BALLOON_SOUND_KEY = "pxl-arena:icpc-balloon-sound";
-
-function sendBalloonOsNotification(title: string, body: string, tag: string) {
-  if (typeof window === "undefined" || typeof Notification === "undefined") return;
-  if (Notification.permission !== "granted") return;
-  try {
-    const n = new Notification(title, { body, tag, requireInteraction: true });
-    n.onclick = () => {
-      try {
-        window.focus();
-      } catch {
-        // ignore
-      }
-      n.close();
-    };
-  } catch {
-    // ignore
-  }
-}
 
 export function BalloonRunnerClient({
   contest,
@@ -63,7 +45,9 @@ export function BalloonRunnerClient({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const soundEnabledRef = useRef(true);
   const pollSeqRef = useRef(0);
-  const seenUnclaimedIdsRef = useRef<Set<string> | null>(null);
+  const seenUnclaimedIdsRef = useRef<Set<string>>(
+    new Set(initialBalloons.filter((b) => b.status === "unclaimed").map((b) => b.id)),
+  );
   const visualFlashCleanupRef = useRef<(() => void) | null>(null);
   const baseTitleRef = useRef<string | null>(null);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
@@ -104,24 +88,20 @@ export function BalloonRunnerClient({
       const next = Array.isArray(d.balloons) ? d.balloons : [];
       const nextUnclaimed = next.filter((b) => b.status === "unclaimed");
 
-      if (seenUnclaimedIdsRef.current === null) {
-        seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((b) => b.id));
-      } else {
-        const newlyUnclaimed = nextUnclaimed.filter((b) => !seenUnclaimedIdsRef.current!.has(b.id));
-        seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((b) => b.id));
-        if (newlyUnclaimed.length > 0) {
-          visualFlashCleanupRef.current?.();
-          visualFlashCleanupRef.current = triggerHubVisualFlash("ac", newlyUnclaimed[0].balloonColor);
-          if (soundEnabledRef.current) playHubChime("ac");
-          const first = newlyUnclaimed[0];
-          sendBalloonOsNotification(
-            newlyUnclaimed.length === 1
-              ? `🎈 Balloon Ready: ${first.teamName}`
-              : `🎈 ${newlyUnclaimed.length} New Balloons Waiting`,
-            `${first.lab ?? "Unassigned"} · ${first.seat ?? "No Seat"} · ×${first.balloonCount} ${first.balloonLabel}`,
-            `icpc-balloon-${first.id}`,
-          );
-        }
+      const newlyUnclaimed = nextUnclaimed.filter((b) => !seenUnclaimedIdsRef.current.has(b.id));
+      seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((b) => b.id));
+      if (newlyUnclaimed.length > 0) {
+        visualFlashCleanupRef.current?.();
+        visualFlashCleanupRef.current = triggerHubVisualFlash("ac", newlyUnclaimed[0].balloonColor);
+        if (soundEnabledRef.current) playHubChime("ac");
+        const first = newlyUnclaimed[0];
+        sendStaffOsNotification(
+          newlyUnclaimed.length === 1
+            ? `🎈 Balloon Ready: ${first.teamName}`
+            : `🎈 ${newlyUnclaimed.length} New Balloons Waiting`,
+          `${first.lab ?? "Unassigned"} · ${first.seat ?? "No Seat"} · ×${first.balloonCount} ${first.balloonLabel}`,
+          `icpc-balloons-${contest.slug}`,
+        );
       }
 
       setBalloons(next);
@@ -133,37 +113,37 @@ export function BalloonRunnerClient({
 
   // Continuous live JSON polling (4s active, 12s hidden) — never loses form input!
   useEffect(() => {
-    seenUnclaimedIdsRef.current = new Set(
-      initialBalloons.filter((b) => b.status === "unclaimed").map((b) => b.id),
-    );
+    const seqRef = pollSeqRef;
     let cancelled = false;
+    let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         await fetchLive();
-        if (cancelled) return;
-        schedule(document.hidden ? 12_000 : 4_000);
+        if (cancelled || gen !== loopGen) return;
+        schedule(document.hidden ? 12_000 : 4_000, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(4_000);
+    schedule(4_000, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      pollSeqRef.current++;
+      loopGen++;
+      seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
-  }, [fetchLive, initialBalloons]);
+  }, [fetchLive]);
 
   const labs = useMemo(
     () => Array.from(new Set(balloons.map((b) => b.lab).filter((x): x is string => Boolean(x)))).sort(),

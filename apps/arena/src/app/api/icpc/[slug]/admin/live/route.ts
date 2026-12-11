@@ -59,6 +59,8 @@ export async function GET(
   let pendingSubmissions = 0;
   let oldestPendingSec = 0;
   let domjudgeOk = false;
+  let clarsOk = false;
+  let hostsOk = false;
 
   const dj = getDomjudgeClient();
   const djContestId = contest.domjudgeContestId?.trim() || null;
@@ -73,6 +75,7 @@ export async function GET(
 
     if (hostsRes.status === "fulfilled") {
       domjudgeOk = true;
+      hostsOk = true;
       const real = listRealJudgehosts(hostsRes.value, nowMs / 1000);
       activeJudgehosts = real.filter((h) => h.online).length;
       totalJudgehosts = real.length;
@@ -80,6 +83,7 @@ export async function GET(
 
     if (clarsRes.status === "fulfilled") {
       domjudgeOk = true;
+      clarsOk = true;
       const all = clarsRes.value;
       const repliedTo = new Set(all.filter((c) => c.from_team_id === null && c.reply_to_id).map((c) => c.reply_to_id!));
       for (const c of all) {
@@ -115,6 +119,7 @@ export async function GET(
         status: contest.status,
         isFrozen: contest.isFrozen,
       },
+      clarsOk,
       unansweredClars,
       unclaimedClars,
       balloonSummary: {
@@ -125,6 +130,7 @@ export async function GET(
       teamsOnlineCount,
       domjudge: {
         ok: domjudgeOk,
+        hostsOk,
         activeJudgehosts,
         totalJudgehosts,
         pendingSubmissions,

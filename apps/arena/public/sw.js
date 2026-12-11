@@ -58,17 +58,18 @@ self.addEventListener("notificationclick", (event) => {
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ("focus" in client && client.url.startsWith(self.location.origin)) {
-          const current = new URL(client.url);
-          if (current.pathname + current.search === targetUrl) {
-            return client.focus();
-          }
-          return client
-            .navigate(targetUrl)
-            .then((c) => (c ? c.focus() : undefined))
-            .catch(() => self.clients.openWindow(targetUrl));
+      const sameOrigin = clients.filter((c) => "focus" in c && c.url.startsWith(self.location.origin));
+      for (const client of sameOrigin) {
+        const current = new URL(client.url);
+        if (current.pathname + current.search === targetUrl) {
+          return client.focus();
         }
+      }
+      if (sameOrigin.length > 0) {
+        return sameOrigin[0]
+          .navigate(targetUrl)
+          .then((c) => (c ? c.focus() : undefined))
+          .catch(() => self.clients.openWindow(targetUrl));
       }
       return self.clients.openWindow(targetUrl);
     }),

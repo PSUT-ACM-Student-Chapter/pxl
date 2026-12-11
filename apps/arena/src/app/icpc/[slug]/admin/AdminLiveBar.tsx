@@ -39,6 +39,7 @@ export function AdminLiveBar({
 
   useEffect(() => {
     let cancelled = false;
+    let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
     const load = async () => {
@@ -47,46 +48,60 @@ export function AdminLiveBar({
           cache: "no-store",
         });
         if (cancelled || !res.ok) return;
-        const d = (await res.json()) as { ok?: boolean } & Partial<AdminLiveTelemetry>;
+        const d = (await res.json()) as {
+          ok?: boolean;
+          clarsOk?: boolean;
+          domjudge?: AdminLiveTelemetry["domjudge"] & { hostsOk?: boolean };
+        } & Partial<Omit<AdminLiveTelemetry, "domjudge">>;
         if (!cancelled && d?.ok && d.contest && d.balloonSummary && d.domjudge) {
-          setLive({
-            contest: d.contest,
-            unansweredClars: d.unansweredClars ?? 0,
-            unclaimedClars: d.unclaimedClars ?? 0,
-            balloonSummary: d.balloonSummary,
-            teamsOnlineCount: d.teamsOnlineCount ?? 0,
-            domjudge: d.domjudge,
-          });
+          const dj = d.domjudge;
+          const contestState = d.contest;
+          const balloons = d.balloonSummary;
+          setLive((prev) => ({
+            contest: contestState,
+            unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
+            unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
+            balloonSummary: balloons,
+            teamsOnlineCount: d.teamsOnlineCount ?? prev?.teamsOnlineCount ?? 0,
+            domjudge: {
+              ok: dj.ok,
+              activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialActiveJudgehosts),
+              totalJudgehosts: dj.hostsOk ? dj.totalJudgehosts : (prev?.domjudge.totalJudgehosts ?? initialTotalJudgehosts),
+              pendingSubmissions: dj.ok ? dj.pendingSubmissions : (prev?.domjudge.pendingSubmissions ?? initialPendingSubmissions),
+              oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
+            },
+          }));
         }
       } catch {
         // ignore transient errors
       }
     };
 
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         if (!document.hidden) await load();
-        if (cancelled) return;
-        schedule(8_000);
+        if (cancelled || gen !== loopGen) return;
+        schedule(8_000, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(500);
+    schedule(500, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
+      loopGen++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
-  }, [slug]);
+  }, [slug, initialActiveJudgehosts, initialTotalJudgehosts, initialPendingSubmissions]);
 
   const unclaimedClars = live?.unclaimedClars ?? 0;
   const unansweredClars = live?.unansweredClars ?? 0;
@@ -95,20 +110,27 @@ export function AdminLiveBar({
   const totalHosts = live?.domjudge.totalJudgehosts ?? initialTotalJudgehosts;
   const pendingSubs = live?.domjudge.pendingSubmissions ?? initialPendingSubmissions;
   const teamsOnline = live?.teamsOnlineCount ?? null;
+  const domjudgeDown = live !== null && !live.domjudge.ok;
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line/40 bg-panel px-3 py-2 font-mono text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 text-[10px] font-bold text-acm-dark">
-            ● LIVE OPS
+          <span
+            className={`border px-1.5 py-0.5 text-[10px] font-bold ${
+              domjudgeDown
+                ? "border-signal bg-signal/15 text-signal"
+                : "border-acm/60 bg-acm/10 text-acm-dark"
+            }`}
+          >
+            {domjudgeDown ? "● DOMJUDGE ERROR" : "● LIVE OPS"}
           </span>
           <Link
             href={`/icpc/${slug}/judge`}
             className={`border px-2 py-0.5 font-bold ${
               unclaimedClars > 0
                 ? "border-amber bg-amber/20 text-ink animate-pulse"
-                : "border-line/30 bg-paper text-ink/80 hover:border-line"
+                : "border-line/30 bg-surface text-ink/80 hover:border-line"
             }`}
           >
             CLARS: {unansweredClars} pending{unclaimedClars > 0 ? ` (${unclaimedClars} unclaimed!)` : ""}
@@ -118,19 +140,19 @@ export function AdminLiveBar({
             className={`border px-2 py-0.5 font-bold ${
               unclaimedBalloons > 0
                 ? "border-amber bg-amber/20 text-ink animate-pulse"
-                : "border-line/30 bg-paper text-ink/80 hover:border-line"
+                : "border-line/30 bg-surface text-ink/80 hover:border-line"
             }`}
           >
             BALLOONS: {unclaimedBalloons} waiting
           </Link>
-          <span className="border border-line/30 bg-paper px-2 py-0.5 text-ink/80">
+          <span className="border border-line/30 bg-surface px-2 py-0.5 text-ink/80">
             HOSTS: {activeHosts}/{totalHosts}
           </span>
-          <span className="border border-line/30 bg-paper px-2 py-0.5 text-ink/80">
+          <span className="border border-line/30 bg-surface px-2 py-0.5 text-ink/80">
             QUEUE: {pendingSubs}
           </span>
           {teamsOnline !== null && (
-            <span className="border border-line/30 bg-paper px-2 py-0.5 text-ink/80">
+            <span className="border border-line/30 bg-surface px-2 py-0.5 text-ink/80">
               ONLINE: {teamsOnline}
             </span>
           )}
@@ -139,7 +161,7 @@ export function AdminLiveBar({
           <button
             type="button"
             onClick={() => setShowPush((v) => !v)}
-            className="border border-line/40 bg-paper px-2 py-0.5 text-[11px] font-bold hover:border-line"
+            className="border border-line/40 bg-surface px-2 py-0.5 text-[11px] font-bold hover:border-line"
           >
             🔔 {showPush ? "HIDE PUSH" : "PUSH ALERTS"}
           </button>

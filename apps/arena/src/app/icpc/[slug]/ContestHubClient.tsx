@@ -319,18 +319,17 @@ export function ContestHubClient({
           );
         }
 
-        if (d.problemVerdicts && Array.isArray(d.problems)) {
-          const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
-          for (const [pid, v] of Object.entries(d.problemVerdicts)) {
-            if (v === "AC") {
-              const letter = letterById.get(pid);
-              if (letter) knownSolvedRef.current.add(letter);
-            }
-          }
-        }
-
         const nextSubs: HubSubmission[] = Array.isArray(d.submissions) ? d.submissions : [];
         if (knownVerdictsRef.current === null) {
+          if (d.problemVerdicts && Array.isArray(d.problems)) {
+            const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+            for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+              if (v === "AC") {
+                const letter = letterById.get(pid);
+                if (letter) knownSolvedRef.current.add(letter);
+              }
+            }
+          }
           const seed = new Map<string, string>();
           for (const s of nextSubs) {
             seed.set(s.id, s.verdict);
@@ -347,6 +346,15 @@ export function ContestHubClient({
           for (const s of nextSubs) {
             knownVerdictsRef.current.set(s.id, s.verdict);
             if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+          }
+          if (d.problemVerdicts && Array.isArray(d.problems)) {
+            const letterById = new Map(d.problems.map((p) => [p.id, p.letter]));
+            for (const [pid, v] of Object.entries(d.problemVerdicts)) {
+              if (v === "AC") {
+                const letter = letterById.get(pid);
+                if (letter) knownSolvedRef.current.add(letter);
+              }
+            }
           }
           pushAlertEvents(events);
         }
@@ -370,31 +378,34 @@ export function ContestHubClient({
       }
     };
 
-    const schedule = (delayMs: number) => {
-      if (cancelled || authStopped) return;
+    const seqRef = pollSeqRef;
+    let loopGen = 0;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || authStopped || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         await loadState();
-        if (cancelled || authStopped) return;
+        if (cancelled || authStopped || gen !== loopGen) return;
         if (contestEndedRef.current && !hasPendingRef.current) return;
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 25_000)
           : (hasPendingRef.current ? 4_000 : 10_000);
-        schedule(nextDelay);
+        schedule(nextDelay, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled && !authStopped) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(0);
+    schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      pollSeqRef.current++;
+      loopGen++;
+      seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };

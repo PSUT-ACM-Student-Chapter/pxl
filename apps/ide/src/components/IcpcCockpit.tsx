@@ -210,18 +210,17 @@ export function IcpcCockpit({
     setSessionExpired(false);
     const next = res.state;
 
-    // Seed solved letters from authoritative full problemVerdicts map (handles >50 submissions)
     const letterByProbId = new Map(next.problems.map((p) => [p.id, p.letter]));
-    if (next.problemVerdicts) {
-      for (const [pid, v] of Object.entries(next.problemVerdicts)) {
-        if (v === "AC") {
-          const letter = letterByProbId.get(pid);
-          if (letter) knownSolvedRef.current.add(letter);
-        }
-      }
-    }
 
     if (knownVerdictsRef.current === null) {
+      if (next.problemVerdicts) {
+        for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+          if (v === "AC") {
+            const letter = letterByProbId.get(pid);
+            if (letter) knownSolvedRef.current.add(letter);
+          }
+        }
+      }
       const seed = new Map<string, string>();
       for (const s of next.submissions) {
         seed.set(s.id, s.verdict);
@@ -239,6 +238,14 @@ export function IcpcCockpit({
       for (const s of next.submissions) {
         knownVerdictsRef.current.set(s.id, s.verdict);
         if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
+      }
+      if (next.problemVerdicts) {
+        for (const [pid, v] of Object.entries(next.problemVerdicts)) {
+          if (v === "AC") {
+            const letter = letterByProbId.get(pid);
+            if (letter) knownSolvedRef.current.add(letter);
+          }
+        }
       }
       pushEvents(events);
     }
@@ -259,34 +266,37 @@ export function IcpcCockpit({
   // Adaptive recursive-timeout polling: 3s while judging, 8s active, 15s background (so OS notifications fire!)
   useEffect(() => {
     if (sessionExpired) return;
+    const seqRef = pollSeqRef;
     let cancelled = false;
+    let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         await pollState();
-        if (cancelled) return;
+        if (cancelled || gen !== loopGen) return;
         if (contestEndedRef.current && !hasPendingRef.current) return;
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 20_000)
           : (hasPendingRef.current ? 3_000 : 8_000);
-        schedule(nextDelay);
+        schedule(nextDelay, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(0);
+    schedule(0, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      pollSeqRef.current++;
+      loopGen++;
+      seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };

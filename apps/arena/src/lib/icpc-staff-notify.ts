@@ -106,7 +106,7 @@ export async function notifyIcpcRunnersNewBalloons(input: {
       onlyChannels: ["in_app"],
       critical: true,
       skipRateLimit: true,
-      pushTag: `icpc-balloons-${input.contestId}`,
+      pushTag: `icpc-balloons-${input.slug}`,
       pushRequireInteraction: true,
     });
   } catch (err) {

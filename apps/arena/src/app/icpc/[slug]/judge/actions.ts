@@ -6,7 +6,7 @@ import { db, icpcProblems, icpcTeams } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, UUID_RE } from "@/lib/icpc";
 import { describeDomjudgeConfigError, getDomjudgeClient } from "@/lib/icpc-client";
-import { claimClarificationAtomic, releaseClarificationClaim } from "@/lib/icpc-judge";
+import { claimClarificationAtomic, recordClarificationHandler, releaseClarificationClaim } from "@/lib/icpc-judge";
 
 export type JudgeActionResult = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -118,7 +118,7 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
       reply_to_id: replyToId,
     });
     if (replyToId) {
-      await claimClarificationAtomic(contest.id, replyToId, user.id).catch(() => {});
+      await recordClarificationHandler(contest.id, replyToId, user.id).catch(() => {});
     }
     revalidatePath(`/icpc/${slug}/judge`);
     return {

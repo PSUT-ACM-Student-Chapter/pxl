@@ -194,6 +194,7 @@ async function sendOne(
   pubKey: string,
   privKey: string,
   keyObj: KeyObject,
+  urgent: boolean,
 ): Promise<"ok" | "gone" | "failed"> {
   if (!isAllowedPushEndpoint(sub.endpoint)) return "gone";
   try {
@@ -205,8 +206,8 @@ async function sendOne(
       headers: {
         "Content-Type": "application/octet-stream",
         "Content-Encoding": "aes128gcm",
-        TTL: "86400",
-        Urgency: "normal",
+        TTL: urgent ? "3600" : "86400",
+        Urgency: urgent ? "high" : "normal",
         Authorization: `vapid t=${jwt}, k=${pubKey}`,
       },
       body: new Uint8Array(body),
@@ -244,13 +245,14 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
     if (!subs.length) return { sent: 0, failed: 0 };
 
     const keyObj = buildVapidKeyObject(pubKey, privKey);
+    const urgent = Boolean(payload.requireInteraction);
     const bodyJson = Buffer.from(
       JSON.stringify({
         title: payload.title.slice(0, 120),
         body: payload.body.slice(0, 300),
         url: safePushUrl(payload.url),
         tag: (payload.tag ?? "pxl-arena").slice(0, 64),
-        ...(payload.requireInteraction ? { requireInteraction: true } : {}),
+        ...(urgent ? { requireInteraction: true } : {}),
       }),
     );
 
@@ -260,7 +262,9 @@ export async function sendWebPushToUsers(userIds: string[], payload: WebPushPayl
 
     for (let i = 0; i < subs.length; i += PUSH_CONCURRENCY) {
       const chunk = subs.slice(i, i + PUSH_CONCURRENCY);
-      const results = await Promise.all(chunk.map(async (s) => ({ id: s.id, status: await sendOne(s, bodyJson, pubKey, privKey, keyObj) })));
+      const results = await Promise.all(
+        chunk.map(async (s) => ({ id: s.id, status: await sendOne(s, bodyJson, pubKey, privKey, keyObj, urgent) })),
+      );
       for (const r of results) {
         if (r.status === "ok") sent++;
         else if (r.status === "gone") goneIds.push(r.id);

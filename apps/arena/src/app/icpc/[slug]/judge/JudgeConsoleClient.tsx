@@ -5,7 +5,7 @@ import Link from "next/link";
 import { PushToggle } from "@/components/PushToggle";
 import type { JudgeClarThread } from "@/lib/icpc-clarifications";
 import type { JudgeSubRow } from "@/lib/icpc-judge";
-import { playHubChime, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
+import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import {
   claimClarificationAction,
   inspectSubmissionAction,
@@ -15,28 +15,6 @@ import {
 } from "./actions";
 
 const JUDGE_SOUND_KEY = "pxl-arena:icpc-judge-sound";
-
-function sendJudgeOsNotification(title: string, body: string, tag: string) {
-  if (typeof window === "undefined" || typeof Notification === "undefined") return;
-  if (Notification.permission !== "granted") return;
-  try {
-    const n = new Notification(title, {
-      body,
-      tag,
-      requireInteraction: true,
-    });
-    n.onclick = () => {
-      try {
-        window.focus();
-      } catch {
-        // ignore
-      }
-      n.close();
-    };
-  } catch {
-    // ignore OS notification errors
-  }
-}
 
 export function JudgeConsoleClient({
   contest,
@@ -82,7 +60,11 @@ export function JudgeConsoleClient({
   const soundEnabledRef = useRef(true);
   const inspectSeqRef = useRef(0);
   const pollSeqRef = useRef(0);
-  const seenUnclaimedIdsRef = useRef<Set<string> | null>(null);
+  const seenUnclaimedIdsRef = useRef<Set<string>>(
+    new Set(
+      initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId).map((t) => t.id),
+    ),
+  );
   const visualFlashCleanupRef = useRef<(() => void) | null>(null);
   const baseTitleRef = useRef<string | null>(null);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
@@ -123,19 +105,17 @@ export function JudgeConsoleClient({
         submissions?: JudgeSubRow[];
         unclaimedBalloonsCount?: number;
         domjudgeError?: string | null;
+        clarificationsOk?: boolean;
+        submissionsOk?: boolean;
       };
       if (seq !== pollSeqRef.current || !d?.ok) return;
 
-      const nextThreads = Array.isArray(d.threads) ? d.threads : [];
-      const nextUnclaimed = nextThreads.filter(
-        (t) => t.kind === "question" && !t.answered && !t.claimedByUserId,
-      );
-
-      if (seenUnclaimedIdsRef.current === null) {
-        seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((t) => t.id));
-      } else {
-        const newlyUnclaimed = nextUnclaimed.filter((t) => !seenUnclaimedIdsRef.current!.has(t.id));
-        // Update known set to current unclaimed IDs so a released item alerts again!
+      if (d.clarificationsOk !== false && Array.isArray(d.threads)) {
+        const nextThreads = d.threads;
+        const nextUnclaimed = nextThreads.filter(
+          (t) => t.kind === "question" && !t.answered && !t.claimedByUserId,
+        );
+        const newlyUnclaimed = nextUnclaimed.filter((t) => !seenUnclaimedIdsRef.current.has(t.id));
         seenUnclaimedIdsRef.current = new Set(nextUnclaimed.map((t) => t.id));
         if (newlyUnclaimed.length > 0) {
           visualFlashCleanupRef.current?.();
@@ -143,18 +123,20 @@ export function JudgeConsoleClient({
           if (soundEnabledRef.current) playHubChime("clar");
           const first = newlyUnclaimed[0];
           const topic = first.problemLetter ? `Problem ${first.problemLetter}` : "General";
-          sendJudgeOsNotification(
+          sendStaffOsNotification(
             newlyUnclaimed.length === 1
               ? `❓ New Clarification (${topic}) — ${first.fromTeamName ?? "Team"}`
               : `❓ ${newlyUnclaimed.length} New Unclaimed Clarifications`,
             first.text.length > 140 ? `${first.text.slice(0, 140)}…` : first.text,
-            `judge-clar-${first.id}`,
+            `icpc-clar-${first.id}`,
           );
         }
+        setThreads(nextThreads);
       }
 
-      setThreads(nextThreads);
-      setSubmissions(Array.isArray(d.submissions) ? d.submissions : []);
+      if (d.submissionsOk !== false && Array.isArray(d.submissions)) {
+        setSubmissions(d.submissions);
+      }
       if (typeof d.unclaimedBalloonsCount === "number") {
         setUnclaimedBalloons(d.unclaimedBalloonsCount);
       }
@@ -167,37 +149,37 @@ export function JudgeConsoleClient({
 
   // Continuous live polling (4s active, 12s hidden) — never pauses while replying or inspecting!
   useEffect(() => {
-    seenUnclaimedIdsRef.current = new Set(
-      initialThreads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId).map((t) => t.id),
-    );
+    const seqRef = pollSeqRef;
     let cancelled = false;
+    let loopGen = 0;
     let timerId: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
+    const schedule = (delayMs: number, gen: number) => {
+      if (cancelled || gen !== loopGen) return;
+      if (timerId !== undefined) clearTimeout(timerId);
       timerId = setTimeout(async () => {
         await fetchLive();
-        if (cancelled) return;
-        schedule(document.hidden ? 12_000 : 4_000);
+        if (cancelled || gen !== loopGen) return;
+        schedule(document.hidden ? 12_000 : 4_000, gen);
       }, delayMs);
     };
 
     const onVisChange = () => {
       if (!document.hidden && !cancelled) {
-        if (timerId !== undefined) clearTimeout(timerId);
-        schedule(0);
+        schedule(0, ++loopGen);
       }
     };
 
-    schedule(4_000);
+    schedule(4_000, ++loopGen);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       cancelled = true;
-      pollSeqRef.current++;
+      loopGen++;
+      seqRef.current++;
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
-  }, [fetchLive, initialThreads]);
+  }, [fetchLive]);
 
   const unclaimedThreads = useMemo(
     () => threads.filter((t) => t.kind === "question" && !t.answered && !t.claimedByUserId),
@@ -261,13 +243,13 @@ export function JudgeConsoleClient({
   );
 
   const broadcastCount = useMemo(
-    () => threads.filter((t) => t.kind === "broadcast" || t.hasBroadcastReply).length,
+    () => threads.filter((t) => t.hasBroadcastReply).length,
     [threads],
   );
 
   const visibleThreads = useMemo(() => {
     if (clarFilter === "unanswered") return threads.filter((t) => t.kind === "question" && !t.answered);
-    if (clarFilter === "broadcasts") return threads.filter((t) => t.kind === "broadcast" || t.hasBroadcastReply);
+    if (clarFilter === "broadcasts") return threads.filter((t) => t.hasBroadcastReply);
     return threads;
   }, [threads, clarFilter]);
 
@@ -573,7 +555,9 @@ export function JudgeConsoleClient({
                           <span className="font-bold text-ink">
                             {t.kind === "question"
                               ? `TEAM: ${t.fromTeamName ?? "Team"}`
-                              : "📢 JUDGE BROADCAST"}
+                              : t.toTeamName
+                                ? `💬 JUDGE → ${t.toTeamName}`
+                                : "📢 JUDGE BROADCAST"}
                             {t.problemLetter ? ` · Problem ${t.problemLetter}` : " · General"}
                           </span>
                           {t.kind === "question" && !t.answered && !t.claimedByUserId && (
@@ -605,7 +589,7 @@ export function JudgeConsoleClient({
 
                       {/* Paired Judge Answer(s) inside the same card */}
                       {t.replies.length > 0 && (
-                        <div className="space-y-2 border-l-4 border-acm bg-paper/80 pl-3 py-2 pr-3">
+                        <div className="space-y-2 border-l-4 border-acm bg-surface pl-3 py-2 pr-3">
                           {t.replies.map((r) => (
                             <div key={r.id} className="space-y-1">
                               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink/70">

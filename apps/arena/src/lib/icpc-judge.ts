@@ -35,6 +35,8 @@ export type JudgeConsoleData = {
   submissions: JudgeSubRow[];
   unclaimedBalloonsCount: number;
   domjudgeError: string | null;
+  clarificationsOk: boolean;
+  submissionsOk: boolean;
 };
 
 export async function loadJudgeConsoleData(
@@ -95,6 +97,8 @@ export async function loadJudgeConsoleData(
   let threads: JudgeClarThread[] = [];
   let submissions: JudgeSubRow[] = [];
   let domjudgeError: string | null = null;
+  let clarificationsOk = false;
+  let submissionsOk = false;
 
   const dj = getDomjudgeClient();
   const djContestId = contest.domjudgeContestId?.trim() || null;
@@ -128,6 +132,7 @@ export async function loadJudgeConsoleData(
     }
 
     if (clarsRes.status === "fulfilled") {
+      clarificationsOk = true;
       const raw: RawJudgeClarification[] = clarsRes.value.map((c) => {
         const prob = c.problem_id ? probByDjId.get(c.problem_id) : null;
         return {
@@ -149,6 +154,7 @@ export async function loadJudgeConsoleData(
     }
 
     if (subsRes.status === "fulfilled") {
+      submissionsOk = true;
       const latestBySub = latestJudgementsBySubmission(judgRes.status === "fulfilled" ? judgRes.value : []);
       submissions = [...subsRes.value]
         .sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))
@@ -210,6 +216,8 @@ export async function loadJudgeConsoleData(
     submissions,
     unclaimedBalloonsCount,
     domjudgeError,
+    clarificationsOk,
+    submissionsOk,
   };
 }
 
@@ -250,6 +258,21 @@ export async function claimClarificationAtomic(
     ok: false,
     error: existing ? `Already being handled by ${existing.name}.` : "Already taken by another judge.",
   };
+}
+
+/** Record (upsert) which judge actually answered a clarification so attribution matches the responder. */
+export async function recordClarificationHandler(
+  contestId: string,
+  clarificationId: string,
+  userId: string,
+): Promise<void> {
+  await db
+    .insert(icpcClarificationClaims)
+    .values({ contestId, clarificationId, claimedBy: userId })
+    .onConflictDoUpdate({
+      target: [icpcClarificationClaims.contestId, icpcClarificationClaims.clarificationId],
+      set: { claimedBy: userId, claimedAt: new Date() },
+    });
 }
 
 export async function releaseClarificationClaim(
