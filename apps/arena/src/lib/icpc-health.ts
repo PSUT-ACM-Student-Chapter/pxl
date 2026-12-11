@@ -1,5 +1,40 @@
 // Pure ICPC subsystem health evaluator (used by /api/health/icpc and unit tests).
 
+export type JudgehostSummaryInput = {
+  hostname?: string | null;
+  enabled?: boolean;
+  active?: boolean;
+  hidden?: boolean;
+  polltime?: number | string | null;
+};
+
+const DOMJUDGE_DUMMY_HOSTNAMES = new Set(["example-judgehost1"]);
+
+/**
+ * Count active vs. total real judgehosts returned by DOMjudge's `/judgehosts`.
+ * Ignores explicitly hidden hosts and DOMjudge's built-in unpolled fixture
+ * (`example-judgehost1`) while keeping real offline/disabled hosts in `total`.
+ */
+export function countJudgehosts(
+  hosts: readonly JudgehostSummaryInput[],
+  nowSec = Date.now() / 1000,
+): { active: number; total: number } {
+  let active = 0;
+  let total = 0;
+  for (const h of hosts) {
+    if (h.hidden) continue;
+    const pollSec = h.polltime == null || h.polltime === "" ? null : Number(h.polltime);
+    const hasPolled = pollSec !== null && Number.isFinite(pollSec) && pollSec > 0;
+    const name = h.hostname?.trim().toLowerCase() ?? "";
+    if (!hasPolled && DOMJUDGE_DUMMY_HOSTNAMES.has(name)) continue;
+    total++;
+    if (Boolean(h.enabled ?? h.active) && hasPolled && nowSec - pollSec < 120) {
+      active++;
+    }
+  }
+  return { active, total };
+}
+
 export type IcpcHealthInput = {
   dbOk: boolean;
   domjudgeConfigured: boolean;

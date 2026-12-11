@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { countJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
 import { allQuestions, type FormSchema } from "@/lib/form-schema";
 import { policyForUser } from "@/lib/policy";
@@ -74,12 +75,8 @@ async function loadDomjudgeHealth(
 
   const hostsError = hostsRes.status !== "fulfilled";
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
-  const visible = hosts.filter((h) => !h.hidden);
   const nowMs = Date.now();
-  const nowSec = nowMs / 1000;
-  const activeJudgehosts = visible.filter(
-    (h) => Boolean(h.enabled ?? h.active) && h.polltime != null && nowSec - h.polltime < 120,
-  ).length;
+  const { active: activeJudgehosts, total: totalJudgehosts } = countJudgehosts(hosts, nowMs / 1000);
 
   let pendingSubmissions = 0;
   let oldestPendingSec = 0;
@@ -116,7 +113,7 @@ async function loadDomjudgeHealth(
     ok: true,
     version: pingRes.value.domjudgeVersion,
     activeJudgehosts,
-    totalJudgehosts: visible.length,
+    totalJudgehosts,
     pendingSubmissions,
     oldestPendingSec,
     queueTracked: trackQueue && !queueError,

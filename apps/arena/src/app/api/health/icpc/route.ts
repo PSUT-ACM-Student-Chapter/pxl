@@ -5,7 +5,7 @@ import { and, eq, gt } from "drizzle-orm";
 import { db, icpcContests } from "@/db";
 import { icpcStorageRoot } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
-import { evaluateIcpcHealth, type IcpcHealthReport } from "@/lib/icpc-health";
+import { countJudgehosts, evaluateIcpcHealth, type IcpcHealthReport } from "@/lib/icpc-health";
 
 export const dynamic = "force-dynamic";
 
@@ -53,17 +53,13 @@ async function probeDomjudge() {
     return { configured: true, reachable: false, version: undefined as string | undefined, active: 0, total: 0 };
   }
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
-  const visible = hosts.filter((h) => !h.hidden);
-  const nowSec = Date.now() / 1000;
-  const active = visible.filter(
-    (h) => Boolean(h.enabled ?? h.active) && h.polltime != null && nowSec - h.polltime < 120,
-  ).length;
+  const { active, total } = countJudgehosts(hosts);
   return {
     configured: true,
     reachable: true,
     version: pingRes.value.domjudgeVersion,
     active,
-    total: visible.length,
+    total,
   };
 }
 
