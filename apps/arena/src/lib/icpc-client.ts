@@ -490,6 +490,39 @@ export class DomjudgeClient {
     return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`);
   }
 
+  /**
+   * Create a new contest in DOMjudge via `POST /api/v4/contests` (ICPC CCS `contest.yaml`).
+   * Returns the created DOMjudge contest ID.
+   */
+  async createContest(params: {
+    id: string;
+    name: string;
+    formalName?: string;
+    startsAt: Date;
+    endsAt: Date;
+    freezeBeforeEndMs?: number;
+    penaltyTimeMin?: number;
+  }): Promise<string> {
+    const yaml = buildContestYaml(params);
+    const form = new FormData();
+    form.append("yaml", new Blob([yaml], { type: "application/x-yaml" }), "contest.yaml");
+
+    const res = await this.request<string | { id?: string }>("/contests", {
+      method: "POST",
+      body: form,
+    });
+    const createdId =
+      typeof res === "string"
+        ? res.trim()
+        : typeof res?.id === "string"
+          ? res.id.trim()
+          : "";
+    if (!createdId) {
+      throw new Error("DOMjudge created the contest but returned an empty contest ID.");
+    }
+    return createdId;
+  }
+
   // --- Problems ---
 
   async listProblems(contestId: string): Promise<ClicsProblem[]> {
@@ -643,6 +676,52 @@ export class DomjudgeClient {
     const key = `c:${contestId}:scoreboard:${opts?.publicOnly ? "pub" : "all"}`;
     return this.cache.getOrLoad(key, opts?.ttlMs ?? 3_000, () => this.getScoreboard(contestId, opts));
   }
+}
+
+/** Format a millisecond duration as `H:MM:SS` for DOMjudge `contest.yaml`. */
+export function formatDurationHms(durationMs: number): string {
+  const totalSec = Math.max(60, Math.round(durationMs / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+/**
+ * Build a safe ICPC CCS `contest.yaml` payload for `POST /api/v4/contests`.
+ * Uses JSON-quoted YAML double-quoted scalars to prevent YAML injection from titles.
+ */
+export function buildContestYaml(params: {
+  id: string;
+  name: string;
+  formalName?: string;
+  startsAt: Date;
+  endsAt: Date;
+  freezeBeforeEndMs?: number;
+  penaltyTimeMin?: number;
+}): string {
+  const safeId = params.id
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36) || "contest";
+  const safeName = params.name.replace(/[\r\n]+/g, " ").trim() || safeId;
+  const safeFormal = (params.formalName ?? safeName).replace(/[\r\n]+/g, " ").trim() || safeName;
+  const durationMs = Math.max(60_000, params.endsAt.getTime() - params.startsAt.getTime());
+  const penalty = Math.max(0, Math.min(120, Math.round(params.penaltyTimeMin ?? 20)));
+
+  const lines = [
+    `id: ${safeId}`,
+    `name: ${JSON.stringify(safeName)}`,
+    `formal_name: ${JSON.stringify(safeFormal)}`,
+    `start_time: ${JSON.stringify(params.startsAt.toISOString())}`,
+    `duration: ${formatDurationHms(durationMs)}`,
+    `penalty_time: ${penalty}`,
+  ];
+  if (params.freezeBeforeEndMs && params.freezeBeforeEndMs > 0 && params.freezeBeforeEndMs < durationMs) {
+    lines.push(`scoreboard_freeze_duration: ${formatDurationHms(params.freezeBeforeEndMs)}`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 let sharedClient: { sig: string; client: DomjudgeClient } | null = null;

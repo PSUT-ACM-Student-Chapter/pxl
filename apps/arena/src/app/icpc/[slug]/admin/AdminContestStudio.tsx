@@ -7,7 +7,9 @@ import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import {
+  createDomjudgeContestAction,
   createWalkInTeamAction,
+  deleteIcpcContestAction,
   importTeamsCsvAction,
   importTeamsFromFormAction,
   pinIcpcAnnouncementAction,
@@ -18,6 +20,7 @@ import {
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
+  updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
 
@@ -26,14 +29,18 @@ type StudioContest = {
   slug: string;
   shortCode: string;
   title: string;
+  description: string;
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
   isFrozen: boolean;
   idePolicy: "strict_ide" | "open_ide";
   submissionCooldownSec: number;
+  freezeMinutesBeforeEnd: number;
   announcements: IcpcAnnouncement[];
   projectorKey: string | null;
   domjudgeContestId: string | null;
   balloonRules: IcpcBalloonRules;
+  startsAtIso: string;
+  endsAtIso: string;
   startsAtLabel: string;
   endsAtLabel: string;
 };
@@ -69,6 +76,8 @@ type StudioTeam = {
   loginUsername: string;
   passcode: string;
   domjudgeTeamId: string | null;
+  penaltyAdjustmentMin: number;
+  isDisqualified: boolean;
   lastSeenAt: string | null;
   members: Array<{ id: string; displayName: string; email: string | null; userId: string | null }>;
 };
@@ -110,7 +119,7 @@ export function AdminContestStudio({
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
 }) {
-  const [tab, setTab] = useState<"overview" | "problems" | "teams">("overview");
+  const [tab, setTab] = useState<"overview" | "problems" | "teams" | "settings">("overview");
   const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string; href?: string; hrefLabel?: string } | null>(null);
   const [pending, start] = useTransition();
   const [healthChecking, setHealthChecking] = useState(false);
@@ -155,12 +164,39 @@ export function AdminContestStudio({
     }
   }
 
-  // Overview state
+  // Overview & Settings state
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
+  const [confirmCreateDj, setConfirmCreateDj] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteSlugInput, setDeleteSlugInput] = useState("");
   const [cooldownSec, setCooldownSec] = useState(contest.submissionCooldownSec);
   const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
   const [annText, setAnnText] = useState("");
   const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
+
+  // Settings tab editable details & schedule
+  const [editTitle, setEditTitle] = useState(contest.title);
+  const [editDescription, setEditDescription] = useState(contest.description);
+  const [editShortCode, setEditShortCode] = useState(contest.shortCode);
+  const [editStartsAtLocal, setEditStartsAtLocal] = useState(() => {
+    const d = new Date(contest.startsAtIso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [editDurationMin, setEditDurationMin] = useState(() =>
+    Math.max(15, Math.round((Date.parse(contest.endsAtIso) - Date.parse(contest.startsAtIso)) / 60_000) || 300),
+  );
+  const [editFreezeMin, setEditFreezeMin] = useState(contest.freezeMinutesBeforeEnd);
+
+  // Team penalty / disqualification adjustments state
+  const [adjTeamId, setAdjTeamId] = useState(teams[0]?.id ?? "");
+  const selectedAdjTeam = teams.find((t) => t.id === adjTeamId) ?? teams[0] ?? null;
+  const [adjPenaltyMin, setAdjPenaltyMin] = useState<number>(selectedAdjTeam?.penaltyAdjustmentMin ?? 0);
+  const [adjCategory, setAdjCategory] = useState<"official" | "unofficial" | "guest">(
+    (selectedAdjTeam?.category as "official" | "unofficial" | "guest") ?? "official",
+  );
+  const [adjDisqualified, setAdjDisqualified] = useState<boolean>(selectedAdjTeam?.isDisqualified ?? false);
 
   // Problems tweak state
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
@@ -819,6 +855,7 @@ export function AdminContestStudio({
             ["overview", "1. Overview & Live Controls"],
             ["problems", `2. Problems & Tweaks (${problems.length})`],
             ["teams", `3. Teams, Forms & Printables (${teams.length})`],
+            ["settings", "4. Settings & Adjustments"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -909,11 +946,11 @@ export function AdminContestStudio({
 
             <div className="space-y-2 border-t border-line/30 pt-4">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   value={djContestId}
                   onChange={(e) => setDjContestId(e.target.value)}
-                  placeholder="e.g. psut26"
+                  placeholder="e.g. psut26 (or click Create in DOMjudge)"
                   className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
                 />
                 <button
@@ -930,7 +967,52 @@ export function AdminContestStudio({
                 >
                   SAVE ID
                 </button>
+                {!contest.domjudgeContestId && !confirmCreateDj && (
+                  <button
+                    type="button"
+                    disabled={pending || !domjudge.ok}
+                    title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
+                    onClick={() => setConfirmCreateDj(true)}
+                    className="btn btn-ghost text-xs"
+                  >
+                    + CREATE IN DOMJUDGE
+                  </button>
+                )}
               </div>
+              {!contest.domjudgeContestId && confirmCreateDj && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm bg-acm/10 px-3 py-2">
+                  <p className="font-term text-sm text-ink">
+                    Create contest <span className="font-mono font-bold">{contest.slug}</span> in DOMjudge using this contest&apos;s title &amp; schedule and link it automatically?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => setConfirmCreateDj(false)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmCreateDj(false);
+                        runAction(async () => {
+                          const res = await createDomjudgeContestAction(contest.slug);
+                          if (res.ok && res.data?.domjudgeContestId) {
+                            setDjContestId(res.data.domjudgeContestId);
+                          }
+                          return res;
+                        });
+                      }}
+                      className="btn btn-primary text-xs"
+                    >
+                      {pending ? "CREATING..." : "CONFIRM CREATE IN DOMJUDGE"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2 border-t border-line/30 pt-4">
@@ -1112,6 +1194,86 @@ export function AdminContestStudio({
                   </>
                 )}
               </div>
+            </div>
+
+            <div className="space-y-3 border-t-2 border-signal/40 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
+                  <p className="font-term text-sm text-ink/70">
+                    Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
+                    {contest.domjudgeContestId
+                      ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
+                      : ""}
+                  </p>
+                </div>
+                {!confirmDeleteOpen && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => {
+                      setDeleteSlugInput("");
+                      setConfirmDeleteOpen(true);
+                    }}
+                    className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
+                  >
+                    DELETE CONTEST
+                  </button>
+                )}
+              </div>
+
+              {confirmDeleteOpen && (
+                <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
+                  <p className="font-term text-sm text-ink">
+                    Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={deleteSlugInput}
+                      onChange={(e) => setDeleteSlugInput(e.target.value)}
+                      placeholder={contest.slug}
+                      autoComplete="off"
+                      className="min-w-48 flex-1 border-2 border-signal bg-paper px-3 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmDeleteOpen(false);
+                        setDeleteSlugInput("");
+                      }}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending || deleteSlugInput.trim() !== contest.slug}
+                      onClick={() =>
+                        start(async () => {
+                          try {
+                            const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
+                            if (res.ok) {
+                              router.push("/icpc");
+                              router.refresh();
+                            } else {
+                              setFlash({ kind: "err", text: res.error });
+                            }
+                          } catch (err) {
+                            setFlash({
+                              kind: "err",
+                              text: err instanceof Error ? err.message : "Could not delete contest.",
+                            });
+                          }
+                        })
+                      }
+                      className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
+                    >
+                      {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
@@ -2106,6 +2268,308 @@ export function AdminContestStudio({
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB 4: SETTINGS & ADJUSTMENTS */}
+      {tab === "settings" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Contest Details & Schedule */}
+          <section className="border-2 border-line bg-panel p-6 space-y-5">
+            <div>
+              <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
+              <p className="font-term text-base text-ink/70">
+                Edit contest title, description, lab short code, start time, duration, and scoreboard freeze window.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsedStart = editStartsAtLocal ? new Date(editStartsAtLocal) : null;
+                runAction(() =>
+                  updateIcpcContestSettingsAction(contest.slug, {
+                    title: editTitle.trim(),
+                    description: editDescription.trim() || null,
+                    shortCode: editShortCode.trim(),
+                    ...(parsedStart && !Number.isNaN(parsedStart.getTime())
+                      ? { startsAtIso: parsedStart.toISOString() }
+                      : {}),
+                    durationMinutes: editDurationMin,
+                    freezeMinutesBeforeEnd: editFreezeMin,
+                  }),
+                );
+              }}
+              className="space-y-4"
+            >
+              <div className="space-y-1">
+                <label className="block font-term text-sm uppercase text-ink/75">Contest Title</label>
+                <input
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  required
+                  maxLength={120}
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-term text-sm uppercase text-ink/75">Description (optional)</label>
+                <textarea
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  rows={2}
+                  maxLength={1000}
+                  placeholder="Shown on Contest Hub & listing"
+                  className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                />
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label className="block font-term text-sm uppercase text-ink/75">Short Lab Code (/c/CODE)</label>
+                  <input
+                    value={editShortCode}
+                    onChange={(e) => setEditShortCode(e.target.value.toUpperCase())}
+                    required
+                    maxLength={20}
+                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-term text-sm uppercase text-ink/75">Start Time (local)</label>
+                  <input
+                    type="datetime-local"
+                    value={editStartsAtLocal}
+                    onChange={(e) => setEditStartsAtLocal(e.target.value)}
+                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-term text-sm uppercase text-ink/75">Duration (minutes)</label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={1440}
+                    step={5}
+                    value={editDurationMin}
+                    onChange={(e) => setEditDurationMin(Math.max(15, Math.min(1440, Number(e.target.value) || 300)))}
+                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-term text-sm uppercase text-ink/75">Freeze Before End (min)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    step={5}
+                    value={editFreezeMin}
+                    onChange={(e) => setEditFreezeMin(Math.max(0, Math.min(300, Number(e.target.value) || 0)))}
+                    className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+              </div>
+
+              <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                {pending ? "SAVING..." : "SAVE CONTEST DETAILS"}
+              </button>
+            </form>
+
+            {/* Quick Live Time Extension */}
+            <div className="space-y-2 border-t border-line/30 pt-4">
+              <p className="font-term text-sm font-semibold uppercase text-ink/75">Quick Time Adjustment (Ends At)</p>
+              <p className="font-mono text-xs text-ink/70">
+                Current window: {contest.startsAtLabel} → {contest.endsAtLabel}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {([-15, 15, 30, 60] as const).map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    disabled={pending}
+                    onClick={() =>
+                      runAction(() => updateIcpcContestSettingsAction(contest.slug, { extendMinutes: delta }))
+                    }
+                    className="btn btn-ghost text-xs font-mono"
+                  >
+                    {delta > 0 ? `+${delta} MIN` : `${delta} MIN`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Team Penalty, Category & Disqualification Adjustments */}
+          <section className="border-2 border-line bg-panel p-6 space-y-5">
+            <div>
+              <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
+              <p className="font-term text-base text-ink/70">
+                Add or subtract penalty minutes for a team (e.g. PC crash compensation or rule violation), change
+                category, or disqualify a team from the scoreboard &amp; submissions.
+              </p>
+            </div>
+
+            {teams.length === 0 ? (
+              <p className="font-term text-base text-ink/60">No teams registered yet. Add teams in Tab 3 first.</p>
+            ) : (
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <label className="block font-term text-sm uppercase text-ink/75">Select Team</label>
+                  <select
+                    value={selectedAdjTeam?.id ?? ""}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setAdjTeamId(nextId);
+                      const found = teams.find((t) => t.id === nextId);
+                      if (found) {
+                        setAdjPenaltyMin(found.penaltyAdjustmentMin);
+                        setAdjCategory(
+                          found.category === "unofficial" || found.category === "guest" ? found.category : "official",
+                        );
+                        setAdjDisqualified(found.isDisqualified);
+                      }
+                    }}
+                    className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                  >
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.loginUsername})
+                        {t.penaltyAdjustmentMin !== 0
+                          ? ` [${t.penaltyAdjustmentMin > 0 ? "+" : ""}${t.penaltyAdjustmentMin}m]`
+                          : ""}
+                        {t.isDisqualified ? " [DISQ]" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block font-term text-sm uppercase text-ink/75">
+                    Penalty Adjustment (minutes, −600 to +600)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="number"
+                      min={-600}
+                      max={600}
+                      value={adjPenaltyMin}
+                      onChange={(e) =>
+                        setAdjPenaltyMin(Math.max(-600, Math.min(600, Math.round(Number(e.target.value) || 0))))
+                      }
+                      className="w-28 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                    />
+                    {([-20, -10, 0, 10, 20, 40] as const).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setAdjPenaltyMin(preset)}
+                        className={`border px-2 py-1 font-mono text-xs ${
+                          adjPenaltyMin === preset ? "border-line bg-acm text-white" : "border-line/40 bg-paper"
+                        }`}
+                      >
+                        {preset > 0 ? `+${preset}m` : `${preset}m`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="block font-term text-sm uppercase text-ink/75">Category</label>
+                    <select
+                      value={adjCategory}
+                      onChange={(e) => setAdjCategory(e.target.value as "official" | "unofficial" | "guest")}
+                      className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base"
+                    >
+                      <option value="official">Official</option>
+                      <option value="unofficial">Unofficial</option>
+                      <option value="guest">Guest</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end pb-1.5">
+                    <label className="flex items-center gap-2 font-term text-base text-signal font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={adjDisqualified}
+                        onChange={(e) => setAdjDisqualified(e.target.checked)}
+                        className="h-4 w-4 accent-signal"
+                      />
+                      <span>Disqualify team (blocks submits &amp; hides from public board)</span>
+                    </label>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={pending || !selectedAdjTeam}
+                  onClick={() => {
+                    if (!selectedAdjTeam) return;
+                    runAction(() =>
+                      updateTeamAdjustmentAction(contest.slug, selectedAdjTeam.id, {
+                        penaltyAdjustmentMin: adjPenaltyMin,
+                        category: adjCategory,
+                        isDisqualified: adjDisqualified,
+                      }),
+                    );
+                  }}
+                  className="btn btn-primary text-xs"
+                >
+                  {pending ? "SAVING..." : "SAVE TEAM ADJUSTMENT"}
+                </button>
+              </div>
+            )}
+
+            {/* Active Adjustments Summary */}
+            {teams.some((t) => t.penaltyAdjustmentMin !== 0 || t.isDisqualified) && (
+              <div className="space-y-2 border-t border-line/30 pt-4">
+                <p className="font-term text-sm font-semibold uppercase text-ink/75">Active Team Adjustments</p>
+                <div className="space-y-1.5">
+                  {teams
+                    .filter((t) => t.penaltyAdjustmentMin !== 0 || t.isDisqualified)
+                    .map((t) => (
+                      <div
+                        key={t.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2 font-term text-sm">
+                          <span className="font-semibold">{t.name}</span>
+                          {t.penaltyAdjustmentMin !== 0 && (
+                            <span className="border border-amber bg-amber/15 px-1.5 py-0.5 font-mono text-xs font-bold text-amber">
+                              {t.penaltyAdjustmentMin > 0 ? `+${t.penaltyAdjustmentMin}` : t.penaltyAdjustmentMin} min
+                            </span>
+                          )}
+                          {t.isDisqualified && (
+                            <span className="border border-signal bg-signal/15 px-1.5 py-0.5 font-mono text-xs font-bold text-signal">
+                              DISQUALIFIED
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() =>
+                            runAction(() =>
+                              updateTeamAdjustmentAction(contest.slug, t.id, {
+                                penaltyAdjustmentMin: 0,
+                                isDisqualified: false,
+                              }),
+                            )
+                          }
+                          className="font-mono text-xs text-ink/70 underline hover:text-ink"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </div>

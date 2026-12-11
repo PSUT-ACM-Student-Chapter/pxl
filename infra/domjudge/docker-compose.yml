@@ -77,9 +77,9 @@ services:
       domserver:
         condition: service_healthy
     hostname: pxl-judgehost-1
-    # Pin CPU & memory so judging bursts never starve Arena, Postgres, or Piston.
-    cpus: "2.0"
-    mem_limit: 2g
+    # Pin CPU & memory so 2 parallel judgehosts never starve Arena, Postgres, or Piston.
+    cpus: "1.5"
+    mem_limit: 1536m
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     environment:
@@ -88,6 +88,34 @@ services:
       - JUDGEDAEMON_USERNAME=judgehost
       - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
       - DAEMON_ID=0
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "[j]udgedaemon"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - domjudge-internal
+
+  judgehost-2:
+    image: domjudge/judgehost:9.0.1
+    restart: unless-stopped
+    privileged: true
+    cgroup: host
+    depends_on:
+      domserver:
+        condition: service_healthy
+    hostname: pxl-judgehost-2
+    cpus: "1.5"
+    mem_limit: 1536m
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    environment:
+      - CONTAINER_TIMEZONE=Asia/Amman
+      - DOMSERVER_BASEURL=http://domserver/
+      - JUDGEDAEMON_USERNAME=judgehost
+      - JUDGEDAEMON_PASSWORD=${DOMJUDGE_JUDGEDAEMON_PASS}
+      - DAEMON_ID=1
     healthcheck:
       test: ["CMD", "pgrep", "-f", "[j]udgedaemon"]
       interval: 20s

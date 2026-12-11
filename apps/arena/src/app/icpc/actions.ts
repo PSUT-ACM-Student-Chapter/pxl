@@ -16,6 +16,7 @@ import {
 import type { IcpcBalloonRules } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import {
+  deleteContestStorageDir,
   encryptPasscode,
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
@@ -80,7 +81,8 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const slug = cleanSlug(String(formData.get("slug") ?? "") || title);
   const shortCode = generateContestShortCode(String(formData.get("shortCode") ?? "") || slug);
   const description = String(formData.get("description") ?? "").trim() || null;
-  const domjudgeContestId = String(formData.get("domjudgeContestId") ?? "").trim() || null;
+  let domjudgeContestId = String(formData.get("domjudgeContestId") ?? "").trim() || null;
+  const autoCreateDomjudge = formData.get("autoCreateDomjudge") === "on";
   const startsAtIso = String(formData.get("startsAtIso") ?? "").trim();
   const startsAtRaw = startsAtIso || String(formData.get("startsAt") ?? "").trim();
   const durationHours = Math.max(0.5, Math.min(24, Number.parseFloat(String(formData.get("durationHours") ?? "5")) || 5));
@@ -90,6 +92,29 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
   if (Number.isNaN(startsAt.getTime())) return { ok: false, error: "Invalid start time." };
   const endsAt = new Date(startsAt.getTime() + durationHours * 3600_000);
+
+  let djNote = "";
+  if (!domjudgeContestId && autoCreateDomjudge) {
+    const dj = getDomjudgeClient();
+    if (dj) {
+      try {
+        const freezeBeforeEndMs = durationHours >= 2 ? 3600_000 : 0;
+        domjudgeContestId = await dj.createContest({
+          id: slug,
+          name: title,
+          formalName: title,
+          startsAt,
+          endsAt,
+          freezeBeforeEndMs,
+          penaltyTimeMin: 20,
+        });
+        djNote = ` Linked to new DOMjudge contest "${domjudgeContestId}".`;
+      } catch (err) {
+        console.error("[icpc] auto-create DOMjudge contest failed:", err);
+        djNote = " (DOMjudge auto-create failed — you can link or create it from Admin Studio.)";
+      }
+    }
+  }
 
   try {
     await db.insert(icpcContests).values({
@@ -105,13 +130,102 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     });
     invalidateIcpcCache();
     revalidatePath("/icpc");
-    return { ok: true, message: "Contest created.", data: { slug } };
+    return { ok: true, message: `Contest created.${djNote}`, data: { slug } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Could not create contest (slug or short code may already exist)." };
   }
 }
 
+export async function createDomjudgeContestAction(
+  slug: string,
+): Promise<ActionResult<{ domjudgeContestId: string }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (contest.domjudgeContestId) {
+    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Settings first to create a new one.` };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj) {
+    return { ok: false, error: "DOMjudge is not configured (set DOMJUDGE_API_URL / USER / PASS)." };
+  }
+
+  try {
+    const freezeBeforeEndMs = Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000;
+    const createdId = await dj.createContest({
+      id: contest.slug,
+      name: contest.title,
+      formalName: contest.title,
+      startsAt: contest.startsAt,
+      endsAt: contest.endsAt,
+      freezeBeforeEndMs,
+      penaltyTimeMin: 20,
+    });
+
+    await db
+      .update(icpcContests)
+      .set({ domjudgeContestId: createdId, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+
+    invalidateIcpcCache();
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath("/icpc");
+    return {
+      ok: true,
+      message: `Created and linked DOMjudge contest "${createdId}".`,
+      data: { domjudgeContestId: createdId },
+    };
+  } catch (err) {
+    console.error("[icpc] createDomjudgeContestAction failed:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not create contest in DOMjudge.",
+    };
+  }
+}
+
+export async function deleteIcpcContestAction(
+  slug: string,
+  confirmSlug: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (confirmSlug.trim() !== contest.slug) {
+    return { ok: false, error: `Type "${contest.slug}" exactly to confirm deletion.` };
+  }
+
+  await db.delete(icpcContests).where(eq(icpcContests.id, contest.id));
+  await deleteContestStorageDir(contest.id);
+
+  invalidateIcpcCache();
+  revalidatePath("/icpc");
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/c/${contest.shortCode}`);
+  return { ok: true, message: `Contest "${contest.title}" deleted from Arena.` };
+}
+
 const ContestSettingsPatchSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(1000).nullable().optional(),
+  shortCode: z.string().trim().min(2).max(20).optional(),
+  startsAtIso: z.string().datetime({ offset: true }).optional(),
+  durationMinutes: z.number().finite().min(15).max(1440).optional(),
+  extendMinutes: z.number().finite().min(-120).max(240).optional(),
+  freezeMinutesBeforeEnd: z
+    .number()
+    .finite()
+    .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
+    .optional(),
   status: z.enum(["draft", "scheduled", "running", "ended", "archived"]).optional(),
   isFrozen: z.boolean().optional(),
   idePolicy: z.enum(["strict_ide", "open_ide"]).optional(),
@@ -135,6 +249,13 @@ const ContestSettingsPatchSchema = z.object({
 export async function updateIcpcContestSettingsAction(
   slug: string,
   patch: {
+    title?: string;
+    description?: string | null;
+    shortCode?: string;
+    startsAtIso?: string;
+    durationMinutes?: number;
+    extendMinutes?: number;
+    freezeMinutesBeforeEnd?: number;
     status?: "draft" | "scheduled" | "running" | "ended" | "archived";
     isFrozen?: boolean;
     idePolicy?: "strict_ide" | "open_ide";
@@ -156,25 +277,121 @@ export async function updateIcpcContestSettingsAction(
   }
   const clean = parsed.data;
 
-  await db
-    .update(icpcContests)
-    .set({
-      ...(clean.status !== undefined ? { status: clean.status } : {}),
-      ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
-      ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
-      ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
-      ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
-      ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
-      updatedAt: new Date(),
-    })
-    .where(eq(icpcContests.id, contest.id));
+  const nextStartsAt = clean.startsAtIso ? new Date(clean.startsAtIso) : contest.startsAt;
+  if (Number.isNaN(nextStartsAt.getTime())) {
+    return { ok: false, error: "Invalid start time." };
+  }
+
+  let nextEndsAt: Date | undefined;
+  if (clean.durationMinutes !== undefined) {
+    nextEndsAt = new Date(nextStartsAt.getTime() + Math.round(clean.durationMinutes) * 60_000);
+  } else if (clean.extendMinutes !== undefined) {
+    const candidate = new Date(contest.endsAt.getTime() + Math.round(clean.extendMinutes) * 60_000);
+    if (candidate.getTime() <= nextStartsAt.getTime() + 5 * 60_000) {
+      return { ok: false, error: "End time must remain at least 5 minutes after start time." };
+    }
+    nextEndsAt = candidate;
+  } else if (clean.startsAtIso) {
+    // Preserve current duration when shifting start time without explicit durationMinutes
+    const currentDurationMs = Math.max(15 * 60_000, contest.endsAt.getTime() - contest.startsAt.getTime());
+    nextEndsAt = new Date(nextStartsAt.getTime() + currentDurationMs);
+  }
+
+  const nextShortCode = clean.shortCode ? generateContestShortCode(clean.shortCode) : undefined;
+
+  try {
+    await db
+      .update(icpcContests)
+      .set({
+        ...(clean.title !== undefined ? { title: clean.title } : {}),
+        ...(clean.description !== undefined ? { description: clean.description || null } : {}),
+        ...(nextShortCode !== undefined ? { shortCode: nextShortCode } : {}),
+        ...(clean.startsAtIso !== undefined ? { startsAt: nextStartsAt } : {}),
+        ...(nextEndsAt !== undefined ? { endsAt: nextEndsAt } : {}),
+        ...(clean.freezeMinutesBeforeEnd !== undefined ? { freezeMinutesBeforeEnd: clean.freezeMinutesBeforeEnd } : {}),
+        ...(clean.status !== undefined ? { status: clean.status } : {}),
+        ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
+        ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
+        ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
+        ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
+        ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(icpcContests.id, contest.id));
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not update contest settings (short code may already be taken).",
+    };
+  }
 
   invalidateIcpcCache();
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}`);
   revalidatePath(`/c/${contest.shortCode}`);
+  if (nextShortCode && nextShortCode !== contest.shortCode) {
+    revalidatePath(`/c/${nextShortCode}`);
+  }
   revalidatePath("/icpc");
-  return { ok: true, message: "Contest settings updated." };
+  return {
+    ok: true,
+    message:
+      clean.extendMinutes !== undefined
+        ? `Contest time ${clean.extendMinutes >= 0 ? "extended" : "shortened"} by ${Math.abs(Math.round(clean.extendMinutes))} min.`
+        : "Contest settings updated.",
+  };
+}
+
+export async function updateTeamAdjustmentAction(
+  slug: string,
+  teamId: string,
+  patch: {
+    penaltyAdjustmentMin?: number;
+    isDisqualified?: boolean;
+    category?: "official" | "unofficial" | "guest";
+  },
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!UUID_RE.test(teamId)) return { ok: false, error: "Invalid team ID." };
+
+  const safePenalty =
+    patch.penaltyAdjustmentMin !== undefined
+      ? Number.isFinite(patch.penaltyAdjustmentMin)
+        ? Math.max(-600, Math.min(600, Math.round(patch.penaltyAdjustmentMin)))
+        : null
+      : undefined;
+  if (safePenalty === null) {
+    return { ok: false, error: "Penalty adjustment must be a number of minutes (-600 to +600)." };
+  }
+  const safeCategory =
+    patch.category !== undefined
+      ? patch.category === "unofficial" || patch.category === "guest"
+        ? patch.category
+        : "official"
+      : undefined;
+
+  const updated = await db
+    .update(icpcTeams)
+    .set({
+      ...(safePenalty !== undefined ? { penaltyAdjustmentMin: safePenalty } : {}),
+      ...(patch.isDisqualified !== undefined ? { isDisqualified: Boolean(patch.isDisqualified) } : {}),
+      ...(safeCategory !== undefined ? { category: safeCategory } : {}),
+    })
+    .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)))
+    .returning({ id: icpcTeams.id, name: icpcTeams.name });
+
+  if (updated.length === 0) return { ok: false, error: "Team not found in this contest." };
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  return { ok: true, message: `Updated adjustment for "${updated[0].name}".` };
 }
 
 export async function pinIcpcAnnouncementAction(
