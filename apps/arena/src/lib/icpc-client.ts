@@ -714,11 +714,13 @@ export function buildContestYaml(params: {
   const durationMs = Math.max(60_000, params.endsAt.getTime() - params.startsAt.getTime());
   const penalty = Math.max(0, Math.min(120, Math.round(params.penaltyTimeMin ?? 20)));
 
+  // DOMjudge parses `start_time` with PHP `DateTime::ISO8601` (`Y-m-d\TH:i:sO`), which rejects `.000` milliseconds.
+  const startTimeIso = params.startsAt.toISOString().replace(/\.\d{3}Z$/, "+00:00");
   const lines = [
     `id: ${safeId}`,
     `name: ${JSON.stringify(safeName)}`,
     `formal_name: ${JSON.stringify(safeFormal)}`,
-    `start_time: ${JSON.stringify(params.startsAt.toISOString())}`,
+    `start_time: ${JSON.stringify(startTimeIso)}`,
     `duration: ${formatDurationHms(durationMs)}`,
     `penalty_time: ${penalty}`,
   ];
