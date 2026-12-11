@@ -68,7 +68,7 @@ export async function Judge({ canManagePolicy, err }: { canManagePolicy: boolean
                   </span>
                 </div>
                 <p className="text-sm text-ink/80">
-                  Auto-syncs authorized emails to your Cloudflare Zero Trust Access Group whenever roles or bans change.
+                  Auto-syncs authorized emails to your Cloudflare Zero Trust Reusable Policy whenever roles or bans change.
                 </p>
                 {cfConfigured ? (
                   <div className="space-y-2 pt-1">
@@ -78,7 +78,7 @@ export async function Judge({ canManagePolicy, err }: { canManagePolicy: boolean
                         {lastSyncLabel ? ` · ${lastSyncLabel} Amman` : ""}
                       </p>
                     ) : (
-                      <p className="font-term text-base text-ink/70">&gt; not synced yet — press below to push the initial group.</p>
+                      <p className="font-term text-base text-ink/70">&gt; not synced yet — press below to push the initial list.</p>
                     )}
                     <form action={syncJudgeCloudflareAction}>
                       <button type="submit" className="btn">
@@ -88,7 +88,7 @@ export async function Judge({ canManagePolicy, err }: { canManagePolicy: boolean
                   </div>
                 ) : (
                   <p className="font-mono text-xs text-ink/75">
-                    Set <code>CF_ACCOUNT_ID</code>, <code>CF_ACCESS_GROUP_ID</code>, and <code>CF_API_TOKEN</code> in Coolify.
+                    Set <code>CF_ACCOUNT_ID</code>, <code>CF_ACCESS_POLICY_ID</code>, and <code>CF_API_TOKEN</code> in Coolify.
                   </p>
                 )}
               </div>

@@ -38,15 +38,18 @@ export type CloudflareSyncStatus = {
   error?: string;
 };
 
-function cloudflareConfig(): { accountId: string; groupId: string; apiToken: string } | null {
+function cloudflareConfig(): { accountId: string; targetId: string; kind: "policy" | "group"; apiToken: string } | null {
   const accountId = process.env.CF_ACCOUNT_ID?.trim();
+  const policyId = process.env.CF_ACCESS_POLICY_ID?.trim();
   const groupId = process.env.CF_ACCESS_GROUP_ID?.trim();
   const apiToken = process.env.CF_API_TOKEN?.trim();
-  if (!accountId || !groupId || !apiToken) return null;
-  return { accountId, groupId, apiToken };
+  if (!accountId || !apiToken) return null;
+  if (policyId) return { accountId, targetId: policyId, kind: "policy", apiToken };
+  if (groupId) return { accountId, targetId: groupId, kind: "group", apiToken };
+  return null;
 }
 
-/** True when all 3 Cloudflare Access sync env vars are configured. */
+/** True when Cloudflare Access sync env vars are configured. */
 export function isCloudflareAccessConfigured(): boolean {
   return Boolean(cloudflareConfig());
 }
@@ -246,7 +249,7 @@ async function runCloudflareSyncOnce(force: boolean): Promise<
 > {
   const cfg = cloudflareConfig();
   if (!cfg) {
-    return { ok: false, configured: false, error: "Cloudflare Access env vars (CF_ACCOUNT_ID, CF_ACCESS_GROUP_ID, CF_API_TOKEN) are not set." };
+    return { ok: false, configured: false, error: "Cloudflare Access env vars (CF_ACCOUNT_ID, CF_ACCESS_POLICY_ID, CF_API_TOKEN) are not set." };
   }
 
   const locked = await tryLock(CF_SYNC_LOCK, 30_000);
@@ -269,13 +272,14 @@ async function runCloudflareSyncOnce(force: boolean): Promise<
       return { ok: true, count: emails.length, emails, skipped: true };
     }
 
-    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/access/groups/${encodeURIComponent(cfg.groupId)}`;
+    const resource = cfg.kind === "policy" ? "policies" : "groups";
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/access/${resource}/${encodeURIComponent(cfg.targetId)}`;
     const headers = {
       Authorization: `Bearer ${cfg.apiToken}`,
       "Content-Type": "application/json",
     };
 
-    // 1. Read existing group so PUT preserves name, exclude, require, is_default, and non-email include rules.
+    // 1. Read existing policy/group so PUT preserves name, decision, session_duration, exclude, require, and non-email include rules.
     const getRes = await fetch(endpoint, { headers, signal: AbortSignal.timeout(CF_TIMEOUT_MS), cache: "no-store" });
     const getJson = (await getRes.json().catch(() => ({}))) as {
       success?: boolean;
@@ -288,7 +292,7 @@ async function runCloudflareSyncOnce(force: boolean): Promise<
       return { ok: false, configured: true, error: msg };
     }
 
-    const body = buildCloudflareAccessGroupPayload(getJson.result ?? {}, emails);
+    const body = buildCloudflareAccessGroupPayload(getJson.result ?? {}, emails, cfg.kind);
 
     // 2. Replace email membership while preserving all other Cloudflare Access Group rules.
     const putRes = await fetch(endpoint, {
