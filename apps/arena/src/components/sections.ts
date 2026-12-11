@@ -97,6 +97,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
       { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games", icon: "★", color: "bg-grape text-white" },
       { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
       { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
+      { id: "judge", label: "DOMJUDGE", hint: "jury UI, access policy and Cloudflare sync", icon: "⚖", color: "bg-acm text-white" },
       { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
     ],
   },

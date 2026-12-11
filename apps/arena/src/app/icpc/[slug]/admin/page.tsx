@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { requireUser } from "@/lib/auth";
+import { isTestUser, requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
 import { allQuestions, type FormSchema } from "@/lib/form-schema";
+import { resolveDomjudgeUrl } from "@/lib/judge-auth";
 import { policyForUser } from "@/lib/policy";
 import { AdminContestStudio } from "./AdminContestStudio";
 
@@ -267,6 +268,8 @@ export default async function IcpcAdminStudioPage({
       }))}
       domjudge={domjudge}
       canGlobalManage={canGlobalManage}
+      canOpenDomjudge={!isTestUser(user) && policy.can("judge.access") && Boolean(resolveDomjudgeUrl())}
+      canManageJudgePolicy={policy.can("policy.manage")}
     />
   );
 }

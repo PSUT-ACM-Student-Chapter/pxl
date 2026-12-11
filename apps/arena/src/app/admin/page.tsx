@@ -15,6 +15,7 @@ import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
 import { Growth } from "./sections/Growth";
 import { Ide } from "./sections/Ide";
+import { Judge } from "./sections/Judge";
 import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Notifications } from "./sections/Notifications";
@@ -147,6 +148,8 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
             ) : (
               <Notifications />
             )
+          ) : section === "judge" ? (
+            <Judge canManagePolicy={policy.can("policy.manage")} err={str(sp.err) || undefined} />
           ) : section === "system" ? (
             tab === "ide" ? (
               <Ide />

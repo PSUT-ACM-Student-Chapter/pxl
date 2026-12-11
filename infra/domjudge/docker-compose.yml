@@ -53,6 +53,7 @@ services:
       - MYSQL_PASSWORD=${DOMJUDGE_DB_PASSWORD}
       - MYSQL_ROOT_PASSWORD=${DOMJUDGE_DB_ROOT_PASSWORD}
       - FPM_MAX_CHILDREN=40
+      - TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     volumes:
       - domjudge-data:/opt/domjudge/domserver/webapp/var
     expose:

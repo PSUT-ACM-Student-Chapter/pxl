@@ -16,6 +16,7 @@ export const ARENA_CAPABILITIES = [
   { key: "admin.feedback", label: "Feedback & Reports", group: "POLICY & SYSTEM", description: "Read and reply to member bug reports and ideas" },
   { key: "admin.test_accounts", label: "Test Accounts", group: "POLICY & SYSTEM", description: "Create and impersonate ephemeral sandbox accounts" },
   { key: "admin.discord", label: "Discord Bot", group: "POLICY & SYSTEM", description: "Configure Discord channels, reminders, and bot actions" },
+  { key: "judge.access", label: "DOMjudge Jury Access", group: "POLICY & SYSTEM", description: "Open the DOMjudge Jury UI and manage contest judging" },
 
   // People & Access
   { key: "admin.members", label: "Manage Members", group: "PEOPLE & ACCESS", description: "Search, edit batch/type, hide, ban, unlink, or delete members" },
@@ -73,6 +74,7 @@ export const ADMIN_SECTION_CAPABILITY: Record<string, ArenaCapability> = {
   games: "club.games",
   icpc: "icpc.manage",
   discord: "admin.discord",
+  judge: "judge.access",
   system: "admin.overview",
   "test-accounts": "admin.test_accounts",
   data: "admin.data",

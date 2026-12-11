@@ -186,7 +186,7 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
 2. **Create the `pxl-domjudge` Docker Compose resource in Coolify:**
    * **Recommended (Git-backed, auto-synced from GitHub):** Add Resource → **Public Repository** (or GitHub App) → Build Pack: **Docker Compose** → Branch: `main` → Docker Compose Location: `/infra/domjudge/docker-compose.yml` (same pattern for `pxl-piston` with `/infra/piston/docker-compose.yml`). That way Coolify pulls compose updates directly from GitHub on redeploy instead of manual YAML edits.
    * Pulls official prebuilt `domjudge/domserver:9.0.1` and `domjudge/judgehost:9.0.1` directly — zero VPS builds.
-   * Enable **Connect to Predefined Network** and leave domains empty (internal only).
+   * Enable **Connect to Predefined Network** and leave domains empty (internal only) unless exposing the Jury UI with Defense in Depth in Step 7 below.
    * Set initial Coolify environment variables on `pxl-domjudge` (`openssl rand -base64 24` for each DB password):
      * `DOMJUDGE_DB_PASSWORD`
      * `DOMJUDGE_DB_ROOT_PASSWORD`
@@ -204,11 +204,34 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
    * `DOMJUDGE_API_USER=admin`
    * `DOMJUDGE_API_PASS=<password from initial_admin_password.secret>`
 5. **Scaling for large contests (100+ teams):**
-   * For remote burst `judgehost` workers, expose `domserver` over **WireGuard/Tailscale or IP-allowlisted TLS** — do **not** place an outer HTTP Basic Auth proxy or Cloudflare Access in front of it (they collide with `judgedaemon`'s own Basic Auth header / non-browser requests).
+   * For remote burst `judgehost` workers, expose `domserver` over **WireGuard/Tailscale or IP-allowlisted TLS** — do **not** place an outer HTTP Basic Auth proxy or Cloudflare Access in front of it (they collide with `judgedaemon`'s own Basic Auth header / non-browser requests). *(Internal `judgehost-1`/`judgehost-2` talk over `http://domserver/` on `domjudge-internal`, so they bypass Step 7's browser auth automatically.)*
    * **Temporary Cloud VPS:** Boot a 4–16 core Ubuntu VPS with `infra/domjudge/burst-vps-cloud-init.yaml` in User Data (auto-installs Docker and runs `$(nproc)` workers in ~60s). Delete the VPS **and rotate the `judgehost` password** in DOMjudge right after the contest.
    * **Committee Laptop (Linux / WSL2 with Docker):** Run `./infra/domjudge/burst-laptop.sh` with `DOMSERVER_BASEURL` and `JUDGEDAEMON_PASSWORD`.
 6. **Health checks & tight-resource alerts (recommended before any live contest):**
    * `judgehost-1` includes a Docker `healthcheck` (`pgrep -f [j]udgedaemon`) so Coolify shows `Running (healthy)` and triggers Discord alerts if a judgehost crashes.
    * In **Coolify → Servers → localhost → Notifications**, enable **CPU**, **Memory**, and **Disk** usage threshold alerts to Discord (e.g., Disk > 80%, Memory > 85%) so you know immediately if VPS resources get tight during a judging burst.
    * Arena's Admin Studio (`/icpc/[slug]/admin`) also checks pending queue depth, oldest wait time, and active judgehost count on load/refresh while a contest is running, displaying a tight-resource warning banner whenever 0 judgehosts are active or the judging queue backs up.
+7. **Exposing the DOMjudge Jury UI (`judge.psutacm.com`) with Defense in Depth (Cloudflare Access + Arena ForwardAuth):**
+   * **Layer 1 (Edge — Cloudflare Zero Trust Access):**
+     * Point `judge.psutacm.com` to `domserver` (Proxied `A` record to the VPS with SSL **Full (strict)**, and assign `https://judge.psutacm.com` to `domserver` in Coolify).
+     * In **Cloudflare Zero Trust → Access → Access Groups**, create a group (e.g. `PXL DOMjudge Jury`) and attach an **Allow** policy on a Self-Hosted Application for `judge.psutacm.com`.
+     * Create a scoped Cloudflare API token (`Account → Access: Organizations, Identity Providers, and Groups → Edit`) and set on `arena-prod`:
+       * `DOMJUDGE_URL=https://judge.psutacm.com`
+       * `CF_ACCOUNT_ID=<your Cloudflare Account ID>`
+       * `CF_ACCESS_GROUP_ID=<your Access Group ID>`
+       * `CF_API_TOKEN=<scoped API token>`
+     * Arena auto-syncs every non-banned, non-test user with `judge.access` (plus `ADMIN_EMAILS`) to that group whenever roles or bans change, and provides a manual **Sync to Cloudflare Now** button in `/admin?section=judge`.
+   * **Layer 2 (Origin — Traefik `ForwardAuth` → Arena Policy Engine):**
+     * `infra/domjudge/docker-compose.yml` sets `TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` so DOMjudge honors HTTPS forwarded headers.
+     * Generate a random secret (`openssl rand -hex 24`) and set `JUDGE_FORWARDAUTH_SECRET` on **both** `arena-prod` and `pxl-domjudge` in Coolify (also ensure `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com` is set at runtime on `arena-prod`).
+     * Give `arena-prod` a stable internal network alias (e.g. `pxl-arena-prod`) in Coolify's **General → Custom Container Name / Network Alias** so Traefik can reach it reliably across redeploys.
+     * In Coolify's custom Traefik labels for `domserver`, attach `judge-auth@docker` alongside Coolify's existing router middlewares (do **not** overwrite Coolify's gzip/header middlewares; append `,judge-auth@docker` to the existing `middlewares` list):
+       ```yaml
+       - "traefik.http.middlewares.judge-auth.forwardauth.address=http://pxl-arena-prod:3000/api/judge-auth/verify?secret=${JUDGE_FORWARDAUTH_SECRET}"
+       - "traefik.http.middlewares.judge-auth.forwardauth.trustForwardHeader=true"
+       - "traefik.http.middlewares.judge-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Arena-User-Email,X-Arena-User-Id"
+       - "traefik.http.routers.<router>.middlewares=<existing-middlewares>,judge-auth@docker"
+       ```
+     * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/admin?section=judge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
+
 

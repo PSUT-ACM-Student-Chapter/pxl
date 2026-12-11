@@ -2,8 +2,10 @@
 
 import { eq, or } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
+import { isTestUser } from "@/lib/auth";
 import {
   deleteCustomRole,
   getPolicySnapshot,
@@ -15,6 +17,7 @@ import {
   setUserRoles,
   upsertRole,
 } from "@/lib/policy";
+import { clearJudgeAuthCache, syncJudgeAccessBestEffort, syncJudgeAccessToCloudflare } from "@/lib/judge-access";
 import { ARENA_FEATURES, isArenaFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
 import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@/lib/policy-engine";
 
@@ -35,6 +38,7 @@ function parseDate(raw: string): Date | null {
 /** Create or update a role and its capability bundle. */
 export async function saveRoleAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const slug = str(form, "slug").toLowerCase();
   const name = str(form, "name").slice(0, 48);
   const description = str(form, "description").slice(0, 200) || null;
@@ -46,7 +50,9 @@ export async function saveRoleAction(form: FormData) {
   if (!SLUG_RE.test(slug) || !name) return;
 
   await upsertRole({ slug, name, description, color, priority, capabilities });
+  clearJudgeAuthCache();
   await logAdmin(admin, "policy.role.save", slug, `${name} (${capabilities.length} caps)`);
+  after(() => syncJudgeAccessBestEffort());
   revalidatePath("/admin");
   revalidatePath("/", "layout");
 }
@@ -54,11 +60,14 @@ export async function saveRoleAction(form: FormData) {
 /** Delete a custom (non-system) role. */
 export async function deleteRoleAction(form: FormData) {
   const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
   const slug = str(form, "slug");
   if (!slug) return;
   const res = await deleteCustomRole(slug);
   if (res.ok) {
+    clearJudgeAuthCache();
     await logAdmin(admin, "policy.role.delete", slug);
+    after(() => syncJudgeAccessBestEffort());
     revalidatePath("/admin");
     revalidatePath("/", "layout");
   }
@@ -67,6 +76,7 @@ export async function deleteRoleAction(form: FormData) {
 /** Replace a member's assigned roles (keeps legacy flags synced). */
 export async function updateMemberRolesAction(form: FormData) {
   const { user: admin } = await requireCapability("admin.members.roles");
+  if (isTestUser(admin)) return;
   const targetUserId = str(form, "userId");
   if (!targetUserId) return;
   const nextSlugs = form.getAll("roles").filter((v): v is string => typeof v === "string");
@@ -76,11 +86,13 @@ export async function updateMemberRolesAction(form: FormData) {
 
   const res = await setUserRoles(admin.id, target.id, nextSlugs);
   if (res.ok && (res.added.length || res.removed.length)) {
+    clearJudgeAuthCache();
     const parts = [
       res.added.length ? `+${res.added.join(", +")}` : "",
       res.removed.length ? `-${res.removed.join(", -")}` : "",
     ].filter(Boolean);
     await logAdmin(admin, "member.roles", target.cfHandle ?? target.email, parts.join(" · "));
+    after(() => syncJudgeAccessBestEffort());
     revalidatePath("/admin");
     revalidatePath("/", "layout");
   }
@@ -207,4 +219,19 @@ export async function removeFeatureOverrideAction(form: FormData) {
   await logAdmin(admin, "policy.override.remove", `${featureKey}:${userId}`);
   revalidatePath("/admin");
   revalidatePath("/", "layout");
+}
+
+/** Manually sync all `judge.access` emails to the configured Cloudflare Access Group. */
+export async function syncJudgeCloudflareAction() {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+  clearJudgeAuthCache();
+  const res = await syncJudgeAccessToCloudflare({ force: true });
+  await logAdmin(
+    admin,
+    "judge.cf-sync",
+    "cloudflare-access",
+    res.ok ? `synced ${res.count} email${res.count === 1 ? "" : "s"}` : `failed: ${res.error}`,
+  );
+  revalidatePath("/admin");
 }

@@ -132,6 +132,8 @@ export function AdminContestStudio({
   availableForms,
   domjudge,
   canGlobalManage,
+  canOpenDomjudge = false,
+  canManageJudgePolicy = false,
 }: {
   contest: StudioContest;
   problems: StudioProblem[];
@@ -141,6 +143,8 @@ export function AdminContestStudio({
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
   canGlobalManage: boolean;
+  canOpenDomjudge?: boolean;
+  canManageJudgePolicy?: boolean;
 }) {
   const [tab, setTab] = useState<"overview" | "problems" | "teams" | "settings">("overview");
   const [flash, setFlash] = useState<{
@@ -886,6 +890,25 @@ export function AdminContestStudio({
             >
               {liveHealth.summary}
             </p>
+          )}
+          {(canOpenDomjudge || canManageJudgePolicy) && (
+            <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-line/20 pt-2">
+              {canOpenDomjudge && (
+                <a
+                  href="/api/judge-auth/login?next=/jury"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-[11px] font-bold uppercase underline text-acm-dark"
+                >
+                  OPEN JURY UI ↗
+                </a>
+              )}
+              {canManageJudgePolicy && (
+                <Link href="/admin?section=judge" className="font-mono text-[11px] uppercase underline text-ink/70 hover:text-ink">
+                  ACCESS &amp; SYNC
+                </Link>
+              )}
+            </div>
           )}
         </div>
 
