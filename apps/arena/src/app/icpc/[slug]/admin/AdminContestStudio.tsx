@@ -10,12 +10,17 @@ import {
   createDomjudgeContestAction,
   createWalkInTeamAction,
   deleteIcpcContestAction,
+  deleteIcpcProblemAction,
+  deleteIcpcTeamAction,
   importTeamsCsvAction,
   importTeamsFromFormAction,
   pinIcpcAnnouncementAction,
   previewTimeLimitImpactAction,
   removeIcpcAnnouncementAction,
+  resyncIcpcProblemAction,
+  runModelSolutionsAction,
   saveModelSolutionAction,
+  setJudgehostEnabledAction,
   setProjectorKeyAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
@@ -49,6 +54,7 @@ type StudioProblem = {
   id: string;
   letter: string;
   title: string;
+  domjudgeProblemId: string | null;
   balloonColor: string;
   balloonLabel: string;
   timeLimitMs: number;
@@ -101,6 +107,20 @@ type DomjudgeStatus = {
   telemetryError: boolean;
   pressure: "ok" | "tight" | "critical";
   contestLinkStatus: "unlinked" | "ok" | "not_found" | "error";
+  judgehosts: Array<{
+    hostname: string;
+    enabled: boolean;
+    polltime: number | null;
+    online: boolean;
+  }>;
+  contests: Array<{ id: string; name: string }>;
+  languages: Array<{ id: string; name: string }>;
+  state: {
+    started: string | null;
+    ended: string | null;
+    frozen: string | null;
+    thawed: string | null;
+  } | null;
 };
 
 export function AdminContestStudio({
@@ -111,6 +131,7 @@ export function AdminContestStudio({
   balloonSummary,
   availableForms,
   domjudge,
+  canGlobalManage,
 }: {
   contest: StudioContest;
   problems: StudioProblem[];
@@ -119,6 +140,7 @@ export function AdminContestStudio({
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
+  canGlobalManage: boolean;
 }) {
   const [tab, setTab] = useState<"overview" | "problems" | "teams" | "settings">("overview");
   const [flash, setFlash] = useState<{
@@ -205,8 +227,11 @@ export function AdminContestStudio({
   );
   const [adjDisqualified, setAdjDisqualified] = useState<boolean>(selectedAdjTeam?.isDisqualified ?? false);
 
-  // Problems tweak state
+  // Problems tweak & confirmation state
   const [editingProblemId, setEditingProblemId] = useState<string | null>(null);
+  const [confirmDeleteProblemId, setConfirmDeleteProblemId] = useState<string | null>(null);
+  const [confirmDeleteTeamId, setConfirmDeleteTeamId] = useState<string | null>(null);
+  const [runningModelProblemId, setRunningModelProblemId] = useState<string | null>(null);
   const [impactPreview, setImpactPreview] = useState<{
     problemId: string;
     proposedMs: number;
@@ -260,21 +285,35 @@ export function AdminContestStudio({
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
+  async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 150_000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function handlePolygonFetch() {
     if (!polyContestId.trim() || importBusy) return;
     setPolyBusy(true);
     setFlash(null);
     try {
-      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/polygon`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "list",
-          polygonContestId: Number(polyContestId.trim()),
-          apiKey: polyKey.trim() || undefined,
-          apiSecret: polySecret.trim() || undefined,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        `/api/icpc/${encodeURIComponent(contest.slug)}/polygon`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "list",
+            polygonContestId: Number(polyContestId.trim()),
+            apiKey: polyKey.trim() || undefined,
+            apiSecret: polySecret.trim() || undefined,
+          }),
+        },
+        60_000,
+      );
       const data = (await res.json().catch(() => null)) as
         | { ok: true; problems: PolygonRow[] }
         | { ok: false; error?: string }
@@ -291,7 +330,7 @@ export function AdminContestStudio({
         notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
       }
     } catch {
-      notify({ ok: false, error: "Network error reaching Arena Polygon sync endpoint." });
+      notify({ ok: false, error: "Network or timeout error reaching Arena Polygon sync endpoint." });
     } finally {
       setPolyBusy(false);
     }
@@ -320,19 +359,23 @@ export function AdminContestStudio({
         const logId = `poly:${p.letter}`;
         setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, status: "uploading" } : x)));
         try {
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "pull",
-              polygonProblemId: p.polygonProblemId,
-              packageId: p.latestLinuxPackageId,
-              letter: p.letter,
-              paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
-              apiKey: polyKey.trim() || undefined,
-              apiSecret: polySecret.trim() || undefined,
-            }),
-          });
+          const res = await fetchWithTimeout(
+            endpoint,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "pull",
+                polygonProblemId: p.polygonProblemId,
+                packageId: p.latestLinuxPackageId,
+                letter: p.letter,
+                paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
+                apiKey: polyKey.trim() || undefined,
+                apiSecret: polySecret.trim() || undefined,
+              }),
+            },
+            150_000,
+          );
           const data = (await res.json().catch(() => null)) as
             | { ok: boolean; message?: string; error?: string }
             | null;
@@ -341,26 +384,32 @@ export function AdminContestStudio({
             setUploadLog((prev) =>
               prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail: data.message } : x)),
             );
+            router.refresh();
           } else {
             errCount++;
             const fallback =
               res.status === 502 || res.status === 504
-                ? `HTTP ${res.status} (server/gateway timeout or restart — try again)`
+                ? `HTTP ${res.status} (gateway timeout — check if problem already appeared below)`
                 : `HTTP ${res.status}`;
             setUploadLog((prev) =>
               prev.map((x) =>
                 x.id === logId ? { ...x, status: "err", detail: data?.error ?? fallback } : x,
               ),
             );
+            if (res.status === 502 || res.status === 504) router.refresh();
           }
         } catch {
           errCount++;
           setUploadLog((prev) =>
-            prev.map((x) => (x.id === logId ? { ...x, status: "err", detail: "Network/timeout error." } : x)),
+            prev.map((x) =>
+              x.id === logId
+                ? { ...x, status: "err", detail: "Request timed out — refresh to check if the problem finished linking." }
+                : x,
+            ),
           );
+          router.refresh();
         }
       }
-      if (okCount > 0) router.refresh();
       if (errCount === 0) {
         notify({ ok: true, message: `Synced ${okCount} problem(s) directly from Polygon.` });
       } else {
@@ -565,7 +614,7 @@ export function AdminContestStudio({
           fd.set("zip", job.blob, job.filename);
 
           try {
-            const res = await fetch(singleEndpoint, { method: "POST", body: fd });
+            const res = await fetchWithTimeout(singleEndpoint, { method: "POST", body: fd }, 150_000);
             const data = (await res.json().catch(() => null)) as
               | { ok: boolean; message?: string; error?: string }
               | null;
@@ -574,6 +623,7 @@ export function AdminContestStudio({
               setUploadLog((prev) =>
                 prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
               );
+              router.refresh();
             } else {
               errCount++;
               failedSourceFiles.add(job.sourceFile);
@@ -582,24 +632,32 @@ export function AdminContestStudio({
                   x.id === job.id ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
                 ),
               );
+              if (res.status === 502 || res.status === 504) router.refresh();
             }
           } catch {
             errCount++;
             failedSourceFiles.add(job.sourceFile);
             setUploadLog((prev) =>
-              prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: "Network error." } : x)),
+              prev.map((x) =>
+                x.id === job.id
+                  ? { ...x, status: "err", detail: "Upload timed out or network failed — check if problem appeared below." }
+                  : x,
+              ),
             );
+            router.refresh();
           }
           continue;
         }
 
-        // Large file (> 8 MB): send sequentially in 8 MB chunks with up to 2 retries per chunk.
+        // Large file (> 8 MB): send sequentially in 8 MB chunks with retries for intermediate chunks.
+        // Never retry the final assembly chunk (server already cleaned parts & may have linked the problem).
         const uploadId = makeUploadId();
         const totalChunks = Math.ceil(job.blob.size / CHUNK_SIZE);
         let jobSucceeded = false;
         let lastErr = "Chunked upload failed.";
 
         for (let ci = 0; ci < totalChunks; ci++) {
+          const isFinalChunk = ci === totalChunks - 1;
           const startByte = ci * CHUNK_SIZE;
           const slice = job.blob.slice(startByte, Math.min(job.blob.size, startByte + CHUNK_SIZE));
           const pct = Math.round(((ci + 1) / totalChunks) * 100);
@@ -609,51 +667,62 @@ export function AdminContestStudio({
                 ? {
                     ...x,
                     status: "uploading",
-                    detail:
-                      ci === totalChunks - 1
-                        ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
-                        : `Uploading chunk ${ci + 1}/${totalChunks} (${pct}%)…`,
+                    detail: isFinalChunk
+                      ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
+                      : `Uploading chunk ${ci + 1}/${totalChunks} (${pct}%)…`,
                   }
                 : x,
             ),
           );
 
           let chunkOk = false;
-          for (let attempt = 0; attempt < 3; attempt++) {
+          const maxAttempts = isFinalChunk ? 1 : 3;
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
             const fd = new FormData();
             fd.set("uploadId", uploadId);
             fd.set("chunkIndex", String(ci));
             fd.set("totalChunks", String(totalChunks));
             fd.set("chunk", slice, `${job.filename}.part${ci}`);
-            if (ci === totalChunks - 1) {
+            if (isFinalChunk) {
               fd.set("letter", job.letter);
               fd.set("balloonColor", job.color);
               fd.set("balloonLabel", job.label);
             }
 
             try {
-              const res = await fetch(chunkEndpoint, { method: "POST", body: fd });
+              const res = await fetchWithTimeout(
+                chunkEndpoint,
+                { method: "POST", body: fd },
+                isFinalChunk ? 150_000 : 60_000,
+              );
               const data = (await res.json().catch(() => null)) as
                 | { ok: boolean; message?: string; error?: string }
                 | null;
               if (res.ok && data?.ok) {
                 chunkOk = true;
-                if (ci === totalChunks - 1) {
+                if (isFinalChunk) {
                   jobSucceeded = true;
                   okCount++;
                   setUploadLog((prev) =>
                     prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
                   );
+                  router.refresh();
                 }
                 break;
               }
               lastErr = data?.error ?? `HTTP ${res.status}`;
+              if (isFinalChunk && (res.status === 502 || res.status === 504)) {
+                router.refresh();
+              }
               // Do not retry 4xx validation errors
               if (res.status >= 400 && res.status < 500) break;
             } catch {
-              lastErr = "Network error while sending chunk.";
+              lastErr = isFinalChunk
+                ? "Final sync timed out — check if problem already appeared below."
+                : "Network error while sending chunk.";
+              if (isFinalChunk) router.refresh();
             }
-            if (attempt < 2) {
+            if (attempt < maxAttempts - 1) {
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
           }
@@ -1017,42 +1086,66 @@ export function AdminContestStudio({
 
             <div className="space-y-2 border-t border-line/30 pt-4">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  value={djContestId}
-                  onChange={(e) => setDjContestId(e.target.value)}
-                  placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
-                  className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
-                />
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => {
-                    const trimmed = djContestId.trim();
-                    runAction(async () => {
-                      const res = await updateIcpcContestSettingsAction(contest.slug, {
-                        domjudgeContestId: trimmed || null,
-                      });
-                      if (res.ok) setDjContestId(trimmed);
-                      return res;
-                    });
-                  }}
-                  className="btn btn-primary text-xs"
-                >
-                  SAVE ID
-                </button>
-                {!contest.domjudgeContestId && !confirmCreateDj && (
-                  <button
-                    type="button"
-                    disabled={pending || !domjudge.ok}
-                    title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
-                    onClick={() => setConfirmCreateDj(true)}
-                    className="btn btn-ghost text-xs"
-                  >
-                    + CREATE IN DOMJUDGE
-                  </button>
-                )}
-              </div>
+              {!canGlobalManage ? (
+                <p className="font-mono text-sm text-ink/80">
+                  {contest.domjudgeContestId ?? "Not linked (requires global ICPC manager)"}
+                </p>
+              ) : (
+                <>
+                  {domjudge.contests.length > 0 && (
+                    <select
+                      value={domjudge.contests.some((c) => c.id === djContestId) ? djContestId : ""}
+                      onChange={(e) => {
+                        if (e.target.value) setDjContestId(e.target.value);
+                      }}
+                      className="w-full border-2 border-line bg-paper px-3 py-1.5 font-mono text-xs"
+                    >
+                      <option value="">— Pick existing DOMjudge contest —</option>
+                      {domjudge.contests.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.id} · {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={djContestId}
+                      onChange={(e) => setDjContestId(e.target.value)}
+                      placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
+                      className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        const trimmed = djContestId.trim();
+                        runAction(async () => {
+                          const res = await updateIcpcContestSettingsAction(contest.slug, {
+                            domjudgeContestId: trimmed || null,
+                          });
+                          if (res.ok) setDjContestId(trimmed);
+                          return res;
+                        });
+                      }}
+                      className="btn btn-primary text-xs"
+                    >
+                      SAVE ID
+                    </button>
+                    {!contest.domjudgeContestId && !confirmCreateDj && (
+                      <button
+                        type="button"
+                        disabled={pending || !domjudge.ok}
+                        title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
+                        onClick={() => setConfirmCreateDj(true)}
+                        className="btn btn-ghost text-xs"
+                      >
+                        + CREATE IN DOMJUDGE
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
               {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "not_found" && (
                 <div className="border-2 border-signal bg-signal/10 px-3 py-2 font-term text-sm text-signal">
                   <strong>Contest &ldquo;{contest.domjudgeContestId}&rdquo; does not exist in DOMjudge (or is invalid).</strong>{" "}
@@ -1451,6 +1544,171 @@ export function AdminContestStudio({
               SAVE BALLOON RULES
             </button>
           </section>
+
+          {/* DOMjudge Operations Panel: Judgehosts, State & Languages */}
+          {domjudge.configured && (
+            <section className="border-2 border-line bg-panel p-6 space-y-5 lg:col-span-2">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-pixel text-sm text-title">DOMJUDGE OPERATIONS</h2>
+                  <p className="font-term text-base text-ink/70">
+                    Manage judgehosts, verify enabled languages, and inspect live DOMjudge contest state without opening DOMjudge UI.
+                  </p>
+                </div>
+                {domjudge.version && (
+                  <span className="border border-line/40 bg-paper px-2.5 py-1 font-mono text-xs text-ink/75">
+                    DOMjudge {domjudge.version}
+                  </span>
+                )}
+              </div>
+
+              {!domjudge.ok ? (
+                <p className="font-term text-base text-signal">
+                  DOMjudge API is currently unreachable. Check <code>pxl-domjudge</code> in Coolify.
+                </p>
+              ) : (
+                <div className="grid gap-5 lg:grid-cols-3">
+                  {/* Judgehosts */}
+                  <div className="space-y-2.5 lg:col-span-2">
+                    <p className="font-mono text-xs font-bold uppercase text-ink/70">
+                      Judgehosts ({domjudge.activeJudgehosts}/{domjudge.totalJudgehosts} active)
+                    </p>
+                    {domjudge.judgehosts.length === 0 ? (
+                      <p className="border border-line/30 bg-paper px-3 py-2 font-term text-sm text-ink/60">
+                        No judgehosts registered yet.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {domjudge.judgehosts.map((h) => {
+                          const ageSec =
+                            h.polltime != null ? Math.max(0, Math.round(serverNowMs / 1000 - h.polltime)) : null;
+                          return (
+                            <div
+                              key={h.hostname}
+                              className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                                <span className="font-bold">{h.hostname}</span>
+                                <span
+                                  className={`border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                    !h.enabled
+                                      ? "border-signal/60 bg-signal/10 text-signal"
+                                      : h.online
+                                        ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                        : "border-amber bg-amber/15 text-amber"
+                                  }`}
+                                >
+                                  {!h.enabled ? "DISABLED" : h.online ? "ONLINE" : "OFFLINE"}
+                                </span>
+                                <span className="text-ink/60">
+                                  {ageSec != null ? `polled ${ageSec}s ago` : "never polled"}
+                                </span>
+                              </div>
+                              {canGlobalManage && (
+                                <button
+                                  type="button"
+                                  disabled={pending}
+                                  onClick={() =>
+                                    runAction(() =>
+                                      setJudgehostEnabledAction(contest.slug, h.hostname, !h.enabled),
+                                    )
+                                  }
+                                  className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                                    h.enabled
+                                      ? "border-signal/50 bg-signal/10 text-signal hover:bg-signal hover:text-white"
+                                      : "border-acm bg-acm/10 text-acm-dark hover:bg-acm hover:text-white"
+                                  }`}
+                                >
+                                  {h.enabled ? "DISABLE" : "ENABLE"}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Contest State & Languages */}
+                  <div className="space-y-4">
+                    <div className="space-y-1.5">
+                      <p className="font-mono text-xs font-bold uppercase text-ink/70">DOMjudge Contest State</p>
+                      {!contest.domjudgeContestId ? (
+                        <p className="font-term text-sm text-ink/60">Not linked to a DOMjudge contest yet.</p>
+                      ) : !domjudge.state ? (
+                        <p className="font-term text-sm text-ink/60">State unavailable.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                              Started: {domjudge.state.started ? "YES" : "NO"}
+                            </span>
+                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                              Frozen: {domjudge.state.frozen ? "YES" : "NO"}
+                            </span>
+                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                              Thawed: {domjudge.state.thawed ? "YES" : "NO"}
+                            </span>
+                            <span className="border border-line/40 bg-paper px-2 py-0.5">
+                              Ended: {domjudge.state.ended ? "YES" : "NO"}
+                            </span>
+                          </div>
+                          {domjudge.state.frozen && !domjudge.state.thawed && (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() =>
+                                runAction(() =>
+                                  updateIcpcContestSettingsAction(contest.slug, { isFrozen: false }),
+                                )
+                              }
+                              className="btn btn-primary text-xs"
+                            >
+                              UNFREEZE IN DOMJUDGE
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="font-mono text-xs font-bold uppercase text-ink/70">
+                        Enabled Languages ({domjudge.languages.length})
+                      </p>
+                      {domjudge.languages.length === 0 ? (
+                        <p className="font-term text-sm text-ink/60">
+                          {contest.domjudgeContestId ? "No languages returned." : "Link contest to inspect languages."}
+                        </p>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap gap-1.5">
+                            {domjudge.languages.map((l) => (
+                              <span
+                                key={l.id}
+                                className="border border-line/40 bg-paper px-2 py-0.5 font-mono text-[11px]"
+                              >
+                                {l.id}
+                              </span>
+                            ))}
+                          </div>
+                          {(() => {
+                            const ids = new Set(domjudge.languages.map((l) => l.id));
+                            const missing = ["cpp", "java", "python3"].filter((id) => !ids.has(id));
+                            if (missing.length === 0) return null;
+                            return (
+                              <p className="font-term text-xs text-signal">
+                                Missing Arena submit language(s): <strong>{missing.join(", ")}</strong>
+                              </p>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
 
@@ -1767,7 +2025,18 @@ export function AdminContestStudio({
                         {p.letter}
                       </span>
                       <div>
-                        <h3 className="font-pixel text-sm text-title">{p.title}</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-pixel text-sm text-title">{p.title}</h3>
+                          <span
+                            className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                              p.domjudgeProblemId
+                                ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                : "border-amber bg-amber/15 text-amber"
+                            }`}
+                          >
+                            {p.domjudgeProblemId ? "DJ SYNCED" : "NOT SYNCED"}
+                          </span>
+                        </div>
                         <p className="font-term text-sm text-ink/70">
                           {(p.timeLimitMs / 1000).toFixed(2)}s · {p.memoryLimitMb} MB · {p.balloonLabel} ·{" "}
                           {p.samples.length} sample(s) · {p.solutions.length} model solution(s) · PDF v{p.statementVersion}
@@ -1786,6 +2055,16 @@ export function AdminContestStudio({
                           VIEW PDF ↗
                         </a>
                       )}
+                      {contest.domjudgeContestId && domjudge.ok && (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => runAction(() => resyncIcpcProblemAction(contest.slug, p.id))}
+                          className="btn btn-ghost text-xs"
+                        >
+                          {p.domjudgeProblemId ? "RE-SYNC DJ" : "SYNC TO DJ"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setEditingProblemId(isOpen ? null : p.id)}
@@ -1793,6 +2072,39 @@ export function AdminContestStudio({
                       >
                         {isOpen ? "CLOSE TWEAKS" : "QUICK TWEAKS & TL CHECK"}
                       </button>
+                      {confirmDeleteProblemId === p.id ? (
+                        <span className="flex items-center gap-1.5 border border-signal bg-signal/10 px-2 py-1">
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() =>
+                              runAction(
+                                () => deleteIcpcProblemAction(contest.slug, p.id),
+                                () => setConfirmDeleteProblemId(null),
+                              )
+                            }
+                            className="font-mono text-xs font-bold text-signal underline"
+                          >
+                            CONFIRM DELETE
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProblemId(null)}
+                            className="font-mono text-xs text-ink/70"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => setConfirmDeleteProblemId(p.id)}
+                          className="border border-signal/50 px-2 py-1 font-mono text-xs text-signal hover:bg-signal hover:text-white"
+                        >
+                          DELETE
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1965,17 +2277,55 @@ export function AdminContestStudio({
 
                       {/* Model Solutions Section */}
                       <div className="border-t border-line/30 pt-4 space-y-3">
-                        <h4 className="font-term text-sm font-bold uppercase text-ink/80">
-                          Model / Jury Solutions ({p.solutions.length})
-                        </h4>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="font-term text-sm font-bold uppercase text-ink/80">
+                            Model / Jury Solutions ({p.solutions.length})
+                          </h4>
+                          {p.solutions.length > 0 && contest.domjudgeContestId && domjudge.ok && (
+                            <button
+                              type="button"
+                              disabled={pending || runningModelProblemId !== null || !p.domjudgeProblemId}
+                              title={!p.domjudgeProblemId ? "Sync problem to DOMjudge first" : undefined}
+                              onClick={() => {
+                                setRunningModelProblemId(p.id);
+                                runAction(async () => {
+                                  try {
+                                    return await runModelSolutionsAction(contest.slug, p.id);
+                                  } finally {
+                                    setRunningModelProblemId(null);
+                                  }
+                                });
+                              }}
+                              className="btn btn-primary text-xs"
+                            >
+                              {runningModelProblemId === p.id
+                                ? "RUNNING ON DOMJUDGE…"
+                                : "▶ RUN MODEL SOLUTIONS ON DOMJUDGE"}
+                            </button>
+                          )}
+                        </div>
                         {p.solutions.length > 0 && (
                           <div className="flex flex-wrap gap-2">
-                            {p.solutions.map((s) => (
-                              <span key={s.id} className="border border-line/50 bg-paper px-2.5 py-1 font-mono text-xs">
-                                {s.name} · exp {s.expectedVerdict}
-                                {s.lastMaxRuntimeMs != null ? ` · ${s.lastMaxRuntimeMs}ms` : ""}
-                              </span>
-                            ))}
+                            {p.solutions.map((s) => {
+                              const matched = s.lastVerdict !== null && s.lastVerdict === s.expectedVerdict;
+                              const mismatched = s.lastVerdict !== null && s.lastVerdict !== s.expectedVerdict;
+                              return (
+                                <span
+                                  key={s.id}
+                                  className={`border px-2.5 py-1 font-mono text-xs ${
+                                    matched
+                                      ? "border-acm/60 bg-acm/10 text-acm-dark"
+                                      : mismatched
+                                        ? "border-signal/60 bg-signal/10 text-signal"
+                                        : "border-line/50 bg-paper"
+                                  }`}
+                                >
+                                  {s.name} · exp {s.expectedVerdict}
+                                  {s.lastVerdict ? ` · got ${s.lastVerdict}${matched ? " ✓" : " ✗"}` : " · not run"}
+                                  {s.lastMaxRuntimeMs != null ? ` · ${s.lastMaxRuntimeMs}ms` : ""}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                         <details className="border border-line/40 bg-paper p-3">
@@ -2392,13 +2742,61 @@ export function AdminContestStudio({
                         </form>
                       </td>
                       <td className="py-2.5 text-right">
-                        <Link
-                          href={`/icpc/${contest.slug}/print?team=${t.id}`}
-                          target="_blank"
-                          className="btn btn-ghost text-xs"
-                        >
-                          PRINT ↗
-                        </Link>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Link
+                            href={`/icpc/${contest.slug}/print?team=${t.id}`}
+                            target="_blank"
+                            className="btn btn-ghost text-xs"
+                          >
+                            PRINT ↗
+                          </Link>
+                          {confirmDeleteTeamId === t.id ? (
+                            <span className="inline-flex items-center gap-1 border border-signal bg-signal/10 px-1.5 py-0.5">
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() =>
+                                  runAction(
+                                    () => deleteIcpcTeamAction(contest.slug, t.id),
+                                    () => {
+                                      setConfirmDeleteTeamId(null);
+                                      if (selectedAdjTeam?.id === t.id) {
+                                        const next = teams.find((x) => x.id !== t.id) ?? null;
+                                        setAdjTeamId(next?.id ?? "");
+                                        setAdjPenaltyMin(next?.penaltyAdjustmentMin ?? 0);
+                                        setAdjCategory(
+                                          next?.category === "unofficial" || next?.category === "guest"
+                                            ? next.category
+                                            : "official",
+                                        );
+                                        setAdjDisqualified(next?.isDisqualified ?? false);
+                                      }
+                                    },
+                                  )
+                                }
+                                className="font-mono text-[11px] font-bold text-signal underline"
+                              >
+                                CONFIRM
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteTeamId(null)}
+                                className="font-mono text-[11px] text-ink/70"
+                              >
+                                ✕
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => setConfirmDeleteTeamId(t.id)}
+                              className="border border-signal/40 px-2 py-1 font-mono text-[11px] text-signal hover:bg-signal hover:text-white"
+                            >
+                              DEL
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}

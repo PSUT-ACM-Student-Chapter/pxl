@@ -154,10 +154,9 @@ describe("DomjudgeClient", () => {
         return new Response(JSON.stringify({ problem_id: "prob-1" }), { status: 200 });
       }
       if (url.endsWith("/teams") && init?.method === "POST") {
-        return new Response(JSON.stringify({ id: "t-new", name: "New Team" }), { status: 200 });
-      }
-      if (url.endsWith("/teams/t-1") && init?.method === "PUT") {
-        return new Response(JSON.stringify({ id: "t-1", name: "Updated Team" }), { status: 200 });
+        const parsed = JSON.parse(String(init.body ?? "{}")) as { id?: string; name?: string };
+        assert.ok(parsed.id && parsed.id.length > 0, "DOMjudge 9.0 requires non-empty team id");
+        return new Response(JSON.stringify({ id: parsed.id, name: parsed.name }), { status: 200 });
       }
       return new Response("x".repeat(5000), { status: 404 });
     };
@@ -178,7 +177,7 @@ describe("DomjudgeClient", () => {
     assert.equal(requests.filter((r) => r.url.includes("/scoreboard")).length, 1);
 
     const created = await client.upsertTeam("c1", { name: "New Team" });
-    assert.equal(created.id, "t-new");
+    assert.equal(created.id, "new-team");
     const updated = await client.upsertTeam("c1", { id: "t-1", name: "Updated Team" });
     assert.equal(updated.id, "t-1");
 
@@ -239,6 +238,135 @@ describe("DomjudgeClient", () => {
     });
     assert.equal(createdId, "psut-winter-2026");
     assert.match(capturedYaml, /id: psut-winter-2026/);
+  });
+
+  it("supports judgehost toggle, contest start/thaw PATCH, problem unlink, languages, and submission inspection", async () => {
+    const requests: Array<{ url: string; method: string; contentType: string | null; body: string | null }> = [];
+    const client = new DomjudgeClient(
+      { baseUrl: "http://domserver/api/v4", username: "admin", password: "pw" },
+      {
+        fetchFn: async (input, init) => {
+          const url = String(input);
+          const method = init?.method ?? "GET";
+          const headers = new Headers(init?.headers);
+          const body = typeof init?.body === "string" ? init.body : null;
+          requests.push({ url, method, contentType: headers.get("content-type"), body });
+
+          if (url.endsWith("/judgehosts/pxl-judgehost-1") && method === "PUT") {
+            return new Response(JSON.stringify([{ hostname: "pxl-judgehost-1", enabled: false, polltime: 123 }]), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.endsWith("/contests/c1") && method === "PATCH") {
+            return new Response(null, { status: 204 });
+          }
+          if (url.endsWith("/contests/c1/state")) {
+            return new Response(JSON.stringify({ started: "2026-12-11T09:00:00Z", frozen: null, thawed: null }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.endsWith("/contests/c1/languages")) {
+            return new Response(JSON.stringify([{ id: "cpp", name: "C++", extensions: ["cpp"] }]), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.endsWith("/contests/c1/problems/p1") && method === "DELETE") {
+            return new Response(null, { status: 204 });
+          }
+          if (url.endsWith("/contests/c1/submissions/s42/source-code")) {
+            const b64 = Buffer.from("#include <iostream>\nint main(){}\n", "utf8").toString("base64");
+            return new Response(
+              JSON.stringify([{ id: "1", submission_id: "s42", filename: "main.cpp", source: b64 }]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/contests/c1/judgements?submission_id=s42")) {
+            return new Response(
+              JSON.stringify([
+                {
+                  id: "j99",
+                  submission_id: "s42",
+                  judgement_type_id: "WA",
+                  start_time: "2026-12-11T09:05:00Z",
+                  end_time: "2026-12-11T09:05:01Z",
+                  max_run_time: 0.12,
+                  valid: true,
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/contests/c1/runs?judging_id=j99")) {
+            return new Response(
+              JSON.stringify([
+                {
+                  id: "r1",
+                  judgement_id: "j99",
+                  ordinal: 1,
+                  judgement_type_id: "AC",
+                  time: "2026-12-11T09:05:00Z",
+                  contest_time: "0:05:00.000",
+                  run_time: 0.015,
+                },
+                {
+                  id: "r2",
+                  judgement_id: "j99",
+                  ordinal: 2,
+                  judgement_type_id: "WA",
+                  time: "2026-12-11T09:05:01Z",
+                  contest_time: "0:05:01.000",
+                  run_time: 0.12,
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("Not found", { status: 404 });
+        },
+      },
+    );
+
+    const toggled = await client.setJudgehostEnabled("pxl-judgehost-1", false);
+    assert.equal(toggled[0].enabled, false);
+    assert.equal(requests[0].contentType, "application/x-www-form-urlencoded");
+    assert.equal(requests[0].body, "enabled=false");
+
+    await client.updateContestStartTime("c1", "2026-12-11T10:00:00.000Z", { force: true });
+    assert.equal(requests[1].method, "PATCH");
+    assert.equal(requests[1].contentType, "application/x-www-form-urlencoded");
+    const p1 = new URLSearchParams(requests[1].body ?? "");
+    assert.equal(p1.get("id"), "c1");
+    assert.equal(p1.get("start_time"), "2026-12-11T10:00:00.000Z");
+    assert.equal(p1.get("force"), "true");
+
+    await client.thawContestScoreboard("c1", "2026-12-11T14:00:00.000Z", { force: true });
+    const p2 = new URLSearchParams(requests[2].body ?? "");
+    assert.equal(p2.get("id"), "c1");
+    assert.equal(p2.get("scoreboard_thaw_time"), "2026-12-11T14:00:00.000Z");
+    assert.equal(p2.get("start_time"), null);
+
+    const state = await client.getContestState("c1");
+    assert.equal(state.started, "2026-12-11T09:00:00Z");
+
+    const langs = await client.listLanguages("c1");
+    assert.equal(langs[0].id, "cpp");
+
+    await client.unlinkProblem("c1", "p1");
+
+    const files = await client.getSubmissionSourceCode("c1", "s42");
+    assert.equal(files.length, 1);
+    assert.equal(files[0].filename, "main.cpp");
+    assert.match(files[0].source, /#include <iostream>/);
+
+    const judgs = await client.listJudgementsForSubmission("c1", "s42");
+    assert.equal(judgs[0].id, "j99");
+
+    const runs = await client.listRunsForJudgement("c1", "j99");
+    assert.equal(runs.length, 2);
+    assert.equal(runs[1].judgement_type_id, "WA");
   });
 });
 

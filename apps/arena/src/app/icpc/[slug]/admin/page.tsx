@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
-import { countJudgehosts } from "@/lib/icpc-health";
+import { listRealJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
 import { allQuestions, type FormSchema } from "@/lib/form-schema";
 import { policyForUser } from "@/lib/policy";
@@ -33,6 +33,7 @@ function extractFormFields(schema: unknown): Array<{ id: string; label: string }
 async function loadDomjudgeHealth(
   domjudgeContestId: string | null,
   contestStatus: "draft" | "scheduled" | "running" | "ended" | "archived",
+  canGlobalManage: boolean,
 ) {
   const dj = getDomjudgeClient();
   const djContestId = domjudgeContestId?.trim() || null;
@@ -48,6 +49,20 @@ async function loadDomjudgeHealth(
     telemetryError: false,
     pressure: "ok" as "ok" | "tight" | "critical",
     contestLinkStatus: (djContestId ? "error" : "unlinked") as "unlinked" | "ok" | "not_found" | "error",
+    judgehosts: [] as Array<{
+      hostname: string;
+      enabled: boolean;
+      polltime: number | null;
+      online: boolean;
+    }>,
+    contests: [] as Array<{ id: string; name: string }>,
+    languages: [] as Array<{ id: string; name: string }>,
+    state: null as {
+      started: string | null;
+      ended: string | null;
+      frozen: string | null;
+      thawed: string | null;
+    } | null,
   };
   if (!dj) return base;
   const trackQueue = Boolean(djContestId && contestStatus === "running");
@@ -62,13 +77,19 @@ async function loadDomjudgeHealth(
   let contestRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestCached>> | null>;
   let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
   let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
+  let contestsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listContests>>>;
+  let langsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listLanguages>>>;
+  let stateRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestState>>>;
   try {
-    [pingRes, hostsRes, contestRes, subsRes, judgRes] = await Promise.allSettled([
+    [pingRes, hostsRes, contestRes, subsRes, judgRes, contestsRes, langsRes, stateRes] = await Promise.allSettled([
       dj.ping(3_000),
       dj.getJudgehosts(3_000),
       djContestId ? dj.getContestCached(djContestId, 10_000, 3_000) : Promise.resolve(null),
       trackQueue ? Promise.race([dj.listSubmissionsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
       trackQueue ? Promise.race([dj.listJudgementsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
+      canGlobalManage && !djContestId ? dj.listContests(3_000) : Promise.resolve([]),
+      djContestId ? dj.listLanguages(djContestId, 3_000) : Promise.resolve([]),
+      djContestId ? dj.getContestState(djContestId, 3_000) : Promise.resolve({}),
     ]);
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
@@ -90,7 +111,9 @@ async function loadDomjudgeHealth(
   const hostsError = hostsRes.status !== "fulfilled";
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
   const nowMs = Date.now();
-  const { active: activeJudgehosts, total: totalJudgehosts } = countJudgehosts(hosts, nowMs / 1000);
+  const judgehosts = listRealJudgehosts(hosts, nowMs / 1000);
+  const activeJudgehosts = judgehosts.filter((h) => h.online).length;
+  const totalJudgehosts = judgehosts.length;
 
   let pendingSubmissions = 0;
   let oldestPendingSec = 0;
@@ -125,6 +148,24 @@ async function loadDomjudgeHealth(
         ? "tight"
         : "ok";
 
+  const contests =
+    contestsRes.status === "fulfilled"
+      ? contestsRes.value.map((c) => ({ id: c.id, name: c.name || c.formal_name || c.id }))
+      : [];
+  const languages =
+    langsRes.status === "fulfilled"
+      ? langsRes.value.map((l) => ({ id: l.id, name: l.name }))
+      : [];
+  const state =
+    djContestId && stateRes.status === "fulfilled"
+      ? {
+          started: stateRes.value.started ?? null,
+          ended: stateRes.value.ended ?? null,
+          frozen: stateRes.value.frozen ?? null,
+          thawed: stateRes.value.thawed ?? null,
+        }
+      : null;
+
   return {
     configured: true,
     ok: true,
@@ -137,6 +178,10 @@ async function loadDomjudgeHealth(
     telemetryError,
     pressure,
     contestLinkStatus,
+    judgehosts,
+    contests,
+    languages,
+    state,
   };
 }
 
@@ -155,10 +200,13 @@ export default async function IcpcAdminStudioPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
-  const policy = await policyForUser(user);
+  const [policy, canGlobalManage] = await Promise.all([
+    policyForUser(user),
+    hasIcpcPermission(user, "icpc.manage"),
+  ]);
   const [data, domjudge] = await Promise.all([
     getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
-    loadDomjudgeHealth(contest.domjudgeContestId, contest.status),
+    loadDomjudgeHealth(contest.domjudgeContestId, contest.status, canGlobalManage),
   ]);
   const serverNowMs = currentServerMs();
 
@@ -188,6 +236,7 @@ export default async function IcpcAdminStudioPage({
         id: p.id,
         letter: p.letter,
         title: p.title,
+        domjudgeProblemId: p.domjudgeProblemId ?? null,
         balloonColor: p.balloonColor,
         balloonLabel: p.balloonLabel,
         timeLimitMs: p.timeLimitMs,
@@ -217,6 +266,7 @@ export default async function IcpcAdminStudioPage({
         fields: extractFormFields(f.schema),
       }))}
       domjudge={domjudge}
+      canGlobalManage={canGlobalManage}
     />
   );
 }
