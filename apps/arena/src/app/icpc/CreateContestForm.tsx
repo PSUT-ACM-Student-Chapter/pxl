@@ -7,6 +7,7 @@ import { createIcpcContestAction } from "./actions";
 export function CreateContestForm() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [linkExistingDj, setLinkExistingDj] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
@@ -26,6 +27,7 @@ export function CreateContestForm() {
           type="button"
           onClick={() => {
             setError(null);
+            setLinkExistingDj(false);
             setOpen(false);
           }}
           className="btn btn-ghost text-xs"
@@ -39,6 +41,14 @@ export function CreateContestForm() {
           e.preventDefault();
           setError(null);
           const fd = new FormData(e.currentTarget);
+          if (linkExistingDj) {
+            const trimmedDjId = String(fd.get("domjudgeContestId") ?? "").trim();
+            if (!trimmedDjId) {
+              setError("Enter an existing DOMjudge Contest ID.");
+              return;
+            }
+            fd.set("domjudgeContestId", trimmedDjId);
+          }
           const rawStart = String(fd.get("startsAt") ?? "").trim();
           if (rawStart) {
             const parsed = new Date(rawStart);
@@ -53,6 +63,7 @@ export function CreateContestForm() {
                 setError(res.error);
                 return;
               }
+              setLinkExistingDj(false);
               setOpen(false);
               if (res.data?.slug) router.push(`/icpc/${res.data.slug}/admin`);
               else router.refresh();
@@ -121,16 +132,36 @@ export function CreateContestForm() {
           </select>
         </div>
 
-        <div className="space-y-1">
-          <label className="block font-term text-sm uppercase text-ink/75">DOMjudge Contest ID (optional)</label>
-          <input
-            name="domjudgeContestId"
-            placeholder="Leave blank to auto-create"
-            className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
-          />
+        <div className="space-y-1.5">
+          <label className="block font-term text-sm uppercase text-ink/75">DOMjudge Contest</label>
+          {!linkExistingDj ? (
+            <>
+              <input type="hidden" name="autoCreateDomjudge" value="on" />
+              <p className="border-2 border-line/30 bg-paper/60 px-3 py-2 font-term text-sm text-ink/80">
+                A matching contest will be created &amp; linked in DOMjudge automatically.
+              </p>
+            </>
+          ) : (
+            <>
+              <input
+                name="domjudgeContestId"
+                required
+                placeholder="Existing DOMjudge External ID or CID (e.g. pcpc25)"
+                className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
+              />
+              <p className="font-term text-xs text-ink/70">
+                Must already exist in DOMjudge — Arena will link to it instead of creating a new one.
+              </p>
+            </>
+          )}
           <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
-            <input type="checkbox" name="autoCreateDomjudge" defaultChecked className="h-3.5 w-3.5 accent-acm" />
-            <span>Auto-create &amp; link contest in DOMjudge if ID is blank</span>
+            <input
+              type="checkbox"
+              checked={linkExistingDj}
+              onChange={(e) => setLinkExistingDj(e.target.checked)}
+              className="h-3.5 w-3.5 accent-acm"
+            />
+            <span>Link to an existing DOMjudge contest instead</span>
           </label>
         </div>
 

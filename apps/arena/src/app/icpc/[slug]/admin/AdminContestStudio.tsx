@@ -106,6 +106,7 @@ type DomjudgeStatus = {
   queueTracked: boolean;
   telemetryError: boolean;
   pressure: "ok" | "tight" | "critical";
+  contestLinkStatus: "unlinked" | "ok" | "not_found" | "error";
   judgehosts: Array<{
     hostname: string;
     enabled: boolean;
@@ -278,21 +279,35 @@ export function AdminContestStudio({
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
+  async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 150_000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function handlePolygonFetch() {
     if (!polyContestId.trim() || importBusy) return;
     setPolyBusy(true);
     setFlash(null);
     try {
-      const res = await fetch(`/api/icpc/${encodeURIComponent(contest.slug)}/polygon`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "list",
-          polygonContestId: Number(polyContestId.trim()),
-          apiKey: polyKey.trim() || undefined,
-          apiSecret: polySecret.trim() || undefined,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        `/api/icpc/${encodeURIComponent(contest.slug)}/polygon`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "list",
+            polygonContestId: Number(polyContestId.trim()),
+            apiKey: polyKey.trim() || undefined,
+            apiSecret: polySecret.trim() || undefined,
+          }),
+        },
+        60_000,
+      );
       const data = (await res.json().catch(() => null)) as
         | { ok: true; problems: PolygonRow[] }
         | { ok: false; error?: string }
@@ -309,7 +324,7 @@ export function AdminContestStudio({
         notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
       }
     } catch {
-      notify({ ok: false, error: "Network error reaching Arena Polygon sync endpoint." });
+      notify({ ok: false, error: "Network or timeout error reaching Arena Polygon sync endpoint." });
     } finally {
       setPolyBusy(false);
     }
@@ -338,19 +353,23 @@ export function AdminContestStudio({
         const logId = `poly:${p.letter}`;
         setUploadLog((prev) => prev.map((x) => (x.id === logId ? { ...x, status: "uploading" } : x)));
         try {
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "pull",
-              polygonProblemId: p.polygonProblemId,
-              packageId: p.latestLinuxPackageId,
-              letter: p.letter,
-              paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
-              apiKey: polyKey.trim() || undefined,
-              apiSecret: polySecret.trim() || undefined,
-            }),
-          });
+          const res = await fetchWithTimeout(
+            endpoint,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "pull",
+                polygonProblemId: p.polygonProblemId,
+                packageId: p.latestLinuxPackageId,
+                letter: p.letter,
+                paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
+                apiKey: polyKey.trim() || undefined,
+                apiSecret: polySecret.trim() || undefined,
+              }),
+            },
+            150_000,
+          );
           const data = (await res.json().catch(() => null)) as
             | { ok: boolean; message?: string; error?: string }
             | null;
@@ -359,26 +378,32 @@ export function AdminContestStudio({
             setUploadLog((prev) =>
               prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail: data.message } : x)),
             );
+            router.refresh();
           } else {
             errCount++;
             const fallback =
               res.status === 502 || res.status === 504
-                ? `HTTP ${res.status} (server/gateway timeout or restart — try again)`
+                ? `HTTP ${res.status} (gateway timeout — check if problem already appeared below)`
                 : `HTTP ${res.status}`;
             setUploadLog((prev) =>
               prev.map((x) =>
                 x.id === logId ? { ...x, status: "err", detail: data?.error ?? fallback } : x,
               ),
             );
+            if (res.status === 502 || res.status === 504) router.refresh();
           }
         } catch {
           errCount++;
           setUploadLog((prev) =>
-            prev.map((x) => (x.id === logId ? { ...x, status: "err", detail: "Network/timeout error." } : x)),
+            prev.map((x) =>
+              x.id === logId
+                ? { ...x, status: "err", detail: "Request timed out — refresh to check if the problem finished linking." }
+                : x,
+            ),
           );
+          router.refresh();
         }
       }
-      if (okCount > 0) router.refresh();
       if (errCount === 0) {
         notify({ ok: true, message: `Synced ${okCount} problem(s) directly from Polygon.` });
       } else {
@@ -576,7 +601,7 @@ export function AdminContestStudio({
           fd.set("zip", job.blob, job.filename);
 
           try {
-            const res = await fetch(singleEndpoint, { method: "POST", body: fd });
+            const res = await fetchWithTimeout(singleEndpoint, { method: "POST", body: fd }, 150_000);
             const data = (await res.json().catch(() => null)) as
               | { ok: boolean; message?: string; error?: string }
               | null;
@@ -585,6 +610,7 @@ export function AdminContestStudio({
               setUploadLog((prev) =>
                 prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
               );
+              router.refresh();
             } else {
               errCount++;
               failedSourceFiles.add(job.sourceFile);
@@ -593,24 +619,32 @@ export function AdminContestStudio({
                   x.id === job.id ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
                 ),
               );
+              if (res.status === 502 || res.status === 504) router.refresh();
             }
           } catch {
             errCount++;
             failedSourceFiles.add(job.sourceFile);
             setUploadLog((prev) =>
-              prev.map((x) => (x.id === job.id ? { ...x, status: "err", detail: "Network error." } : x)),
+              prev.map((x) =>
+                x.id === job.id
+                  ? { ...x, status: "err", detail: "Upload timed out or network failed — check if problem appeared below." }
+                  : x,
+              ),
             );
+            router.refresh();
           }
           continue;
         }
 
-        // Large file (> 8 MB): send sequentially in 8 MB chunks with up to 2 retries per chunk.
+        // Large file (> 8 MB): send sequentially in 8 MB chunks with retries for intermediate chunks.
+        // Never retry the final assembly chunk (server already cleaned parts & may have linked the problem).
         const uploadId = makeUploadId();
         const totalChunks = Math.ceil(job.blob.size / CHUNK_SIZE);
         let jobSucceeded = false;
         let lastErr = "Chunked upload failed.";
 
         for (let ci = 0; ci < totalChunks; ci++) {
+          const isFinalChunk = ci === totalChunks - 1;
           const startByte = ci * CHUNK_SIZE;
           const slice = job.blob.slice(startByte, Math.min(job.blob.size, startByte + CHUNK_SIZE));
           const pct = Math.round(((ci + 1) / totalChunks) * 100);
@@ -620,51 +654,62 @@ export function AdminContestStudio({
                 ? {
                     ...x,
                     status: "uploading",
-                    detail:
-                      ci === totalChunks - 1
-                        ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
-                        : `Uploading chunk ${ci + 1}/${totalChunks} (${pct}%)…`,
+                    detail: isFinalChunk
+                      ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
+                      : `Uploading chunk ${ci + 1}/${totalChunks} (${pct}%)…`,
                   }
                 : x,
             ),
           );
 
           let chunkOk = false;
-          for (let attempt = 0; attempt < 3; attempt++) {
+          const maxAttempts = isFinalChunk ? 1 : 3;
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
             const fd = new FormData();
             fd.set("uploadId", uploadId);
             fd.set("chunkIndex", String(ci));
             fd.set("totalChunks", String(totalChunks));
             fd.set("chunk", slice, `${job.filename}.part${ci}`);
-            if (ci === totalChunks - 1) {
+            if (isFinalChunk) {
               fd.set("letter", job.letter);
               fd.set("balloonColor", job.color);
               fd.set("balloonLabel", job.label);
             }
 
             try {
-              const res = await fetch(chunkEndpoint, { method: "POST", body: fd });
+              const res = await fetchWithTimeout(
+                chunkEndpoint,
+                { method: "POST", body: fd },
+                isFinalChunk ? 150_000 : 60_000,
+              );
               const data = (await res.json().catch(() => null)) as
                 | { ok: boolean; message?: string; error?: string }
                 | null;
               if (res.ok && data?.ok) {
                 chunkOk = true;
-                if (ci === totalChunks - 1) {
+                if (isFinalChunk) {
                   jobSucceeded = true;
                   okCount++;
                   setUploadLog((prev) =>
                     prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
                   );
+                  router.refresh();
                 }
                 break;
               }
               lastErr = data?.error ?? `HTTP ${res.status}`;
+              if (isFinalChunk && (res.status === 502 || res.status === 504)) {
+                router.refresh();
+              }
               // Do not retry 4xx validation errors
               if (res.status >= 400 && res.status < 500) break;
             } catch {
-              lastErr = "Network error while sending chunk.";
+              lastErr = isFinalChunk
+                ? "Final sync timed out — check if problem already appeared below."
+                : "Network error while sending chunk.";
+              if (isFinalChunk) router.refresh();
             }
-            if (attempt < 2) {
+            if (attempt < maxAttempts - 1) {
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
             }
           }
@@ -1001,19 +1046,22 @@ export function AdminContestStudio({
                     <input
                       value={djContestId}
                       onChange={(e) => setDjContestId(e.target.value)}
-                      placeholder="e.g. psut26 (or click Create in DOMjudge)"
+                      placeholder="Existing DOMjudge ID (or leave blank & click + Create)"
                       className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
                     />
                     <button
                       type="button"
                       disabled={pending}
-                      onClick={() =>
-                        runAction(() =>
-                          updateIcpcContestSettingsAction(contest.slug, {
-                            domjudgeContestId: djContestId.trim() || null,
-                          }),
-                        )
-                      }
+                      onClick={() => {
+                        const trimmed = djContestId.trim();
+                        runAction(async () => {
+                          const res = await updateIcpcContestSettingsAction(contest.slug, {
+                            domjudgeContestId: trimmed || null,
+                          });
+                          if (res.ok) setDjContestId(trimmed);
+                          return res;
+                        });
+                      }}
                       className="btn btn-primary text-xs"
                     >
                       SAVE ID
@@ -1031,6 +1079,27 @@ export function AdminContestStudio({
                     )}
                   </div>
                 </>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "not_found" && (
+                <div className="border-2 border-signal bg-signal/10 px-3 py-2 font-term text-sm text-signal">
+                  <strong>Contest &ldquo;{contest.domjudgeContestId}&rdquo; does not exist in DOMjudge (or is invalid).</strong>{" "}
+                  Clear the ID and click <strong>SAVE ID</strong>, then click <strong>+ CREATE IN DOMJUDGE</strong> — or enter an existing DOMjudge Contest ID.
+                </div>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "ok" && (
+                <p className="font-term text-xs text-acm-dark">
+                  ✓ Verified in DOMjudge (<span className="font-mono">{contest.domjudgeContestId}</span>).
+                </p>
+              )}
+              {domjudge.ok && contest.domjudgeContestId && domjudge.contestLinkStatus === "error" && (
+                <p className="font-term text-xs text-amber">
+                  Could not verify contest <span className="font-mono">{contest.domjudgeContestId}</span> in DOMjudge right now.
+                </p>
+              )}
+              {!contest.domjudgeContestId && (
+                <p className="font-term text-xs text-ink/70">
+                  Not linked to DOMjudge yet. Click <strong>+ CREATE IN DOMJUDGE</strong> to create one automatically, or paste an existing DOMjudge Contest ID.
+                </p>
               )}
               {!contest.domjudgeContestId && confirmCreateDj && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm bg-acm/10 px-3 py-2">

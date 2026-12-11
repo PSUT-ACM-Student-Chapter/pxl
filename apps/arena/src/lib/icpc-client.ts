@@ -536,8 +536,12 @@ export class DomjudgeClient {
     return this.request<ClicsContest[]>("/contests", { timeoutMs });
   }
 
-  async getContest(contestId: string): Promise<ClicsContest> {
-    return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`);
+  async getContest(contestId: string, timeoutMs?: number): Promise<ClicsContest> {
+    return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`, { timeoutMs });
+  }
+
+  async getContestCached(contestId: string, ttlMs = 10_000, timeoutMs = 3_000): Promise<ClicsContest> {
+    return this.cache.getOrLoad(`c:${contestId}:meta`, ttlMs, () => this.getContest(contestId, timeoutMs));
   }
 
   async getContestState(contestId: string, timeoutMs?: number): Promise<ClicsContestState> {
@@ -686,11 +690,11 @@ export class DomjudgeClient {
     team: { id?: string; name: string; display_name?: string; group_ids?: string[]; organization_id?: string | null },
   ): Promise<ClicsTeam> {
     const cid = encodeSegment(contestId);
-    const path = team.id ? `/contests/${cid}/teams/${encodeSegment(team.id)}` : `/contests/${cid}/teams`;
-    const res = await this.request<ClicsTeam>(path, {
-      method: team.id ? "PUT" : "POST",
+    const id = team.id?.trim() || domjudgeTeamExternalId(team.name);
+    const res = await this.request<ClicsTeam>(`/contests/${cid}/teams`, {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(team),
+      body: JSON.stringify({ ...team, id }),
     });
     this.cache.invalidatePrefix(`c:${contestId}:scoreboard`);
     return res;
@@ -806,6 +810,22 @@ export class DomjudgeClient {
   }
 }
 
+/** Build a DOMjudge-safe external team ID (`[a-z0-9_-]`, max 36 chars, never empty). */
+export function domjudgeTeamExternalId(label: string, uniqueSeed?: string): string {
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, uniqueSeed ? 24 : 36);
+  const suffix = uniqueSeed
+    ? uniqueSeed.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 8)
+    : "";
+  if (slug && suffix) return `${slug}-${suffix}`;
+  if (slug) return slug;
+  if (suffix) return `team-${suffix}`;
+  return "team";
+}
+
 /** Format a millisecond duration as `H:MM:SS` for DOMjudge `contest.yaml`. */
 export function formatDurationHms(durationMs: number): string {
   const totalSec = Math.max(60, Math.round(durationMs / 1000));
@@ -838,11 +858,13 @@ export function buildContestYaml(params: {
   const durationMs = Math.max(60_000, params.endsAt.getTime() - params.startsAt.getTime());
   const penalty = Math.max(0, Math.min(120, Math.round(params.penaltyTimeMin ?? 20)));
 
+  // DOMjudge parses `start_time` with PHP `DateTime::ISO8601` (`Y-m-d\TH:i:sO`), which rejects `.000` milliseconds.
+  const startTimeIso = params.startsAt.toISOString().replace(/\.\d{3}Z$/, "+00:00");
   const lines = [
     `id: ${safeId}`,
     `name: ${JSON.stringify(safeName)}`,
     `formal_name: ${JSON.stringify(safeFormal)}`,
-    `start_time: ${JSON.stringify(params.startsAt.toISOString())}`,
+    `start_time: ${JSON.stringify(startTimeIso)}`,
     `duration: ${formatDurationHms(durationMs)}`,
     `penalty_time: ${penalty}`,
   ];

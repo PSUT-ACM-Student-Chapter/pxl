@@ -11,6 +11,9 @@ import { importProblemArchive, isSameOriginPost, VALID_PROBLEM_LETTER_RE } from 
 // retries on flaky Wi-Fi are 100% idempotent (zero 409 conflicts, zero append corruption).
 // Enforces a global 512 MB temp quota and max 2 active uploads per user.
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB per chunk (client sends 8 MB)
 const MAX_TOTAL_BYTES = 250 * 1024 * 1024; // 250 MB archive cap (safe for 2–4 GB VPS RAM)

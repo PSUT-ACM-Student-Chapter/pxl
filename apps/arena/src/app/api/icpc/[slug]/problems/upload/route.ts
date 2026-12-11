@@ -6,6 +6,9 @@ import { importProblemArchive, isSameOriginPost, VALID_PROBLEM_LETTER_RE } from 
 // Dedicated multipart upload endpoint for small (<= 8 MB) Polygon/CDP problem ZIPs.
 // Large files (> 8 MB) automatically use /api/icpc/[slug]/problems/upload/chunk.
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
 const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 const NO_STORE = { "Cache-Control": "no-store" };
 

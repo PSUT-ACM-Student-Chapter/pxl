@@ -152,10 +152,9 @@ describe("DomjudgeClient", () => {
         return new Response(JSON.stringify({ problem_id: "prob-1" }), { status: 200 });
       }
       if (url.endsWith("/teams") && init?.method === "POST") {
-        return new Response(JSON.stringify({ id: "t-new", name: "New Team" }), { status: 200 });
-      }
-      if (url.endsWith("/teams/t-1") && init?.method === "PUT") {
-        return new Response(JSON.stringify({ id: "t-1", name: "Updated Team" }), { status: 200 });
+        const parsed = JSON.parse(String(init.body ?? "{}")) as { id?: string; name?: string };
+        assert.ok(parsed.id && parsed.id.length > 0, "DOMjudge 9.0 requires non-empty team id");
+        return new Response(JSON.stringify({ id: parsed.id, name: parsed.name }), { status: 200 });
       }
       return new Response("x".repeat(5000), { status: 404 });
     };
@@ -176,7 +175,7 @@ describe("DomjudgeClient", () => {
     assert.equal(requests.filter((r) => r.url.includes("/scoreboard")).length, 1);
 
     const created = await client.upsertTeam("c1", { name: "New Team" });
-    assert.equal(created.id, "t-new");
+    assert.equal(created.id, "new-team");
     const updated = await client.upsertTeam("c1", { id: "t-1", name: "Updated Team" });
     assert.equal(updated.id, "t-1");
 
@@ -205,6 +204,7 @@ describe("DomjudgeClient", () => {
     });
     assert.match(yaml, /^id: psut-winter-2026$/m);
     assert.match(yaml, /^name: "PSUT \\"Winter\\": 2026 Injected: true"$/m);
+    assert.match(yaml, /^start_time: "2026-12-11T09:00:00\+00:00"$/m);
     assert.match(yaml, /^duration: 5:00:00$/m);
     assert.match(yaml, /^scoreboard_freeze_duration: 1:00:00$/m);
     assert.match(yaml, /^penalty_time: 20$/m);

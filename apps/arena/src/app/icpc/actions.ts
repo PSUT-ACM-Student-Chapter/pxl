@@ -32,6 +32,7 @@ import {
 import {
   analyzeTimeLimitImpact,
   DomjudgeApiError,
+  domjudgeTeamExternalId,
   evaluateModelSolutions,
   getDomjudgeClient,
   latestJudgementsBySubmission,
@@ -149,7 +150,7 @@ export async function createDomjudgeContestAction(
     return { ok: false, error: "Permission denied." };
   }
   if (contest.domjudgeContestId) {
-    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Settings first to create a new one.` };
+    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Overview first to create a new one.` };
   }
 
   const dj = getDomjudgeClient();
@@ -985,6 +986,7 @@ async function resolveOrCreateJuryTeamId(
     );
   }
   const created = await dj.upsertTeam(djContestId, {
+    id: "pxl-jury-verify",
     name: JURY_VERIFY_TEAM_NAME,
     display_name: JURY_VERIFY_TEAM_NAME,
     group_ids: [hiddenGroup.id],
@@ -1368,6 +1370,7 @@ export async function createWalkInTeamAction(
       try {
         const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
         const synced = await dj.upsertTeam(contest.domjudgeContestId, {
+          id: domjudgeTeamExternalId(name, firstTeamId),
           name,
           display_name: name,
           ...(groupIds ? { group_ids: groupIds } : {}),
@@ -1445,7 +1448,7 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
       batch.map(async (t) => {
         try {
           const res = await dj.upsertTeam(djContestId, {
-            id: t.domjudgeTeamId ?? undefined,
+            id: t.domjudgeTeamId ?? domjudgeTeamExternalId(t.loginUsername, t.id),
             name: t.name,
             display_name: t.name,
             ...(groupIds ? { group_ids: groupIds } : {}),

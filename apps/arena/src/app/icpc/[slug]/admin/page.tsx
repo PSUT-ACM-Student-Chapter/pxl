@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
-import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
+import { DomjudgeApiError, getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { dateTimeFmt } from "@/components/format";
 import { allQuestions, type FormSchema } from "@/lib/form-schema";
@@ -36,6 +36,7 @@ async function loadDomjudgeHealth(
   canGlobalManage: boolean,
 ) {
   const dj = getDomjudgeClient();
+  const djContestId = domjudgeContestId?.trim() || null;
   const base = {
     configured: Boolean(dj),
     ok: false,
@@ -47,6 +48,7 @@ async function loadDomjudgeHealth(
     queueTracked: false,
     telemetryError: false,
     pressure: "ok" as "ok" | "tight" | "critical",
+    contestLinkStatus: (djContestId ? "error" : "unlinked") as "unlinked" | "ok" | "not_found" | "error",
     judgehosts: [] as Array<{
       hostname: string;
       enabled: boolean;
@@ -63,28 +65,31 @@ async function loadDomjudgeHealth(
     } | null,
   };
   if (!dj) return base;
-  const trackQueue = Boolean(domjudgeContestId && contestStatus === "running");
+  const trackQueue = Boolean(djContestId && contestStatus === "running");
   let timerId: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timerId = setTimeout(() => reject(new Error("timeout")), 3_000);
   });
+  timeout.catch(() => {});
 
   let pingRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.ping>>>;
   let hostsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getJudgehosts>>>;
+  let contestRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestCached>> | null>;
   let subsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listSubmissionsCached>>>;
   let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
   let contestsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listContests>>>;
   let langsRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listLanguages>>>;
   let stateRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.getContestState>>>;
   try {
-    [pingRes, hostsRes, subsRes, judgRes, contestsRes, langsRes, stateRes] = await Promise.allSettled([
+    [pingRes, hostsRes, contestRes, subsRes, judgRes, contestsRes, langsRes, stateRes] = await Promise.allSettled([
       dj.ping(3_000),
       dj.getJudgehosts(3_000),
-      trackQueue ? Promise.race([dj.listSubmissionsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
-      trackQueue ? Promise.race([dj.listJudgementsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
-      canGlobalManage && !domjudgeContestId ? dj.listContests(3_000) : Promise.resolve([]),
-      domjudgeContestId ? dj.listLanguages(domjudgeContestId, 3_000) : Promise.resolve([]),
-      domjudgeContestId ? dj.getContestState(domjudgeContestId, 3_000) : Promise.resolve({}),
+      djContestId ? dj.getContestCached(djContestId, 10_000, 3_000) : Promise.resolve(null),
+      trackQueue ? Promise.race([dj.listSubmissionsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
+      trackQueue ? Promise.race([dj.listJudgementsCached(djContestId!, 4_000), timeout]) : Promise.resolve([]),
+      canGlobalManage && !djContestId ? dj.listContests(3_000) : Promise.resolve([]),
+      djContestId ? dj.listLanguages(djContestId, 3_000) : Promise.resolve([]),
+      djContestId ? dj.getContestState(djContestId, 3_000) : Promise.resolve({}),
     ]);
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
@@ -93,6 +98,15 @@ async function loadDomjudgeHealth(
   if (pingRes.status !== "fulfilled" || !pingRes.value.ok) {
     return { ...base, pressure: contestStatus === "running" || contestStatus === "scheduled" ? ("critical" as const) : ("ok" as const) };
   }
+
+  const contestLinkStatus: "unlinked" | "ok" | "not_found" | "error" = !djContestId
+    ? "unlinked"
+    : contestRes.status === "fulfilled"
+      ? "ok"
+      : contestRes.reason instanceof RangeError ||
+          (contestRes.reason instanceof DomjudgeApiError && contestRes.reason.status === 404)
+        ? "not_found"
+        : "error";
 
   const hostsError = hostsRes.status !== "fulfilled";
   const hosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
@@ -103,7 +117,10 @@ async function loadDomjudgeHealth(
 
   let pendingSubmissions = 0;
   let oldestPendingSec = 0;
-  const queueError = trackQueue && (subsRes.status !== "fulfilled" || judgRes.status !== "fulfilled");
+  const queueError =
+    trackQueue &&
+    contestLinkStatus === "ok" &&
+    (subsRes.status !== "fulfilled" || judgRes.status !== "fulfilled");
   if (trackQueue && subsRes.status === "fulfilled" && judgRes.status === "fulfilled") {
     const latest = latestJudgementsBySubmission(judgRes.value);
     for (const s of subsRes.value) {
@@ -140,7 +157,7 @@ async function loadDomjudgeHealth(
       ? langsRes.value.map((l) => ({ id: l.id, name: l.name }))
       : [];
   const state =
-    domjudgeContestId && stateRes.status === "fulfilled"
+    djContestId && stateRes.status === "fulfilled"
       ? {
           started: stateRes.value.started ?? null,
           ended: stateRes.value.ended ?? null,
@@ -160,6 +177,7 @@ async function loadDomjudgeHealth(
     queueTracked: trackQueue && !queueError,
     telemetryError,
     pressure,
+    contestLinkStatus,
     judgehosts,
     contests,
     languages,
@@ -207,7 +225,7 @@ export default async function IcpcAdminStudioPage({
         freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
         announcements: contest.announcements ?? [],
         projectorKey: contest.projectorKey ?? null,
-        domjudgeContestId: contest.domjudgeContestId,
+        domjudgeContestId: contest.domjudgeContestId?.trim() || null,
         balloonRules: contest.balloonRules,
         startsAtIso: contest.startsAt.toISOString(),
         endsAtIso: contest.endsAt.toISOString(),
