@@ -33,6 +33,7 @@ import { parseHomeLayout } from "@/lib/home-blocks";
 import { parseSetupOrder } from "@/lib/setup-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
+import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
 import { ensureDaily } from "@/lib/daily";
@@ -174,6 +175,7 @@ export async function removeFromAllowlist(form: FormData) {
     .update(users)
     .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
     .where(and(eq(users.email, email), eq(users.isAdmin, false)));
+  clearJudgeAuthCache();
   await logAdmin(admin, "allowlist.remove", email);
   done();
 }
@@ -410,6 +412,20 @@ export async function updateMember(form: FormData) {
     }[action];
     await db.update(users).set(patch).where(eq(users.id, id));
     if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
+    if (
+      action === "ban" ||
+      action === "unban" ||
+      action === "sign-out" ||
+      action === "make-admin" ||
+      action === "remove-admin" ||
+      action === "make-developer" ||
+      action === "remove-developer" ||
+      action === "make-committee" ||
+      action === "remove-committee"
+    ) {
+      clearJudgeAuthCache();
+      if (action !== "sign-out") after(() => syncJudgeAccessBestEffort());
+    }
   }
   await logAdmin(admin, `member.${action}`, label);
   done();
@@ -453,6 +469,8 @@ export async function deleteMember(_prev: AdminState, form: FormData): Promise<A
   // Their pairs stay in the archive, but end first so their trainees can get a new coach.
   await endPairsOf(id, admin.id);
   await db.delete(users).where(eq(users.id, id));
+  clearJudgeAuthCache();
+  after(() => syncJudgeAccessBestEffort());
   await logAdmin(admin, "member.delete", m.cfHandle ?? m.email, m.email);
   done();
   return { ok: `Deleted ${m.cfHandle ?? m.email} and all their data.` };
