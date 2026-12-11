@@ -125,9 +125,13 @@ export function CreateContestForm() {
           <label className="block font-term text-sm uppercase text-ink/75">DOMjudge Contest ID (optional)</label>
           <input
             name="domjudgeContestId"
-            placeholder="e.g. psut26"
+            placeholder="Leave blank to auto-create"
             className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
           />
+          <label className="flex items-center gap-2 pt-1 font-term text-xs text-ink/75">
+            <input type="checkbox" name="autoCreateDomjudge" defaultChecked className="h-3.5 w-3.5 accent-acm" />
+            <span>Auto-create &amp; link contest in DOMjudge if ID is blank</span>
+          </label>
         </div>
 
         {error && (

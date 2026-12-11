@@ -1,6 +1,6 @@
 import "server-only";
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
@@ -266,6 +266,12 @@ function problemDir(contestId: string, problemId: string): string {
     throw new RangeError("Invalid contest or problem UUID for storage path");
   }
   return path.join(icpcStorageRoot(), contestId, problemId);
+}
+
+/** Remove all cached CDP zips and statement PDFs for a deleted contest (best-effort). */
+export async function deleteContestStorageDir(contestId: string): Promise<void> {
+  if (!UUID_RE.test(contestId)) return;
+  await rm(path.join(icpcStorageRoot(), contestId), { recursive: true, force: true }).catch(() => {});
 }
 
 export async function saveProblemPackageFiles(

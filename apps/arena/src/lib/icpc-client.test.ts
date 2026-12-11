@@ -2,10 +2,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   analyzeTimeLimitImpact,
+  buildContestYaml,
   DomjudgeApiError,
   DomjudgeClient,
   encodeSegment,
   evaluateModelSolutions,
+  formatDurationHms,
   IcpcFanoutCache,
 } from "./icpc-client";
 
@@ -187,5 +189,52 @@ describe("DomjudgeClient", () => {
     );
 
     await assert.rejects(() => client.getContest(".."), RangeError);
+  });
+
+  it("builds safe contest.yaml and creates a contest via POST /contests", async () => {
+    assert.equal(formatDurationHms(5 * 3600_000), "5:00:00");
+    assert.equal(formatDurationHms(30_000), "0:01:00");
+
+    const yaml = buildContestYaml({
+      id: "PSUT Winter: 2026!",
+      name: 'PSUT "Winter": 2026\nInjected: true',
+      startsAt: new Date("2026-12-11T09:00:00.000Z"),
+      endsAt: new Date("2026-12-11T14:00:00.000Z"),
+      freezeBeforeEndMs: 3600_000,
+      penaltyTimeMin: 20,
+    });
+    assert.match(yaml, /^id: psut-winter-2026$/m);
+    assert.match(yaml, /^name: "PSUT \\"Winter\\": 2026 Injected: true"$/m);
+    assert.match(yaml, /^duration: 5:00:00$/m);
+    assert.match(yaml, /^scoreboard_freeze_duration: 1:00:00$/m);
+    assert.match(yaml, /^penalty_time: 20$/m);
+
+    let capturedYaml = "";
+    const client = new DomjudgeClient(
+      { baseUrl: "http://domserver/api/v4", username: "admin", password: "pw" },
+      {
+        fetchFn: async (input, init) => {
+          const url = String(input);
+          assert.equal(url, "http://domserver/api/v4/contests");
+          assert.equal(init?.method, "POST");
+          const fd = init?.body as FormData;
+          const file = fd.get("yaml") as Blob;
+          capturedYaml = await file.text();
+          return new Response(JSON.stringify("psut-winter-2026"), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      },
+    );
+
+    const createdId = await client.createContest({
+      id: "psut-winter-2026",
+      name: "PSUT Winter 2026",
+      startsAt: new Date("2026-12-11T09:00:00.000Z"),
+      endsAt: new Date("2026-12-11T14:00:00.000Z"),
+    });
+    assert.equal(createdId, "psut-winter-2026");
+    assert.match(capturedYaml, /id: psut-winter-2026/);
   });
 });

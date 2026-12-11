@@ -42,6 +42,9 @@ COPY --from=deps --chown=nextjs:nodejs /app/node_modules/postgres ./node_modules
 ARG SOURCE_COMMIT=
 ENV APP_COMMIT=$SOURCE_COMMIT
 
+# Pre-create writable default ICPC storage directory (/app/.icpc-data) owned by nextjs.
+RUN mkdir -p /app/.icpc-data /app/data/icpc-problems && chown -R nextjs:nodejs /app/.icpc-data /app/data
+
 USER nextjs
 EXPOSE 3000
 

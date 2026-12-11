@@ -16,6 +16,7 @@ import {
 import type { IcpcBalloonRules } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import {
+  deleteContestStorageDir,
   encryptPasscode,
   getIcpcContestBySlug,
   hasAnyIcpcPermission,
@@ -80,7 +81,8 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const slug = cleanSlug(String(formData.get("slug") ?? "") || title);
   const shortCode = generateContestShortCode(String(formData.get("shortCode") ?? "") || slug);
   const description = String(formData.get("description") ?? "").trim() || null;
-  const domjudgeContestId = String(formData.get("domjudgeContestId") ?? "").trim() || null;
+  let domjudgeContestId = String(formData.get("domjudgeContestId") ?? "").trim() || null;
+  const autoCreateDomjudge = formData.get("autoCreateDomjudge") === "on";
   const startsAtIso = String(formData.get("startsAtIso") ?? "").trim();
   const startsAtRaw = startsAtIso || String(formData.get("startsAt") ?? "").trim();
   const durationHours = Math.max(0.5, Math.min(24, Number.parseFloat(String(formData.get("durationHours") ?? "5")) || 5));
@@ -90,6 +92,29 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
   if (Number.isNaN(startsAt.getTime())) return { ok: false, error: "Invalid start time." };
   const endsAt = new Date(startsAt.getTime() + durationHours * 3600_000);
+
+  let djNote = "";
+  if (!domjudgeContestId && autoCreateDomjudge) {
+    const dj = getDomjudgeClient();
+    if (dj) {
+      try {
+        const freezeBeforeEndMs = durationHours >= 2 ? 3600_000 : 0;
+        domjudgeContestId = await dj.createContest({
+          id: slug,
+          name: title,
+          formalName: title,
+          startsAt,
+          endsAt,
+          freezeBeforeEndMs,
+          penaltyTimeMin: 20,
+        });
+        djNote = ` Linked to new DOMjudge contest "${domjudgeContestId}".`;
+      } catch (err) {
+        console.error("[icpc] auto-create DOMjudge contest failed:", err);
+        djNote = " (DOMjudge auto-create failed — you can link or create it from Admin Studio.)";
+      }
+    }
+  }
 
   try {
     await db.insert(icpcContests).values({
@@ -105,10 +130,88 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     });
     invalidateIcpcCache();
     revalidatePath("/icpc");
-    return { ok: true, message: "Contest created.", data: { slug } };
+    return { ok: true, message: `Contest created.${djNote}`, data: { slug } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Could not create contest (slug or short code may already exist)." };
   }
+}
+
+export async function createDomjudgeContestAction(
+  slug: string,
+): Promise<ActionResult<{ domjudgeContestId: string }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (contest.domjudgeContestId) {
+    return { ok: false, error: `Already linked to DOMjudge contest "${contest.domjudgeContestId}". Clear it in Settings first to create a new one.` };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj) {
+    return { ok: false, error: "DOMjudge is not configured (set DOMJUDGE_API_URL / USER / PASS)." };
+  }
+
+  try {
+    const freezeBeforeEndMs = Math.max(0, contest.freezeMinutesBeforeEnd) * 60_000;
+    const createdId = await dj.createContest({
+      id: contest.slug,
+      name: contest.title,
+      formalName: contest.title,
+      startsAt: contest.startsAt,
+      endsAt: contest.endsAt,
+      freezeBeforeEndMs,
+      penaltyTimeMin: 20,
+    });
+
+    await db
+      .update(icpcContests)
+      .set({ domjudgeContestId: createdId, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+
+    invalidateIcpcCache();
+    revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath("/icpc");
+    return {
+      ok: true,
+      message: `Created and linked DOMjudge contest "${createdId}".`,
+      data: { domjudgeContestId: createdId },
+    };
+  } catch (err) {
+    console.error("[icpc] createDomjudgeContestAction failed:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not create contest in DOMjudge.",
+    };
+  }
+}
+
+export async function deleteIcpcContestAction(
+  slug: string,
+  confirmSlug: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (confirmSlug.trim() !== contest.slug) {
+    return { ok: false, error: `Type "${contest.slug}" exactly to confirm deletion.` };
+  }
+
+  await db.delete(icpcContests).where(eq(icpcContests.id, contest.id));
+  await deleteContestStorageDir(contest.id);
+
+  invalidateIcpcCache();
+  revalidatePath("/icpc");
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/c/${contest.shortCode}`);
+  return { ok: true, message: `Contest "${contest.title}" deleted from Arena.` };
 }
 
 const ContestSettingsPatchSchema = z.object({

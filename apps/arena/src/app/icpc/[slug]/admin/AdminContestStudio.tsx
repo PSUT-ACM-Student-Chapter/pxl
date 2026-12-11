@@ -7,7 +7,9 @@ import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import {
+  createDomjudgeContestAction,
   createWalkInTeamAction,
+  deleteIcpcContestAction,
   importTeamsCsvAction,
   importTeamsFromFormAction,
   pinIcpcAnnouncementAction,
@@ -157,6 +159,9 @@ export function AdminContestStudio({
 
   // Overview state
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
+  const [confirmCreateDj, setConfirmCreateDj] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteSlugInput, setDeleteSlugInput] = useState("");
   const [cooldownSec, setCooldownSec] = useState(contest.submissionCooldownSec);
   const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
   const [annText, setAnnText] = useState("");
@@ -909,11 +914,11 @@ export function AdminContestStudio({
 
             <div className="space-y-2 border-t border-line/30 pt-4">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   value={djContestId}
                   onChange={(e) => setDjContestId(e.target.value)}
-                  placeholder="e.g. psut26"
+                  placeholder="e.g. psut26 (or click Create in DOMjudge)"
                   className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
                 />
                 <button
@@ -930,7 +935,52 @@ export function AdminContestStudio({
                 >
                   SAVE ID
                 </button>
+                {!contest.domjudgeContestId && !confirmCreateDj && (
+                  <button
+                    type="button"
+                    disabled={pending || !domjudge.ok}
+                    title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
+                    onClick={() => setConfirmCreateDj(true)}
+                    className="btn btn-ghost text-xs"
+                  >
+                    + CREATE IN DOMJUDGE
+                  </button>
+                )}
               </div>
+              {!contest.domjudgeContestId && confirmCreateDj && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-acm bg-acm/10 px-3 py-2">
+                  <p className="font-term text-sm text-ink">
+                    Create contest <span className="font-mono font-bold">{contest.slug}</span> in DOMjudge using this contest&apos;s title &amp; schedule and link it automatically?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => setConfirmCreateDj(false)}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmCreateDj(false);
+                        runAction(async () => {
+                          const res = await createDomjudgeContestAction(contest.slug);
+                          if (res.ok && res.data?.domjudgeContestId) {
+                            setDjContestId(res.data.domjudgeContestId);
+                          }
+                          return res;
+                        });
+                      }}
+                      className="btn btn-primary text-xs"
+                    >
+                      {pending ? "CREATING..." : "CONFIRM CREATE IN DOMJUDGE"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2 border-t border-line/30 pt-4">
@@ -1112,6 +1162,86 @@ export function AdminContestStudio({
                   </>
                 )}
               </div>
+            </div>
+
+            <div className="space-y-3 border-t-2 border-signal/40 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
+                  <p className="font-term text-sm text-ink/70">
+                    Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
+                    {contest.domjudgeContestId
+                      ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
+                      : ""}
+                  </p>
+                </div>
+                {!confirmDeleteOpen && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => {
+                      setDeleteSlugInput("");
+                      setConfirmDeleteOpen(true);
+                    }}
+                    className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
+                  >
+                    DELETE CONTEST
+                  </button>
+                )}
+              </div>
+
+              {confirmDeleteOpen && (
+                <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
+                  <p className="font-term text-sm text-ink">
+                    Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={deleteSlugInput}
+                      onChange={(e) => setDeleteSlugInput(e.target.value)}
+                      placeholder={contest.slug}
+                      autoComplete="off"
+                      className="min-w-48 flex-1 border-2 border-signal bg-paper px-3 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmDeleteOpen(false);
+                        setDeleteSlugInput("");
+                      }}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending || deleteSlugInput.trim() !== contest.slug}
+                      onClick={() =>
+                        start(async () => {
+                          try {
+                            const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
+                            if (res.ok) {
+                              router.push("/icpc");
+                              router.refresh();
+                            } else {
+                              setFlash({ kind: "err", text: res.error });
+                            }
+                          } catch (err) {
+                            setFlash({
+                              kind: "err",
+                              text: err instanceof Error ? err.message : "Could not delete contest.",
+                            });
+                          }
+                        })
+                      }
+                      className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
+                    >
+                      {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
