@@ -1,6 +1,7 @@
 # Self-hosted Piston code runner for PXL Arena & PXL IDE.
 # Deploy this as a Docker Compose resource inside Coolify on the internal network only
-# (do NOT attach a public domain). Arena connects to it via IDE_RUNNER_URL=http://pxl-piston:2000.
+# (do NOT attach a public domain). Arena connects via IDE_RUNNER_URL=http://piston:2000
+# (or http://pxl-piston:2000 if custom network aliases are preserved).
 #
 # Note: Piston needs `privileged: true` and `cgroup: host` on a cgroup v2 Linux host
 # (`stat -fc %T /sys/fs/cgroup/` == `cgroup2fs`, no `systemd.unified_cgroup_hierarchy=0`)
@@ -31,6 +32,18 @@ services:
       - PISTON_RUN_MEMORY_LIMIT=1073741824
     expose:
       - "2000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('http').get('http://127.0.0.1:2000/api/v2/runtimes', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       coolify:
         aliases:
