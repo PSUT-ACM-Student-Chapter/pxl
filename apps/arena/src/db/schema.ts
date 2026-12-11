@@ -2396,6 +2396,8 @@ export const icpcTeams = pgTable(
     passcodeHash: text("passcode_hash").notNull(),
     passcodeEncrypted: text("passcode_encrypted").notNull(),
     sourceResponseId: uuid("source_response_id").references(() => formResponses.id, { onDelete: "set null" }),
+    penaltyAdjustmentMin: integer("penalty_adjustment_min").notNull().default(0),
+    isDisqualified: boolean("is_disqualified").notNull().default(false),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

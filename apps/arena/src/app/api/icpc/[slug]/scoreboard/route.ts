@@ -73,6 +73,8 @@ export async function GET(
         name: icpcTeams.name,
         affiliation: icpcTeams.affiliation,
         domjudgeTeamId: icpcTeams.domjudgeTeamId,
+        penaltyAdjustmentMin: icpcTeams.penaltyAdjustmentMin,
+        isDisqualified: icpcTeams.isDisqualified,
       })
       .from(icpcTeams)
       .where(eq(icpcTeams.contestId, contest.id)),
@@ -93,23 +95,22 @@ export async function GET(
 
   try {
     const board = await dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly, ttlMs: 3_000 });
-    return reply({
-      ok: true,
-      ...meta,
-      isFrozen: contest.isFrozen,
-      contestTime: board.contest_time,
-      problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
-      rows: board.rows.map((r) => {
+    const rawRows = board.rows
+      .map((r) => {
         const team = teamByDjId.get(r.team_id);
         const byDjProbId = new Map(r.problems.map((p) => [p.problem_id, p]));
+        const adj = team?.penaltyAdjustmentMin ?? 0;
+        const disqualified = Boolean(team?.isDisqualified);
         return {
           rank: r.rank,
           teamId: team?.id ?? r.team_id,
           teamName: team?.name ?? `Team ${r.team_id}`,
           affiliation: team?.affiliation ?? null,
           isMe: Boolean(actorTeamId && team?.id === actorTeamId),
+          isDisqualified: disqualified,
+          penaltyAdjustmentMin: adj,
           solved: r.score.num_solved,
-          penalty: r.score.total_time,
+          penalty: Math.max(0, r.score.total_time + adj),
           // Always align row cells in exact `problems` header order by domjudgeProblemId.
           problems: problems.map((prob) => {
             const cell = prob.domjudgeProblemId ? byDjProbId.get(prob.domjudgeProblemId) : undefined;
@@ -123,7 +124,36 @@ export async function GET(
             };
           }),
         };
-      }),
+      })
+      .filter((r) => isStaff || !r.isDisqualified);
+
+    rawRows.sort((a, b) => {
+      if (a.isDisqualified !== b.isDisqualified) return a.isDisqualified ? 1 : -1;
+      if (b.solved !== a.solved) return b.solved - a.solved;
+      if (a.penalty !== b.penalty) return a.penalty - b.penalty;
+      return a.teamName.localeCompare(b.teamName);
+    });
+
+    let lastRank = 0;
+    let lastSolved = -1;
+    let lastPenalty = -1;
+    const rows = rawRows.map((row, idx) => {
+      if (row.isDisqualified) return { ...row, rank: 0 };
+      if (row.solved !== lastSolved || row.penalty !== lastPenalty) {
+        lastRank = idx + 1;
+        lastSolved = row.solved;
+        lastPenalty = row.penalty;
+      }
+      return { ...row, rank: lastRank };
+    });
+
+    return reply({
+      ok: true,
+      ...meta,
+      isFrozen: contest.isFrozen,
+      contestTime: board.contest_time,
+      problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
+      rows,
     });
   } catch {
     return reply({

@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcProblems } from "@/db";
+import { db, icpcProblems, icpcTeams } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
@@ -66,6 +66,16 @@ export async function POST(
   }
   if (!actor.domjudgeTeamId) {
     return reply({ ok: false, error: "No DOMjudge team is linked to your session. Sync teams in Admin Studio first." }, 409);
+  }
+  if (!actor.isStaff && actor.teamId) {
+    const [teamRow] = await db
+      .select({ isDisqualified: icpcTeams.isDisqualified })
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.id, actor.teamId), eq(icpcTeams.contestId, contest.id)))
+      .limit(1);
+    if (teamRow?.isDisqualified) {
+      return reply({ ok: false, error: "Your team has been disqualified from submitting in this contest." }, 403);
+    }
   }
 
   const parsed = SubmitSchema.safeParse(await request.json().catch(() => null));
