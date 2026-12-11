@@ -1,8 +1,10 @@
 import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcTeams } from "@/db";
-import { getIcpcContestBySlug } from "@/lib/icpc";
+import { currentUser } from "@/lib/auth";
+import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { verifyProjectorKey } from "@/lib/icpc-projector";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export function OPTIONS(request: Request) {
@@ -11,7 +13,7 @@ export function OPTIONS(request: Request) {
 
 /**
  * GET /api/icpc/[slug]/scoreboard
- * Single-source fanout cached scoreboard (gated by auth & contest start, aligned by problem ID).
+ * Single-source fanout cached scoreboard (gated by auth OR private projector key, aligned by problem ID).
  */
 export async function GET(
   request: Request,
@@ -25,15 +27,43 @@ export async function GET(
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
 
-  const actor = await resolveIcpcApiActor(request, contest.id);
-  if (!actor) return reply({ ok: false, error: "Unauthorized." }, 401);
+  const providedKey =
+    request.headers.get("x-projector-key") ?? new URL(request.url).searchParams.get("key");
 
-  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
-  if (!actor.isStaff && !contestStarted) {
-    return reply({ ok: true, isFrozen: contest.isFrozen, problems: [], rows: [] });
+  let isStaff = false;
+  let actorTeamId: string | null = null;
+
+  if (providedKey !== null) {
+    // Key-authenticated projector requests ALWAYS run in public/frozen mode — never fall back to staff cookies.
+    if (!verifyProjectorKey(contest.projectorKey, providedKey)) {
+      return reply({ ok: false, error: "Unauthorized." }, 401);
+    }
+  } else {
+    const actor = await resolveIcpcApiActor(request, contest.id);
+    if (actor) {
+      isStaff = actor.isStaff;
+      actorTeamId = actor.teamId;
+    } else {
+      const user = await currentUser();
+      const isBalloonRunner = await hasIcpcPermission(user, "icpc.balloons.run", contest.id);
+      if (!isBalloonRunner) return reply({ ok: false, error: "Unauthorized." }, 401);
+      isStaff = true;
+    }
   }
 
-  const publicOnly = !actor.isStaff;
+  const contestStarted = contest.status === "running" || contest.status === "ended" || contest.status === "archived";
+  const meta = {
+    serverNowMs: Date.now(),
+    status: contest.status,
+    startsAt: contest.startsAt.toISOString(),
+    endsAt: contest.endsAt.toISOString(),
+  };
+
+  if (!isStaff && !contestStarted) {
+    return reply({ ok: true, ...meta, isFrozen: contest.isFrozen, problems: [], rows: [] });
+  }
+
+  const publicOnly = !isStaff;
 
   const [problems, teams] = await Promise.all([
     db.select().from(icpcProblems).where(eq(icpcProblems.contestId, contest.id)).orderBy(asc(icpcProblems.letter)),
@@ -54,6 +84,7 @@ export async function GET(
   if (!dj || !contest.domjudgeContestId) {
     return reply({
       ok: true,
+      ...meta,
       isFrozen: contest.isFrozen,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: [],
@@ -64,6 +95,7 @@ export async function GET(
     const board = await dj.getScoreboardCached(contest.domjudgeContestId, { publicOnly, ttlMs: 3_000 });
     return reply({
       ok: true,
+      ...meta,
       isFrozen: contest.isFrozen,
       contestTime: board.contest_time,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
@@ -75,7 +107,7 @@ export async function GET(
           teamId: team?.id ?? r.team_id,
           teamName: team?.name ?? `Team ${r.team_id}`,
           affiliation: team?.affiliation ?? null,
-          isMe: Boolean(actor.teamId && team?.id === actor.teamId),
+          isMe: Boolean(actorTeamId && team?.id === actorTeamId),
           solved: r.score.num_solved,
           penalty: r.score.total_time,
           // Always align row cells in exact `problems` header order by domjudgeProblemId.
@@ -96,6 +128,7 @@ export async function GET(
   } catch {
     return reply({
       ok: true,
+      ...meta,
       isFrozen: contest.isFrozen,
       problems: problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
       rows: [],

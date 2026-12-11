@@ -1,0 +1,332 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+type ScoreboardProblem = {
+  id: string;
+  letter: string;
+  balloonColor: string;
+};
+
+type ScoreboardCell = {
+  letter: string;
+  solved: boolean;
+  attempts: number;
+  pending: number;
+  time: number | null;
+  firstToSolve: boolean;
+};
+
+type ScoreboardRow = {
+  rank: number;
+  teamId: string;
+  teamName: string;
+  affiliation: string | null;
+  solved: number;
+  penalty: number;
+  problems: ScoreboardCell[];
+};
+
+type ScoreboardApiResponse = {
+  ok: boolean;
+  serverNowMs?: number;
+  status?: string;
+  startsAt?: string;
+  endsAt?: string;
+  isFrozen?: boolean;
+  problems?: ScoreboardProblem[];
+  rows?: ScoreboardRow[];
+};
+
+function formatHms(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function ProjectorScoreboardClient({
+  slug,
+  title,
+  projectorKey,
+  initialStatus,
+  initialFrozen,
+  startsAt,
+  endsAt,
+}: {
+  slug: string;
+  title: string;
+  projectorKey: string | null;
+  initialStatus: string;
+  initialFrozen: boolean;
+  startsAt: string;
+  endsAt: string;
+}) {
+  const [problems, setProblems] = useState<ScoreboardProblem[]>([]);
+  const [rows, setRows] = useState<ScoreboardRow[]>([]);
+  const [status, setStatus] = useState(initialStatus);
+  const [isFrozen, setIsFrozen] = useState(initialFrozen);
+  const [windowBounds, setWindowBounds] = useState({ startsAt, endsAt });
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [clockLabel, setClockLabel] = useState("--:--:--");
+  const [autoScroll, setAutoScroll] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const scrollDirRef = useRef<1 | -1>(1);
+
+  // Poll scoreboard every 10s via X-Projector-Key header (avoids secret in proxy logs); stop on 401/archived
+  useEffect(() => {
+    let active = true;
+    let stopped = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | null = null;
+    const url = `/api/icpc/${encodeURIComponent(slug)}/scoreboard`;
+
+    async function load() {
+      if (document.hidden || stopped) return;
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        const res = await fetch(url, {
+          cache: "no-store",
+          signal: controller.signal,
+          headers: projectorKey ? { "X-Projector-Key": projectorKey } : undefined,
+        });
+        if (!active) return;
+        if (res.status === 401 || res.status === 403) {
+          stopped = true;
+          setRevoked(true);
+          setRows([]);
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as ScoreboardApiResponse;
+        if (!data.ok || !active) return;
+        if (data.problems) setProblems(data.problems);
+        if (data.rows) setRows(data.rows);
+        if (data.status) {
+          setStatus(data.status);
+          if (data.status === "archived") stopped = true;
+        }
+        if (typeof data.isFrozen === "boolean") setIsFrozen(data.isFrozen);
+        if (data.startsAt && data.endsAt) {
+          setWindowBounds({ startsAt: data.startsAt, endsAt: data.endsAt });
+        }
+        if (typeof data.serverNowMs === "number") {
+          setClockOffsetMs(data.serverNowMs - Date.now());
+        }
+        setLastUpdated(new Date().toLocaleTimeString());
+      } catch {
+        // Keep last valid standings on screen during transient hiccups
+      }
+    }
+
+    const schedule = (delayMs: number) => {
+      if (!active || stopped) return;
+      timerId = setTimeout(async () => {
+        await load();
+        if (active && !stopped) schedule(10_000);
+      }, delayMs);
+    };
+
+    schedule(0);
+    return () => {
+      active = false;
+      stopped = true;
+      controller?.abort();
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, [slug, projectorKey]);
+
+  // 1-second synced contest clock
+  useEffect(() => {
+    const startMs = Date.parse(windowBounds.startsAt);
+    const endMs = Date.parse(windowBounds.endsAt);
+    const tick = () => {
+      if (document.hidden) return;
+      const now = Date.now() + clockOffsetMs;
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+        setClockLabel("--:--:--");
+        return;
+      }
+      if (now < startMs) setClockLabel(`T-${formatHms(startMs - now)}`);
+      else if (now < endMs) setClockLabel(formatHms(endMs - now));
+      else setClockLabel("00:00:00");
+    };
+    const t = setTimeout(tick, 0);
+    const id = setInterval(tick, 1_000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(id);
+    };
+  }, [windowBounds.startsAt, windowBounds.endsAt, clockOffsetMs]);
+
+  // Optional smooth auto-scroll for hall TVs / projectors (pauses when hidden or on manual scroll)
+  useEffect(() => {
+    if (!autoScroll) return;
+    const stopOnManual = () => setAutoScroll(false);
+    window.addEventListener("wheel", stopOnManual, { passive: true });
+    window.addEventListener("touchstart", stopOnManual, { passive: true });
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      if (maxY <= 20) return;
+      if (window.scrollY >= maxY - 4) scrollDirRef.current = -1;
+      else if (window.scrollY <= 4) scrollDirRef.current = 1;
+      window.scrollBy({ top: scrollDirRef.current * 2, behavior: "auto" });
+    }, 50);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("wheel", stopOnManual);
+      window.removeEventListener("touchstart", stopOnManual);
+    };
+  }, [autoScroll]);
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else {
+      void document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0b1020] text-slate-100 px-4 py-5 md:px-8">
+      <header className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-700/80 pb-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-pixel text-lg md:text-2xl tracking-wide text-white">{title}</h1>
+            <span
+              className={`rounded px-2.5 py-0.5 font-mono text-xs font-bold uppercase ${
+                status === "running"
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
+                  : "bg-slate-700 text-slate-300"
+              }`}
+            >
+              {status}
+            </span>
+            {isFrozen && (
+              <span className="rounded border border-sky-400/40 bg-sky-500/20 px-2.5 py-0.5 font-mono text-xs font-bold uppercase text-sky-300">
+                FROZEN
+              </span>
+            )}
+          </div>
+          <p className="font-mono text-xs text-slate-400">
+            {rows.length} teams · {problems.length} problems
+            {lastUpdated ? ` · Updated ${lastUpdated}` : ""}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="rounded border border-slate-700 bg-slate-900/90 px-4 py-2 font-mono text-xl md:text-2xl font-bold tracking-wider text-amber-300">
+            {clockLabel}
+          </div>
+          <button
+            type="button"
+            onClick={() => setAutoScroll((v) => !v)}
+            className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors ${
+              autoScroll
+                ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                : "border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+            }`}
+          >
+            {autoScroll ? "AUTO-SCROLL: ON" : "AUTO-SCROLL: OFF"}
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="rounded border border-slate-600 bg-slate-800/80 px-3 py-2 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
+          >
+            FULLSCREEN
+          </button>
+        </div>
+      </header>
+
+      {revoked && (
+        <div className="mb-5 rounded border border-rose-400/60 bg-rose-500/15 px-4 py-3 font-mono text-sm text-rose-200">
+          Projector access revoked or key rotated. Generate a new Private Projector Link in Admin Studio.
+        </div>
+      )}
+
+      <div className="overflow-x-auto rounded border border-slate-700/80 bg-slate-900/60">
+        <table className="w-full border-collapse text-left">
+          <thead>
+            <tr className="border-b border-slate-700 bg-slate-900/95 font-mono text-xs uppercase text-slate-300">
+              <th className="w-16 px-3 py-3 text-center">#</th>
+              <th className="min-w-[220px] px-3 py-3">Team</th>
+              <th className="w-20 px-3 py-3 text-center">Solved</th>
+              <th className="w-24 px-3 py-3 text-center">Penalty</th>
+              {problems.map((p) => (
+                <th key={p.id} className="min-w-[68px] px-2 py-3 text-center">
+                  <div className="inline-flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-3 w-3 rounded-full border border-white/40"
+                      style={{ backgroundColor: p.balloonColor }}
+                    />
+                    <span className="text-sm font-bold text-white">{p.letter}</span>
+                  </div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/90 font-mono text-sm">
+            {rows.map((row) => (
+              <tr key={row.teamId} className="transition-colors hover:bg-slate-800/50">
+                <td className="px-3 py-3 text-center text-base font-bold text-slate-300">
+                  {row.rank}
+                </td>
+                <td className="px-3 py-3">
+                  <p className="font-sans text-base font-semibold text-white">{row.teamName}</p>
+                  {row.affiliation && (
+                    <p className="font-sans text-xs text-slate-400">{row.affiliation}</p>
+                  )}
+                </td>
+                <td className="px-3 py-3 text-center text-lg font-bold text-emerald-300">
+                  {row.solved}
+                </td>
+                <td className="px-3 py-3 text-center text-sm text-slate-300">{row.penalty}</td>
+                {row.problems.map((cell) => {
+                  let cls = "text-slate-600";
+                  let top = "·";
+                  let sub = "";
+                  if (cell.solved) {
+                    cls = cell.firstToSolve
+                      ? "bg-amber-400/25 text-amber-200 border border-amber-400/60"
+                      : "bg-emerald-500/25 text-emerald-200 border border-emerald-400/40";
+                    top = cell.firstToSolve
+                      ? `★ +${cell.attempts > 1 ? cell.attempts - 1 : ""}`
+                      : `+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
+                    sub = cell.time !== null ? `${cell.time}m` : "";
+                  } else if (cell.pending > 0) {
+                    cls = "bg-sky-500/20 text-sky-200 border border-sky-400/40";
+                    top = `?${cell.pending}`;
+                    sub = cell.attempts > 0 ? `(${cell.attempts})` : "";
+                  } else if (cell.attempts > 0) {
+                    cls = "bg-rose-500/20 text-rose-300 border border-rose-400/30";
+                    top = `-${cell.attempts}`;
+                  }
+                  return (
+                    <td key={cell.letter} className="px-1.5 py-2 text-center">
+                      <div className={`rounded px-1.5 py-1.5 ${cls}`}>
+                        <div className="text-sm font-bold leading-tight">{top}</div>
+                        {sub && <div className="text-[11px] opacity-80 leading-tight">{sub}</div>}
+                      </div>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+            {rows.length === 0 && !revoked && (
+              <tr>
+                <td colSpan={4 + problems.length} className="px-4 py-12 text-center text-slate-400">
+                  Waiting for standings from DOMjudge…
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

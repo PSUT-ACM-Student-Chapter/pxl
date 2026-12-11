@@ -114,6 +114,10 @@ async function loadDomjudgeHealth(
   };
 }
 
+function currentServerMs() {
+  return Date.now();
+}
+
 export default async function IcpcAdminStudioPage({
   params,
 }: {
@@ -129,6 +133,7 @@ export default async function IcpcAdminStudioPage({
     getContestStudioData(contest.id),
     loadDomjudgeHealth(contest.domjudgeContestId, contest.status),
   ]);
+  const serverNowMs = currentServerMs();
 
   return (
     <AdminContestStudio
@@ -140,6 +145,9 @@ export default async function IcpcAdminStudioPage({
         status: contest.status,
         isFrozen: contest.isFrozen,
         idePolicy: contest.idePolicy,
+        submissionCooldownSec: contest.submissionCooldownSec,
+        announcements: contest.announcements ?? [],
+        projectorKey: contest.projectorKey ?? null,
         domjudgeContestId: contest.domjudgeContestId,
         balloonRules: contest.balloonRules,
         startsAtLabel: dateTimeFmt.format(contest.startsAt),
@@ -165,7 +173,11 @@ export default async function IcpcAdminStudioPage({
           lastMaxRuntimeMs: s.lastMaxRuntimeMs,
         })),
       }))}
-      teams={data.teams}
+      teams={data.teams.map((t) => ({
+        ...t,
+        lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
+      }))}
+      serverNowMs={serverNowMs}
       balloonSummary={data.balloonSummary}
       availableForms={data.availableForms.map((f) => ({
         id: f.id,
