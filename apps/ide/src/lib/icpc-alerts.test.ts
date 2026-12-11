@@ -1,6 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { detectNewJudgeClarifications, detectVerdictTransitions, isPendingVerdict } from "./icpc-alerts";
+import {
+  detectNewJudgeClarifications,
+  detectVerdictTransitions,
+  formatAlertTabTitle,
+  hexToRgba,
+  isPendingVerdict,
+  mergeAlertToasts,
+  pickPrimaryAlertEvent,
+  toastDurationMs,
+} from "./icpc-alerts";
 
 describe("icpc-alerts", () => {
   it("treats PENDING, QUEUED, RUNNING, and empty verdicts as pending", () => {
@@ -64,5 +73,54 @@ describe("icpc-alerts", () => {
     assert.equal(events.length, 1);
     assert.equal(events[0].kind, "clar");
     assert.ok(events[0].title.includes("Problem B"));
+  });
+
+  it("prioritizes First AC > Judge Clarification > AC > Wrong for primary alert", () => {
+    assert.equal(pickPrimaryAlertEvent([]), null);
+    const wrong = { id: "1", kind: "wrong" as const, title: "Problem B — WA", body: "" };
+    const repeatAc = { id: "2", kind: "ac" as const, title: "Problem A — Accepted", body: "", isFirstAc: false };
+    const clar = { id: "3", kind: "clar" as const, title: "📢 Judge Broadcast", body: "" };
+    const firstAc = { id: "4", kind: "ac" as const, title: "🎉 Problem C — ACCEPTED!", body: "", isFirstAc: true };
+
+    assert.equal(pickPrimaryAlertEvent([wrong, repeatAc])?.id, "2");
+    assert.equal(pickPrimaryAlertEvent([wrong, repeatAc, clar])?.id, "3");
+    assert.equal(pickPrimaryAlertEvent([wrong, clar, firstAc])?.id, "4");
+  });
+
+  it("keeps judge clarifications sticky and gives verdicts generous durations", () => {
+    assert.equal(toastDurationMs({ kind: "clar" }), null);
+    assert.equal(toastDurationMs({ kind: "ac", isFirstAc: true }), 12_000);
+    assert.equal(toastDurationMs({ kind: "ac", isFirstAc: false }), 9_000);
+    assert.equal(toastDurationMs({ kind: "wrong" }), 10_000);
+  });
+
+  it("formats concise browser tab alert titles with truncation", () => {
+    assert.equal(formatAlertTabTitle({ kind: "wrong", title: "Problem B — WA" }), "✖ Problem B — WA");
+    assert.equal(formatAlertTabTitle({ kind: "ac", title: "🎉 Problem A — ACCEPTED!" }), "🎉 Problem A — ACCEPTED!");
+    const longTitle = "📢 Judge Broadcast: " + "x".repeat(60);
+    const formatted = formatAlertTabTitle({ kind: "clar", title: longTitle });
+    assert.equal(formatted.length, 48);
+    assert.ok(formatted.endsWith("…"));
+  });
+
+  it("converts valid 3/6-char hex to rgba and falls back on invalid 5/7-char hex", () => {
+    assert.equal(hexToRgba("#f0a", 0.45), "rgba(255, 0, 170, 0.45)");
+    assert.equal(hexToRgba("#22C55E", 0.45), "rgba(34, 197, 94, 0.45)");
+    assert.equal(hexToRgba("#12345", 0.45, "#EF4444"), "rgba(239, 68, 68, 0.45)");
+    assert.equal(hexToRgba("#1234567", 0.45, "#EF4444"), "rgba(239, 68, 68, 0.45)");
+  });
+
+  it("preserves sticky judge clarifications when capping toasts and reports evicted IDs", () => {
+    const sticky = { id: "clar:1", kind: "clar" as const, title: "📢 Broadcast", body: "" };
+    const incoming = [1, 2, 3, 4, 5].map((i) => ({
+      id: `sub:${i}:WA`,
+      kind: "wrong" as const,
+      title: `Problem ${i} — WA`,
+      body: "",
+    }));
+    const { next, evictedIds } = mergeAlertToasts([sticky], incoming, 5);
+    assert.equal(next.length, 5);
+    assert.ok(next.some((t) => t.id === "clar:1"));
+    assert.deepEqual(evictedIds, ["sub:5:WA"]);
   });
 });

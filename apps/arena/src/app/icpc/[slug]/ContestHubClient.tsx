@@ -2,12 +2,20 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  detectHubJudgeClarifications,
   detectHubVerdictTransitions,
+  flashHubDocumentTitle,
+  formatHubAlertTabTitle,
   formatHubCountdown,
+  hubToastDurationMs,
   isHubPendingVerdict,
   launchHubConfetti,
+  mergeHubToasts,
+  pickPrimaryHubAlert,
   playHubChime,
   sendHubNotification,
+  triggerHubVisualFlash,
+  type HubClarification,
   type HubSubmission,
   type HubToastEvent,
 } from "@/lib/icpc-hub-alerts";
@@ -113,26 +121,36 @@ export function ContestHubClient({
   const [clarStatus, setClarStatus] = useState<string | null>(null);
   const [clarSending, setClarSending] = useState(false);
 
-  // Live submissions, synced contest clock & verdict alerts (SSR-safe defaults)
+  // Live submissions, synced contest clock & verdict/clarification alerts (SSR-safe defaults)
   const [submissions, setSubmissions] = useState<HubSubmission[]>([]);
   const [clockBounds, setClockBounds] = useState<{ startsAtMs: number; endsAtMs: number } | null>(null);
   const clockOffsetRef = useRef(0);
   const [toasts, setToasts] = useState<HubToastEvent[]>([]);
+  const [unreadClars, setUnreadClars] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("unsupported");
   const soundEnabledRef = useRef(true);
   const knownVerdictsRef = useRef<Map<string, string> | null>(null);
   const knownSolvedRef = useRef<Set<string>>(new Set());
+  const seenClarIdsRef = useRef<Set<string> | null>(null);
+  const clarsTabOpenRef = useRef(false);
+  useEffect(() => {
+    clarsTabOpenRef.current = tab === "clarifications";
+  }, [tab]);
   const pollSeqRef = useRef(0);
   const hasPendingRef = useRef(false);
   const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
   const confettiCleanupRef = useRef<(() => void) | null>(null);
+  const visualFlashCleanupRef = useRef<(() => void) | null>(null);
+  const titleFlashCleanupRef = useRef<(() => void) | null>(null);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const balloonByLetterRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     balloonByLetterRef.current = new Map(problems.map((p) => [p.letter, p.balloonColor]));
   }, [problems]);
 
   useEffect(() => {
+    const timers = toastTimersRef.current;
     const t = setTimeout(() => {
       try {
         const pref = localStorage.getItem(HUB_SOUND_KEY) !== "0";
@@ -149,28 +167,74 @@ export function ContestHubClient({
       clearTimeout(t);
       confettiCleanupRef.current?.();
       confettiCleanupRef.current = null;
+      visualFlashCleanupRef.current?.();
+      visualFlashCleanupRef.current = null;
+      titleFlashCleanupRef.current?.();
+      titleFlashCleanupRef.current = null;
+      for (const id of timers.values()) clearTimeout(id);
+      timers.clear();
     };
   }, []);
 
-  const pushVerdictEvents = useCallback((events: HubToastEvent[]) => {
+  const dismissToast = useCallback((id: string) => {
+    const t = toastTimersRef.current.get(id);
+    if (t !== undefined) {
+      clearTimeout(t);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((x) => x.id !== id));
+  }, []);
+
+  const pushAlertEvents = useCallback((events: HubToastEvent[]) => {
     if (events.length === 0) return;
+    const retainedIds = new Set<string>();
     setToasts((prev) => {
-      const ids = new Set(events.map((e) => e.id));
-      return [...events, ...prev.filter((t) => !ids.has(t.id))].slice(0, 4);
+      const { next, evictedIds } = mergeHubToasts(prev, events, 5);
+      for (const id of evictedIds) {
+        const t = toastTimersRef.current.get(id);
+        if (t !== undefined) {
+          clearTimeout(t);
+          toastTimersRef.current.delete(id);
+        }
+      }
+      for (const t of next) retainedIds.add(t.id);
+      return next;
     });
+
+    const primary = pickPrimaryHubAlert(events);
+    if (primary) {
+      visualFlashCleanupRef.current?.();
+      visualFlashCleanupRef.current = triggerHubVisualFlash(primary.kind, primary.balloonColor);
+
+      titleFlashCleanupRef.current?.();
+      titleFlashCleanupRef.current = flashHubDocumentTitle(formatHubAlertTabTitle(primary));
+
+      if (soundEnabledRef.current) {
+        playHubChime(primary.kind, { isFirstAc: primary.isFirstAc });
+      }
+    }
+
     const firstAc = events.find((e) => e.isFirstAc);
     if (firstAc) {
       confettiCleanupRef.current?.();
       confettiCleanupRef.current = launchHubConfetti(firstAc.balloonColor);
     }
-    if (soundEnabledRef.current) {
-      playHubChime(events.some((e) => e.kind === "ac") ? "ac" : "wrong");
-    }
+
     for (const ev of events) {
       sendHubNotification(ev.title, ev.body, ev.id);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== ev.id));
-      }, 7_500);
+      const existing = toastTimersRef.current.get(ev.id);
+      if (existing !== undefined) {
+        clearTimeout(existing);
+        toastTimersRef.current.delete(ev.id);
+      }
+      const dur = hubToastDurationMs(ev);
+      if (dur !== null && (retainedIds.size === 0 || retainedIds.has(ev.id))) {
+        const tid = setTimeout(() => {
+          toastTimersRef.current.delete(ev.id);
+          setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+        }, dur);
+        toastTimersRef.current.set(ev.id, tid);
+      }
     }
   }, []);
 
@@ -181,13 +245,16 @@ export function ContestHubClient({
   const [subCode, setSubCode] = useState("");
   const [subBanner, setSubBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [pollError, setPollError] = useState<string | null>(null);
+  const [scoreboardError, setScoreboardError] = useState<string | null>(null);
+  const [clarError, setClarError] = useState<string | null>(null);
   const tabPollSeqRef = useRef(0);
 
   const hasPending = submissions.some((s) => isHubPendingVerdict(s.verdict));
 
   // Background poll /state with monotonic sequence guard, auth stop, and hidden-tab background cadence
   useEffect(() => {
+    knownVerdictsRef.current = null;
+    knownSolvedRef.current.clear();
     let cancelled = false;
     let authStopped = false;
     let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -241,7 +308,7 @@ export function ContestHubClient({
             knownVerdictsRef.current.set(s.id, s.verdict);
             if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
           }
-          pushVerdictEvents(events);
+          pushAlertEvents(events);
         }
 
         hasPendingRef.current = nextSubs.some((s) => isHubPendingVerdict(s.verdict));
@@ -291,42 +358,90 @@ export function ContestHubClient({
       if (timerId !== undefined) clearTimeout(timerId);
       document.removeEventListener("visibilitychange", onVisChange);
     };
-  }, [slug, pushVerdictEvents]);
+  }, [slug, pushAlertEvents]);
+
+  // Background poll /clarifications so teams on the Hub never miss judge broadcasts or replies
+  useEffect(() => {
+    seenClarIdsRef.current = null;
+    let cancelled = false;
+    let authStopped = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const resetUnread = setTimeout(() => setUnreadClars(0), 0);
+
+    const loadClars = async () => {
+      try {
+        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/clarifications`);
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          authStopped = true;
+          return;
+        }
+        if (!res.ok) {
+          if (clarsTabOpenRef.current) setClarError("Could not refresh clarifications. Retrying…");
+          return;
+        }
+        const d = (await res.json()) as { ok?: boolean; clarifications?: HubClarification[] };
+        if (cancelled || !d?.ok) return;
+        const rows: HubClarification[] = Array.isArray(d.clarifications) ? d.clarifications : [];
+        setClars(rows);
+        if (clarsTabOpenRef.current) setClarError(null);
+
+        if (seenClarIdsRef.current === null) {
+          seenClarIdsRef.current = new Set(rows.map((r) => r.id));
+        } else {
+          const newEvents = detectHubJudgeClarifications(seenClarIdsRef.current, rows);
+          for (const r of rows) seenClarIdsRef.current.add(r.id);
+          if (newEvents.length > 0) {
+            pushAlertEvents(newEvents);
+            if (!clarsTabOpenRef.current) {
+              setUnreadClars((n) => n + newEvents.length);
+            }
+          }
+        }
+      } catch {
+        if (!cancelled && clarsTabOpenRef.current) {
+          setClarError("Could not refresh clarifications. Retrying…");
+        }
+      }
+    };
+
+    const schedule = (delayMs: number) => {
+      if (cancelled || authStopped) return;
+      timerId = setTimeout(async () => {
+        await loadClars();
+        if (cancelled || authStopped) return;
+        if (contestEndedRef.current) return;
+        const nextDelay = document.hidden ? 30_000 : clarsTabOpenRef.current ? 10_000 : 20_000;
+        schedule(nextDelay);
+      }, delayMs);
+    };
+
+    schedule(1_500);
+    return () => {
+      cancelled = true;
+      clearTimeout(resetUnread);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, [slug, pushAlertEvents]);
 
   useEffect(() => {
-    if (tab !== "scoreboard" && tab !== "clarifications") return;
+    if (tab !== "scoreboard") return;
     let cancelled = false;
     const load = () => {
       const seq = ++tabPollSeqRef.current;
-      if (tab === "scoreboard") {
-        void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`)
-          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-          .then((d) => {
-            if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
-              setBoard(d);
-              setPollError(null);
-            }
-          })
-          .catch(() => {
-            if (!cancelled && seq === tabPollSeqRef.current) {
-              setPollError("Could not refresh live scoreboard. Retrying…");
-            }
-          });
-      } else {
-        void fetch(`/api/icpc/${encodeURIComponent(slug)}/clarifications`)
-          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-          .then((d) => {
-            if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
-              setClars(d.clarifications ?? []);
-              setPollError(null);
-            }
-          })
-          .catch(() => {
-            if (!cancelled && seq === tabPollSeqRef.current) {
-              setPollError("Could not refresh clarifications. Retrying…");
-            }
-          });
-      }
+      void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((d) => {
+          if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
+            setBoard(d);
+            setScoreboardError(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && seq === tabPollSeqRef.current) {
+            setScoreboardError("Could not refresh live scoreboard. Retrying…");
+          }
+        });
     };
     const t = setTimeout(load, 0);
     const id = setInterval(() => {
@@ -400,40 +515,100 @@ export function ContestHubClient({
 
   return (
     <div className="space-y-5">
-      {/* Floating Live Verdict Toasts */}
+      {/* Floating Live Verdict & Clarification Toasts (primary visual alert for silent PCs) */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed right-4 top-20 z-50 flex w-80 max-w-[92vw] flex-col gap-2 pointer-events-none"
+          className="fixed right-4 top-20 z-50 flex w-96 max-w-[94vw] flex-col gap-2.5 pointer-events-none"
         >
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`pointer-events-auto border-2 px-3.5 py-2.5 shadow-hard ${
-                t.kind === "ac" ? "border-phosphor bg-console text-paper" : "border-signal bg-console text-paper"
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {t.balloonColor && (
-                    <span
-                      className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
-                      style={{ backgroundColor: t.balloonColor }}
-                    />
-                  )}
-                  <p className="font-mono text-xs font-bold">{t.title}</p>
+          {toasts.map((t) => {
+            const dur = hubToastDurationMs(t);
+            const isClar = t.kind === "clar";
+            const openClarsFromToast = () => {
+              setUnreadClars(0);
+              setTab("clarifications");
+              dismissToast(t.id);
+            };
+            const badgeCls =
+              t.kind === "ac"
+                ? "bg-phosphor text-navy"
+                : isClar
+                  ? "bg-amber text-navy"
+                  : "bg-signal text-white";
+            const barCls =
+              t.kind === "ac" ? "bg-phosphor" : isClar ? "bg-amber" : "bg-signal";
+            return (
+              <div
+                key={t.id}
+                role={t.kind === "ac" ? "status" : "alert"}
+                tabIndex={isClar ? 0 : undefined}
+                onClick={isClar ? openClarsFromToast : undefined}
+                onKeyDown={
+                  isClar
+                    ? (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openClarsFromToast();
+                        }
+                      }
+                    : undefined
+                }
+                style={
+                  t.kind === "ac" && t.balloonColor
+                    ? { borderLeftColor: t.balloonColor }
+                    : undefined
+                }
+                className={`icpc-toast-in pointer-events-auto relative overflow-hidden border-2 border-l-[6px] bg-console px-3.5 py-3 text-paper shadow-hard ${
+                  t.kind === "ac"
+                    ? "border-phosphor"
+                    : isClar
+                      ? "border-amber cursor-pointer hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-amber"
+                      : "border-signal"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${badgeCls}`}>
+                      {t.kind === "ac" ? (t.isFirstAc ? "FIRST AC" : "ACCEPTED") : isClar ? "JUDGE ALERT" : "VERDICT"}
+                    </span>
+                    {t.balloonColor && (
+                      <span
+                        className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/60"
+                        style={{ backgroundColor: t.balloonColor }}
+                      />
+                    )}
+                    <p className="font-mono text-xs font-bold leading-snug">{t.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss alert"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dismissToast(t.id);
+                    }}
+                    className="shrink-0 px-1 font-mono text-xs text-paper/65 hover:text-paper"
+                  >
+                    ✕
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                  className="font-mono text-[11px] text-paper/60 hover:text-paper"
-                >
-                  ✕
-                </button>
+                <p className="mt-1.5 font-mono text-xs text-paper/90 leading-snug">{t.body}</p>
+                {isClar && (
+                  <p className="mt-1.5 font-mono text-[10px] font-semibold text-amber">
+                    {tab === "clarifications"
+                      ? "Stays until dismissed"
+                      : "Click to open clarifications · stays until dismissed"}
+                  </p>
+                )}
+                {dur !== null && (
+                  <div
+                    aria-hidden="true"
+                    className={`icpc-toast-bar absolute bottom-0 left-0 right-0 h-1 ${barCls}`}
+                    style={{ animationDuration: `${dur}ms` }}
+                  />
+                )}
               </div>
-              <p className="mt-1 font-mono text-[11px] text-paper/80">{t.body}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -445,7 +620,7 @@ export function ContestHubClient({
               ["problems", `Problems (${problems.length})`],
               ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
               ["scoreboard", "Scoreboard"],
-              ["clarifications", "Clarifications"],
+              ["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications"],
               ...(idePolicy === "open_ide" && canSubmit && contestStatus === "running"
                 ? ([["submit", "Submit Code (Open IDE)"]] as const)
                 : []),
@@ -454,9 +629,16 @@ export function ContestHubClient({
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              onClick={() => {
+                if (id === "clarifications") setUnreadClars(0);
+                setTab(id);
+              }}
               className={`border-2 px-4 py-2 font-term text-base font-semibold ${
-                tab === id ? "border-line bg-acm text-white shadow-hard" : "border-line/40 bg-panel"
+                tab === id
+                  ? "border-line bg-acm text-white shadow-hard"
+                  : id === "clarifications" && unreadClars > 0
+                    ? "border-amber bg-amber/20 text-ink animate-pulse"
+                    : "border-line/40 bg-panel"
               }`}
             >
               {label}
@@ -478,13 +660,18 @@ export function ContestHubClient({
               const next = !soundEnabled;
               soundEnabledRef.current = next;
               setSoundEnabled(next);
+              if (next) playHubChime("test");
               try {
                 localStorage.setItem(HUB_SOUND_KEY, next ? "1" : "0");
               } catch {
                 // ignore
               }
             }}
-            title={soundEnabled ? "Mute verdict chimes" : "Enable verdict chimes"}
+            title={
+              soundEnabled
+                ? "Mute sound chimes (visual alerts stay on)"
+                : "Enable sound chimes (visual alerts always on)"
+            }
             className="btn btn-ghost text-xs px-2"
           >
             {soundEnabled ? "🔊" : "🔇"}
@@ -605,7 +792,7 @@ export function ContestHubClient({
             <h2 className="font-pixel text-sm text-title">
               LIVE SCOREBOARD {board?.isFrozen ? "(FROZEN)" : ""}
             </h2>
-            {pollError && <span className="font-mono text-xs text-signal">{pollError}</span>}
+            {scoreboardError && <span className="font-mono text-xs text-signal">{scoreboardError}</span>}
           </div>
           {!board || board.rows.length === 0 ? (
             <p className="font-term text-base text-ink/70">No scoreboard rows yet.</p>
@@ -673,7 +860,7 @@ export function ContestHubClient({
 
       {tab === "clarifications" && (
         <div className="border-2 border-line bg-panel p-5 space-y-4">
-          {pollError && <p className="font-mono text-xs text-signal">{pollError}</p>}
+          {clarError && <p className="font-mono text-xs text-signal">{clarError}</p>}
           {canSubmit && contestStatus === "running" && (
             <form
               onSubmit={(e) => {
