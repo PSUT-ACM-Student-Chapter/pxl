@@ -1,5 +1,6 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -124,6 +125,11 @@ const ContestSettingsPatchSchema = z.object({
       firstEverBadge: z.string().trim().max(60).optional(),
     })
     .optional(),
+  submissionCooldownSec: z
+    .number()
+    .finite()
+    .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
+    .optional(),
 });
 
 export async function updateIcpcContestSettingsAction(
@@ -134,6 +140,7 @@ export async function updateIcpcContestSettingsAction(
     idePolicy?: "strict_ide" | "open_ide";
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
+    submissionCooldownSec?: number;
   },
 ): Promise<ActionResult> {
   const user = await requireUser();
@@ -157,6 +164,7 @@ export async function updateIcpcContestSettingsAction(
       ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
       ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
       ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
+      ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
       updatedAt: new Date(),
     })
     .where(eq(icpcContests.id, contest.id));
@@ -167,6 +175,117 @@ export async function updateIcpcContestSettingsAction(
   revalidatePath(`/c/${contest.shortCode}`);
   revalidatePath("/icpc");
   return { ok: true, message: "Contest settings updated." };
+}
+
+export async function pinIcpcAnnouncementAction(
+  slug: string,
+  severity: "info" | "warning" | "urgent",
+  text: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const cleanText = String(text ?? "").trim().slice(0, 500);
+  if (!cleanText) return { ok: false, error: "Announcement text cannot be empty." };
+  const safeSeverity: "info" | "warning" | "urgent" =
+    severity === "warning" || severity === "urgent" ? severity : "info";
+
+  const result = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ announcements: icpcContests.announcements })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contest.id))
+      .for("update");
+    const current = Array.isArray(row?.announcements) ? row.announcements : [];
+    if (current.length >= 10) {
+      return { ok: false as const, error: "Maximum 10 pinned announcements. Remove an old one first." };
+    }
+    const next = [
+      {
+        id: crypto.randomUUID(),
+        severity: safeSeverity,
+        text: cleanText,
+        createdAt: new Date().toISOString(),
+      },
+      ...current,
+    ];
+    await tx
+      .update(icpcContests)
+      .set({ announcements: next, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+    return { ok: true as const };
+  });
+
+  if (!result.ok) return result;
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  return { ok: true, message: "Announcement pinned." };
+}
+
+export async function removeIcpcAnnouncementAction(
+  slug: string,
+  announcementId: string,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const targetId = String(announcementId ?? "").trim();
+  if (!targetId) return { ok: false, error: "Invalid announcement ID." };
+
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ announcements: icpcContests.announcements })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contest.id))
+      .for("update");
+    const current = Array.isArray(row?.announcements) ? row.announcements : [];
+    const next = current.filter((a) => a.id !== targetId);
+    await tx
+      .update(icpcContests)
+      .set({ announcements: next, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+  });
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}`);
+  return { ok: true, message: "Announcement removed." };
+}
+
+export async function setProjectorKeyAction(
+  slug: string,
+  mode: "rotate" | "revoke",
+): Promise<ActionResult<{ projectorKey: string | null }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  const nextKey = mode === "rotate" ? randomBytes(24).toString("base64url") : null;
+  await db
+    .update(icpcContests)
+    .set({ projectorKey: nextKey, updatedAt: new Date() })
+    .where(eq(icpcContests.id, contest.id));
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  return {
+    ok: true,
+    message: nextKey ? "Private projector key generated." : "Private projector key revoked.",
+    data: { projectorKey: nextKey },
+  };
 }
 
 // ---------------------------------------------------------------------------

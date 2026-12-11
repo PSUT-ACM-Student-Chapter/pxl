@@ -39,6 +39,13 @@ export type IcpcSubmissionInfo = {
   time: string;
 };
 
+export type IcpcAnnouncementItem = {
+  id: string;
+  severity: "info" | "warning" | "urgent";
+  text: string;
+  createdAt: string;
+};
+
 export type IcpcContestState = {
   ok: true;
   serverNowMs: number;
@@ -50,6 +57,8 @@ export type IcpcContestState = {
     status: string;
     isFrozen: boolean;
     idePolicy: "strict_ide" | "open_ide";
+    submissionCooldownSec?: number;
+    announcements?: IcpcAnnouncementItem[];
     startsAt: string;
     endsAt: string;
   };
@@ -211,7 +220,10 @@ export async function submitIcpcSolution(
   arenaOrigin: string,
   creds: IcpcSessionCreds,
   payload: { problemId: string; language: "cpp" | "java" | "python"; code: string; filename?: string },
-): Promise<{ ok: true; submission: IcpcSubmissionInfo } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number }
+  | { ok: false; error: string; retryAfterSec?: number }
+> {
   try {
     const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/submit`, {
       method: "POST",
@@ -219,8 +231,8 @@ export async function submitIcpcSolution(
       body: JSON.stringify(payload),
     });
     const data = (await res.json().catch(() => ({ ok: false, error: `Server returned ${res.status}.` }))) as
-      | { ok: true; submission: IcpcSubmissionInfo }
-      | { ok: false; error: string };
+      | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number }
+      | { ok: false; error: string; retryAfterSec?: number };
     return data;
   } catch {
     return { ok: false, error: "Network error — could not reach Arena to submit." };

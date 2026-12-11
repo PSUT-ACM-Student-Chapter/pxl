@@ -147,6 +147,28 @@ export default async function IcpcContestHubPage({
         </div>
       </div>
 
+      {(activeTeam || isStaff) && (contest.announcements?.length ?? 0) > 0 && (
+        <div className="space-y-2">
+          {contest.announcements.map((a) => (
+            <div
+              key={a.id}
+              className={`border-2 px-4 py-2.5 font-term text-base ${
+                a.severity === "urgent"
+                  ? "border-signal bg-signal/10 text-signal"
+                  : a.severity === "warning"
+                    ? "border-amber bg-amber/15 text-ink"
+                    : "border-acm bg-acm/10 text-ink"
+              }`}
+            >
+              <span className="mr-2 font-mono text-xs font-bold uppercase">
+                {a.severity === "urgent" ? "🚨 URGENT" : a.severity === "warning" ? "⚠ NOTICE" : "📢 ANNOUNCEMENT"}
+              </span>
+              <span>{a.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {!statementsOpen ? (
         <div className="border-2 border-line bg-panel p-8 text-center space-y-2">
           <p className="font-pixel text-sm text-title">

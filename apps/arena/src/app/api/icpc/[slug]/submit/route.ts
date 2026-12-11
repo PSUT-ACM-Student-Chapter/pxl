@@ -8,7 +8,6 @@ import { isSameOriginPost } from "@/lib/icpc-persist";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
-const SUBMIT_COOLDOWN_MS = 10_000;
 const lastSubmitByTeam = new Map<string, number>();
 
 const LANG_MAP: Record<string, { domjudgeLang: string; ext: string }> = {
@@ -49,7 +48,8 @@ export async function POST(
 ) {
   const { slug } = await context.params;
   const cors = ideCorsHeaders(request.headers.get("origin"), "POST, OPTIONS");
-  const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: cors });
+  const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+    Response.json(data, { status, headers: { ...cors, ...extraHeaders } });
 
   if (!extractBearerToken(request) && !isSameOriginPost(request)) {
     return reply({ ok: false, error: "Cross-origin submission rejected." }, 403);
@@ -74,19 +74,22 @@ export async function POST(
   }
 
   // Reserve cooldown slot synchronously BEFORE any await to prevent double-submit TOCTOU races.
+  const cooldownSec = Math.max(0, Math.min(300, contest.submissionCooldownSec ?? 10));
+  const cooldownMs = cooldownSec * 1000;
   const cooldownKey = `${contest.id}:${actor.teamId ?? actor.userId}`;
   const now = Date.now();
   const prev = lastSubmitByTeam.get(cooldownKey) ?? 0;
-  if (now - prev < SUBMIT_COOLDOWN_MS) {
-    const waitSec = Math.ceil((SUBMIT_COOLDOWN_MS - (now - prev)) / 1000);
-    return reply({ ok: false, error: `Please wait ${waitSec}s before submitting again.` }, 429);
+  if (cooldownMs > 0 && now - prev < cooldownMs) {
+    const retryAfterSec = Math.ceil((cooldownMs - (now - prev)) / 1000);
+    return reply(
+      { ok: false, error: `Please wait ${retryAfterSec}s before submitting again.`, retryAfterSec },
+      429,
+      { "Retry-After": String(retryAfterSec) },
+    );
   }
-  lastSubmitByTeam.delete(cooldownKey);
-  lastSubmitByTeam.set(cooldownKey, now);
-  if (lastSubmitByTeam.size > 2000) {
-    for (const [k, t] of lastSubmitByTeam) {
-      if (now - t > SUBMIT_COOLDOWN_MS * 2) lastSubmitByTeam.delete(k);
-    }
+  if (cooldownMs > 0) {
+    lastSubmitByTeam.delete(cooldownKey);
+    lastSubmitByTeam.set(cooldownKey, now);
     while (lastSubmitByTeam.size > 2000) {
       const oldest = lastSubmitByTeam.keys().next().value;
       if (oldest === undefined) break;
@@ -94,19 +97,26 @@ export async function POST(
     }
   }
 
+  const rollbackCooldown = () => {
+    if (cooldownMs > 0 && lastSubmitByTeam.get(cooldownKey) === now) {
+      if (prev > 0) lastSubmitByTeam.set(cooldownKey, prev);
+      else lastSubmitByTeam.delete(cooldownKey);
+    }
+  };
+
   const [problem] = await db
     .select()
     .from(icpcProblems)
     .where(and(eq(icpcProblems.id, parsed.data.problemId), eq(icpcProblems.contestId, contest.id)))
     .limit(1);
   if (!problem || !problem.domjudgeProblemId) {
-    lastSubmitByTeam.delete(cooldownKey);
+    rollbackCooldown();
     return reply({ ok: false, error: "Problem is not linked to DOMjudge yet." }, 404);
   }
 
   const dj = getDomjudgeClient();
   if (!dj || !contest.domjudgeContestId) {
-    lastSubmitByTeam.delete(cooldownKey);
+    rollbackCooldown();
     return reply({ ok: false, error: "Judge backend is not connected." }, 503);
   }
 
@@ -124,6 +134,7 @@ export async function POST(
 
     return reply({
       ok: true,
+      cooldownSec,
       submission: {
         id: sub.id,
         problemId: problem.id,
@@ -136,7 +147,7 @@ export async function POST(
       },
     });
   } catch (err) {
-    lastSubmitByTeam.delete(cooldownKey);
+    rollbackCooldown();
     console.error("[icpc] submitSolution failed:", err);
     return reply({ ok: false, error: "Judge rejected the submission. Please try again." }, 502);
   }

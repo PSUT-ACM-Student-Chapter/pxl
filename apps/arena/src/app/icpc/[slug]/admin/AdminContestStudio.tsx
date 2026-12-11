@@ -3,15 +3,18 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import type { IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
+import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import {
   createWalkInTeamAction,
   importTeamsCsvAction,
   importTeamsFromFormAction,
+  pinIcpcAnnouncementAction,
   previewTimeLimitImpactAction,
+  removeIcpcAnnouncementAction,
   saveModelSolutionAction,
+  setProjectorKeyAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
   updateIcpcContestSettingsAction,
@@ -26,6 +29,9 @@ type StudioContest = {
   status: "draft" | "scheduled" | "running" | "ended" | "archived";
   isFrozen: boolean;
   idePolicy: "strict_ide" | "open_ide";
+  submissionCooldownSec: number;
+  announcements: IcpcAnnouncement[];
+  projectorKey: string | null;
   domjudgeContestId: string | null;
   balloonRules: IcpcBalloonRules;
   startsAtLabel: string;
@@ -63,6 +69,7 @@ type StudioTeam = {
   loginUsername: string;
   passcode: string;
   domjudgeTeamId: string | null;
+  lastSeenAt: string | null;
   members: Array<{ id: string; displayName: string; email: string | null; userId: string | null }>;
 };
 
@@ -90,6 +97,7 @@ export function AdminContestStudio({
   contest,
   problems,
   teams,
+  serverNowMs,
   balloonSummary,
   availableForms,
   domjudge,
@@ -97,6 +105,7 @@ export function AdminContestStudio({
   contest: StudioContest;
   problems: StudioProblem[];
   teams: StudioTeam[];
+  serverNowMs: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   availableForms: FormOption[];
   domjudge: DomjudgeStatus;
@@ -148,6 +157,9 @@ export function AdminContestStudio({
 
   // Overview state
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
+  const [cooldownSec, setCooldownSec] = useState(contest.submissionCooldownSec);
+  const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
+  const [annText, setAnnText] = useState("");
   const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
 
   // Problems tweak state
@@ -918,6 +930,187 @@ export function AdminContestStudio({
                 >
                   SAVE ID
                 </button>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-line/30 pt-4">
+              <label className="block font-term text-sm uppercase text-ink/70">Submission Cooldown (seconds)</label>
+              <p className="font-term text-sm text-ink/65">
+                Minimum wait time between submissions per team (0s disables cooldown; helps prevent judgehost spam).
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={cooldownSec}
+                  onChange={(e) => setCooldownSec(Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))))}
+                  className="w-28 border-2 border-line bg-paper px-3 py-1.5 font-mono text-sm"
+                />
+                {[0, 10, 30, 60].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCooldownSec(preset)}
+                    className={`border px-2.5 py-1 font-mono text-xs ${
+                      cooldownSec === preset ? "border-line bg-acm text-white" : "border-line/40 bg-paper"
+                    }`}
+                  >
+                    {preset}s
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    start(async () => {
+                      notify(
+                        await updateIcpcContestSettingsAction(contest.slug, {
+                          submissionCooldownSec: cooldownSec,
+                        }),
+                      );
+                    })
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  SAVE COOLDOWN
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3 border-t border-line/30 pt-4">
+              <div>
+                <p className="font-term text-base font-semibold">Pinned Private Announcements</p>
+                <p className="font-term text-sm text-ink/70">
+                  Shown live in PXL IDE Cockpit and on Contest Hub (on load/refresh) for authenticated teams and staff only.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={annSeverity}
+                  onChange={(e) => setAnnSeverity(e.target.value as "info" | "warning" | "urgent")}
+                  className="border-2 border-line bg-paper px-2.5 py-1.5 font-mono text-xs"
+                >
+                  <option value="info">INFO</option>
+                  <option value="warning">WARNING</option>
+                  <option value="urgent">URGENT</option>
+                </select>
+                <input
+                  value={annText}
+                  onChange={(e) => setAnnText(e.target.value)}
+                  maxLength={500}
+                  placeholder="e.g. Contest extended by 15 minutes · Lunch in Hall B"
+                  className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
+                />
+                <button
+                  type="button"
+                  disabled={pending || !annText.trim()}
+                  onClick={() =>
+                    start(async () => {
+                      const res = await pinIcpcAnnouncementAction(contest.slug, annSeverity, annText.trim());
+                      notify(res);
+                      if (res.ok) setAnnText("");
+                    })
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  PIN ANNOUNCEMENT
+                </button>
+              </div>
+              {contest.announcements.length > 0 && (
+                <div className="space-y-1.5">
+                  {contest.announcements.map((a) => (
+                    <div
+                      key={a.id}
+                      className="flex items-center justify-between gap-2 border border-line/40 bg-paper px-3 py-2 text-sm"
+                    >
+                      <span className="font-term">
+                        <strong className="mr-1.5 font-mono text-xs uppercase">[{a.severity}]</strong>
+                        {a.text}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() =>
+                          start(async () => {
+                            notify(await removeIcpcAnnouncementAction(contest.slug, a.id));
+                          })
+                        }
+                        className="font-mono text-xs text-signal underline shrink-0"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 border-t border-line/30 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-term text-base font-semibold">Private Projector Scoreboard</p>
+                  <p className="font-term text-sm text-ink/70">
+                    TV / hall display URL protected by a secret key (never public without the link).
+                  </p>
+                </div>
+                <span className="border border-line/40 bg-paper px-2 py-0.5 font-mono text-xs">
+                  {contest.projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    start(async () => {
+                      notify(await setProjectorKeyAction(contest.slug, "rotate"));
+                    })
+                  }
+                  className="btn btn-primary text-xs"
+                >
+                  {contest.projectorKey ? "ROTATE SECRET KEY" : "GENERATE SECRET LINK"}
+                </button>
+                {contest.projectorKey && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const url = `${window.location.origin}/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
+                        try {
+                          if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+                          await navigator.clipboard.writeText(url);
+                          setFlash({ kind: "ok", text: "Private projector URL copied to clipboard." });
+                        } catch {
+                          setFlash({ kind: "err", text: "Could not copy automatically — use OPEN PROJECTOR and copy the address bar." });
+                        }
+                      }}
+                      className="btn btn-ghost text-xs"
+                    >
+                      COPY PRIVATE LINK
+                    </button>
+                    <Link
+                      href={`/icpc/${contest.slug}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-ghost text-xs"
+                    >
+                      OPEN PROJECTOR ↗
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() =>
+                        start(async () => {
+                          notify(await setProjectorKeyAction(contest.slug, "revoke"));
+                        })
+                      }
+                      className="font-mono text-xs text-signal underline"
+                    >
+                      Revoke
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </section>
@@ -1797,6 +1990,11 @@ export function AdminContestStudio({
             </form>
           </div>
 
+          {/* Live Lab Check-In Desk Grid */}
+          {teams.length > 0 && (
+            <LabCheckInGrid teams={teams} serverNowMs={serverNowMs} onRefresh={() => router.refresh()} />
+          )}
+
           {/* Roster Table */}
           <div className="border-2 border-line bg-panel p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1910,6 +2108,132 @@ export function AdminContestStudio({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const UNASSIGNED_LAB = "Unassigned Lab";
+const CHECKIN_ONLINE_MS = 5 * 60 * 1000;
+
+function LabCheckInGrid({
+  teams,
+  serverNowMs,
+  onRefresh,
+}: {
+  teams: StudioTeam[];
+  serverNowMs: number;
+  onRefresh: () => void;
+}) {
+  let onlineCount = 0;
+  let seenEarlierCount = 0;
+  const byLab = new Map<string, StudioTeam[]>();
+
+  for (const t of teams) {
+    const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
+    if (Number.isFinite(seenMs)) {
+      if (serverNowMs - seenMs <= CHECKIN_ONLINE_MS) onlineCount++;
+      else seenEarlierCount++;
+    }
+    const labName = t.lab?.trim() || UNASSIGNED_LAB;
+    const list = byLab.get(labName) ?? [];
+    list.push(t);
+    byLab.set(labName, list);
+  }
+
+  const notCheckedInCount = teams.length - onlineCount - seenEarlierCount;
+  const labEntries = Array.from(byLab.entries())
+    .sort(([a], [b]) => {
+      if (a === UNASSIGNED_LAB) return 1;
+      if (b === UNASSIGNED_LAB) return -1;
+      return a.localeCompare(b, undefined, { numeric: true });
+    })
+    .map(([labName, labTeams]) => [
+      labName,
+      [...labTeams].sort((a, b) => {
+        const sa = a.seat?.trim() || "";
+        const sb = b.seat?.trim() || "";
+        if (!sa && !sb) return a.name.localeCompare(b.name);
+        if (!sa) return 1;
+        if (!sb) return -1;
+        return sa.localeCompare(sb, undefined, { numeric: true });
+      }),
+    ] as const);
+
+  return (
+    <div className="border-2 border-line bg-panel p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-pixel text-sm text-title">LIVE LAB CHECK-IN DESK</h3>
+          <p className="font-term text-sm text-ink/70">
+            Teams light up automatically as soon as their lab PC signs in to the Arena or IDE Cockpit.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+          <span className="border border-emerald-500/50 bg-emerald-500/10 px-2 py-1 text-emerald-700">
+            ● {onlineCount} ONLINE (≤5m)
+          </span>
+          <span className="border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-amber-800">
+            ● {seenEarlierCount} SEEN EARLIER
+          </span>
+          <span className="border border-line/40 bg-paper px-2 py-1 text-ink/70">
+            ○ {notCheckedInCount} NOT CHECKED IN
+          </span>
+          <button type="button" onClick={onRefresh} className="btn btn-ghost text-xs">
+            REFRESH
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        {labEntries.map(([labName, labTeams]) => (
+          <div key={labName} className="space-y-2">
+            <p className="font-mono text-xs font-bold uppercase text-ink/75">
+              {labName} ({labTeams.length})
+            </p>
+            <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+              {labTeams.map((t) => {
+                const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
+                const state = !Number.isFinite(seenMs)
+                  ? "missing"
+                  : serverNowMs - seenMs <= CHECKIN_ONLINE_MS
+                    ? "online"
+                    : "seen";
+                const cardCls =
+                  state === "online"
+                    ? "border-emerald-500/60 bg-emerald-500/10"
+                    : state === "seen"
+                      ? "border-amber-500/60 bg-amber-500/10"
+                      : "border-line/30 bg-paper/60 opacity-80";
+                const dotCls =
+                  state === "online"
+                    ? "bg-emerald-500"
+                    : state === "seen"
+                      ? "bg-amber-500"
+                      : "bg-ink/30";
+                return (
+                  <div
+                    key={t.id}
+                    className={`border-2 px-2.5 py-2 ${cardCls}`}
+                    title={
+                      Number.isFinite(seenMs)
+                        ? `${t.name} · Last seen ${new Date(seenMs).toLocaleTimeString()}`
+                        : `${t.name} · Not checked in yet`
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-mono text-[11px] font-bold">
+                        {t.seat || "No seat"}
+                      </span>
+                      <span className={`inline-block h-2 w-2 rounded-full ${dotCls}`} />
+                    </div>
+                    <p className="truncate font-term text-sm font-semibold">{t.name}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
