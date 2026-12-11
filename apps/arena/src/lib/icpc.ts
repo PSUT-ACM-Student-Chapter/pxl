@@ -274,6 +274,12 @@ export async function deleteContestStorageDir(contestId: string): Promise<void> 
   await rm(path.join(icpcStorageRoot(), contestId), { recursive: true, force: true }).catch(() => {});
 }
 
+/** Remove cached CDP zip and statement PDF for a single deleted problem (best-effort). */
+export async function deleteProblemStorageDir(contestId: string, problemId: string): Promise<void> {
+  if (!UUID_RE.test(contestId) || !UUID_RE.test(problemId)) return;
+  await rm(problemDir(contestId, problemId), { recursive: true, force: true }).catch(() => {});
+}
+
 export async function saveProblemPackageFiles(
   contestId: string,
   problemId: string,

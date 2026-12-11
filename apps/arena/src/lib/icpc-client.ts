@@ -127,6 +127,46 @@ export type DomjudgeJudgehost = {
   polltime: number | null;
 };
 
+export type ClicsContestState = {
+  started?: string | null;
+  ended?: string | null;
+  frozen?: string | null;
+  thawed?: string | null;
+  finalized?: string | null;
+  end_of_updates?: string | null;
+};
+
+export type ClicsSubmissionSourceCode = {
+  id: string;
+  submission_id: string;
+  filename: string;
+  source: string; // base64-encoded
+};
+
+export type DecodedSubmissionFile = {
+  id: string;
+  filename: string;
+  source: string;
+};
+
+export type ClicsRun = {
+  id: string;
+  judgement_id: string;
+  ordinal: number;
+  judgement_type_id: string | null;
+  time: string;
+  contest_time: string;
+  run_time: number | null; // seconds
+};
+
+export type ClicsLanguage = {
+  id: string;
+  name: string;
+  extensions?: string[];
+  entry_point_required?: boolean;
+  time_factor?: number;
+};
+
 export type TimeLimitImpactEntry = {
   submissionId: string;
   teamId?: string;
@@ -480,14 +520,67 @@ export class DomjudgeClient {
     return this.request<DomjudgeJudgehost[]>("/judgehosts", { timeoutMs });
   }
 
+  /** Enable or disable a judgehost via `PUT /api/v4/judgehosts/{hostname}` (form-urlencoded). */
+  async setJudgehostEnabled(hostname: string, enabled: boolean): Promise<DomjudgeJudgehost[]> {
+    const body = new URLSearchParams({ enabled: enabled ? "true" : "false" });
+    return this.request<DomjudgeJudgehost[]>(`/judgehosts/${encodeSegment(hostname)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+  }
+
   // --- Contests ---
 
-  async listContests(): Promise<ClicsContest[]> {
-    return this.request<ClicsContest[]>("/contests");
+  async listContests(timeoutMs?: number): Promise<ClicsContest[]> {
+    return this.request<ClicsContest[]>("/contests", { timeoutMs });
   }
 
   async getContest(contestId: string): Promise<ClicsContest> {
     return this.request<ClicsContest>(`/contests/${encodeSegment(contestId)}`);
+  }
+
+  async getContestState(contestId: string, timeoutMs?: number): Promise<ClicsContestState> {
+    return this.request<ClicsContestState>(`/contests/${encodeSegment(contestId)}/state`, { timeoutMs });
+  }
+
+  /**
+   * DOMjudge 9.0 requires `application/x-www-form-urlencoded` with `id` matching the contest external ID
+   * and forbids sending `start_time` and `scoreboard_thaw_time` in the same request.
+   */
+  private async patchContest(
+    contestId: string,
+    fields: Record<string, string>,
+    opts?: { force?: boolean; invalidateSuffix?: string },
+  ): Promise<void> {
+    const body = new URLSearchParams({ id: contestId, ...fields });
+    if (opts?.force) body.set("force", "true");
+    await this.request<unknown>(`/contests/${encodeSegment(contestId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+    this.cache.invalidatePrefix(`c:${contestId}:${opts?.invalidateSuffix ?? ""}`);
+  }
+
+  async updateContestStartTime(
+    contestId: string,
+    startTimeIso: string,
+    opts?: { force?: boolean },
+  ): Promise<void> {
+    await this.patchContest(contestId, { start_time: startTimeIso }, { force: opts?.force });
+  }
+
+  async thawContestScoreboard(
+    contestId: string,
+    thawTimeIso: string,
+    opts?: { force?: boolean },
+  ): Promise<void> {
+    await this.patchContest(
+      contestId,
+      { scoreboard_thaw_time: thawTimeIso },
+      { force: opts?.force, invalidateSuffix: "scoreboard" },
+    );
   }
 
   /**
@@ -523,6 +616,10 @@ export class DomjudgeClient {
     return createdId;
   }
 
+  async listLanguages(contestId: string, timeoutMs?: number): Promise<ClicsLanguage[]> {
+    return this.request<ClicsLanguage[]>(`/contests/${encodeSegment(contestId)}/languages`, { timeoutMs });
+  }
+
   // --- Problems ---
 
   async listProblems(contestId: string): Promise<ClicsProblem[]> {
@@ -555,6 +652,14 @@ export class DomjudgeClient {
     );
     this.cache.invalidatePrefix(`c:${contestId}:`);
     return res;
+  }
+
+  async unlinkProblem(contestId: string, problemId: string): Promise<void> {
+    await this.request<void>(
+      `/contests/${encodeSegment(contestId)}/problems/${encodeSegment(problemId)}`,
+      { method: "DELETE" },
+    );
+    this.cache.invalidatePrefix(`c:${contestId}:`);
   }
 
   async getProblemStatementPdf(contestId: string, problemId: string): Promise<Uint8Array> {
@@ -622,12 +727,35 @@ export class DomjudgeClient {
     return this.cache.getOrLoad(`c:${contestId}:submissions`, ttlMs, () => this.listSubmissions(contestId));
   }
 
+  async getSubmissionSourceCode(contestId: string, submissionId: string): Promise<DecodedSubmissionFile[]> {
+    const raw = await this.request<ClicsSubmissionSourceCode[]>(
+      `/contests/${encodeSegment(contestId)}/submissions/${encodeSegment(submissionId)}/source-code`,
+    );
+    return raw.map((f) => ({
+      id: f.id,
+      filename: f.filename,
+      source: Buffer.from(f.source ?? "", "base64").toString("utf8"),
+    }));
+  }
+
   async listJudgements(contestId: string): Promise<ClicsJudgement[]> {
     return this.request<ClicsJudgement[]>(`/contests/${encodeSegment(contestId)}/judgements`);
   }
 
   async listJudgementsCached(contestId: string, ttlMs = 3_000): Promise<readonly ClicsJudgement[]> {
     return this.cache.getOrLoad(`c:${contestId}:judgements`, ttlMs, () => this.listJudgements(contestId));
+  }
+
+  async listJudgementsForSubmission(contestId: string, submissionId: string): Promise<ClicsJudgement[]> {
+    return this.request<ClicsJudgement[]>(
+      `/contests/${encodeSegment(contestId)}/judgements?submission_id=${encodeURIComponent(submissionId)}`,
+    );
+  }
+
+  async listRunsForJudgement(contestId: string, judgementId: string): Promise<ClicsRun[]> {
+    return this.request<ClicsRun[]>(
+      `/contests/${encodeSegment(contestId)}/runs?judging_id=${encodeURIComponent(judgementId)}`,
+    );
   }
 
   // --- Clarifications ---

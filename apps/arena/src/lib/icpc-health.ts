@@ -10,6 +10,40 @@ export type JudgehostSummaryInput = {
 
 const DOMJUDGE_DUMMY_HOSTNAMES = new Set(["example-judgehost1"]);
 
+export type NormalizedJudgehost = {
+  hostname: string;
+  enabled: boolean;
+  polltime: number | null;
+  online: boolean;
+};
+
+/**
+ * Filter out hidden hosts and DOMjudge's built-in unpolled fixture (`example-judgehost1`)
+ * and compute normalized enabled/online status for each real judgehost.
+ */
+export function listRealJudgehosts(
+  hosts: readonly JudgehostSummaryInput[],
+  nowSec = Date.now() / 1000,
+): NormalizedJudgehost[] {
+  const result: NormalizedJudgehost[] = [];
+  for (const h of hosts) {
+    if (h.hidden) continue;
+    const pollSec = h.polltime == null || h.polltime === "" ? null : Number(h.polltime);
+    const hasPolled = pollSec !== null && Number.isFinite(pollSec) && pollSec > 0;
+    const rawName = h.hostname?.trim() ?? "";
+    if (!hasPolled && DOMJUDGE_DUMMY_HOSTNAMES.has(rawName.toLowerCase())) continue;
+    const enabled = Boolean(h.enabled ?? h.active);
+    const online = enabled && hasPolled && nowSec - pollSec < 120;
+    result.push({
+      hostname: rawName || "unknown",
+      enabled,
+      polltime: hasPolled ? pollSec : null,
+      online,
+    });
+  }
+  return result;
+}
+
 /**
  * Count active vs. total real judgehosts returned by DOMjudge's `/judgehosts`.
  * Ignores explicitly hidden hosts and DOMjudge's built-in unpolled fixture
@@ -19,20 +53,11 @@ export function countJudgehosts(
   hosts: readonly JudgehostSummaryInput[],
   nowSec = Date.now() / 1000,
 ): { active: number; total: number } {
-  let active = 0;
-  let total = 0;
-  for (const h of hosts) {
-    if (h.hidden) continue;
-    const pollSec = h.polltime == null || h.polltime === "" ? null : Number(h.polltime);
-    const hasPolled = pollSec !== null && Number.isFinite(pollSec) && pollSec > 0;
-    const name = h.hostname?.trim().toLowerCase() ?? "";
-    if (!hasPolled && DOMJUDGE_DUMMY_HOSTNAMES.has(name)) continue;
-    total++;
-    if (Boolean(h.enabled ?? h.active) && hasPolled && nowSec - pollSec < 120) {
-      active++;
-    }
-  }
-  return { active, total };
+  const real = listRealJudgehosts(hosts, nowSec);
+  return {
+    active: real.filter((h) => h.online).length,
+    total: real.length,
+  };
 }
 
 export type IcpcHealthInput = {

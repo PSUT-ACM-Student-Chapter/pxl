@@ -81,3 +81,103 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
     return { ok: false, error: "DOMjudge rejected the clarification." };
   }
 }
+
+export type SubmissionInspection = {
+  submissionId: string;
+  files: Array<{ id: string; filename: string; source: string }>;
+  judgement: {
+    id: string;
+    verdict: string;
+    maxRunTimeMs: number | null;
+    startTime: string;
+    endTime: string | null;
+  } | null;
+  runs: Array<{
+    id: string;
+    ordinal: number;
+    verdict: string;
+    runTimeMs: number | null;
+  }>;
+};
+
+export async function inspectSubmissionAction(
+  slug: string,
+  submissionId: string,
+): Promise<{ ok: true; data: SubmissionInspection } | { ok: false; error: string }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.judge", contest.id))) {
+    return { ok: false, error: "You need icpc.judge permission." };
+  }
+
+  const cleanSubId = submissionId.trim();
+  if (!cleanSubId || cleanSubId.length > 64) {
+    return { ok: false, error: "Invalid submission ID." };
+  }
+
+  const dj = getDomjudgeClient();
+  if (!dj || !contest.domjudgeContestId) {
+    return { ok: false, error: "DOMjudge is not connected." };
+  }
+
+  try {
+    const [rawFiles, judgements] = await Promise.all([
+      dj.getSubmissionSourceCode(contest.domjudgeContestId, cleanSubId),
+      dj.listJudgementsForSubmission(contest.domjudgeContestId, cleanSubId),
+    ]);
+
+    const MAX_INSPECT_SOURCE_CHARS = 128 * 1024;
+    const files = rawFiles.map((f) => ({
+      id: f.id,
+      filename: f.filename,
+      source:
+        f.source.length > MAX_INSPECT_SOURCE_CHARS
+          ? `${f.source.slice(0, MAX_INSPECT_SOURCE_CHARS)}\n/* ... truncated (exceeds 128 KB display limit) ... */`
+          : f.source,
+    }));
+
+    const validJudgements = judgements
+      .filter((j) => j.valid !== false)
+      .sort((a, b) => (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0));
+    const latest = validJudgements[0] ?? judgements[0] ?? null;
+
+    let runs: SubmissionInspection["runs"] = [];
+    if (latest) {
+      const rawRuns = await dj.listRunsForJudgement(contest.domjudgeContestId, latest.id).catch(() => []);
+      runs = rawRuns
+        .filter((r) => r.judgement_id === latest.id)
+        .sort((a, b) => a.ordinal - b.ordinal)
+        .map((r) => ({
+          id: r.id,
+          ordinal: r.ordinal,
+          verdict: r.judgement_type_id ?? "PENDING",
+          runTimeMs: r.run_time != null ? Math.round(r.run_time * 1000) : null,
+        }));
+    }
+
+    return {
+      ok: true,
+      data: {
+        submissionId: cleanSubId,
+        files,
+        judgement: latest
+          ? {
+              id: latest.id,
+              verdict: latest.judgement_type_id ?? "PENDING",
+              maxRunTimeMs: latest.max_run_time != null ? Math.round(latest.max_run_time * 1000) : null,
+              startTime: latest.start_time,
+              endTime: latest.end_time,
+            }
+          : null,
+        runs,
+      },
+    };
+  } catch (err) {
+    console.error("[icpc] inspectSubmissionAction failed:", err);
+    return {
+      ok: false,
+      error: "Could not load submission details from DOMjudge. Check DOMjudge connectivity and permissions.",
+    };
+  }
+}
