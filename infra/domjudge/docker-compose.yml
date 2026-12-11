@@ -10,6 +10,8 @@
 #   DOMJUDGE_DB_ROOT_PASSWORD   — strong random password for MariaDB root
 #   DOMJUDGE_JUDGEDAEMON_PASS   — password from `domserver`'s /opt/domjudge/domserver/etc/restapi.secret
 #                                 (read once after first boot, then redeploy so judgehost-1 connects)
+#   JUDGE_FORWARDAUTH_SECRET    — shared secret (16+ hex chars, same as on `arena-prod`) authenticating
+#                                 Traefik ForwardAuth calls to Arena's /api/judge-auth/verify
 
 services:
   domjudge-db:
@@ -58,6 +60,24 @@ services:
       - domjudge-data:/opt/domjudge/domserver/webapp/var
     expose:
       - "80"
+    # Self-contained Traefik route for judge.psutacm.com gated by Arena ForwardAuth.
+    # Keep Coolify's Domains box on domserver EMPTY so Coolify doesn't create a second unprotected router.
+    labels:
+      - traefik.enable=true
+      - traefik.http.middlewares.pxl-judge-https.redirectscheme.scheme=https
+      - traefik.http.routers.pxl-judge-http.entryPoints=http
+      - traefik.http.routers.pxl-judge-http.rule=Host(`judge.psutacm.com`)
+      - traefik.http.routers.pxl-judge-http.middlewares=pxl-judge-https@docker
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.address=https://arena.psutacm.com/api/judge-auth/verify?secret=${JUDGE_FORWARDAUTH_SECRET}
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.trustForwardHeader=true
+      - traefik.http.middlewares.pxl-judge-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Arena-User-Email,X-Arena-User-Id
+      - traefik.http.routers.pxl-judge-https.entryPoints=https
+      - traefik.http.routers.pxl-judge-https.rule=Host(`judge.psutacm.com`)
+      - traefik.http.routers.pxl-judge-https.tls=true
+      - traefik.http.routers.pxl-judge-https.tls.certresolver=letsencrypt
+      - traefik.http.routers.pxl-judge-https.middlewares=pxl-judge-auth@docker
+      - traefik.http.routers.pxl-judge-https.service=pxl-judge-svc
+      - traefik.http.services.pxl-judge-svc.loadbalancer.server.port=80
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1/api/v4/version >/dev/null || exit 1"]
       interval: 15s

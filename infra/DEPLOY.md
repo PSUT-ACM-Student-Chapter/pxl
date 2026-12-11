@@ -222,16 +222,8 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
        * `CF_API_TOKEN=<scoped API token>`
      * Arena auto-syncs every non-banned, non-test user with `judge.access` (plus `ADMIN_EMAILS`) to that Reusable Policy whenever roles or bans change, and provides a manual **Sync to Cloudflare Now** button in `/admin?section=judge`.
    * **Layer 2 (Origin — Traefik `ForwardAuth` → Arena Policy Engine):**
-     * `infra/domjudge/docker-compose.yml` sets `TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` so DOMjudge honors HTTPS forwarded headers.
-     * Generate a random secret (`openssl rand -hex 24`) and set `JUDGE_FORWARDAUTH_SECRET` on **both** `arena-prod` and `pxl-domjudge` in Coolify (also ensure `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com` is set at runtime on `arena-prod`).
-     * Give `arena-prod` a stable internal network alias (e.g. `pxl-arena-prod`) in Coolify's **General → Custom Container Name / Network Alias** so Traefik can reach it reliably across redeploys.
-     * In Coolify's custom Traefik labels for `domserver`, attach `judge-auth@docker` alongside Coolify's existing router middlewares (do **not** overwrite Coolify's gzip/header middlewares; append `,judge-auth@docker` to the existing `middlewares` list):
-       ```yaml
-       - "traefik.http.middlewares.judge-auth.forwardauth.address=http://pxl-arena-prod:3000/api/judge-auth/verify?secret=${JUDGE_FORWARDAUTH_SECRET}"
-       - "traefik.http.middlewares.judge-auth.forwardauth.trustForwardHeader=true"
-       - "traefik.http.middlewares.judge-auth.forwardauth.authResponseHeaders=X-Forwarded-User,X-Arena-User-Email,X-Arena-User-Id"
-       - "traefik.http.routers.<router>.middlewares=<existing-middlewares>,judge-auth@docker"
-       ```
+     * `infra/domjudge/docker-compose.yml` already sets `TRUSTED_PROXIES` and self-contained Traefik `ForwardAuth` labels for `judge.psutacm.com` — **keep Coolify's Domains box on `domserver` empty** so Coolify doesn't create a second unprotected router.
+     * Generate a random secret (`openssl rand -hex 24`) and set `JUDGE_FORWARDAUTH_SECRET` on **both** `arena-prod` and `pxl-domjudge` in Coolify (also ensure `NEXT_PUBLIC_APP_URL=https://arena.psutacm.com` is set at runtime on `arena-prod`), then redeploy `pxl-domjudge`.
      * Arena mints a 60-second single-use signed handoff token at `/api/judge-auth/login` (linked from `/admin?section=judge` and `/icpc/[slug]/admin`) and sets a host-only `judge_session` cookie on `judge.psutacm.com` via `/__judge_auth/callback` — keeping `arena_session` host-only so `reviews.psutacm.com` stays strictly anonymous. Removing a role, banning, or signing out everywhere revokes DOMjudge access immediately.
 
 
