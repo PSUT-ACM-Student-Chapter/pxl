@@ -431,6 +431,22 @@ export class IcpcFanoutCache {
   }
 }
 
+export function getMissingDomjudgeEnvVars(): string[] {
+  const missing: string[] = [];
+  if (!process.env.DOMJUDGE_API_URL?.trim()) missing.push("DOMJUDGE_API_URL");
+  if (!process.env.DOMJUDGE_API_USER?.trim()) missing.push("DOMJUDGE_API_USER");
+  if (!process.env.DOMJUDGE_API_PASS?.trim()) missing.push("DOMJUDGE_API_PASS");
+  return missing;
+}
+
+export function describeDomjudgeConfigError(): string {
+  const missing = getMissingDomjudgeEnvVars();
+  if (missing.length > 0) {
+    return `DOMjudge is not configured on this server (missing ${missing.join(", ")}). Set them as runtime env vars in Coolify and redeploy Arena.`;
+  }
+  return "DOMjudge is not configured (set DOMJUDGE_API_URL, DOMJUDGE_API_USER, DOMJUDGE_API_PASS).";
+}
+
 export function getDomjudgeConfig(): DomjudgeConfig | null {
   const baseUrl = process.env.DOMJUDGE_API_URL?.trim();
   const username = process.env.DOMJUDGE_API_USER?.trim();

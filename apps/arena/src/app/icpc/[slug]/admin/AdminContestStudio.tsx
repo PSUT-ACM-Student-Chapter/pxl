@@ -143,7 +143,13 @@ export function AdminContestStudio({
   canGlobalManage: boolean;
 }) {
   const [tab, setTab] = useState<"overview" | "problems" | "teams" | "settings">("overview");
-  const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string; href?: string; hrefLabel?: string } | null>(null);
+  const [flash, setFlash] = useState<{
+    kind: "ok" | "err";
+    text: string;
+    href?: string;
+    hrefLabel?: string;
+    goToOverview?: boolean;
+  } | null>(null);
   const [pending, start] = useTransition();
   const [healthChecking, setHealthChecking] = useState(false);
   const [liveHealth, setLiveHealth] = useState<{
@@ -434,26 +440,33 @@ export function AdminContestStudio({
 
   function notify(
     res: { ok: boolean; message?: string; error?: string },
-    extra?: { href?: string; hrefLabel?: string },
+    extra?: { href?: string; hrefLabel?: string; goToOverview?: boolean },
   ) {
-    if (res.ok) setFlash({ kind: "ok", text: res.message ?? "Saved.", ...extra });
-    else setFlash({ kind: "err", text: res.error ?? "Action failed." });
+    if (res.ok) {
+      setFlash({ kind: "ok", text: res.message ?? "Saved.", href: extra?.href, hrefLabel: extra?.hrefLabel });
+    } else {
+      setFlash({ kind: "err", text: res.error ?? "Action failed.", goToOverview: extra?.goToOverview });
+    }
   }
 
   function runAction<T extends { ok: boolean; message?: string; error?: string }>(
     fn: () => Promise<T>,
     onSuccess?: (res: T) => void,
+    goToOverviewOnError?: boolean,
   ) {
     start(async () => {
       try {
         const res = await fn();
-        notify(res);
+        notify(res, goToOverviewOnError ? { goToOverview: true } : undefined);
         if (res.ok) {
           onSuccess?.(res);
           router.refresh();
         }
       } catch (err) {
-        notify({ ok: false, error: err instanceof Error ? err.message : "Action failed. Please try again." });
+        notify(
+          { ok: false, error: err instanceof Error ? err.message : "Action failed. Please try again." },
+          goToOverviewOnError ? { goToOverview: true } : undefined,
+        );
       }
     });
   }
@@ -834,20 +847,32 @@ export function AdminContestStudio({
             </button>
           </div>
           <p className="mt-1 font-pixel text-sm text-title">
-            {!domjudge.configured ? "NOT LINKED" : domjudge.ok ? "ONLINE" : "UNREACHABLE"}
+            {!domjudge.configured
+              ? "NOT CONFIGURED"
+              : !domjudge.ok
+                ? "UNREACHABLE"
+                : !contest.domjudgeContestId
+                  ? "ONLINE · UNLINKED"
+                  : domjudge.contestLinkStatus === "not_found"
+                    ? "ONLINE · ID NOT FOUND"
+                    : "ONLINE"}
           </p>
           <p className="mt-1 font-term text-sm text-ink/70">
             {!domjudge.configured
-              ? "Set DOMJUDGE_API_URL in Coolify"
+              ? "Set DOMJUDGE_API_URL / USER / PASS in Coolify"
               : !domjudge.ok
                 ? "Check pxl-domjudge in Coolify"
-                : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts${
-                    domjudge.queueTracked
-                      ? ` · ${domjudge.pendingSubmissions} pending${domjudge.oldestPendingSec > 0 ? ` (${domjudge.oldestPendingSec}s)` : ""}`
-                      : domjudge.telemetryError
-                        ? " · telemetry timed out"
-                        : ""
-                  }`}
+                : !contest.domjudgeContestId
+                  ? "No DOMjudge Contest ID linked yet (set in Overview)"
+                  : domjudge.contestLinkStatus === "not_found"
+                    ? `Contest "${contest.domjudgeContestId}" not found in DOMjudge (fix in Overview)`
+                    : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts${
+                        domjudge.queueTracked
+                          ? ` · ${domjudge.pendingSubmissions} pending${domjudge.oldestPendingSec > 0 ? ` (${domjudge.oldestPendingSec}s)` : ""}`
+                          : domjudge.telemetryError
+                            ? " · telemetry timed out"
+                            : ""
+                      }`}
           </p>
           {liveHealth && (
             <p
@@ -893,32 +918,73 @@ export function AdminContestStudio({
         </div>
       </div>
 
-      {/* Flash message (sticky so feedback is always visible even when scrolled down) */}
+      {/* Floating toast notification (fixed so errors/feedback are always visible regardless of scroll) */}
       {flash && (
         <div
-          role="status"
-          className={`sticky top-3 z-30 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 font-term text-base shadow-hard ${
+          role={flash.kind === "err" ? "alert" : "status"}
+          aria-live={flash.kind === "err" ? "assertive" : "polite"}
+          className={`fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-4 z-50 border-[3px] border-line px-4 py-3.5 shadow-hard sm:left-auto sm:max-w-xl md:bottom-4 ${
             flash.kind === "ok"
-              ? "border-acm bg-panel text-acm-dark"
-              : "border-signal bg-panel text-signal"
+              ? "bg-phosphor text-ink"
+              : "bg-signal text-white"
           }`}
         >
-          <div className="flex flex-wrap items-center gap-3">
-            <span>{flash.text}</span>
-            {flash.href && (
-              <a
-                href={flash.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-mono text-xs font-bold underline"
-              >
-                {flash.hrefLabel ?? "OPEN ↗"}
-              </a>
-            )}
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-1.5 py-0.5 font-pixel text-[9px] uppercase ${
+                    flash.kind === "ok"
+                      ? "bg-black/15 text-ink"
+                      : "bg-black/25 text-white"
+                  }`}
+                >
+                  {flash.kind === "ok" ? "DONE" : "ERROR"}
+                </span>
+                <p className="font-term text-lg leading-snug font-semibold break-words">
+                  {flash.text}
+                </p>
+              </div>
+              {((flash.goToOverview && tab !== "overview") || flash.href) && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {flash.goToOverview && tab !== "overview" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("overview");
+                        setFlash(null);
+                      }}
+                      className="border-2 border-line bg-paper px-2.5 py-1 font-mono text-xs font-bold uppercase text-console hover:bg-amber"
+                    >
+                      GO TO OVERVIEW →
+                    </button>
+                  )}
+                  {flash.href && (
+                    <a
+                      href={flash.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="border-2 border-line bg-paper px-2.5 py-1 font-mono text-xs font-bold uppercase text-console hover:bg-amber"
+                    >
+                      {flash.hrefLabel ?? "OPEN ↗"}
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setFlash(null)}
+              aria-label="Dismiss notification"
+              className={`shrink-0 border border-current/40 px-2 py-0.5 font-mono text-xs font-bold ${
+                flash.kind === "ok"
+                  ? "hover:bg-black/10"
+                  : "hover:bg-black/20"
+              }`}
+            >
+              ✕
+            </button>
           </div>
-          <button type="button" onClick={() => setFlash(null)} className="font-mono text-xs underline">
-            DISMISS
-          </button>
         </div>
       )}
 
@@ -2462,6 +2528,9 @@ export function AdminContestStudio({
                       </select>
                     </div>
                   )}
+                  <p className="font-term text-xs text-ink/65">
+                    Member emails are optional — only needed for 1-click Arena account login. Every team automatically gets a desk username &amp; passcode, and DOMjudge sync does not require emails.
+                  </p>
 
                   <div className="grid gap-2 sm:grid-cols-2">
                     <select name="usernameMode" className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
@@ -2538,6 +2607,36 @@ export function AdminContestStudio({
 
           {/* Roster Table */}
           <div className="border-2 border-line bg-panel p-5 space-y-4">
+            {(!domjudge.configured ||
+              !domjudge.ok ||
+              !contest.domjudgeContestId ||
+              domjudge.contestLinkStatus === "not_found") && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3 py-2 font-term text-sm text-ink"
+              >
+                <span>
+                  {!domjudge.configured
+                    ? "DOMjudge is not configured on this server (missing DOMJUDGE_API_URL / USER / PASS in Coolify). Set them as runtime env vars and redeploy Arena."
+                    : !domjudge.ok
+                      ? "DOMjudge backend is currently unreachable — check pxl-domjudge in Coolify before syncing teams."
+                      : !contest.domjudgeContestId
+                        ? "No DOMjudge Contest ID is linked to this contest yet — teams cannot sync to DOMjudge until you link or create one."
+                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — clear & recreate or update the ID in Overview before syncing.`}
+                </span>
+                {domjudge.configured &&
+                  domjudge.ok &&
+                  (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
+                    <button
+                      type="button"
+                      onClick={() => setTab("overview")}
+                      className="shrink-0 border-2 border-line bg-paper px-2.5 py-1 font-mono text-xs font-bold uppercase text-console hover:bg-amber"
+                    >
+                      {!contest.domjudgeContestId ? "LINK IN OVERVIEW →" : "FIX IN OVERVIEW →"}
+                    </button>
+                  )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -2558,7 +2657,24 @@ export function AdminContestStudio({
                 <button
                   type="button"
                   disabled={pending}
-                  onClick={() => runAction(() => syncTeamsToDomjudgeAction(contest.slug))}
+                  title={
+                    !domjudge.configured
+                      ? "DOMjudge env vars are not configured on this server"
+                      : !domjudge.ok
+                        ? "DOMjudge backend is currently unreachable"
+                        : !contest.domjudgeContestId
+                          ? "Link or create a DOMjudge Contest ID in Overview first"
+                          : domjudge.contestLinkStatus === "not_found"
+                            ? "Linked DOMjudge Contest ID was not found — fix in Overview first"
+                            : undefined
+                  }
+                  onClick={() =>
+                    runAction(
+                      () => syncTeamsToDomjudgeAction(contest.slug),
+                      undefined,
+                      !contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found",
+                    )
+                  }
                   className="btn btn-ghost text-xs"
                 >
                   {pending ? "SYNCING…" : "SYNC TO DOMJUDGE"}

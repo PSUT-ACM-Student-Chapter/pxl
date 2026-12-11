@@ -31,6 +31,7 @@ import {
 } from "@/lib/icpc";
 import {
   analyzeTimeLimitImpact,
+  describeDomjudgeConfigError,
   DomjudgeApiError,
   domjudgeTeamExternalId,
   evaluateModelSolutions,
@@ -155,7 +156,7 @@ export async function createDomjudgeContestAction(
 
   const dj = getDomjudgeClient();
   if (!dj) {
-    return { ok: false, error: "DOMjudge is not configured (set DOMJUDGE_API_URL / USER / PASS)." };
+    return { ok: false, error: describeDomjudgeConfigError() };
   }
 
   try {
@@ -1426,8 +1427,15 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
   }
 
   const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
-    return { ok: false, error: "DOMjudge is not configured or contest has no DOMjudge Contest ID." };
+  if (!dj) {
+    return { ok: false, error: describeDomjudgeConfigError() };
+  }
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!djContestId) {
+    return {
+      ok: false,
+      error: "This contest has no DOMjudge Contest ID linked yet. Open Overview → DOMjudge Contest ID to enter one or click “+ CREATE IN DOMJUDGE”.",
+    };
   }
 
   const teams = await db.select().from(icpcTeams).where(eq(icpcTeams.contestId, contest.id));
@@ -1435,7 +1443,6 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
     return { ok: true, message: "No teams to sync." };
   }
 
-  const djContestId = contest.domjudgeContestId;
   const groupIds = await resolveDefaultDomjudgeGroupIds(dj, djContestId);
   const CONCURRENCY = 5;
   let synced = 0;

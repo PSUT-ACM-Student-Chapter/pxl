@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcTeams } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, UUID_RE } from "@/lib/icpc";
-import { getDomjudgeClient } from "@/lib/icpc-client";
+import { describeDomjudgeConfigError, getDomjudgeClient } from "@/lib/icpc-client";
 
 export type JudgeActionResult = { ok: true; message?: string } | { ok: false; error: string };
 
@@ -32,8 +32,15 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
   }
 
   const dj = getDomjudgeClient();
-  if (!dj || !contest.domjudgeContestId) {
-    return { ok: false, error: "DOMjudge is not connected." };
+  if (!dj) {
+    return { ok: false, error: describeDomjudgeConfigError() };
+  }
+  const djContestId = contest.domjudgeContestId?.trim() || null;
+  if (!djContestId) {
+    return {
+      ok: false,
+      error: "This contest has no DOMjudge Contest ID linked yet. Link or create one in Admin Studio → Overview.",
+    };
   }
 
   if (!broadcast && toTeamDjId) {
@@ -64,7 +71,7 @@ export async function sendJudgeClarificationAction(slug: string, formData: FormD
   }
 
   try {
-    await dj.createClarification(contest.domjudgeContestId, {
+    await dj.createClarification(djContestId, {
       text,
       problem_id: djProbId,
       from_team_id: null,
