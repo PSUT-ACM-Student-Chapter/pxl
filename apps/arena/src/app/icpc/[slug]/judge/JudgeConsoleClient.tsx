@@ -216,7 +216,7 @@ export function JudgeConsoleClient({
             <p className="font-term text-sm text-ink/75">
               Appears immediately in every team&apos;s PXL IDE Clarifications drawer.
             </p>
-            <select name="problemId" className="w-full border-2 border-line bg-paper px-3 py-2 font-term text-base">
+            <select name="problemId" className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base">
               <option value="">General Contest Announcement</option>
               {problems.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -229,7 +229,7 @@ export function JudgeConsoleClient({
               required
               rows={4}
               placeholder="e.g. Problem C constraints clarified: N <= 2e5."
-              className="w-full border-2 border-line bg-paper p-3 font-term text-base"
+              className="w-full border-2 border-line bg-surface p-3 font-term text-base"
             />
             <button type="submit" disabled={pending} className="btn btn-primary w-full">
               {pending ? "SENDING…" : "SEND BROADCAST"}
@@ -321,7 +321,7 @@ export function JudgeConsoleClient({
                           required
                           rows={2}
                           placeholder="Write judge answer (e.g. No response, read the statement carefully.)"
-                          className="w-full border-2 border-line bg-paper p-2 font-term text-base"
+                          className="w-full border-2 border-line bg-surface p-2 font-term text-base"
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label className="flex items-center gap-2 font-term text-sm cursor-pointer">
@@ -348,7 +348,7 @@ export function JudgeConsoleClient({
             <select
               value={subProbFilter}
               onChange={(e) => setSubProbFilter(e.target.value)}
-              className="border-2 border-line bg-paper px-3 py-1.5 font-mono text-xs"
+              className="border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
             >
               <option value="ALL">All Problems</option>
               {problems.map((p) => (
@@ -360,7 +360,7 @@ export function JudgeConsoleClient({
             <select
               value={subVerdictFilter}
               onChange={(e) => setSubVerdictFilter(e.target.value)}
-              className="border-2 border-line bg-paper px-3 py-1.5 font-mono text-xs"
+              className="border-2 border-line bg-surface px-3 py-1.5 font-mono text-xs"
             >
               <option value="ALL">All Verdicts</option>
               {["AC", "WA", "TLE", "MLE", "RTE", "CE", "PENDING"].map((v) => (
@@ -375,7 +375,7 @@ export function JudgeConsoleClient({
             const activeVerdict = inspection?.judgement?.verdict ?? inspectingRow.verdict;
             const activeRuntime = inspection?.judgement?.maxRunTimeMs ?? inspectingRow.maxRunTimeMs;
             return (
-            <div className="border-2 border-acm bg-paper p-4 space-y-4">
+            <div className="border-2 border-acm bg-surface p-4 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line/30 pb-3">
                 <div className="space-y-1">
                   <p className="font-mono text-xs uppercase text-acm-dark">
@@ -448,7 +448,7 @@ export function JudgeConsoleClient({
                               r.verdict === "AC"
                                 ? "border-acm/60 bg-acm/10 text-acm-dark"
                                 : r.verdict === "PENDING"
-                                  ? "border-amber bg-amber/10 text-amber"
+                                  ? "border-amber bg-amber/15 text-ink"
                                   : "border-signal/60 bg-signal/10 text-signal"
                             }`}
                           >
@@ -541,7 +541,7 @@ export function JudgeConsoleClient({
                       <button
                         type="button"
                         onClick={() => void openInspector(s)}
-                        className="border border-line/50 bg-paper px-2 py-0.5 font-mono text-[11px] font-bold hover:border-line"
+                        className="border border-line/50 bg-surface px-2 py-0.5 font-mono text-[11px] font-bold hover:border-line"
                       >
                         INSPECT
                       </button>
