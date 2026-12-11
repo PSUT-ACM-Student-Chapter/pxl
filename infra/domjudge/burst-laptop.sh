@@ -24,7 +24,7 @@ fi
 
 HOST_TAG="$(hostname | tr -cd 'a-zA-Z0-9-' | cut -c1-16)"
 
-docker pull domjudge/judgehost:8.3.1
+docker pull domjudge/judgehost:9.0.1
 
 for i in $(seq 0 $((WORKERS - 1))); do
   NAME="pxl-laptop-judgehost-${i}"
@@ -40,7 +40,7 @@ for i in $(seq 0 $((WORKERS - 1))); do
     -e JUDGEDAEMON_USERNAME=judgehost \
     -e JUDGEDAEMON_PASSWORD="$JUDGEDAEMON_PASSWORD" \
     -e DAEMON_ID="$i" \
-    domjudge/judgehost:8.3.1
+    domjudge/judgehost:9.0.1
   echo "Started $NAME"
 done
 

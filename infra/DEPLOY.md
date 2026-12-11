@@ -176,13 +176,15 @@ Configure these in **GitHub → Settings** before (or immediately after) making 
 
 ## 10. DOMjudge (ICPC Contest Judge) Setup on Coolify & VPS
 
-1. **Verify cgroup memory accounting on the VPS (one-time check):**
+1. **Verify cgroup v2 & memory accounting on the VPS (one-time check):**
    ```bash
-   grep -E "cgroup_enable=memory|swapaccount=1" /etc/default/grub || true
+   stat -fc %T /sys/fs/cgroup/
+   # Must output: cgroup2fs
+   grep -E "unified_cgroup_hierarchy|cgroup_enable=memory|swapaccount=1" /etc/default/grub || true
    ```
-   DOMjudge's `judgehost` needs Linux cgroups (enabled by default on modern Ubuntu 22.04/24.04 cgroup v2 kernels). If `judgehost-1` logs a cgroup/memory warning on first boot, add `cgroup_enable=memory swapaccount=1` to `GRUB_CMDLINE_LINUX_DEFAULT`, run `sudo update-grub`, and reboot once during off-peak hours.
+   **Keep the VPS on pure cgroup v2** (`cgroup2fs`). Do **not** add `systemd.unified_cgroup_hierarchy=0` — Piston's `isolate` sandbox strictly requires cgroup v2 and will crash-loop with `Cgroup v2 not found` if cgroup v1 is forced. DOMjudge **9.0.1+** natively supports cgroup v2, so both Piston (`cgroup: host`) and DOMjudge (`cgroup: host` + `/sys/fs/cgroup:rw`) coexist cleanly on Ubuntu 22.04/24.04. If `judgehost-1` logs a swap/memory accounting warning on first boot, add only `cgroup_enable=memory swapaccount=1` (never `unified_cgroup_hierarchy=0`) to `GRUB_CMDLINE_LINUX_DEFAULT`, run `sudo update-grub`, and reboot once during off-peak hours.
 2. **Create the `pxl-domjudge` Docker Compose resource in Coolify:**
-   * Type: **Docker Compose** pointing at `infra/domjudge/docker-compose.yml` (pulls official prebuilt `domjudge/domserver:8.3.1` and `domjudge/judgehost:8.3.1` directly — zero VPS builds).
+   * Type: **Docker Compose** pointing at `infra/domjudge/docker-compose.yml` (pulls official prebuilt `domjudge/domserver:9.0.1` and `domjudge/judgehost:9.0.1` directly — zero VPS builds).
    * Enable **Connect to Predefined Network** and leave domains empty (internal only).
    * Set initial Coolify environment variables on `pxl-domjudge` (`openssl rand -base64 24` for each DB password):
      * `DOMJUDGE_DB_PASSWORD`
