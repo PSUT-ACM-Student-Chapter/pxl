@@ -17,6 +17,7 @@ import { NotificationBell } from "@/components/nav/NotificationBell";
 import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+import { StaleActionGuard } from "@/components/StaleActionGuard";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { UndoToastHost } from "@/components/UndoToast";
 import { getAnnouncement } from "@/lib/admin";
@@ -469,6 +470,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             disabled={isTest}
           />
         )}
+        <StaleActionGuard />
       </body>
     </html>
   );

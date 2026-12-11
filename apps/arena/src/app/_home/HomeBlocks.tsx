@@ -13,6 +13,7 @@ import {
   sameHomeOrder,
   toggleHomeBlock,
 } from "@/lib/home-blocks";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
 import { resetMyHomeLayout, saveMyHomeLayout, setGlobalHomeLayout } from "./actions";
 
 export type HomeBlockEntry = {
@@ -80,8 +81,15 @@ export function HomeBlocks({
         confirmedLayoutRef.current = res.layout;
         confirmedCustomizedRef.current = true;
         setNotice("saved your layout.");
-      } catch {
+      } catch (err) {
         if (seq !== reqSeqRef.current) return;
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setLayout(confirmedLayoutRef.current);
+          setCustomized(confirmedCustomizedRef.current);
+          setNotice("a new version is live — reload the page to continue.");
+          return;
+        }
         setLayout(confirmedLayoutRef.current);
         setCustomized(confirmedCustomizedRef.current);
         setNotice("couldn't save layout — please try again.");
@@ -135,8 +143,13 @@ export function HomeBlocks({
             setNotice("restored your custom layout.");
           },
         });
-      } catch {
+      } catch (err) {
         if (seq !== reqSeqRef.current) return;
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setNotice("a new version is live — reload the page to continue.");
+          return;
+        }
         setNotice("couldn't reset layout — please try again.");
       }
     });
@@ -160,8 +173,13 @@ export function HomeBlocks({
         setClubDefault(res.layout);
         setCustomized(false);
         setNotice("saved as the global default for everyone.");
-      } catch {
+      } catch (err) {
         if (seq !== reqSeqRef.current) return;
+        if (isStaleDeploymentError(err)) {
+          if (tryReloadForStaleDeployment()) return;
+          setNotice("a new version is live — reload the page to continue.");
+          return;
+        }
         setNotice("couldn't save global layout — please try again.");
       }
     });
