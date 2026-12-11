@@ -1,0 +1,673 @@
+export type StudioTab = "overview" | "problems" | "teams" | "settings";
+
+export type FlowPhaseId = "setup" | "problems" | "teams" | "live";
+
+export type FlowStepStatus = "done" | "blocker" | "warning" | "todo";
+
+export type FlowStepTarget =
+  | { kind: "tab"; tab: StudioTab; anchorId?: string; label: string }
+  | { kind: "link"; href: string; label: string; external?: boolean }
+  | { kind: "health"; label: string };
+
+export type FlowManualStepKey = "packets_printed" | "venue_ready";
+
+export type FlowStep = {
+  id: string;
+  phase: FlowPhaseId;
+  order: number;
+  title: string;
+  why: string;
+  status: FlowStepStatus;
+  detail: string;
+  /** True when this step is a hard pre-launch blocker if incomplete. */
+  launchBlocker: boolean;
+  /** True when this step is only relevant after/during launch or is optional. */
+  optional?: boolean;
+  /** Optional manual acknowledgement key for offline/physical venue tasks. */
+  manualKey?: FlowManualStepKey;
+  manualLabel?: string;
+  primaryAction: FlowStepTarget;
+  secondaryAction?: FlowStepTarget;
+};
+
+export type FlowPhaseSummary = {
+  id: FlowPhaseId;
+  number: number;
+  title: string;
+  shortTitle: string;
+  steps: FlowStep[];
+  doneCount: number;
+  totalCount: number;
+  blockerCount: number;
+  warningCount: number;
+};
+
+export type ContestFlowStage = "setup" | "scheduled" | "live" | "wrapup" | "archived";
+
+export type StudioFlowInput = {
+  contest: {
+    slug: string;
+    shortCode: string;
+    title: string;
+    status: "draft" | "scheduled" | "running" | "ended" | "archived";
+    isFrozen: boolean;
+    idePolicy: "strict_ide" | "open_ide";
+    submissionCooldownSec: number;
+    freezeMinutesBeforeEnd: number;
+    projectorKey: string | null;
+    domjudgeContestId: string | null;
+    startsAtIso: string;
+    endsAtIso: string;
+  };
+  problems: Array<{
+    id: string;
+    letter: string;
+    title: string;
+    domjudgeProblemId: string | null;
+    hasStatementPdf: boolean;
+    solutions: Array<{
+      id: string;
+      name: string;
+      expectedVerdict: string;
+      lastVerdict: string | null;
+    }>;
+  }>;
+  teams: Array<{
+    id: string;
+    name: string;
+    lab: string | null;
+    seat: string | null;
+    domjudgeTeamId: string | null;
+    lastSeenAt: string | null;
+  }>;
+  balloonSummary: {
+    unclaimed: number;
+    claimed: number;
+    delivered: number;
+  };
+  domjudge: {
+    configured: boolean;
+    ok: boolean;
+    activeJudgehosts: number;
+    totalJudgehosts: number;
+    pendingSubmissions: number;
+    oldestPendingSec: number;
+    telemetryError: boolean;
+    pressure: "ok" | "tight" | "critical";
+    contestLinkStatus: "unlinked" | "ok" | "not_found" | "error";
+    languages: Array<{ id: string; name: string }>;
+    state: {
+      started: string | null;
+      ended: string | null;
+      frozen: string | null;
+      thawed: string | null;
+    } | null;
+  };
+  serverNowMs: number;
+  manualChecks?: Partial<Record<FlowManualStepKey, boolean>>;
+};
+
+export type StudioFlowReport = {
+  stage: ContestFlowStage;
+  stageLabel: string;
+  phases: FlowPhaseSummary[];
+  steps: FlowStep[];
+  completedCount: number;
+  totalCount: number;
+  percent: number;
+  launchBlockers: FlowStep[];
+  launchWarnings: FlowStep[];
+  readyToLaunch: boolean;
+  nextStep: FlowStep | null;
+};
+
+const REQUIRED_ARENA_LANGUAGES = ["cpp", "java", "python3"] as const;
+
+function formatLetterList(letters: string[], max = 6): string {
+  if (letters.length <= max) return letters.join(", ");
+  return `${letters.slice(0, max).join(", ")} +${letters.length - max} more`;
+}
+
+/**
+ * Computes the complete live workflow state for the ICPC Admin Contest Studio.
+ * Pure function — safe for SSR, client render, and unit tests.
+ */
+export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
+  const { contest, problems, teams, balloonSummary, domjudge, serverNowMs } = input;
+  const manual = input.manualChecks ?? {};
+
+  const startsMs = Date.parse(contest.startsAtIso);
+  const endsMs = Date.parse(contest.endsAtIso);
+  const scheduleValid = Number.isFinite(startsMs) && Number.isFinite(endsMs) && endsMs > startsMs;
+  const contestEndedByClock = Number.isFinite(endsMs) && serverNowMs >= endsMs;
+  const freezeAtMs =
+    Number.isFinite(endsMs) && contest.freezeMinutesBeforeEnd > 0
+      ? endsMs - contest.freezeMinutesBeforeEnd * 60_000
+      : Number.POSITIVE_INFINITY;
+  const inFreezeWindow =
+    contest.status === "running" &&
+    Number.isFinite(freezeAtMs) &&
+    serverNowMs >= freezeAtMs &&
+    !contestEndedByClock;
+
+  const isPostContest = contest.status === "ended" || contest.status === "archived";
+  const isLiveOrAfter = contest.status === "running" || isPostContest;
+
+  // ── Phase 1: Judge & Schedule Setup ────────────────────────────────────────
+  const enabledLangIds = new Set(domjudge.languages.map((l) => l.id));
+  const missingLangs =
+    domjudge.languages.length > 0
+      ? REQUIRED_ARENA_LANGUAGES.filter((id) => !enabledLangIds.has(id))
+      : [];
+
+  let djHealthStatus: FlowStepStatus = "done";
+  let djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
+  if (!domjudge.configured) {
+    djHealthStatus = "blocker";
+    djHealthDetail = "DOMjudge API credentials are not configured on this server (Coolify env vars).";
+  } else if (!domjudge.ok) {
+    djHealthStatus = "blocker";
+    djHealthDetail = "DOMjudge API is unreachable right now. Check pxl-domjudge in Coolify.";
+  } else if (domjudge.telemetryError) {
+    djHealthStatus = "warning";
+    djHealthDetail = "DOMjudge responded, but queue/judgehost telemetry timed out. Run a fresh health check.";
+  } else if (domjudge.activeJudgehosts === 0) {
+    djHealthStatus = "blocker";
+    djHealthDetail =
+      domjudge.totalJudgehosts === 0
+        ? "0 judgehosts registered — submissions will stay PENDING until a judgehost connects."
+        : `0/${domjudge.totalJudgehosts} judgehosts online — enable or start a judgehost before launch.`;
+  } else if (missingLangs.length > 0) {
+    djHealthStatus = "warning";
+    djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts online, but missing Arena submit language(s): ${missingLangs.join(", ")}.`;
+  }
+
+  const stepDjHealth: FlowStep = {
+    id: "domjudge-health",
+    phase: "setup",
+    order: 1,
+    title: "Verify DOMjudge & active judgehosts",
+    why: "Submissions stay stuck on PENDING if DOMjudge is unreachable or has 0 active judgehosts.",
+    status: djHealthStatus,
+    detail: djHealthDetail,
+    launchBlocker: djHealthStatus === "blocker",
+    primaryAction:
+      djHealthStatus === "done"
+        ? { kind: "health", label: "RE-CHECK HEALTH" }
+        : !domjudge.configured
+          ? { kind: "health", label: "CHECK HEALTH" }
+          : { kind: "tab", tab: "overview", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
+    secondaryAction:
+      djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
+  };
+
+  let djLinkStatus: FlowStepStatus = "done";
+  let djLinkDetail = `Linked & verified in DOMjudge (${contest.domjudgeContestId}).`;
+  if (!contest.domjudgeContestId) {
+    djLinkStatus = "blocker";
+    djLinkDetail = "No DOMjudge Contest ID linked yet. Click + CREATE IN DOMJUDGE or link an existing one.";
+  } else if (domjudge.ok && domjudge.contestLinkStatus === "not_found") {
+    djLinkStatus = "blocker";
+    djLinkDetail = `DOMjudge contest "${contest.domjudgeContestId}" was not found. Clear & recreate or fix the ID.`;
+  } else if (domjudge.ok && domjudge.contestLinkStatus === "error") {
+    djLinkStatus = "warning";
+    djLinkDetail = `Could not verify DOMjudge contest "${contest.domjudgeContestId}" right now.`;
+  } else if (!domjudge.ok) {
+    djLinkStatus = "warning";
+    djLinkDetail = `Contest ID "${contest.domjudgeContestId}" is saved, but DOMjudge is offline so it could not be verified.`;
+  }
+
+  const stepDjLink: FlowStep = {
+    id: "domjudge-link",
+    phase: "setup",
+    order: 2,
+    title: "Link or create DOMjudge contest",
+    why: "Problems, teams, and live submissions all sync against this DOMjudge contest ID.",
+    status: djLinkStatus,
+    detail: djLinkDetail,
+    launchBlocker: djLinkStatus === "blocker",
+    primaryAction: {
+      kind: "tab",
+      tab: "overview",
+      anchorId: "studio-domjudge-link",
+      label: !contest.domjudgeContestId ? "LINK / CREATE CONTEST →" : "REVIEW LINK →",
+    },
+  };
+
+  let scheduleStatus: FlowStepStatus = "done";
+  let scheduleDetail = `Lab code /c/${contest.shortCode} · ${Math.max(0, Math.round((endsMs - startsMs) / 60_000))}m duration · ${contest.freezeMinutesBeforeEnd}m freeze · ${contest.idePolicy === "strict_ide" ? "Strict IDE" : "Open IDE"}.`;
+  if (!scheduleValid) {
+    scheduleStatus = "blocker";
+    scheduleDetail = "Contest end time must be after start time. Fix the schedule in Settings.";
+  } else if (!contest.shortCode.trim()) {
+    scheduleStatus = "blocker";
+    scheduleDetail = "Short lab code (/c/CODE) is empty. Set a short code for lab PCs to log in.";
+  } else if ((contest.status === "draft" || contest.status === "scheduled") && contestEndedByClock) {
+    scheduleStatus = "warning";
+    scheduleDetail = "The scheduled end time is already in the past. Update start time or duration before launching.";
+  }
+
+  const stepSchedule: FlowStep = {
+    id: "schedule-policy",
+    phase: "setup",
+    order: 3,
+    title: "Confirm schedule, lab code & IDE policy",
+    why: "Lab PCs sign in via /c/CODE, and start/end times control the contest clock and freeze window.",
+    status: scheduleStatus,
+    detail: scheduleDetail,
+    launchBlocker: scheduleStatus === "blocker",
+    primaryAction: {
+      kind: "tab",
+      tab: "settings",
+      anchorId: "studio-schedule",
+      label: scheduleStatus === "done" ? "EDIT SCHEDULE" : "FIX SCHEDULE →",
+    },
+  };
+
+  // ── Phase 2: Problems & Verification ───────────────────────────────────────
+  const unsyncedProblems = problems.filter((p) => !p.domjudgeProblemId);
+  let problemsSyncStatus: FlowStepStatus = "done";
+  let problemsSyncDetail = `${problems.length} problem${problems.length === 1 ? "" : "s"} imported & synced to DOMjudge.`;
+  if (problems.length === 0) {
+    problemsSyncStatus = "blocker";
+    problemsSyncDetail = "No problems imported yet. Pull from Codeforces Polygon or upload ZIP packages.";
+  } else if (unsyncedProblems.length > 0) {
+    problemsSyncStatus = "blocker";
+    problemsSyncDetail = `${unsyncedProblems.length} of ${problems.length} problem(s) not synced to DOMjudge yet (${formatLetterList(unsyncedProblems.map((p) => p.letter))}).`;
+  }
+
+  const stepProblemsSync: FlowStep = {
+    id: "problems-sync",
+    phase: "problems",
+    order: 4,
+    title: "Import & sync problemset to DOMjudge",
+    why: "Teams can only submit to problems that are imported and synced to the linked DOMjudge contest.",
+    status: problemsSyncStatus,
+    detail: problemsSyncDetail,
+    launchBlocker: problemsSyncStatus === "blocker",
+    primaryAction: {
+      kind: "tab",
+      tab: "problems",
+      anchorId: problems.length === 0 ? "studio-problems-import" : "studio-problems-list",
+      label: problems.length === 0 ? "IMPORT PROBLEMS →" : unsyncedProblems.length > 0 ? "SYNC PROBLEMS →" : "VIEW PROBLEMS",
+    },
+  };
+
+  const missingPdfProblems = problems.filter((p) => !p.hasStatementPdf);
+  const allSolutions = problems.flatMap((p) => p.solutions.map((s) => ({ letter: p.letter, ...s })));
+  const mismatchedSolutions = allSolutions.filter(
+    (s) => s.lastVerdict !== null && s.lastVerdict !== s.expectedVerdict,
+  );
+  const ranSolutions = allSolutions.filter((s) => s.lastVerdict !== null);
+
+  let verifyStatus: FlowStepStatus = "done";
+  let verifyDetail = `All ${problems.length} PDFs ready · ${ranSolutions.length}/${allSolutions.length} model solution(s) verified with matching verdicts.`;
+
+  if (problems.length === 0) {
+    verifyStatus = "todo";
+    verifyDetail = "Import problems first, then verify PDF statements and model solutions.";
+  } else if (mismatchedSolutions.length > 0) {
+    verifyStatus = "warning";
+    const letters = Array.from(new Set(mismatchedSolutions.map((s) => s.letter)));
+    verifyDetail = `${mismatchedSolutions.length} model solution(s) returned unexpected verdicts on ${formatLetterList(letters)} — check time limits or test data!`;
+  } else if (missingPdfProblems.length > 0) {
+    verifyStatus = "warning";
+    verifyDetail = `${missingPdfProblems.length} problem(s) missing a statement PDF (${formatLetterList(missingPdfProblems.map((p) => p.letter))}).`;
+  } else if (allSolutions.length === 0) {
+    verifyStatus = "todo";
+    verifyDetail = `All ${problems.length} PDFs ready, but 0 model solutions tested on DOMjudge yet.`;
+  } else if (ranSolutions.length < allSolutions.length) {
+    verifyStatus = "todo";
+    verifyDetail =
+      ranSolutions.length === 0
+        ? `${allSolutions.length} model solution(s) attached but none have been run on DOMjudge yet.`
+        : `${ranSolutions.length}/${allSolutions.length} model solution(s) tested on DOMjudge — run remaining solutions to verify.`;
+  }
+
+  const stepProblemsVerify: FlowStep = {
+    id: "problems-verify",
+    phase: "problems",
+    order: 5,
+    title: "Verify PDFs & run model solutions",
+    why: "Catching broken statements, wrong time limits, or judge mismatches before launch saves mid-contest rejudges.",
+    status: verifyStatus,
+    detail: verifyDetail,
+    launchBlocker: false,
+    optional: problems.length > 0 && mismatchedSolutions.length === 0 && missingPdfProblems.length === 0,
+    primaryAction: {
+      kind: "tab",
+      tab: "problems",
+      anchorId: "studio-problems-list",
+      label: mismatchedSolutions.length > 0 ? "FIX MISMATCHES →" : "VERIFY PROBLEMS →",
+    },
+  };
+
+  // ── Phase 3: Teams, Credentials & Venue Prep ───────────────────────────────
+  const unsyncedTeams = teams.filter((t) => !t.domjudgeTeamId);
+  let teamsSyncStatus: FlowStepStatus = "done";
+  let teamsSyncDetail = `${teams.length} team${teams.length === 1 ? "" : "s"} registered & synced to DOMjudge.`;
+  if (teams.length === 0) {
+    teamsSyncStatus = "blocker";
+    teamsSyncDetail = "No teams registered yet. Import from an Arena Form, paste CSV, or add a Walk-In team.";
+  } else if (unsyncedTeams.length > 0) {
+    teamsSyncStatus = "blocker";
+    teamsSyncDetail = `${unsyncedTeams.length} of ${teams.length} team(s) not synced to DOMjudge yet — click SYNC TO DOMJUDGE.`;
+  }
+
+  const stepTeamsSync: FlowStep = {
+    id: "teams-sync",
+    phase: "teams",
+    order: 6,
+    title: "Register teams & sync to DOMjudge",
+    why: "Unsynced teams cannot submit code to DOMjudge once the contest starts.",
+    status: teamsSyncStatus,
+    detail: teamsSyncDetail,
+    launchBlocker: teamsSyncStatus === "blocker",
+    primaryAction: {
+      kind: "tab",
+      tab: "teams",
+      anchorId: teams.length === 0 ? "studio-teams-import" : "studio-teams-roster",
+      label: teams.length === 0 ? "IMPORT TEAMS →" : unsyncedTeams.length > 0 ? "SYNC TEAMS →" : "VIEW ROSTER",
+    },
+  };
+
+  const seatedCount = teams.filter((t) => Boolean(t.lab?.trim() && t.seat?.trim())).length;
+  const packetsAck = Boolean(manual.packets_printed);
+  let seatsStatus: FlowStepStatus = "done";
+  let seatsDetail = `${seatedCount}/${teams.length} teams assigned lab/seat${packetsAck ? " · credential packets marked printed" : ""}.`;
+  if (teams.length === 0) {
+    seatsStatus = "todo";
+    seatsDetail = "Register teams first, then assign lab seats and print login credential packets.";
+  } else if (seatedCount < teams.length && !packetsAck) {
+    seatsStatus = "todo";
+    seatsDetail = `${seatedCount}/${teams.length} teams have lab & seat assigned (needed for balloon delivery & printed desk packets).`;
+  } else if (!packetsAck) {
+    seatsStatus = "todo";
+    seatsDetail = `All ${teams.length} teams seated — print desk credential packets or check off if running online.`;
+  }
+
+  const stepSeatsPackets: FlowStep = {
+    id: "seats-packets",
+    phase: "teams",
+    order: 7,
+    title: "Assign lab seats & print credential packets",
+    why: "Balloon runners use lab/seat numbers, and printed packets give each desk their /c/CODE login & passcode.",
+    status: seatsStatus,
+    detail: seatsDetail,
+    launchBlocker: false,
+    optional: true,
+    manualKey: "packets_printed",
+    manualLabel: "Packets printed (or online contest)",
+    primaryAction: {
+      kind: "link",
+      href: `/icpc/${contest.slug}/print`,
+      label: "PRINT PACKETS →",
+    },
+    secondaryAction: {
+      kind: "tab",
+      tab: "teams",
+      anchorId: "studio-teams-roster",
+      label: "ASSIGN SEATS",
+    },
+  };
+
+  const venueAck = Boolean(manual.venue_ready);
+  const hasProjector = Boolean(contest.projectorKey);
+  let venueStatus: FlowStepStatus = "done";
+  let venueDetail = `Projector secret link active · cooldown ${contest.submissionCooldownSec}s.`;
+  if (!hasProjector && !venueAck) {
+    venueStatus = "todo";
+    venueDetail = `Projector scoreboard link not generated yet · cooldown ${contest.submissionCooldownSec}s. Generate a secret link for hall TVs or check off if unused.`;
+  } else if (!hasProjector && venueAck) {
+    venueDetail = `Venue setup confirmed · cooldown ${contest.submissionCooldownSec}s (no projector link needed).`;
+  }
+
+  const stepVenueOps: FlowStep = {
+    id: "venue-ops",
+    phase: "teams",
+    order: 8,
+    title: "Prep projector scoreboard, balloons & cooldown",
+    why: "Generate the private TV scoreboard link and confirm balloon counts & submission cooldown before doors open.",
+    status: venueStatus,
+    detail: venueDetail,
+    launchBlocker: false,
+    optional: true,
+    manualKey: "venue_ready",
+    manualLabel: "Hall display & balloon rules ready",
+    primaryAction: {
+      kind: "tab",
+      tab: "overview",
+      anchorId: "studio-projector",
+      label: hasProjector ? "OPEN PROJECTOR CONTROLS" : "SETUP PROJECTOR →",
+    },
+    secondaryAction: {
+      kind: "tab",
+      tab: "overview",
+      anchorId: "studio-balloon-rules",
+      label: "BALLOON RULES",
+    },
+  };
+
+  // ── Phase 4: Launch, Live Operations & Wrap-Up ─────────────────────────────
+  const preLaunchSteps = [
+    stepDjHealth,
+    stepDjLink,
+    stepSchedule,
+    stepProblemsSync,
+    stepProblemsVerify,
+    stepTeamsSync,
+    stepSeatsPackets,
+    stepVenueOps,
+  ];
+  const launchBlockers = preLaunchSteps.filter((s) => s.launchBlocker);
+  const launchWarnings = preLaunchSteps.filter((s) => s.status === "warning");
+
+  const checkedInCount = teams.filter((t) => Boolean(t.lastSeenAt)).length;
+
+  let launchStatus: FlowStepStatus = "done";
+  let launchDetail = `Contest is ${contest.status.toUpperCase()}.`;
+  if (contest.status === "draft") {
+    launchStatus = "todo";
+    launchDetail =
+      launchBlockers.length > 0
+        ? `Resolve ${launchBlockers.length} blocker${launchBlockers.length === 1 ? "" : "s"} above, then set status to SCHEDULED (for lab check-in) or RUNNING.`
+        : "All pre-launch checks passed! Set status to SCHEDULED for lab check-in or RUNNING to start.";
+  } else if (contest.status === "scheduled") {
+    launchStatus = launchBlockers.length > 0 ? "warning" : "todo";
+    launchDetail =
+      launchBlockers.length > 0
+        ? `Contest is SCHEDULED, but ${launchBlockers.length} blocker(s) remain before switching to RUNNING.`
+        : `Contest is SCHEDULED (${checkedInCount}/${teams.length} teams checked in). Switch to RUNNING when ready to start!`;
+  }
+
+  const stepLaunch: FlowStep = {
+    id: "launch-contest",
+    phase: "live",
+    order: 9,
+    title: contest.status === "scheduled" ? "Check in labs & switch to RUNNING" : "Schedule or launch contest",
+    why: "Setting status to RUNNING activates Contest Priority Mode, starts submissions, and enables Strict IDE lockdown.",
+    status: launchStatus,
+    detail: launchDetail,
+    launchBlocker: false,
+    primaryAction: {
+      kind: "tab",
+      tab: "overview",
+      anchorId: "studio-live-controls",
+      label: isLiveOrAfter ? "VIEW LIVE CONTROLS" : "GO TO LAUNCH CONTROLS →",
+    },
+    secondaryAction:
+      contest.status === "scheduled" && teams.length > 0
+        ? { kind: "tab", tab: "teams", anchorId: "studio-checkin", label: `CHECK-IN (${checkedInCount}/${teams.length})` }
+        : undefined,
+  };
+
+  let liveOpsStatus: FlowStepStatus = isPostContest ? "done" : "todo";
+  let liveOpsDetail = "During the contest: monitor judge queue, answer clarifications, dispatch balloons, and freeze the scoreboard.";
+  if (contest.status === "running") {
+    if (domjudge.pressure === "critical") {
+      liveOpsStatus = "blocker";
+      liveOpsDetail = `Judge pressure CRITICAL (${domjudge.activeJudgehosts} hosts, ${domjudge.pendingSubmissions} pending). Check DOMjudge Operations immediately!`;
+    } else if (inFreezeWindow && !contest.isFrozen) {
+      liveOpsStatus = "warning";
+      liveOpsDetail = `Inside the last ${contest.freezeMinutesBeforeEnd}m freeze window — freeze the scoreboard if not auto-frozen!`;
+    } else if (balloonSummary.unclaimed > 0) {
+      liveOpsStatus = "warning";
+      liveOpsDetail = `${balloonSummary.unclaimed} balloon${balloonSummary.unclaimed === 1 ? "" : "s"} waiting for pickup · ${checkedInCount}/${teams.length} teams seen · queue ${domjudge.pressure.toUpperCase()}.`;
+    } else {
+      liveOpsStatus = "done";
+      liveOpsDetail = `Live & healthy · ${checkedInCount}/${teams.length} teams seen · ${balloonSummary.delivered} balloon(s) delivered · queue ${domjudge.pressure.toUpperCase()}.`;
+    }
+  } else if (isPostContest) {
+    liveOpsDetail = `Contest live phase completed (${balloonSummary.delivered} balloons delivered).`;
+  }
+
+  const stepLiveOps: FlowStep = {
+    id: "live-ops",
+    phase: "live",
+    order: 10,
+    title: "Monitor live judging, check-in & balloons",
+    why: "Keep the judge queue healthy, answer clarifications quickly, deliver balloons, and freeze the scoreboard on time.",
+    status: liveOpsStatus,
+    detail: liveOpsDetail,
+    launchBlocker: false,
+    primaryAction:
+      domjudge.pressure === "critical"
+        ? { kind: "tab", tab: "overview", anchorId: "studio-domjudge-ops", label: "CHECK JUDGE QUEUE →" }
+        : inFreezeWindow && !contest.isFrozen
+          ? { kind: "tab", tab: "overview", anchorId: "studio-live-controls", label: "FREEZE SCOREBOARD →" }
+          : balloonSummary.unclaimed > 0
+            ? { kind: "link", href: `/icpc/${contest.slug}/balloons`, label: `OPEN BALLOONS (${balloonSummary.unclaimed}) →` }
+            : { kind: "link", href: `/icpc/${contest.slug}/judge`, label: "OPEN JUDGE CONSOLE →" },
+    secondaryAction:
+      contest.status === "running" && teams.length > 0
+        ? { kind: "tab", tab: "teams", anchorId: "studio-checkin", label: "CHECK-IN DESK" }
+        : undefined,
+  };
+
+  const djStillFrozen = Boolean(domjudge.state?.frozen && !domjudge.state?.thawed);
+  const scoreboardStillFrozen = contest.isFrozen || djStillFrozen;
+  const pendingBalloons = balloonSummary.unclaimed + balloonSummary.claimed;
+
+  let wrapStatus: FlowStepStatus = "todo";
+  let wrapDetail = "After the contest ends: unfreeze the scoreboard, review any penalty adjustments, and archive the contest.";
+  if (contest.status === "archived") {
+    if (scoreboardStillFrozen) {
+      wrapStatus = "warning";
+      wrapDetail = "Contest is ARCHIVED, but the scoreboard is still frozen. Unfreeze it so final standings are visible.";
+    } else {
+      wrapStatus = "done";
+      wrapDetail = "Contest archived & final standings unfrozen. Wrap-up complete!";
+    }
+  } else if (contest.status === "ended") {
+    if (scoreboardStillFrozen) {
+      wrapStatus = "warning";
+      wrapDetail = "Contest has ENDED, but the scoreboard is still FROZEN! Unfreeze to reveal final standings.";
+    } else if (pendingBalloons > 0) {
+      wrapStatus = "warning";
+      wrapDetail = `Scoreboard unfrozen, but ${pendingBalloons} balloon(s) are still undelivered. Finish up, then set status to ARCHIVED.`;
+    } else {
+      wrapStatus = "todo";
+      wrapDetail = "Scoreboard unfrozen & balloons clear. Review any final standings adjustments, then mark ARCHIVED.";
+    }
+  } else if (contest.status === "running" && contestEndedByClock) {
+    wrapStatus = "warning";
+    wrapDetail = "Contest end time has passed. Switch status to ENDED (or extend time in Settings).";
+  }
+
+  const stepWrapUp: FlowStep = {
+    id: "wrap-up",
+    phase: "live",
+    order: 11,
+    title: "End contest, unfreeze standings & archive",
+    why: "Forgetting to unfreeze leaves final results hidden; archiving locks the contest cleanly for history.",
+    status: wrapStatus,
+    detail: wrapDetail,
+    launchBlocker: false,
+    primaryAction:
+      scoreboardStillFrozen && isPostContest
+        ? { kind: "tab", tab: "overview", anchorId: "studio-live-controls", label: "UNFREEZE SCOREBOARD →" }
+        : contest.status === "ended" && pendingBalloons > 0
+          ? { kind: "link", href: `/icpc/${contest.slug}/balloons`, label: `OPEN BALLOONS (${pendingBalloons}) →` }
+          : { kind: "tab", tab: "overview", anchorId: "studio-live-controls", label: isPostContest ? "ARCHIVE CONTEST →" : "END / WRAP UP →" },
+    secondaryAction:
+      contest.status === "ended"
+        ? { kind: "tab", tab: "settings", anchorId: "studio-adjustments", label: "ADJUSTMENTS" }
+        : undefined,
+  };
+
+  const allSteps: FlowStep[] = [...preLaunchSteps, stepLaunch, stepLiveOps, stepWrapUp];
+
+  const phaseDefs: Array<{ id: FlowPhaseId; number: number; title: string; shortTitle: string }> = [
+    { id: "setup", number: 1, title: "Judge & Schedule Setup", shortTitle: "1. Setup" },
+    { id: "problems", number: 2, title: "Problems & Verification", shortTitle: "2. Problems" },
+    { id: "teams", number: 3, title: "Teams & Venue Prep", shortTitle: "3. Teams & Venue" },
+    { id: "live", number: 4, title: "Launch, Live Ops & Wrap-Up", shortTitle: "4. Live & Wrap-Up" },
+  ];
+
+  const phases: FlowPhaseSummary[] = phaseDefs.map((p) => {
+    const steps = allSteps.filter((s) => s.phase === p.id);
+    return {
+      ...p,
+      steps,
+      doneCount: steps.filter((s) => s.status === "done").length,
+      totalCount: steps.length,
+      blockerCount: steps.filter((s) => s.status === "blocker").length,
+      warningCount: steps.filter((s) => s.status === "warning").length,
+    };
+  });
+
+  const completedCount = allSteps.filter((s) => s.status === "done").length;
+  const totalCount = allSteps.length;
+  const percent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+  // Stage label
+  let stage: ContestFlowStage = "setup";
+  let stageLabel = "PRE-CONTEST SETUP";
+  if (contest.status === "archived") {
+    stage = "archived";
+    stageLabel = "ARCHIVED";
+  } else if (contest.status === "ended") {
+    stage = "wrapup";
+    stageLabel = "POST-CONTEST WRAP-UP";
+  } else if (contest.status === "running") {
+    stage = "live";
+    stageLabel = "LIVE CONTEST";
+  } else if (contest.status === "scheduled") {
+    stage = "scheduled";
+    stageLabel = "SCHEDULED · CHECK-IN";
+  }
+
+  // Pick the single most important next step based on stage
+  let nextStep: FlowStep | null = null;
+  if (contest.status === "draft" || contest.status === "scheduled") {
+    nextStep =
+      launchBlockers[0] ??
+      preLaunchSteps.find((s) => s.status === "warning") ??
+      preLaunchSteps.find((s) => s.status === "todo") ??
+      stepLaunch;
+  } else if (contest.status === "running") {
+    nextStep =
+      (stepLiveOps.status !== "done" ? stepLiveOps : null) ??
+      (stepWrapUp.status === "warning" ? stepWrapUp : null) ??
+      launchBlockers[0] ??
+      stepLiveOps;
+  } else if (contest.status === "ended") {
+    nextStep = stepWrapUp;
+  } else if (contest.status === "archived") {
+    nextStep = stepWrapUp.status !== "done" ? stepWrapUp : null;
+  }
+
+  return {
+    stage,
+    stageLabel,
+    phases,
+    steps: allSteps,
+    completedCount,
+    totalCount,
+    percent,
+    launchBlockers,
+    launchWarnings,
+    readyToLaunch: launchBlockers.length === 0,
+    nextStep,
+  };
+}
