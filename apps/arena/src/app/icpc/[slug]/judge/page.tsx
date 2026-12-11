@@ -50,9 +50,12 @@ export default async function IcpcJudgePage({
 
   let clarifications: JudgeClarRow[] = [];
   let submissions: JudgeSubRow[] = [];
+  let domjudgeOffline = false;
 
   const dj = getDomjudgeClient();
-  if (dj && contest.domjudgeContestId) {
+  if (!dj || !contest.domjudgeContestId) {
+    domjudgeOffline = true;
+  } else {
     try {
       const [clars, subs, judgements] = await Promise.all([
         dj.listClarificationsCached(contest.domjudgeContestId, 4_000),
@@ -106,7 +109,7 @@ export default async function IcpcJudgePage({
           };
         });
     } catch {
-      // Render empty judge console if DOMjudge is temporarily offline
+      domjudgeOffline = true;
     }
   }
 
@@ -115,6 +118,7 @@ export default async function IcpcJudgePage({
       contest={{ slug: contest.slug, title: contest.title }}
       canManage={canManage}
       canBalloons={canBalloons}
+      domjudgeOffline={domjudgeOffline}
       problems={problems.map((p) => ({ id: p.id, letter: p.letter, title: p.title }))}
       clarifications={clarifications}
       submissions={submissions}

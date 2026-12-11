@@ -310,10 +310,9 @@ export function evaluateModelSolutions(
  */
 export class IcpcFanoutCache {
   private readonly entries = new Map<string, { value: unknown; expiresAt: number }>();
-  private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly inflight = new Map<string, { promise: Promise<unknown>; invalidated: boolean }>();
   private readonly now: () => number;
   private readonly maxEntries: number;
-  private generation = 0;
 
   constructor(opts?: { now?: () => number; maxEntries?: number }) {
     this.now = opts?.now ?? (() => Date.now());
@@ -343,13 +342,13 @@ export class IcpcFanoutCache {
 
     const existing = this.inflight.get(key);
     if (existing) {
-      return existing as Promise<T>;
+      return existing.promise as Promise<T>;
     }
 
-    const startGen = this.generation;
+    const token = { promise: null as unknown as Promise<T>, invalidated: false };
     const promise = loader()
       .then((value) => {
-        if (startGen === this.generation) {
+        if (!token.invalidated) {
           const nowMs = this.now();
           this.evictIfNeeded(nowMs);
           this.entries.set(key, { value, expiresAt: nowMs + ttlMs });
@@ -357,27 +356,32 @@ export class IcpcFanoutCache {
         return value;
       })
       .finally(() => {
-        if (this.inflight.get(key) === promise) {
+        if (this.inflight.get(key) === token) {
           this.inflight.delete(key);
         }
       });
+    token.promise = promise;
 
-    this.inflight.set(key, promise);
+    this.inflight.set(key, token);
     return promise;
   }
 
   invalidatePrefix(prefix: string): void {
-    this.generation++;
     for (const key of this.entries.keys()) {
       if (key.startsWith(prefix)) this.entries.delete(key);
     }
-    for (const key of this.inflight.keys()) {
-      if (key.startsWith(prefix)) this.inflight.delete(key);
+    for (const [key, token] of this.inflight) {
+      if (key.startsWith(prefix)) {
+        token.invalidated = true;
+        this.inflight.delete(key);
+      }
     }
   }
 
   clear(): void {
-    this.generation++;
+    for (const token of this.inflight.values()) {
+      token.invalidated = true;
+    }
     this.entries.clear();
     this.inflight.clear();
   }
@@ -461,8 +465,10 @@ export class DomjudgeClient {
 
   // --- Health & Judgehosts ---
 
-  async ping(): Promise<{ ok: boolean; apiVersion?: string; domjudgeVersion?: string }> {
-    const data = await this.request<{ api_version?: string; domjudge_version?: string }>("/version");
+  async ping(timeoutMs?: number): Promise<{ ok: boolean; apiVersion?: string; domjudgeVersion?: string }> {
+    const data = await this.request<{ api_version?: string; domjudge_version?: string }>("/version", {
+      timeoutMs,
+    });
     return {
       ok: true,
       apiVersion: data.api_version,
@@ -470,8 +476,8 @@ export class DomjudgeClient {
     };
   }
 
-  async getJudgehosts(): Promise<DomjudgeJudgehost[]> {
-    return this.request<DomjudgeJudgehost[]>("/judgehosts");
+  async getJudgehosts(timeoutMs?: number): Promise<DomjudgeJudgehost[]> {
+    return this.request<DomjudgeJudgehost[]>("/judgehosts", { timeoutMs });
   }
 
   // --- Contests ---
@@ -525,7 +531,13 @@ export class DomjudgeClient {
     );
   }
 
-  // --- Teams ---
+  // --- Teams & Groups ---
+
+  async listGroups(contestId: string): Promise<Array<{ id: string; name: string; hidden?: boolean }>> {
+    return this.request<Array<{ id: string; name: string; hidden?: boolean }>>(
+      `/contests/${encodeSegment(contestId)}/groups`,
+    );
+  }
 
   async listTeams(contestId: string): Promise<ClicsTeam[]> {
     return this.request<ClicsTeam[]>(`/contests/${encodeSegment(contestId)}/teams`);

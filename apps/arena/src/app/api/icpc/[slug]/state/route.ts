@@ -1,7 +1,7 @@
 import { asc, eq } from "drizzle-orm";
 import { db, icpcProblems, icpcTeams } from "@/db";
 import { getIcpcContestBySlug } from "@/lib/icpc";
-import { getDomjudgeClient } from "@/lib/icpc-client";
+import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
@@ -86,24 +86,10 @@ export async function GET(
         dj.listSubmissionsCached(contest.domjudgeContestId, 3_000),
         dj.listJudgementsCached(contest.domjudgeContestId, 3_000),
       ]);
-      // Compare start_time so non-chronological rejudges never get overwritten by older judgements.
-      const latestJudgementBySub = new Map<
-        string,
-        { verdict: string; maxRunTimeMs: number | null; startMs: number }
-      >();
-      for (const j of allJudgements) {
-        if (j.valid === false) continue;
-        const startMs = Date.parse(j.start_time) || 0;
-        const prev = latestJudgementBySub.get(j.submission_id);
-        if (prev && startMs < prev.startMs) continue;
-        latestJudgementBySub.set(j.submission_id, {
-          verdict: j.judgement_type_id ?? "PENDING",
-          maxRunTimeMs: j.max_run_time !== null ? Math.round(j.max_run_time * 1000) : null,
-          startMs,
-        });
-      }
-
-      const teamSubs = allSubs.filter((s) => s.team_id === actor.domjudgeTeamId);
+      const latestJudgementBySub = latestJudgementsBySubmission(allJudgements);
+      const teamSubs = allSubs
+        .filter((s) => s.team_id === actor.domjudgeTeamId)
+        .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
 
       // Aggregate per-problem verdicts across ALL team submissions before slicing display list to 50.
       for (const s of teamSubs) {

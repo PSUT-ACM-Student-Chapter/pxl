@@ -52,9 +52,11 @@ export function BalloonRunnerClient({
     [balloons],
   );
 
+  const effectiveLab = selectedLab === "ALL" || labs.includes(selectedLab) ? selectedLab : "ALL";
+
   const labFiltered = useMemo(
-    () => (selectedLab === "ALL" ? balloons : balloons.filter((b) => b.lab === selectedLab)),
-    [balloons, selectedLab],
+    () => (effectiveLab === "ALL" ? balloons : balloons.filter((b) => b.lab === effectiveLab)),
+    [balloons, effectiveLab],
   );
 
   const queueItems = useMemo(() => labFiltered.filter((b) => b.status === "unclaimed"), [labFiltered]);
@@ -71,6 +73,18 @@ export function BalloonRunnerClient({
     setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Done.") : (res.error ?? "Failed.") });
   }
 
+  function runBalloonAction(fn: () => Promise<{ ok: boolean; message?: string; error?: string }>, onOk?: () => void) {
+    start(async () => {
+      try {
+        const res = await fn();
+        notify(res);
+        if (res.ok) onOk?.();
+      } catch (err) {
+        notify({ ok: false, error: err instanceof Error ? err.message : "Network error — please retry." });
+      }
+    });
+  }
+
   return (
     <div className="mx-auto max-w-2xl space-y-5 pb-10">
       {/* Header */}
@@ -83,11 +97,7 @@ export function BalloonRunnerClient({
           <button
             type="button"
             disabled={pending}
-            onClick={() =>
-              start(async () => {
-                notify(await syncBalloonsAction(contest.slug));
-              })
-            }
+            onClick={() => runBalloonAction(() => syncBalloonsAction(contest.slug))}
             className="btn btn-ghost text-xs"
           >
             ⟳ SYNC NOW
@@ -130,14 +140,13 @@ export function BalloonRunnerClient({
             e.preventDefault();
             const form = e.currentTarget;
             const fd = new FormData(form);
-            start(async () => {
-              const res = await adminCreateManualBalloonAction(contest.slug, fd);
-              notify(res);
-              if (res.ok) {
+            runBalloonAction(
+              () => adminCreateManualBalloonAction(contest.slug, fd),
+              () => {
                 form.reset();
                 setShowManualForm(false);
-              }
-            });
+              },
+            );
           }}
           className="border-2 border-amber bg-amber/10 p-4 space-y-3"
         >
@@ -202,7 +211,7 @@ export function BalloonRunnerClient({
             type="button"
             onClick={() => setSelectedLab("ALL")}
             className={`border-2 px-3 py-1 font-semibold ${
-              selectedLab === "ALL" ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
+              effectiveLab === "ALL" ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
             }`}
           >
             All Labs
@@ -213,7 +222,7 @@ export function BalloonRunnerClient({
               type="button"
               onClick={() => setSelectedLab(lab)}
               className={`border-2 px-3 py-1 font-semibold ${
-                selectedLab === lab ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
+                effectiveLab === lab ? "border-line bg-acm text-white" : "border-line/40 bg-panel"
               }`}
             >
               {lab}
@@ -331,11 +340,7 @@ export function BalloonRunnerClient({
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={() =>
-                      start(async () => {
-                        notify(await claimBalloonAction(contest.slug, b.id));
-                      })
-                    }
+                    onClick={() => runBalloonAction(() => claimBalloonAction(contest.slug, b.id))}
                     className="btn btn-primary w-full py-3 text-base"
                   >
                     TAKE BALLOON (×{b.balloonCount} {b.balloonLabel.toUpperCase()})
@@ -351,11 +356,7 @@ export function BalloonRunnerClient({
                       <button
                         type="button"
                         disabled={pending}
-                        onClick={() =>
-                          start(async () => {
-                            notify(await deliverBalloonAction(contest.slug, b.id));
-                          })
-                        }
+                        onClick={() => runBalloonAction(() => deliverBalloonAction(contest.slug, b.id))}
                         className="btn btn-primary py-2.5 text-sm"
                       >
                         ✓ DELIVERED
@@ -363,11 +364,7 @@ export function BalloonRunnerClient({
                       <button
                         type="button"
                         disabled={pending}
-                        onClick={() =>
-                          start(async () => {
-                            notify(await releaseBalloonAction(contest.slug, b.id));
-                          })
-                        }
+                        onClick={() => runBalloonAction(() => releaseBalloonAction(contest.slug, b.id))}
                         className="btn btn-ghost py-2.5 text-sm"
                       >
                         ↩ RELEASE
@@ -388,11 +385,7 @@ export function BalloonRunnerClient({
                     onSubmit={(e) => {
                       e.preventDefault();
                       const fd = new FormData(e.currentTarget);
-                      start(async () => {
-                        const res = await adminUpdateBalloonAction(contest.slug, fd);
-                        notify(res);
-                        if (res.ok) setEditingId(null);
-                      });
+                      runBalloonAction(() => adminUpdateBalloonAction(contest.slug, fd), () => setEditingId(null));
                     }}
                     className="border-t-2 border-line/30 pt-3 grid gap-2 sm:grid-cols-2"
                   >

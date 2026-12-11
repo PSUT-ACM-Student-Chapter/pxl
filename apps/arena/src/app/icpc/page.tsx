@@ -66,6 +66,9 @@ export default async function IcpcDirectoryPage() {
                 <Link href={`/c/${c.shortCode}`} className="btn btn-primary text-xs">
                   LAB LOGIN
                 </Link>
+                <Link href={`/icpc/${c.slug}`} className="btn btn-ghost text-xs">
+                  CONTEST HUB
+                </Link>
                 {canManage && (
                   <>
                     <Link href={`/icpc/${c.slug}/admin`} className="btn btn-ghost text-xs">

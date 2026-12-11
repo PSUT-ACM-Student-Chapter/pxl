@@ -27,20 +27,33 @@ import {
 const NO_STORE = { "Cache-Control": "no-store" };
 
 function resolveCreds(body: { apiKey?: string; apiSecret?: string }, allowServerEnv: boolean): PolygonCreds | null {
-  const apiKey = body.apiKey?.trim() || (allowServerEnv ? process.env.POLYGON_API_KEY?.trim() : "") || "";
-  const apiSecret = body.apiSecret?.trim() || (allowServerEnv ? process.env.POLYGON_API_SECRET?.trim() : "") || "";
-  if (!apiKey || !apiSecret) return null;
-  return { apiKey, apiSecret };
+  const userKey = body.apiKey?.trim() || "";
+  const userSecret = body.apiSecret?.trim() || "";
+  if (userKey || userSecret) {
+    return userKey && userSecret ? { apiKey: userKey, apiSecret: userSecret } : null;
+  }
+  if (!allowServerEnv) return null;
+  const envKey = process.env.POLYGON_API_KEY?.trim() || "";
+  const envSecret = process.env.POLYGON_API_SECRET?.trim() || "";
+  return envKey && envSecret ? { apiKey: envKey, apiSecret: envSecret } : null;
 }
 
-/** Run async work with bounded concurrency so we stay comfortably under Polygon's ~5 req/s rate limit. */
-async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+/** Run async work with bounded concurrency and optional pacing to stay under Polygon's ~5 req/s rate limit. */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+  delayMs = 0,
+): Promise<R[]> {
   const out = new Array<R>(items.length);
   let idx = 0;
   async function worker() {
     while (idx < items.length) {
       const cur = idx++;
       out[cur] = await fn(items[cur]);
+      if (delayMs > 0 && idx < items.length) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
@@ -111,33 +124,38 @@ export async function POST(
 
     try {
       const entries = (await listPolygonContestProblems(contestId, creds)).filter((e) => !e.problem.deleted);
-      const detailed = await mapBounded(entries, 3, async ({ letter, problem }) => {
-        try {
-          const pkgs = await listPolygonProblemPackages(problem.id, creds);
-          const linuxPkg = pickLatestReadyLinuxPackage(pkgs);
-          return {
-            letter,
-            polygonProblemId: problem.id,
-            name: problem.name,
-            revision: problem.revision,
-            latestLinuxPackageId: linuxPkg?.id ?? null,
-            latestLinuxRevision: linuxPkg?.revision ?? null,
-            outdated: Boolean(problem.modified || (linuxPkg && linuxPkg.revision < problem.revision)),
-            fetchError: null as string | null,
-          };
-        } catch (err) {
-          return {
-            letter,
-            polygonProblemId: problem.id,
-            name: problem.name,
-            revision: problem.revision,
-            latestLinuxPackageId: null,
-            latestLinuxRevision: null,
-            outdated: false,
-            fetchError: err instanceof PolygonApiError ? err.message : "Could not check packages",
-          };
-        }
-      });
+      const detailed = await mapBounded(
+        entries,
+        2,
+        async ({ letter, problem }) => {
+          try {
+            const pkgs = await listPolygonProblemPackages(problem.id, creds);
+            const linuxPkg = pickLatestReadyLinuxPackage(pkgs);
+            return {
+              letter,
+              polygonProblemId: problem.id,
+              name: problem.name,
+              revision: problem.revision,
+              latestLinuxPackageId: linuxPkg?.id ?? null,
+              latestLinuxRevision: linuxPkg?.revision ?? null,
+              outdated: Boolean(problem.modified || (linuxPkg && linuxPkg.revision < problem.revision)),
+              fetchError: null as string | null,
+            };
+          } catch (err) {
+            return {
+              letter,
+              polygonProblemId: problem.id,
+              name: problem.name,
+              revision: problem.revision,
+              latestLinuxPackageId: null,
+              latestLinuxRevision: null,
+              outdated: false,
+              fetchError: err instanceof PolygonApiError ? err.message : "Could not check packages",
+            };
+          }
+        },
+        250,
+      );
       return NextResponse.json({ ok: true, problems: detailed }, { headers: NO_STORE });
     } catch (err) {
       if (err instanceof PolygonApiError) {

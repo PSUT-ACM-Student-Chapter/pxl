@@ -51,16 +51,16 @@ export function PrintPacketView({
   const [watermark, setWatermark] = useState(true);
 
   useEffect(() => {
-    if (!autoPrint) return;
+    if (!autoPrint || teams.length === 0) return;
     const t = setTimeout(() => window.print(), 350);
     return () => clearTimeout(t);
-  }, [autoPrint]);
+  }, [autoPrint, teams.length]);
 
   function downloadCsv() {
     const header = "Team Name,Affiliation,Category,Lab,Seat,Username,Passcode,Login URL\n";
-    // Prefix leading formula characters (=, +, -, @, tab, CR) with ' to prevent CSV formula injection in Excel/Sheets.
+    // Prefix leading formula characters (including after whitespace) with ' to prevent CSV formula injection.
     const escape = (v: string) => {
-      const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+      const safe = /^\s*[=+\-@|\t\r\n]/.test(v) ? `'${v}` : v;
       return `"${safe.replace(/"/g, '""')}"`;
     };
     const rows = teams
@@ -84,9 +84,13 @@ export function PrintPacketView({
     const a = document.createElement("a");
     a.href = url;
     a.download = `${contest.slug}-credentials.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
+
+  const encodedSlug = encodeURIComponent(contest.slug);
 
   return (
     <div className="space-y-6">
@@ -102,13 +106,13 @@ export function PrintPacketView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <a href={`/icpc/${contest.slug}/admin`} className="btn btn-ghost">
+            <a href={`/icpc/${encodedSlug}/admin`} className="btn btn-ghost">
               ← BACK TO STUDIO
             </a>
-            <button type="button" onClick={downloadCsv} className="btn btn-ghost">
+            <button type="button" disabled={teams.length === 0} onClick={downloadCsv} className="btn btn-ghost">
               DOWNLOAD CSV
             </button>
-            <button type="button" onClick={() => window.print()} className="btn btn-primary">
+            <button type="button" disabled={teams.length === 0} onClick={() => window.print()} className="btn btn-primary">
               PRINT / SAVE PDF
             </button>
           </div>
@@ -145,7 +149,7 @@ export function PrintPacketView({
           <div className="flex flex-wrap items-center gap-2 pt-1 font-term text-sm">
             <span className="text-ink/70 uppercase">Filter by Lab:</span>
             <a
-              href={`/icpc/${contest.slug}/print`}
+              href={`/icpc/${encodedSlug}/print`}
               className={`border px-2.5 py-0.5 ${!selectedLab ? "border-acm bg-acm text-white" : "border-line/40 bg-paper"}`}
             >
               All ({totalTeamCount})
@@ -153,7 +157,7 @@ export function PrintPacketView({
             {labs.map((lab) => (
               <a
                 key={lab}
-                href={`/icpc/${contest.slug}/print?lab=${encodeURIComponent(lab)}`}
+                href={`/icpc/${encodedSlug}/print?lab=${encodeURIComponent(lab)}`}
                 className={`border px-2.5 py-0.5 ${selectedLab === lab ? "border-acm bg-acm text-white" : "border-line/40 bg-paper"}`}
               >
                 {lab}
@@ -164,6 +168,11 @@ export function PrintPacketView({
       </div>
 
       {/* Collated packets */}
+      {teams.length === 0 ? (
+        <div className="print:hidden border-2 border-line bg-panel p-8 text-center font-term text-base text-ink/70">
+          No teams matched this filter. Add teams in Admin Studio or clear the lab filter above.
+        </div>
+      ) : (
       <div className="space-y-8 print:space-y-0">
         {teams.map((team) => {
           const watermarkText = `${team.name.toUpperCase()} · ${team.lab ?? "LAB"} · ${team.seat ?? "SEAT"}`;
@@ -304,6 +313,7 @@ export function PrintPacketView({
           );
         })}
       </div>
+      )}
     </div>
   );
 }

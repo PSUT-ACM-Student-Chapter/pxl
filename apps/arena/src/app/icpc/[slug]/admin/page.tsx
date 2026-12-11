@@ -4,17 +4,29 @@ import { requireUser } from "@/lib/auth";
 import { getContestStudioData, getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { dateTimeFmt } from "@/components/format";
+import { allQuestions, type FormSchema } from "@/lib/form-schema";
+import { policyForUser } from "@/lib/policy";
 import { AdminContestStudio } from "./AdminContestStudio";
 
 export const metadata: Metadata = { title: "ICPC Contest Studio · PXL Arena" };
 
 function extractFormFields(schema: unknown): Array<{ id: string; label: string }> {
   if (!schema || typeof schema !== "object") return [];
-  const rawFields = (schema as { fields?: unknown }).fields;
-  if (!Array.isArray(rawFields)) return [];
-  return rawFields
-    .filter((f): f is { id: string; label?: string; title?: string } => Boolean(f && typeof f === "object" && typeof (f as { id?: unknown }).id === "string"))
-    .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
+  const obj = schema as { sections?: unknown; fields?: unknown };
+  if (Array.isArray(obj.sections)) {
+    return allQuestions(schema as FormSchema).map((q) => ({
+      id: q.id,
+      label: q.label || q.id,
+    }));
+  }
+  if (Array.isArray(obj.fields)) {
+    return obj.fields
+      .filter((f): f is { id: string; label?: string; title?: string } =>
+        Boolean(f && typeof f === "object" && typeof (f as { id?: unknown }).id === "string"),
+      )
+      .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
+  }
+  return [];
 }
 
 async function loadDomjudgeHealth(
@@ -35,7 +47,6 @@ async function loadDomjudgeHealth(
     pressure: "ok" as "ok" | "tight" | "critical",
   };
   if (!dj) return base;
-
   const trackQueue = Boolean(domjudgeContestId && contestStatus === "running");
   let timerId: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -48,8 +59,8 @@ async function loadDomjudgeHealth(
   let judgRes: PromiseSettledResult<Awaited<ReturnType<typeof dj.listJudgementsCached>>>;
   try {
     [pingRes, hostsRes, subsRes, judgRes] = await Promise.allSettled([
-      Promise.race([dj.ping(), timeout]),
-      Promise.race([dj.getJudgehosts(), timeout]),
+      dj.ping(3_000),
+      dj.getJudgehosts(3_000),
       trackQueue ? Promise.race([dj.listSubmissionsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
       trackQueue ? Promise.race([dj.listJudgementsCached(domjudgeContestId!, 4_000), timeout]) : Promise.resolve([]),
     ]);
@@ -129,8 +140,9 @@ export default async function IcpcAdminStudioPage({
   if (!contest) notFound();
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
+  const policy = await policyForUser(user);
   const [data, domjudge] = await Promise.all([
-    getContestStudioData(contest.id),
+    getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
     loadDomjudgeHealth(contest.domjudgeContestId, contest.status),
   ]);
   const serverNowMs = currentServerMs();

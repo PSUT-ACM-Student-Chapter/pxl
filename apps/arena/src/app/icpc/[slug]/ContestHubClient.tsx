@@ -176,10 +176,13 @@ export function ContestHubClient({
 
   // Open-IDE quick submit state
   const [subProbId, setSubProbId] = useState(problems[0]?.id ?? "");
+  const effectiveSubProbId = subProbId || problems[0]?.id || "";
   const [subLang, setSubLang] = useState<"cpp" | "java" | "python">("cpp");
   const [subCode, setSubCode] = useState("");
   const [subBanner, setSubBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const tabPollSeqRef = useRef(0);
 
   const hasPending = submissions.some((s) => isHubPendingVerdict(s.verdict));
 
@@ -294,20 +297,35 @@ export function ContestHubClient({
     if (tab !== "scoreboard" && tab !== "clarifications") return;
     let cancelled = false;
     const load = () => {
+      const seq = ++tabPollSeqRef.current;
       if (tab === "scoreboard") {
         void fetch(`/api/icpc/${encodeURIComponent(slug)}/scoreboard`)
-          .then((r) => (r.ok ? r.json() : null))
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
           .then((d) => {
-            if (!cancelled && d?.ok) setBoard(d);
+            if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
+              setBoard(d);
+              setPollError(null);
+            }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!cancelled && seq === tabPollSeqRef.current) {
+              setPollError("Could not refresh live scoreboard. Retrying…");
+            }
+          });
       } else {
         void fetch(`/api/icpc/${encodeURIComponent(slug)}/clarifications`)
-          .then((r) => (r.ok ? r.json() : null))
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
           .then((d) => {
-            if (!cancelled && d?.ok) setClars(d.clarifications ?? []);
+            if (!cancelled && seq === tabPollSeqRef.current && d?.ok) {
+              setClars(d.clarifications ?? []);
+              setPollError(null);
+            }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!cancelled && seq === tabPollSeqRef.current) {
+              setPollError("Could not refresh clarifications. Retrying…");
+            }
+          });
       }
     };
     const t = setTimeout(load, 0);
@@ -354,14 +372,14 @@ export function ContestHubClient({
   }
 
   async function handleOpenIdeSubmit() {
-    if (!subProbId || !subCode.trim() || submitting) return;
+    if (!effectiveSubProbId || !subCode.trim() || submitting) return;
     setSubmitting(true);
     setSubBanner(null);
     try {
       const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ problemId: subProbId, language: subLang, code: subCode }),
+        body: JSON.stringify({ problemId: effectiveSubProbId, language: subLang, code: subCode }),
       });
       const data = (await res.json().catch(() => ({ ok: false, error: "Invalid response." }))) as {
         ok: boolean;
@@ -583,10 +601,11 @@ export function ContestHubClient({
 
       {tab === "scoreboard" && (
         <div className="border-2 border-line bg-panel p-5 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="font-pixel text-sm text-title">
               LIVE SCOREBOARD {board?.isFrozen ? "(FROZEN)" : ""}
             </h2>
+            {pollError && <span className="font-mono text-xs text-signal">{pollError}</span>}
           </div>
           {!board || board.rows.length === 0 ? (
             <p className="font-term text-base text-ink/70">No scoreboard rows yet.</p>
@@ -607,32 +626,44 @@ export function ContestHubClient({
                   </tr>
                 </thead>
                 <tbody>
-                  {board.rows.map((r) => (
-                    <tr key={r.teamId} className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : ""}`}>
-                      <td className="py-2 pr-2">{r.rank}</td>
-                      <td className="py-2 pr-3">{r.teamName}</td>
-                      <td className="py-2 pr-2 font-bold">{r.solved}</td>
-                      <td className="py-2 pr-3">{r.penalty}</td>
-                      {r.problems.map((p) => (
-                        <td
-                          key={p.letter}
-                          className={`px-2 py-2 text-center ${
-                            p.solved
-                              ? p.firstToSolve
-                                ? "bg-phosphor/30 font-bold"
-                                : "bg-acm/15 font-bold"
-                              : p.pending > 0
-                                ? "bg-amber/20"
-                                : p.attempts > 0
-                                  ? "bg-signal/15 text-signal"
-                                  : ""
-                          }`}
-                        >
-                          {p.solved ? `+${p.attempts > 1 ? p.attempts - 1 : ""}` : p.pending > 0 ? "?" : p.attempts > 0 ? `-${p.attempts}` : ""}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
+                  {board.rows.map((r) => {
+                    const cellByLetter = new Map(r.problems.map((cell) => [cell.letter, cell]));
+                    return (
+                      <tr key={r.teamId} className={`border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : ""}`}>
+                        <td className="py-2 pr-2">{r.rank}</td>
+                        <td className="py-2 pr-3">{r.teamName}</td>
+                        <td className="py-2 pr-2 font-bold">{r.solved}</td>
+                        <td className="py-2 pr-3">{r.penalty}</td>
+                        {board.problems.map((hdr) => {
+                          const p = cellByLetter.get(hdr.letter);
+                          return (
+                            <td
+                              key={hdr.id}
+                              className={`px-2 py-2 text-center ${
+                                p?.solved
+                                  ? p.firstToSolve
+                                    ? "bg-phosphor/30 font-bold"
+                                    : "bg-acm/15 font-bold"
+                                  : (p?.pending ?? 0) > 0
+                                    ? "bg-amber/20"
+                                    : (p?.attempts ?? 0) > 0
+                                      ? "bg-signal/15 text-signal"
+                                      : ""
+                              }`}
+                            >
+                              {p?.solved
+                                ? `+${p.attempts > 1 ? p.attempts - 1 : ""}`
+                                : (p?.pending ?? 0) > 0
+                                  ? "?"
+                                  : (p?.attempts ?? 0) > 0
+                                    ? `-${p!.attempts}`
+                                    : ""}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -642,8 +673,15 @@ export function ContestHubClient({
 
       {tab === "clarifications" && (
         <div className="border-2 border-line bg-panel p-5 space-y-4">
+          {pollError && <p className="font-mono text-xs text-signal">{pollError}</p>}
           {canSubmit && contestStatus === "running" && (
-            <div className="space-y-2 border-b border-line/30 pb-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleAskClar();
+              }}
+              className="space-y-2 border-b border-line/30 pb-4"
+            >
               <div className="flex flex-wrap gap-2">
                 <select
                   value={clarProbId}
@@ -664,16 +702,15 @@ export function ContestHubClient({
                   className="min-w-48 flex-1 border-2 border-line bg-paper px-3 py-1.5 font-term text-base"
                 />
                 <button
-                  type="button"
+                  type="submit"
                   disabled={clarSending || !clarText.trim()}
-                  onClick={() => void handleAskClar()}
                   className="btn btn-primary text-xs"
                 >
                   {clarSending ? "SENDING…" : "ASK JUDGES"}
                 </button>
               </div>
               {clarStatus && <p className="font-mono text-xs text-ink/70">{clarStatus}</p>}
-            </div>
+            </form>
           )}
           {clars.length === 0 ? (
             <p className="font-term text-base text-ink/70">No clarifications or judge broadcasts yet.</p>
@@ -706,7 +743,7 @@ export function ContestHubClient({
         <div className="border-2 border-line bg-panel p-5 space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <select
-              value={subProbId}
+              value={effectiveSubProbId}
               onChange={(e) => setSubProbId(e.target.value)}
               className="border-2 border-line bg-paper px-3 py-2 font-term text-base"
             >
@@ -744,7 +781,7 @@ export function ContestHubClient({
           )}
           <button
             type="button"
-            disabled={submitting || !subProbId || !subCode.trim()}
+            disabled={submitting || !effectiveSubProbId || !subCode.trim()}
             onClick={() => void handleOpenIdeSubmit()}
             className="btn btn-primary"
           >

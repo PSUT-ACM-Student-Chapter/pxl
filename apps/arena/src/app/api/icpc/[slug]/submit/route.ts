@@ -4,6 +4,8 @@ import { db, icpcProblems } from "@/db";
 import { getIcpcContestBySlug, UUID_RE } from "@/lib/icpc";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { isSameOriginPost } from "@/lib/icpc-persist";
+import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 const lastSubmitByTeam = new Map<string, number>();
@@ -48,6 +50,10 @@ export async function POST(
   const cors = ideCorsHeaders(request.headers.get("origin"), "POST, OPTIONS");
   const reply = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
     Response.json(data, { status, headers: { ...cors, ...extraHeaders } });
+
+  if (!extractBearerToken(request) && !isSameOriginPost(request)) {
+    return reply({ ok: false, error: "Cross-origin submission rejected." }, 403);
+  }
 
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return reply({ ok: false, error: "Contest not found." }, 404);
@@ -142,9 +148,7 @@ export async function POST(
     });
   } catch (err) {
     rollbackCooldown();
-    return reply(
-      { ok: false, error: err instanceof Error ? err.message : "Judge rejected the submission." },
-      502,
-    );
+    console.error("[icpc] submitSolution failed:", err);
+    return reply({ ok: false, error: "Judge rejected the submission. Please try again." }, 502);
   }
 }

@@ -111,8 +111,49 @@ export function AdminContestStudio({
   domjudge: DomjudgeStatus;
 }) {
   const [tab, setTab] = useState<"overview" | "problems" | "teams">("overview");
-  const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string; href?: string; hrefLabel?: string } | null>(null);
   const [pending, start] = useTransition();
+  const [healthChecking, setHealthChecking] = useState(false);
+  const [liveHealth, setLiveHealth] = useState<{
+    status: "ok" | "degraded" | "down";
+    summary: string;
+  } | null>(null);
+
+  async function runHealthCheck() {
+    if (healthChecking) return;
+    setHealthChecking(true);
+    try {
+      const res = await fetch("/api/health/icpc?fresh=1", { cache: "no-store" });
+      const data = (await res.json().catch(() => null)) as {
+        status?: "ok" | "degraded" | "down";
+        checks?: {
+          db?: { ok: boolean };
+          domjudge?: { status: string; activeJudgehosts: number; totalJudgehosts: number };
+          storage?: { ok: boolean };
+          chunkStaging?: { status: string; usedMb: number; quotaMb: number };
+        };
+      } | null;
+      if (!data?.checks) {
+        setLiveHealth({ status: "down", summary: `Health endpoint error (HTTP ${res.status})` });
+        return;
+      }
+      const dj = data.checks.domjudge;
+      const stg = data.checks.chunkStaging;
+      setLiveHealth({
+        status: data.status ?? (res.ok ? "ok" : "down"),
+        summary: [
+          `DB ${data.checks.db?.ok ? "OK" : "DOWN"}`,
+          `DJ ${dj?.status ?? "?"} (${dj?.activeJudgehosts ?? 0}/${dj?.totalJudgehosts ?? 0} hosts)`,
+          `Disk ${data.checks.storage?.ok ? "OK" : "RO"}`,
+          `Tmp ${stg?.usedMb ?? 0}/${stg?.quotaMb ?? 512}MB`,
+        ].join(" · "),
+      });
+    } catch {
+      setLiveHealth({ status: "down", summary: "Network error reaching /api/health/icpc" });
+    } finally {
+      setHealthChecking(false);
+    }
+  }
 
   // Overview state
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
@@ -244,7 +285,7 @@ export function AdminContestStudio({
               polygonProblemId: p.polygonProblemId,
               packageId: p.latestLinuxPackageId,
               letter: p.letter,
-              paletteIndex: i,
+              paletteIndex: Math.max(0, p.letter.charCodeAt(0) - 65),
               apiKey: polyKey.trim() || undefined,
               apiSecret: polySecret.trim() || undefined,
             }),
@@ -301,9 +342,30 @@ export function AdminContestStudio({
       })
     : teams;
 
-  function notify(res: { ok: boolean; message?: string; error?: string }) {
-    if (res.ok) setFlash({ kind: "ok", text: res.message ?? "Saved." });
+  function notify(
+    res: { ok: boolean; message?: string; error?: string },
+    extra?: { href?: string; hrefLabel?: string },
+  ) {
+    if (res.ok) setFlash({ kind: "ok", text: res.message ?? "Saved.", ...extra });
     else setFlash({ kind: "err", text: res.error ?? "Action failed." });
+  }
+
+  function runAction<T extends { ok: boolean; message?: string; error?: string }>(
+    fn: () => Promise<T>,
+    onSuccess?: (res: T) => void,
+  ) {
+    start(async () => {
+      try {
+        const res = await fn();
+        notify(res);
+        if (res.ok) {
+          onSuccess?.(res);
+          router.refresh();
+        }
+      } catch (err) {
+        notify({ ok: false, error: err instanceof Error ? err.message : "Action failed. Please try again." });
+      }
+    });
   }
 
   async function handleUploadBatch() {
@@ -342,14 +404,25 @@ export function AdminContestStudio({
 
     try {
       let nextIdx = startIdx;
-      for (const file of uploadFiles) {
+      const MAX_BROWSER_ZIP_BYTES = 512 * 1024 * 1024;
+      for (let fi = 0; fi < uploadFiles.length; fi++) {
+        const file = uploadFiles[fi];
+        if (file.size > MAX_BROWSER_ZIP_BYTES) {
+          preErrors.push({
+            id: `err:${fi}:${file.name}`,
+            label: file.name,
+            status: "err",
+            detail: `Archive is ${(file.size / (1024 * 1024)).toFixed(0)} MB (exceeds 512 MB browser safety cap). Use Polygon Sync instead.`,
+          });
+          continue;
+        }
         let splitParts = null;
         try {
           const bytes = new Uint8Array(await file.arrayBuffer());
           splitParts = await splitPolygonContestZipInBrowser(bytes);
         } catch (err) {
           preErrors.push({
-            id: `err:${file.name}`,
+            id: `err:${fi}:${file.name}`,
             label: file.name,
             status: "err",
             detail: err instanceof Error ? err.message : "Could not read ZIP archive.",
@@ -639,7 +712,17 @@ export function AdminContestStudio({
       {/* Key Insights Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border-2 border-line bg-panel p-4">
-          <p className="font-term text-xs uppercase text-ink/60">DOMjudge Backend</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-term text-xs uppercase text-ink/60">DOMjudge Backend</p>
+            <button
+              type="button"
+              disabled={healthChecking}
+              onClick={() => void runHealthCheck()}
+              className="font-mono text-[11px] uppercase underline text-acm-dark disabled:opacity-50"
+            >
+              {healthChecking ? "CHECKING…" : "CHECK HEALTH"}
+            </button>
+          </div>
           <p className="mt-1 font-pixel text-sm text-title">
             {!domjudge.configured ? "NOT LINKED" : domjudge.ok ? "ONLINE" : "UNREACHABLE"}
           </p>
@@ -656,6 +739,19 @@ export function AdminContestStudio({
                         : ""
                   }`}
           </p>
+          {liveHealth && (
+            <p
+              className={`mt-1.5 border-t border-line/20 pt-1.5 font-mono text-[11px] ${
+                liveHealth.status === "ok"
+                  ? "text-acm-dark"
+                  : liveHealth.status === "degraded"
+                    ? "text-amber"
+                    : "text-signal"
+              }`}
+            >
+              {liveHealth.summary}
+            </p>
+          )}
         </div>
 
         <div className="border-2 border-line bg-panel p-4">
@@ -687,16 +783,29 @@ export function AdminContestStudio({
         </div>
       </div>
 
-      {/* Flash message */}
+      {/* Flash message (sticky so feedback is always visible even when scrolled down) */}
       {flash && (
         <div
-          className={`flex items-center justify-between border-2 px-4 py-3 font-term text-base ${
+          role="status"
+          className={`sticky top-3 z-30 flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 font-term text-base shadow-hard ${
             flash.kind === "ok"
-              ? "border-acm bg-acm/10 text-acm-dark"
-              : "border-signal bg-signal/10 text-signal"
+              ? "border-acm bg-panel text-acm-dark"
+              : "border-signal bg-panel text-signal"
           }`}
         >
-          <span>{flash.text}</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span>{flash.text}</span>
+            {flash.href && (
+              <a
+                href={flash.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono text-xs font-bold underline"
+              >
+                {flash.hrefLabel ?? "OPEN ↗"}
+              </a>
+            )}
+          </div>
           <button type="button" onClick={() => setFlash(null)} className="font-mono text-xs underline">
             DISMISS
           </button>
@@ -746,11 +855,7 @@ export function AdminContestStudio({
                     key={s}
                     type="button"
                     disabled={pending}
-                    onClick={() =>
-                      start(async () => {
-                        notify(await updateIcpcContestSettingsAction(contest.slug, { status: s }));
-                      })
-                    }
+                    onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { status: s }))}
                     className={`border-2 px-3 py-1.5 font-mono text-xs uppercase ${
                       contest.status === s
                         ? "border-line bg-acm text-white font-bold"
@@ -772,9 +877,7 @@ export function AdminContestStudio({
                 type="button"
                 disabled={pending}
                 onClick={() =>
-                  start(async () => {
-                    notify(await updateIcpcContestSettingsAction(contest.slug, { isFrozen: !contest.isFrozen }));
-                  })
+                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: !contest.isFrozen }))
                 }
                 className={`btn ${contest.isFrozen ? "btn-primary" : "btn-ghost"}`}
               >
@@ -794,12 +897,10 @@ export function AdminContestStudio({
               <button
                 type="button"
                 disabled={pending}
-                onClick={() =>
-                  start(async () => {
-                    const next = contest.idePolicy === "strict_ide" ? "open_ide" : "strict_ide";
-                    notify(await updateIcpcContestSettingsAction(contest.slug, { idePolicy: next }));
-                  })
-                }
+                onClick={() => {
+                  const next = contest.idePolicy === "strict_ide" ? "open_ide" : "strict_ide";
+                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { idePolicy: next }));
+                }}
                 className="btn btn-ghost text-xs"
               >
                 SWITCH TO {contest.idePolicy === "strict_ide" ? "OPEN IDE" : "STRICT IDE"}
@@ -819,13 +920,11 @@ export function AdminContestStudio({
                   type="button"
                   disabled={pending}
                   onClick={() =>
-                    start(async () => {
-                      notify(
-                        await updateIcpcContestSettingsAction(contest.slug, {
-                          domjudgeContestId: djContestId.trim() || null,
-                        }),
-                      );
-                    })
+                    runAction(() =>
+                      updateIcpcContestSettingsAction(contest.slug, {
+                        domjudgeContestId: djContestId.trim() || null,
+                      }),
+                    )
                   }
                   className="btn btn-primary text-xs"
                 >
@@ -1089,11 +1188,7 @@ export function AdminContestStudio({
             <button
               type="button"
               disabled={pending}
-              onClick={() =>
-                start(async () => {
-                  notify(await updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }));
-                })
-              }
+              onClick={() => runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: rules }))}
               className="btn btn-primary"
             >
               SAVE BALLOON RULES
@@ -1127,6 +1222,7 @@ export function AdminContestStudio({
                 <label className="block font-term text-sm text-ink/75">API Key (or server env)</label>
                 <input
                   value={polyKey}
+                  autoComplete="off"
                   onChange={(e) => setPolyKey(e.target.value)}
                   placeholder="polygon.codeforces.com → Settings"
                   className="w-full border-2 border-line bg-paper px-3 py-2 font-mono text-xs"
@@ -1136,6 +1232,7 @@ export function AdminContestStudio({
                 <label className="block font-term text-sm text-ink/75">API Secret (not stored)</label>
                 <input
                   type="password"
+                  autoComplete="new-password"
                   value={polySecret}
                   onChange={(e) => setPolySecret(e.target.value)}
                   placeholder="••••••••••••••••"
@@ -1445,11 +1542,11 @@ export function AdminContestStudio({
                   {isOpen && (
                     <div className="space-y-5 border-t-2 border-line/30 pt-4">
                       <form
-                        action={(fd) =>
-                          start(async () => {
-                            notify(await tweakIcpcProblemAction(contest.slug, fd));
-                          })
-                        }
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const fd = new FormData(e.currentTarget);
+                          runAction(() => tweakIcpcProblemAction(contest.slug, fd));
+                        }}
                         className="space-y-4"
                       >
                         <input type="hidden" name="problemId" value={p.id} />
@@ -1480,14 +1577,21 @@ export function AdminContestStudio({
                                   const el = document.getElementById(`tl-${p.id}`) as HTMLInputElement | null;
                                   const proposed = Number(el?.value ?? p.timeLimitMs) || p.timeLimitMs;
                                   start(async () => {
-                                    const res = await previewTimeLimitImpactAction(contest.slug, p.id, proposed);
-                                    if (!res.ok) notify(res);
-                                    else if (res.data) {
-                                      setImpactPreview({
-                                        problemId: p.id,
-                                        proposedMs: proposed,
-                                        teamImpact: res.data.teamImpact,
-                                        modelCheck: res.data.modelCheck,
+                                    try {
+                                      const res = await previewTimeLimitImpactAction(contest.slug, p.id, proposed);
+                                      if (!res.ok) notify(res);
+                                      else if (res.data) {
+                                        setImpactPreview({
+                                          problemId: p.id,
+                                          proposedMs: proposed,
+                                          teamImpact: res.data.teamImpact,
+                                          modelCheck: res.data.modelCheck,
+                                        });
+                                      }
+                                    } catch (err) {
+                                      notify({
+                                        ok: false,
+                                        error: err instanceof Error ? err.message : "Could not preview time limit impact.",
                                       });
                                     }
                                   });
@@ -1622,11 +1726,12 @@ export function AdminContestStudio({
                             + Add Model Solution
                           </summary>
                           <form
-                            action={(fd) =>
-                              start(async () => {
-                                notify(await saveModelSolutionAction(contest.slug, fd));
-                              })
-                            }
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const form = e.currentTarget;
+                              const fd = new FormData(form);
+                              runAction(() => saveModelSolutionAction(contest.slug, fd), () => form.reset());
+                            }}
                             className="mt-3 space-y-2"
                           >
                             <input type="hidden" name="problemId" value={p.id} />
@@ -1677,15 +1782,34 @@ export function AdminContestStudio({
         <div className="space-y-6">
           {/* Quick Walk-In & Print */}
           <form
-            action={(fd) =>
+            onSubmit={(e) => {
+              e.preventDefault();
+              const form = e.currentTarget;
+              const fd = new FormData(form);
               start(async () => {
-                const res = await createWalkInTeamAction(contest.slug, fd);
-                notify(res);
-                if (res.ok && res.data?.printUrl) {
-                  window.open(res.data.printUrl, "_blank", "noopener,noreferrer");
+                try {
+                  const res = await createWalkInTeamAction(contest.slug, fd);
+                  if (res.ok && res.data?.printUrl) {
+                    form.reset();
+                    router.refresh();
+                    const popup = window.open(res.data.printUrl, "_blank", "noopener,noreferrer");
+                    notify(
+                      {
+                        ok: true,
+                        message: popup
+                          ? res.message
+                          : `${res.message ?? "Walk-in team created."} (Popup blocked — use the print link.)`,
+                      },
+                      { href: res.data.printUrl, hrefLabel: "OPEN PRINT PACKET ↗" },
+                    );
+                  } else {
+                    notify(res);
+                  }
+                } catch (err) {
+                  notify({ ok: false, error: err instanceof Error ? err.message : "Could not create walk-in team." });
                 }
-              })
-            }
+              });
+            }}
             className="border-2 border-acm bg-acm/5 p-5 space-y-3"
           >
             <div>
@@ -1712,7 +1836,7 @@ export function AdminContestStudio({
                 className="border-2 border-line bg-paper px-3 py-2 font-mono text-sm"
               />
               <button type="submit" disabled={pending} className="btn btn-primary">
-                CREATE &amp; PRINT ↗
+                {pending ? "CREATING…" : "CREATE & PRINT ↗"}
               </button>
             </div>
           </form>
@@ -1720,11 +1844,11 @@ export function AdminContestStudio({
           {/* Forms Importer + CSV Importer */}
           <div className="grid gap-6 lg:grid-cols-2">
             <form
-              action={(fd) =>
-                start(async () => {
-                  notify(await importTeamsFromFormAction(contest.slug, fd));
-                })
-              }
+              onSubmit={(e) => {
+                e.preventDefault();
+                const fd = new FormData(e.currentTarget);
+                runAction(() => importTeamsFromFormAction(contest.slug, fd));
+              }}
               className="border-2 border-line bg-panel p-5 space-y-3"
             >
               <h3 className="font-pixel text-xs text-title">IMPORT TEAMS FROM ARENA FORM</h3>
@@ -1746,7 +1870,7 @@ export function AdminContestStudio({
                   </select>
 
                   {selectedForm && (
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div key={selectedForm.id} className="grid gap-2 sm:grid-cols-2">
                       <select name="teamNameFieldId" required className="border border-line bg-paper px-2.5 py-1.5 font-term text-sm">
                         <option value="">Team Name field…</option>
                         {selectedForm.fields.map((fl) => (
@@ -1819,26 +1943,27 @@ export function AdminContestStudio({
                   />
 
                   <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                    IMPORT FROM FORM
+                    {pending ? "IMPORTING…" : "IMPORT FROM FORM"}
                   </button>
                 </>
               )}
             </form>
 
             <form
-              action={(fd) =>
-                start(async () => {
-                  notify(await importTeamsCsvAction(contest.slug, fd));
-                })
-              }
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const fd = new FormData(form);
+                runAction(() => importTeamsCsvAction(contest.slug, fd), () => form.reset());
+              }}
               className="border-2 border-line bg-panel p-5 space-y-3"
             >
-              <h3 className="font-pixel text-xs text-title">BULK PASTE CSV TEAMS</h3>
+              <h3 className="font-pixel text-xs text-title">BULK PASTE CSV / SHEETS TEAMS</h3>
               <textarea
                 name="csvText"
                 rows={4}
                 required
-                placeholder={"Team Name,Affiliation,Category,Lab,Seat,Member 1,Email 1\nBit Wizards,PSUT,Official,Lab 301,PC-01,Ahmad,ahmad@psut.edu.jo"}
+                placeholder={"Paste 1 team per line, CSV, or copy-paste from Excel / Google Sheets:\nTeam Name,Affiliation,Category,Lab,Seat,Member 1,Email 1\nBit Wizards,PSUT,Official,Lab 301,PC-01,Ahmad,ahmad@psut.edu.jo"}
                 className="w-full border-2 border-line bg-paper p-2 font-mono text-xs"
               />
               <div className="grid gap-2 sm:grid-cols-2">
@@ -1853,8 +1978,14 @@ export function AdminContestStudio({
                   className="border border-line bg-paper px-2.5 py-1.5 font-mono text-sm"
                 />
               </div>
+              <textarea
+                name="labSpecText"
+                rows={2}
+                placeholder={"Auto-assign labs if omitted in CSV (optional):\nLab 301: 20\nLab 302: 25"}
+                className="w-full border border-line bg-paper p-2 font-mono text-xs"
+              />
               <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                GENERATE TEAMS &amp; PASSCODES
+                {pending ? "GENERATING…" : "GENERATE TEAMS & PASSCODES"}
               </button>
             </form>
           </div>
@@ -1886,14 +2017,10 @@ export function AdminContestStudio({
                 <button
                   type="button"
                   disabled={pending}
-                  onClick={() =>
-                    start(async () => {
-                      notify(await syncTeamsToDomjudgeAction(contest.slug));
-                    })
-                  }
+                  onClick={() => runAction(() => syncTeamsToDomjudgeAction(contest.slug))}
                   className="btn btn-ghost text-xs"
                 >
-                  SYNC TO DOMJUDGE
+                  {pending ? "SYNCING…" : "SYNC TO DOMJUDGE"}
                 </button>
                 <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
                   BULK PRINT / DOWNLOAD ALL
@@ -1925,18 +2052,19 @@ export function AdminContestStudio({
                       </td>
                       <td className="py-2.5 pr-3">
                         <form
-                          action={(fd) =>
-                            start(async () => {
-                              notify(
-                                await updateTeamSeatAction(
-                                  contest.slug,
-                                  t.id,
-                                  String(fd.get("lab") ?? ""),
-                                  String(fd.get("seat") ?? ""),
-                                ),
-                              );
-                            })
-                          }
+                          key={`${t.id}:${t.lab ?? ""}:${t.seat ?? ""}`}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const fd = new FormData(e.currentTarget);
+                            runAction(() =>
+                              updateTeamSeatAction(
+                                contest.slug,
+                                t.id,
+                                String(fd.get("lab") ?? ""),
+                                String(fd.get("seat") ?? ""),
+                              ),
+                            );
+                          }}
                           className="flex items-center gap-1.5"
                         >
                           <input

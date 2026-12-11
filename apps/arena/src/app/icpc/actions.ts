@@ -2,7 +2,8 @@
 
 import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 import {
   db,
   icpcContests,
@@ -17,6 +18,7 @@ import { requireUser } from "@/lib/auth";
 import {
   encryptPasscode,
   getIcpcContestBySlug,
+  hasAnyIcpcPermission,
   hasIcpcPermission,
   hashPasscode,
   invalidateIcpcCache,
@@ -29,8 +31,10 @@ import {
   analyzeTimeLimitImpact,
   evaluateModelSolutions,
   getDomjudgeClient,
+  latestJudgementsBySubmission,
   type TimeLimitImpactReport,
 } from "@/lib/icpc-client";
+import { policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import {
   assignLabSeats,
@@ -107,6 +111,27 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   }
 }
 
+const ContestSettingsPatchSchema = z.object({
+  status: z.enum(["draft", "scheduled", "running", "ended", "archived"]).optional(),
+  isFrozen: z.boolean().optional(),
+  idePolicy: z.enum(["strict_ide", "open_ide"]).optional(),
+  domjudgeContestId: z.string().trim().max(80).nullable().optional(),
+  balloonRules: z
+    .object({
+      regularCount: z.number().int().min(1).max(10),
+      firstProblemSolveCount: z.number().int().min(1).max(10),
+      firstProblemBadge: z.string().trim().max(60).optional(),
+      firstEverSolveCount: z.number().int().min(1).max(10),
+      firstEverBadge: z.string().trim().max(60).optional(),
+    })
+    .optional(),
+  submissionCooldownSec: z
+    .number()
+    .finite()
+    .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
+    .optional(),
+});
+
 export async function updateIcpcContestSettingsAction(
   slug: string,
   patch: {
@@ -125,24 +150,21 @@ export async function updateIcpcContestSettingsAction(
     return { ok: false, error: "Permission denied." };
   }
 
-  let safeCooldown: number | undefined;
-  if (patch.submissionCooldownSec !== undefined) {
-    const n = Number(patch.submissionCooldownSec);
-    if (!Number.isFinite(n)) {
-      return { ok: false, error: "Submission cooldown must be a valid number of seconds (0–300)." };
-    }
-    safeCooldown = Math.max(0, Math.min(300, Math.round(n)));
+  const parsed = ContestSettingsPatchSchema.safeParse(patch);
+  if (!parsed.success) {
+    return { ok: false, error: "Invalid contest settings payload." };
   }
+  const clean = parsed.data;
 
   await db
     .update(icpcContests)
     .set({
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.isFrozen !== undefined ? { isFrozen: patch.isFrozen } : {}),
-      ...(patch.idePolicy !== undefined ? { idePolicy: patch.idePolicy } : {}),
-      ...(patch.domjudgeContestId !== undefined ? { domjudgeContestId: patch.domjudgeContestId } : {}),
-      ...(patch.balloonRules !== undefined ? { balloonRules: patch.balloonRules } : {}),
-      ...(safeCooldown !== undefined ? { submissionCooldownSec: safeCooldown } : {}),
+      ...(clean.status !== undefined ? { status: clean.status } : {}),
+      ...(clean.isFrozen !== undefined ? { isFrozen: clean.isFrozen } : {}),
+      ...(clean.idePolicy !== undefined ? { idePolicy: clean.idePolicy } : {}),
+      ...(clean.domjudgeContestId !== undefined ? { domjudgeContestId: clean.domjudgeContestId || null } : {}),
+      ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
+      ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
       updatedAt: new Date(),
     })
     .where(eq(icpcContests.id, contest.id));
@@ -150,6 +172,7 @@ export async function updateIcpcContestSettingsAction(
   invalidateIcpcCache();
   revalidatePath(`/icpc/${slug}/admin`);
   revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/c/${contest.shortCode}`);
   revalidatePath("/icpc");
   return { ok: true, message: "Contest settings updated." };
 }
@@ -287,9 +310,10 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
     .limit(1);
   if (!problem) return { ok: false, error: "Problem not found." };
 
-  const title = String(formData.get("title") ?? problem.title).trim() || problem.title;
-  const balloonColor = String(formData.get("balloonColor") ?? problem.balloonColor).trim() || problem.balloonColor;
-  const balloonLabel = String(formData.get("balloonLabel") ?? problem.balloonLabel).trim() || problem.balloonLabel;
+  const title = String(formData.get("title") ?? problem.title).trim().replace(/[\r\n]+/g, " ") || problem.title;
+  const rawColor = String(formData.get("balloonColor") ?? problem.balloonColor).trim();
+  const balloonColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : problem.balloonColor;
+  const balloonLabel = String(formData.get("balloonLabel") ?? problem.balloonLabel).trim().slice(0, 40) || problem.balloonLabel;
   const timeLimitMs = Math.max(100, Number.parseInt(String(formData.get("timeLimitMs") ?? problem.timeLimitMs), 10) || problem.timeLimitMs);
   const memoryLimitMb = Math.max(16, Number.parseInt(String(formData.get("memoryLimitMb") ?? problem.memoryLimitMb), 10) || problem.memoryLimitMb);
 
@@ -308,6 +332,7 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
     let nextSamples = problem.samples;
     let nextStatementVersion = problem.statementVersion;
     let nextStatementPath = problem.statementPath;
+    let nextDomjudgeProblemId = problem.domjudgeProblemId;
 
     const cachedZip = await readProblemZip(contest.id, problem.id);
     if (cachedZip) {
@@ -320,6 +345,17 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
         ...(testName ? { upsertTest: { bucket: testBucket, name: testName, input: testInput, output: testOutput } } : {}),
       });
       nextSamples = patched.samples;
+
+      // Upload to DOMjudge BEFORE mutating local disk/DB so a DOMjudge rejection leaves state consistent.
+      const dj = getDomjudgeClient();
+      if (dj && contest.domjudgeContestId) {
+        const uploaded = await dj.uploadProblemZip(contest.domjudgeContestId, patched.cdpZip, {
+          problemId: problem.domjudgeProblemId ?? undefined,
+          filename: `${problem.letter}.zip`,
+        });
+        if (uploaded.problem_id) nextDomjudgeProblemId = uploaded.problem_id;
+      }
+
       const saved = await saveProblemPackageFiles(contest.id, problem.id, {
         cdpZip: patched.cdpZip,
         statementPdf: newPdfBytes ?? null,
@@ -327,14 +363,6 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       if (newPdfBytes && saved.statementPath) {
         nextStatementVersion += 1;
         nextStatementPath = saved.statementPath;
-      }
-
-      const dj = getDomjudgeClient();
-      if (dj && contest.domjudgeContestId) {
-        await dj.uploadProblemZip(contest.domjudgeContestId, patched.cdpZip, {
-          problemId: problem.domjudgeProblemId ?? undefined,
-          filename: `${problem.letter}.zip`,
-        });
       }
     } else {
       if (newPdfBytes) {
@@ -356,6 +384,7 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       .update(icpcProblems)
       .set({
         title,
+        domjudgeProblemId: nextDomjudgeProblemId,
         balloonColor,
         balloonLabel,
         timeLimitMs,
@@ -368,6 +397,8 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
       .where(eq(icpcProblems.id, problem.id));
 
     revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath(`/icpc/${slug}/balloons`);
     return { ok: true, message: `Updated Problem ${problem.letter}.` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Failed to apply problem tweaks." };
@@ -428,15 +459,20 @@ export async function previewTimeLimitImpactAction(
       ]);
       const probSubIds = new Set(subs.filter((s) => s.problem_id === problem.domjudgeProblemId).map((s) => s.id));
       const teamBySub = new Map(subs.map((s) => [s.id, s.team_id]));
-      const relevant = judgements
-        .filter((j) => probSubIds.has(j.submission_id))
-        .map((j) => ({
-          submissionId: j.submission_id,
-          teamId: teamBySub.get(j.submission_id),
-          judgementTypeId: j.judgement_type_id,
-          maxRunTimeSec: j.max_run_time,
-          valid: j.valid,
-        }));
+      const latestBySub = latestJudgementsBySubmission(judgements);
+      const relevant = Array.from(probSubIds)
+        .map((subId) => {
+          const j = latestBySub.get(subId);
+          if (!j) return null;
+          return {
+            submissionId: subId,
+            teamId: teamBySub.get(subId),
+            judgementTypeId: j.verdict,
+            maxRunTimeSec: j.maxRunTimeMs !== null ? j.maxRunTimeMs / 1000 : null,
+            valid: true,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
       teamImpact = analyzeTimeLimitImpact(relevant, proposedTimeLimitMs / 1000, {
         oldTimeLimitSec: problem.timeLimitMs / 1000,
       });
@@ -499,6 +535,22 @@ export async function saveModelSolutionAction(slug: string, formData: FormData):
 // Team Automation: Forms Import, CSV/Bulk Generate, Walk-In & DOMjudge Sync
 // ---------------------------------------------------------------------------
 
+async function resolveDefaultDomjudgeGroupIds(
+  dj: NonNullable<ReturnType<typeof getDomjudgeClient>>,
+  djContestId: string,
+): Promise<string[] | undefined> {
+  try {
+    const groups = await dj.listGroups(djContestId);
+    const participants =
+      groups.find((g) => /participant/i.test(g.name) && !g.hidden) ??
+      groups.find((g) => !g.hidden) ??
+      groups[0];
+    return participants ? [participants.id] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function insertTeamDrafts(
   contestId: string,
   drafts: ImportedTeamDraft[],
@@ -520,7 +572,7 @@ async function insertTeamDrafts(
   const labs = opts.labSpecText ? parseLabCapacities(opts.labSpecText) : [];
   const autoSeats = labs.length > 0 ? assignLabSeats(drafts.length, labs, "PC-", occupied) : [];
 
-  // Look up existing Arena users by member emails in one batch query.
+  // Look up existing Arena users by member emails in one case-insensitive batch query.
   const allEmails = Array.from(
     new Set(
       drafts
@@ -530,38 +582,53 @@ async function insertTeamDrafts(
   );
   const matchedUsers =
     allEmails.length > 0
-      ? await db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.email, allEmails))
+      ? await db
+          .select({ id: users.id, email: users.email })
+          .from(users)
+          .where(inArray(sql`lower(${users.email})`, allEmails))
       : [];
   const userIdByEmail = new Map(matchedUsers.map((u) => [u.email.toLowerCase(), u.id]));
 
-  // Pre-compute usernames & async scrypt hashes before opening the DB transaction.
+  // Pre-compute usernames synchronously, then hash passcodes in bounded batches so large imports never OOM scrypt.
   let seq = existingTeams.length + 1;
-  const prepared = await Promise.all(
-    drafts.map(async (d, i) => {
-      const loginUsername =
-        opts.usernameMode === "slug"
-          ? slugifyTeamUsername(d.name, taken)
-          : generateSequentialUsername(opts.prefix || "team", seq++, taken);
-      const passcode = generateHumanPasscode();
-      const passcodeHash = await hashPasscode(passcode);
-      const assigned = autoSeats[i];
-      return {
-        draft: d,
-        row: {
-          contestId,
-          name: d.name,
-          affiliation: d.affiliation,
-          category: d.category,
-          lab: d.lab ?? assigned?.lab ?? null,
-          seat: d.seat ?? assigned?.seat ?? null,
-          loginUsername,
-          passcodeHash,
-          passcodeEncrypted: encryptPasscode(passcode),
-          sourceResponseId: d.sourceResponseId ?? null,
-        },
-      };
-    }),
-  );
+  const staged = drafts.map((d, i) => {
+    const loginUsername =
+      opts.usernameMode === "slug"
+        ? slugifyTeamUsername(d.name, taken)
+        : generateSequentialUsername(opts.prefix || "team", seq++, taken);
+    const passcode = generateHumanPasscode();
+    return { draft: d, loginUsername, passcode, assigned: autoSeats[i] };
+  });
+
+  const HASH_CONCURRENCY = 8;
+  const prepared: Array<{
+    draft: ImportedTeamDraft;
+    row: typeof icpcTeams.$inferInsert;
+  }> = [];
+  for (let i = 0; i < staged.length; i += HASH_CONCURRENCY) {
+    const slice = staged.slice(i, i + HASH_CONCURRENCY);
+    const batch = await Promise.all(
+      slice.map(async ({ draft: d, loginUsername, passcode, assigned }) => {
+        const passcodeHash = await hashPasscode(passcode);
+        return {
+          draft: d,
+          row: {
+            contestId,
+            name: d.name,
+            affiliation: d.affiliation,
+            category: d.category,
+            lab: d.lab ?? assigned?.lab ?? null,
+            seat: d.seat ?? assigned?.seat ?? null,
+            loginUsername,
+            passcodeHash,
+            passcodeEncrypted: encryptPasscode(passcode),
+            sourceResponseId: d.sourceResponseId ?? null,
+          },
+        };
+      }),
+    );
+    prepared.push(...batch);
+  }
 
   const firstTeamId = await db.transaction(async (tx) => {
     const inserted = await tx
@@ -592,6 +659,10 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
   if (!contest) return { ok: false, error: "Contest not found." };
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
     return { ok: false, error: "Permission denied." };
+  }
+  const policy = await policyForUser(user);
+  if (!policy.can("forms.manage")) {
+    return { ok: false, error: "You need forms.manage permission to import teams from Arena forms." };
   }
 
   const formId = String(formData.get("formId") ?? "").trim();
@@ -636,6 +707,7 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
     const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
     await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
     revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
     return { ok: true, message: `Imported ${createdCount} new team(s) from form.` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };
@@ -664,6 +736,7 @@ export async function importTeamsCsvAction(slug: string, formData: FormData): Pr
   try {
     const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
     revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
     return { ok: true, message: `Created ${createdCount} team(s) with credentials.` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "CSV import failed." };
@@ -698,7 +771,12 @@ export async function createWalkInTeamAction(
     const dj = getDomjudgeClient();
     if (dj && contest.domjudgeContestId && firstTeamId) {
       try {
-        const synced = await dj.upsertTeam(contest.domjudgeContestId, { name });
+        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const synced = await dj.upsertTeam(contest.domjudgeContestId, {
+          name,
+          display_name: name,
+          ...(groupIds ? { group_ids: groupIds } : {}),
+        });
         await db.update(icpcTeams).set({ domjudgeTeamId: synced.id }).where(eq(icpcTeams.id, firstTeamId));
       } catch {
         // Non-fatal: admin can re-sync later
@@ -706,6 +784,7 @@ export async function createWalkInTeamAction(
     }
 
     revalidatePath(`/icpc/${slug}/admin`);
+    revalidatePath(`/icpc/${slug}/print`);
     return {
       ok: true,
       message: `Walk-in team "${name}" created.`,
@@ -725,10 +804,7 @@ export async function updateTeamSeatAction(
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
-  if (
-    !(await hasIcpcPermission(user, "icpc.manage", contest.id)) &&
-    !(await hasIcpcPermission(user, "icpc.balloons.manage", contest.id))
-  ) {
+  if (!(await hasAnyIcpcPermission(user, ["icpc.manage", "icpc.balloons.manage"], contest.id))) {
     return { ok: false, error: "Permission denied." };
   }
   if (!UUID_RE.test(teamId)) return { ok: false, error: "Invalid team ID." };
@@ -739,6 +815,7 @@ export async function updateTeamSeatAction(
     .where(and(eq(icpcTeams.id, teamId), eq(icpcTeams.contestId, contest.id)));
 
   revalidatePath(`/icpc/${slug}/admin`);
+  revalidatePath(`/icpc/${slug}/print`);
   return { ok: true, message: "Seat updated." };
 }
 
@@ -756,10 +833,16 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
   }
 
   const teams = await db.select().from(icpcTeams).where(eq(icpcTeams.contestId, contest.id));
+  if (teams.length === 0) {
+    return { ok: true, message: "No teams to sync." };
+  }
+
   const djContestId = contest.domjudgeContestId;
+  const groupIds = await resolveDefaultDomjudgeGroupIds(dj, djContestId);
   const CONCURRENCY = 5;
   let synced = 0;
   let failed = 0;
+  let firstError: string | null = null;
 
   for (let i = 0; i < teams.length; i += CONCURRENCY) {
     const batch = teams.slice(i, i + CONCURRENCY);
@@ -770,13 +853,17 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
             id: t.domjudgeTeamId ?? undefined,
             name: t.name,
             display_name: t.name,
+            ...(groupIds ? { group_ids: groupIds } : {}),
           });
           if (res.id !== t.domjudgeTeamId) {
             await db.update(icpcTeams).set({ domjudgeTeamId: res.id }).where(eq(icpcTeams.id, t.id));
           }
           synced++;
-        } catch {
+        } catch (err) {
           failed++;
+          if (!firstError) {
+            firstError = err instanceof Error ? err.message : "Unknown DOMjudge error";
+          }
         }
       }),
     );
@@ -784,7 +871,10 @@ export async function syncTeamsToDomjudgeAction(slug: string): Promise<ActionRes
 
   revalidatePath(`/icpc/${slug}/admin`);
   if (failed > 0) {
-    return { ok: false, error: `Synced ${synced} team(s), but ${failed} failed. Check DOMjudge connectivity and retry.` };
+    return {
+      ok: false,
+      error: `Synced ${synced} team(s), but ${failed} failed${firstError ? ` (${firstError})` : ""}. Check DOMjudge connectivity and retry.`,
+    };
   }
   return { ok: true, message: `Synced ${synced} team(s) to DOMjudge.` };
 }
